@@ -694,6 +694,9 @@ export class WebSocketRelay {
       projectId = params.project_id!;
       cwd = this.hub.nodes.localPathForProject(params.node_id, projectId);
     }
+    if (!isAbsolutePath(cwd)) {
+      throw new ValidationError("local_path", "must be an absolute path");
+    }
 
     const created = await this.createNodeSession(
       params.node_id,

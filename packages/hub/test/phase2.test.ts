@@ -356,6 +356,55 @@ describe("Phase 2 Hub prerequisites", () => {
     });
     expect(accepted.status).toBe(201);
 
+    const node = await TestWebSocketClient.connect(
+      testHub.wsUrl,
+      "node-a",
+    );
+    try {
+      await register(node, 1, { node_id: "node-a", epoch: 5 });
+      expect(testHub.hub.nodes.epochOf("node-a")).toBe(5);
+      const epochEvent = createCanonicalEvent({
+        session_id: "session-2",
+        actor: "system",
+        kind: "session_meta",
+        payload: {
+          cwd: "/work",
+          title: null,
+          git_branch: null,
+          generation: 1,
+        },
+        meta: {
+          node_id: "node-a",
+          host_os: "linux",
+          project_id: null,
+          git_head: null,
+          generation: 1,
+        },
+      });
+      const staleEpoch = await fetch(`${testHub.baseUrl}/api/events`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer node-a",
+          "Content-Type": "application/json",
+          "X-PiNest-Node-Epoch": "4",
+        },
+        body: JSON.stringify(epochEvent),
+      });
+      expect(staleEpoch.status).toBe(409);
+      const currentEpoch = await fetch(`${testHub.baseUrl}/api/events`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer node-a",
+          "Content-Type": "application/json",
+          "X-PiNest-Node-Epoch": "5",
+        },
+        body: JSON.stringify(epochEvent),
+      });
+      expect(currentEpoch.status).toBe(201);
+    } finally {
+      await node.close();
+    }
+
     const blob = Buffer.from("payload", "utf8");
     const put = await fetch(
       `${testHub.baseUrl}/api/blobs/events%2Fsession-1%2Fpayload.txt`,

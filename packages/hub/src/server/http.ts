@@ -251,7 +251,7 @@ async function route(
     if (method === "POST") {
       requireAnyScope(principal, ["hub:write", "hub:node"]);
       const body = await readJsonBody(request);
-      const epochHeader = request.headers["x-pi-nest-node-epoch"];
+      const epochHeader = request.headers["x-pinest-node-epoch"];
       const rawEpoch = Array.isArray(epochHeader)
         ? epochHeader[0]
         : epochHeader;
@@ -533,20 +533,52 @@ function handleError(
     sendJson(response, 404, errorBody("not_found", error.message));
     return;
   }
-  if (
-    error instanceof ProjectAliasConflictError ||
-    error instanceof DuplicateEventError ||
-    error instanceof WriterLockConflictError ||
-    error instanceof InvalidCursorError ||
-    error instanceof CursorRegressionError ||
-    error instanceof CursorEventNotFoundError ||
-    error instanceof NodeProjectPathUnavailableError ||
-    error instanceof SessionGenerationConflictError ||
-    error instanceof SessionOwnerOnlineError ||
-    error instanceof StaleSessionGenerationError ||
-    error instanceof StaleNodeEpochError
-  ) {
-    sendJson(response, 409, errorBody("conflict", error.message));
+  if (error instanceof ProjectNotFoundError) {
+    sendJson(response, 404, errorBody("project_not_found", error.message));
+    return;
+  }
+  if (error instanceof DuplicateEventError) {
+    sendJson(response, 409, errorBody("duplicate_event", error.message));
+    return;
+  }
+  if (error instanceof ProjectAliasConflictError) {
+    sendJson(response, 409, errorBody("project_alias_conflict", error.message));
+    return;
+  }
+  if (error instanceof WriterLockConflictError) {
+    sendJson(response, 409, errorBody("writer_lock_conflict", error.message));
+    return;
+  }
+  if (error instanceof InvalidCursorError) {
+    sendJson(response, 409, errorBody("invalid_cursor", error.message));
+    return;
+  }
+  if (error instanceof CursorRegressionError) {
+    sendJson(response, 409, errorBody("cursor_regression", error.message));
+    return;
+  }
+  if (error instanceof CursorEventNotFoundError) {
+    sendJson(response, 409, errorBody("cursor_event_not_found", error.message));
+    return;
+  }
+  if (error instanceof NodeProjectPathUnavailableError) {
+    sendJson(response, 409, errorBody("project_path_unavailable", error.message));
+    return;
+  }
+  if (error instanceof SessionGenerationConflictError) {
+    sendJson(response, 409, errorBody("session_generation_conflict", error.message));
+    return;
+  }
+  if (error instanceof SessionOwnerOnlineError) {
+    sendJson(response, 409, errorBody("session_owner_online", error.message));
+    return;
+  }
+  if (error instanceof StaleSessionGenerationError) {
+    sendJson(response, 409, errorBody("stale_session_generation", error.message));
+    return;
+  }
+  if (error instanceof StaleNodeEpochError) {
+    sendJson(response, 409, errorBody("stale_node_epoch", error.message));
     return;
   }
 

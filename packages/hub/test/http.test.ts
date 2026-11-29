@@ -45,6 +45,15 @@ describe("HTTP transport", () => {
     expect(created.status).toBe(201);
     expect(created.body).toEqual({ event_id: event.event_id });
 
+    const duplicate = await httpJson(testHub.baseUrl, "/api/events", {
+      method: "POST",
+      body: event,
+    });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body).toMatchObject({
+      error: { code: "duplicate_event" },
+    });
+
     const listed = await httpJson(
       testHub.baseUrl,
       "/api/events?session_id=session-1",
