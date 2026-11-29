@@ -1,0 +1,42 @@
+[package]
+name = "pinest-gui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the Rust app self-contained inside the TypeScript monorepo. The Rune
+# [patch.crates-io] table below only applies at a workspace root.
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217", features = ["segmenter-dictionaries"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217", features = ["markdown"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+chrono = { version = "0.4", features = ["clock"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tungstenite = { version = "0.30", features = ["native-tls", "url"] }
+ureq = { version = "3.5", default-features = false, features = ["native-tls"] }
+url = "2"
+
+[features]
+# Rune only parses --snap/--tree/--script/... in release builds when this is on.
+visual-testing = ["rune/tooling"]
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

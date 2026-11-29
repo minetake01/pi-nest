@@ -7,3 +7,7 @@ coverage/
 .turbo/
 data/
 *.log
+
+# Rust GUI
+apps/gui/target/
+apps/gui/out/
