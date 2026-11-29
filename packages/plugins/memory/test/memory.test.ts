@@ -9,6 +9,8 @@ import {
   type HubBlobStore,
   type HubReader,
   type MemoryEvidence,
+  type MemoryPatch,
+  type MemoryPatchOp,
   type MemoryScope,
   type MemoryUnit,
   type SessionSummary,
@@ -17,6 +19,15 @@ import {
   BlobMemoryProvider,
   MemoryEvidenceError,
 } from "../src/index.js";
+
+let patchSequence = 0;
+
+function patch(
+  ops: MemoryPatchOp[],
+  patchId = `test-patch-${++patchSequence}`,
+): MemoryPatch {
+  return { patch_id: patchId, ops };
+}
 
 class FakeReader implements HubReader {
   private readonly events = new Map<string, CanonicalEvent>();
@@ -156,7 +167,7 @@ describe("BlobMemoryProvider evidence verification", () => {
       }),
     );
 
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit(
@@ -166,11 +177,62 @@ describe("BlobMemoryProvider evidence verification", () => {
           [evidence(source, "explicit failures")],
         ),
       },
-    ]);
+    ]));
 
     expect(await provider.getGlobalCore()).toEqual([
       expect.objectContaining({ id: "unit-1" }),
     ]);
+  });
+
+  it("treats a replayed patch id as a no-op and rejects conflicting reuse", async () => {
+    const { reader, blobs, provider } = setup();
+    const source = reader.add(
+      textEvent({
+        id: "event-1",
+        text: "Prefer explicit failures.",
+        ts: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    const firstPatch = patch(
+      [
+        {
+          op: "put",
+          unit: unit("unit-1", "global", "explicit", [
+            evidence(source, "explicit"),
+          ]),
+        },
+      ],
+      "patch-1",
+    );
+    expect(await provider.applyPatch(firstPatch)).toEqual({
+      patch_id: "patch-1",
+      applied: true,
+    });
+    expect(await provider.applyPatch(firstPatch)).toEqual({
+      patch_id: "patch-1",
+      applied: false,
+    });
+    expect(await provider.getGlobalCore()).toHaveLength(1);
+    const state = blobs.readJson("memory/v1/scopes/global/state.json") as {
+      history: Array<{ patch_id: string }>;
+    };
+    expect(state.history.map((entry) => entry.patch_id)).toEqual(["patch-1"]);
+
+    await expect(
+      provider.applyPatch(
+        patch(
+          [
+            {
+              op: "put",
+              unit: unit("unit-2", "global", "different", [
+                evidence(source, "explicit"),
+              ]),
+            },
+          ],
+          "patch-1",
+        ),
+      ),
+    ).rejects.toThrow(/different operations/);
   });
 
   it("rejects a missing event, a mismatched stated_at, and an absent quote", async () => {
@@ -184,18 +246,18 @@ describe("BlobMemoryProvider evidence verification", () => {
     );
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [
             { event_id: "missing", stated_at: source.ts, quote: "words" },
           ]),
         },
-      ]),
+      ])),
     ).rejects.toBeInstanceOf(MemoryEvidenceError);
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [
@@ -206,18 +268,18 @@ describe("BlobMemoryProvider evidence verification", () => {
             },
           ]),
         },
-      ]),
+      ])),
     ).rejects.toBeInstanceOf(MemoryEvidenceError);
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [
             { event_id: source.event_id, stated_at: source.ts, quote: "not there" },
           ]),
         },
-      ]),
+      ])),
     ).rejects.toBeInstanceOf(MemoryEvidenceError);
   });
 
@@ -232,14 +294,14 @@ describe("BlobMemoryProvider evidence verification", () => {
     );
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [
             { event_id: source.event_id, stated_at: source.ts, quote: "one  two" },
           ]),
         },
-      ]),
+      ])),
     ).rejects.toBeInstanceOf(MemoryEvidenceError);
   });
 
@@ -255,23 +317,23 @@ describe("BlobMemoryProvider evidence verification", () => {
     );
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "project:p1", "x", [
             { event_id: other.event_id, stated_at: other.ts, quote: "policy" },
           ]),
         },
-      ]),
+      ])),
     ).rejects.toBeInstanceOf(MemoryEvidenceError);
   });
 
   it("rejects a unit without evidence", async () => {
     const { provider } = setup();
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         { op: "put", unit: unit("unit-1", "global", "x", []) },
-      ]),
+      ])),
     ).rejects.toThrow(/at least one evidence/);
   });
 });
@@ -304,7 +366,7 @@ describe("BlobMemoryProvider ordering", () => {
       }),
     );
 
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-1", "global", "first", [evidence(first, "first")]),
@@ -317,7 +379,7 @@ describe("BlobMemoryProvider ordering", () => {
         op: "put",
         unit: unit("unit-3", "global", "older", [evidence(older, "older")]),
       },
-    ]);
+    ]));
 
     expect((await provider.getGlobalCore()).map((item) => item.id)).toEqual([
       "unit-2",
@@ -345,7 +407,7 @@ describe("BlobMemoryProvider ordering", () => {
       }),
     );
 
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-1", "global", "policy", [
@@ -353,7 +415,7 @@ describe("BlobMemoryProvider ordering", () => {
           evidence(recent, "recent"),
         ]),
       },
-    ]);
+    ]));
     const state = (await provider.getGlobalCore())[0]!;
     expect(state.id).toBe("unit-1");
   });
@@ -381,25 +443,25 @@ describe("BlobMemoryProvider supersedes and retire", () => {
         ts: "2026-01-02T00:00:00.000Z",
       }),
     );
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-1", "global", "old", [evidence(first, "old")]),
       },
-    ]);
+    ]));
     return { reader, provider, first, second };
   }
 
   it("excludes a superseded unit from reads", async () => {
     const { provider, second } = await seed();
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-2", "global", "new", [evidence(second, "new")], [
           "unit-1",
         ]),
       },
-    ]);
+    ]));
 
     expect((await provider.getGlobalCore()).map((item) => item.id)).toEqual([
       "unit-2",
@@ -409,24 +471,24 @@ describe("BlobMemoryProvider supersedes and retire", () => {
 
   it("retires a unit without revival", async () => {
     const { provider, first } = await seed();
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       { op: "retire", id: "unit-1", reason: "no longer applicable" },
-    ]);
+    ]));
     expect(await provider.getGlobalCore()).toEqual([]);
     expect(await provider.getById("unit-1")).toBeNull();
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "back", [evidence(first, "old")]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/already exists/);
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         { op: "retire", id: "unit-1", reason: "again" },
-      ]),
+      ])),
     ).rejects.toThrow(/does not exist/);
   });
 
@@ -441,29 +503,29 @@ describe("BlobMemoryProvider supersedes and retire", () => {
     );
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [evidence(source, "policy")], [
             "missing",
           ]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/does not exist in global/);
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [evidence(source, "policy")], [
             "unit-1",
           ]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/cannot supersede itself/);
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [evidence(source, "policy")]),
@@ -474,7 +536,7 @@ describe("BlobMemoryProvider supersedes and retire", () => {
             "unit-1",
           ]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/same patch/);
   });
 
@@ -487,20 +549,20 @@ describe("BlobMemoryProvider supersedes and retire", () => {
         ts: "2026-01-01T00:00:00.000Z",
       }),
     );
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-a", "global", "a", [evidence(first, "a")]),
       },
-    ]);
-    await provider.applyPatch([
+    ]));
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-b", "global", "b", [evidence(first, "a")], [
           "unit-a",
         ]),
       },
-    ]);
+    ]));
 
     const key = "memory/v1/scopes/global/state.json";
     const state = blobs.readJson(key) as {
@@ -511,12 +573,12 @@ describe("BlobMemoryProvider supersedes and retire", () => {
     blobs.writeJson(key, state);
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-c", "global", "c", [evidence(first, "a")]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/cycle detected/);
   });
 
@@ -529,24 +591,24 @@ describe("BlobMemoryProvider supersedes and retire", () => {
         ts: "2026-01-01T00:00:00.000Z",
       }),
     );
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-1", "global", "x", [evidence(source, "policy")]),
       },
-    ]);
+    ]));
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "y", [evidence(source, "policy")]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/already exists/);
 
     await expect(
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-2", "global", "x", [evidence(source, "policy")]),
@@ -555,7 +617,7 @@ describe("BlobMemoryProvider supersedes and retire", () => {
           op: "put",
           unit: unit("unit-2", "global", "y", [evidence(source, "policy")]),
         },
-      ]),
+      ])),
     ).rejects.toThrow(/more than once/);
   });
 });
@@ -579,20 +641,22 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
       }),
     );
 
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("global-1", "global", "global policy", [
           evidence(globalSource, "global"),
         ]),
       },
+    ]));
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("project-1", "project:p1", "project policy", [
           evidence(projectSource, "project"),
         ]),
       },
-    ]);
+    ]));
 
     expect((await provider.getGlobalCore()).map((item) => item.id)).toEqual([
       "global-1",
@@ -613,15 +677,15 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
         ts: "2026-01-01T00:00:00.000Z",
       }),
     );
-    await provider.applyPatch([
+    await provider.applyPatch(patch([
       {
         op: "put",
         unit: unit("unit-1", "global", "x", [evidence(source, "policy")]),
       },
-    ]);
-    await provider.applyPatch([
+    ]));
+    await provider.applyPatch(patch([
       { op: "retire", id: "unit-1", reason: "done" },
-    ]);
+    ]));
 
     const state = blobs.readJson(
       "memory/v1/scopes/global/state.json",
@@ -641,18 +705,18 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
       }),
     );
     await Promise.all([
-      provider.applyPatch([
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [evidence(source, "policy")]),
         },
-      ]),
-      provider.applyPatch([
+      ])),
+      provider.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-2", "global", "y", [evidence(source, "policy")]),
         },
-      ]),
+      ])),
     ]);
     expect((await provider.getGlobalCore()).map((item) => item.id)).toEqual([
       "unit-1",
@@ -680,18 +744,18 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
     );
 
     await Promise.all([
-      first.applyPatch([
+      first.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-1", "global", "x", [evidence(source, "policy")]),
         },
-      ]),
-      second.applyPatch([
+      ])),
+      second.applyPatch(patch([
         {
           op: "put",
           unit: unit("unit-2", "global", "y", [evidence(source, "policy")]),
         },
-      ]),
+      ])),
     ]);
 
     expect((await first.getGlobalCore()).map((item) => item.id)).toEqual([

@@ -9,7 +9,7 @@ import {
 } from "@pi-nest/shared";
 import { expectArray, expectInteger, expectRecord } from "@pi-nest/shared";
 
-export const MEMORY_STATE_VERSION = 1;
+export const MEMORY_STATE_VERSION = 2;
 
 export interface MemoryTombstone {
   id: string;
@@ -31,6 +31,7 @@ export interface StoredMemoryUnit {
 }
 
 export interface AppliedMemoryPatch {
+  patch_id: string;
   applied_at: string;
   ops: MemoryPatchOp[];
 }
@@ -110,6 +111,7 @@ function parseStoredUnit(value: unknown, scope: MemoryScope): StoredMemoryUnit {
 function parsePatch(value: unknown, scope: MemoryScope): AppliedMemoryPatch {
   const record = expectRecord(value, "history entry");
   return {
+    patch_id: expectString(record["patch_id"], scope, "history.patch_id"),
     applied_at: expectTimestamp(record["applied_at"], scope, "history.applied_at"),
     ops: expectArray(record["ops"], "history.ops") as MemoryPatchOp[],
   };

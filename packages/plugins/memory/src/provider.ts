@@ -4,11 +4,13 @@ import {
   extractEventText,
   memoryScopesForProject,
   nowRfc3339,
-  parseMemoryPatchOps,
+  parseMemoryPatch,
   type CanonicalEvent,
   type HubBlobStore,
   type HubReader,
+  type MemoryPatch,
   type MemoryPatchOp,
+  type MemoryPatchResult,
   type MemoryProvider,
   type MemoryQuery,
   type MemoryScope,
@@ -54,6 +56,20 @@ export interface BlobMemoryProviderOptions {
 
 const DEFAULT_PREFIX = "memory/v1";
 const DEFAULT_SEARCH_LIMIT = 20;
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
 
 /**
  * All providers in one process share this tail. Sessions on the same node use
@@ -127,15 +143,18 @@ export class BlobMemoryProvider implements MemoryProvider {
     return null;
   }
 
-  async applyPatch(ops: MemoryPatchOp[]): Promise<void> {
-    const parsed = parseMemoryPatchOps(ops);
-    if (parsed.length === 0) {
-      return;
+  async applyPatch(patch: MemoryPatch): Promise<MemoryPatchResult> {
+    const parsed = parseMemoryPatch(patch);
+    if (parsed.ops.length === 0) {
+      return { patch_id: parsed.patch_id, applied: true };
     }
-    await this.serializeWrite(() => this.applyPatchLocked(parsed));
+    return this.serializeWrite(() => this.applyPatchLocked(parsed));
   }
 
-  private async applyPatchLocked(ops: readonly MemoryPatchOp[]): Promise<void> {
+  private async applyPatchLocked(
+    patch: MemoryPatch,
+  ): Promise<MemoryPatchResult> {
+    const ops = patch.ops;
     const scopes = new Set<MemoryScope>(this.readScopes);
     for (const op of ops) {
       if (op.op === "put") {
@@ -145,6 +164,25 @@ export class BlobMemoryProvider implements MemoryProvider {
     const states = new Map<MemoryScope, MemoryScopeState>();
     for (const scope of scopes) {
       states.set(scope, await this.readState(scope));
+    }
+
+    // Replay detection must run before validatePut: the first application has
+    // already created the unit, so the normal duplicate-id check would reject a
+    // retry that should be a no-op.
+    for (const state of states.values()) {
+      const previous = state.history.find(
+        (entry) => entry.patch_id === patch.patch_id,
+      );
+      if (previous === undefined) {
+        continue;
+      }
+      if (stableJson(previous.ops) !== stableJson(ops)) {
+        throw new ValidationError(
+          `patch.${patch.patch_id}`,
+          "was already applied with different operations",
+        );
+      }
+      return { patch_id: patch.patch_id, applied: false };
     }
 
     const seqByEvent = new Map<string, number>();
@@ -218,8 +256,23 @@ export class BlobMemoryProvider implements MemoryProvider {
       retireTargets.set(op.id, owner);
     }
 
+    const touched = new Set<MemoryScope>();
+    for (const op of ops) {
+      touched.add(op.op === "put" ? op.unit.scope : retireTargets.get(op.id)!);
+    }
+    if (touched.size === 0) {
+      return { patch_id: patch.patch_id, applied: true };
+    }
+    if (touched.size > 1) {
+      throw new ValidationError(
+        "patch",
+        "a memory patch must target a single scope so it can be applied idempotently",
+      );
+    }
+    const scope = [...touched][0]!;
+    const state = states.get(scope)!;
+
     for (const op of puts) {
-      const state = states.get(op.unit.scope)!;
       const latest = latestSource(op.unit.sources, seqByEvent);
       const record: StoredMemoryUnit = {
         unit: op.unit,
@@ -244,8 +297,6 @@ export class BlobMemoryProvider implements MemoryProvider {
     }
 
     for (const op of retires) {
-      const scope = retireTargets.get(op.id)!;
-      const state = states.get(scope)!;
       const index = state.units.findIndex((record) => record.unit.id === op.id);
       if (index < 0) {
         throw new ValidationError(
@@ -263,34 +314,21 @@ export class BlobMemoryProvider implements MemoryProvider {
     }
 
     const appliedAt = this.now();
-    const touched = new Set<MemoryScope>();
-    for (const op of ops) {
-      touched.add(op.op === "put" ? op.unit.scope : retireTargets.get(op.id)!);
-    }
-    for (const scope of touched) {
-      const state = states.get(scope)!;
-      const scopeOps = ops.filter(
-        (op) =>
-          (op.op === "put" ? op.unit.scope : retireTargets.get(op.id)) ===
-          scope,
-      );
-      state.revision += 1;
-      state.updated_at = appliedAt;
-      state.history.push({ applied_at: appliedAt, ops: scopeOps });
-    }
+    state.revision += 1;
+    state.updated_at = appliedAt;
+    state.history.push({
+      patch_id: patch.patch_id,
+      applied_at: appliedAt,
+      ops,
+    });
 
-    // Scopes are written in a stable order. A batch spanning scopes is not
-    // atomic across blobs; batches are normally one scope, and validation
-    // happens before any write so a rejected patch changes nothing.
-    for (const scope of [...touched].sort()) {
-      const state = states.get(scope)!;
-      const bytes = Buffer.from(JSON.stringify(state), "utf8");
-      await this.options.blobs.putBlob(
-        stateBlobKey(this.prefix, scope),
-        bytes,
-        "application/json",
-      );
-    }
+    const bytes = Buffer.from(JSON.stringify(state), "utf8");
+    await this.options.blobs.putBlob(
+      stateBlobKey(this.prefix, scope),
+      bytes,
+      "application/json",
+    );
+    return { patch_id: patch.patch_id, applied: true };
   }
 
   private validatePut(

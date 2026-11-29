@@ -42,7 +42,9 @@ function providerWith(overrides: Partial<MemoryProvider> = {}): MemoryProvider &
     async getById() {
       return null;
     },
-    async applyPatch() {},
+    async applyPatch() {
+      return { patch_id: "test", applied: false };
+    },
     ...overrides,
   };
 }

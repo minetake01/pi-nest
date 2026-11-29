@@ -222,7 +222,9 @@ class FakeMemory implements MemoryProvider {
     return null;
   }
 
-  async applyPatch(): Promise<void> {}
+  async applyPatch(): Promise<{ patch_id: string; applied: boolean }> {
+    return { patch_id: "test", applied: false };
+  }
 }
 
 function unit(id: string, sourceEventId: string): MemoryUnit {

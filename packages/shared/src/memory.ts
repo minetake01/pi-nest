@@ -34,11 +34,26 @@ export type MemoryPatchOp =
   | { op: "put"; unit: MemoryUnit }
   | { op: "retire"; id: string; reason: string };
 
+/**
+ * A patch is the unit of idempotency. Replaying the same `patch_id` with the
+ * same operations is a no-op; reusing it with different operations is an error.
+ */
+export interface MemoryPatch {
+  patch_id: string;
+  ops: MemoryPatchOp[];
+}
+
+export interface MemoryPatchResult {
+  patch_id: string;
+  /** False when the patch had already been applied. */
+  applied: boolean;
+}
+
 export interface MemoryProvider {
   getGlobalCore(): Promise<MemoryUnit[]>;
   query(params: MemoryQuery): Promise<MemoryUnit[]>;
   getById(id: string): Promise<MemoryUnit | null>;
-  applyPatch(ops: MemoryPatchOp[]): Promise<void>;
+  applyPatch(patch: MemoryPatch): Promise<MemoryPatchResult>;
 }
 
 const PROJECT_SCOPE_PREFIX = "project:";
@@ -164,4 +179,15 @@ export function parseMemoryPatchOps(
   return expectArray(value, path).map((op, index) =>
     parseMemoryPatchOp(op, `${path}[${index}]`),
   );
+}
+
+export function parseMemoryPatch(
+  value: unknown,
+  path = "patch",
+): MemoryPatch {
+  const record = expectRecord(value, path);
+  return {
+    patch_id: expectString(record["patch_id"], `${path}.patch_id`),
+    ops: parseMemoryPatchOps(record["ops"], `${path}.ops`),
+  };
 }
