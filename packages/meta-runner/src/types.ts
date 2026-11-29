@@ -1,0 +1,51 @@
+import type {
+  CanonicalEvent,
+  EventKind,
+  Project,
+  RunnerCursor,
+} from "@pi-nest/shared";
+import type { HarnessReport } from "./harness.js";
+import type { MetaToolset } from "./toolset.js";
+
+export interface MetaAgentInput {
+  run_id: string;
+  events: readonly CanonicalEvent[];
+  projects: readonly Project[];
+  toolset: MetaToolset;
+  prompt: string;
+}
+
+export interface MetaAgent {
+  run(input: MetaAgentInput): Promise<void>;
+}
+
+export interface MetaRunResult {
+  run_id: string;
+  processed: number;
+  cursor: RunnerCursor | null;
+  harness: HarnessReport | null;
+}
+
+export interface MetaRunnerConfig {
+  hubUrl: string;
+  token: string;
+  cursorName: string;
+  intervalMs: number;
+  batchSize: number;
+  turnTimeoutMs: number;
+  stateDir: string;
+  agentDir: string;
+  memoryPrefix: string;
+  eventKinds: readonly EventKind[] | null;
+  harness: HarnessConfig | null;
+}
+
+export interface HarnessConfig {
+  repoPath: string;
+  baseBranch: string;
+  testCommand: readonly string[];
+  shadowCommand: readonly string[] | null;
+  worktreeRoot: string;
+  reportDir: string;
+  commandTimeoutMs: number;
+}

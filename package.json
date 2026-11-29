@@ -13,7 +13,8 @@
     "clean": "tsc -b --clean",
     "test": "vitest run",
     "test:watch": "vitest",
-    "hub": "node packages/hub/dist/main.js"
+    "hub": "node packages/hub/dist/main.js",
+    "meta": "node packages/meta-runner/dist/main.js"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

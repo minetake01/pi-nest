@@ -13,6 +13,9 @@ const memoryEntry = fileURLToPath(
 const observerEntry = fileURLToPath(
   new URL("./packages/plugins/observer/src/index.ts", import.meta.url),
 );
+const piNodeHostEntry = fileURLToPath(
+  new URL("./packages/pi-node/src/host.ts", import.meta.url),
+);
 
 export default defineConfig({
   resolve: {
@@ -21,6 +24,7 @@ export default defineConfig({
       "@pi-nest/hub-sync": hubSyncEntry,
       "@pi-nest/memory": memoryEntry,
       "@pi-nest/observer": observerEntry,
+      "@pi-nest/pi-node/host": piNodeHostEntry,
     },
   },
   test: {
@@ -31,6 +35,7 @@ export default defineConfig({
       "packages/plugins/hub-sync",
       "packages/plugins/memory",
       "packages/plugins/observer",
+      "packages/meta-runner",
     ],
     testTimeout: 10_000,
     hookTimeout: 10_000,

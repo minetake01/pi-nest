@@ -6,6 +6,7 @@
     { "path": "./packages/plugins/hub-sync" },
     { "path": "./packages/plugins/memory" },
     { "path": "./packages/plugins/observer" },
-    { "path": "./packages/pi-node" }
+    { "path": "./packages/pi-node" },
+    { "path": "./packages/meta-runner" }
   ]
 }
