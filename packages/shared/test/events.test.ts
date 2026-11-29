@@ -62,6 +62,13 @@ describe("parseCanonicalEvent", () => {
       }),
     ).toThrow(ValidationError);
   });
+
+  it("accepts the hub-assigned sequence as read metadata", () => {
+    expect(parseCanonicalEvent({ ...validEvent, seq: 7 }).seq).toBe(7);
+    expect(() =>
+      parseCanonicalEvent({ ...validEvent, seq: -1 }),
+    ).toThrow(ValidationError);
+  });
 });
 
 describe("createCanonicalEvent", () => {

@@ -173,11 +173,21 @@ export const PROXY_DECISIONS = ["silent", "steer", "needs_human"] as const;
 
 export type ProxyEvidence = SteeringEvidence;
 
+/**
+ * Live observer notification. `event_id` is the canonical `proxy_decision` or
+ * `needs_human` event that was successfully appended before this notification
+ * was sent, so a UI can join the live signal with the immutable log. `stage`
+ * says whether the judgment was made by the cheap gate or by evidence
+ * grounding.
+ */
 export interface ProxyEventNotification {
+  event_id: string;
   session_id: string;
   mode: ProxyMode;
   decision: ProxyDecision;
+  stage: 1 | 2;
   content?: string;
+  unit_ids: string[];
   evidence: ProxyEvidence[];
 }
 
@@ -621,8 +631,13 @@ export function parseProxyEventNotification(
 ): ProxyEventNotification {
   const record = expectRecord(value, path);
   const content = expectOptionalString(record["content"], `${path}.content`);
+  const stage = expectInteger(record["stage"], `${path}.stage`, {
+    min: 1,
+    max: 2,
+  });
 
   return {
+    event_id: expectString(record["event_id"], `${path}.event_id`),
     session_id: expectString(record["session_id"], `${path}.session_id`),
     mode: expectEnum(record["mode"], `${path}.mode`, PROXY_MODES),
     decision: expectEnum(
@@ -630,7 +645,9 @@ export function parseProxyEventNotification(
       `${path}.decision`,
       PROXY_DECISIONS,
     ),
+    stage: stage === 1 ? 1 : 2,
     ...(content === undefined ? {} : { content }),
+    unit_ids: expectStringArray(record["unit_ids"], `${path}.unit_ids`),
     evidence: parseSteeringEvidenceArray(
       record["evidence"],
       `${path}.evidence`,

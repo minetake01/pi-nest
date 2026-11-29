@@ -70,13 +70,19 @@ describe("ACP extension validators", () => {
 
   it("parses proxy decision and needs-human notifications", () => {
     const event = {
+      event_id: "e2",
       session_id: "s1",
       mode: "active",
       decision: "steer",
+      stage: 2,
       content: "The policy already covers this.",
+      unit_ids: ["unit-1"],
       evidence: [{ event_id: "e1", quote: "policy" }],
     };
     expect(parseProxyEventNotification(event)).toEqual(event);
+    expect(() =>
+      parseProxyEventNotification({ ...event, stage: 3 }),
+    ).toThrow(ValidationError);
 
     const needsHuman = {
       session_id: "s1",

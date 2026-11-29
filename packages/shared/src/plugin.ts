@@ -1,0 +1,71 @@
+import type {
+  ProxyEventNotification,
+  ProxyNeedsHumanNotification,
+} from "./acp.js";
+import type { CanonicalEvent } from "./events.js";
+import type { SteeringEvidence } from "./evidence.js";
+import type { HubReader } from "./hub-client.js";
+import type { MemoryProvider, MemoryScope } from "./memory.js";
+import type {
+  ProxyDecisionPayload,
+  ProxyNeedsHumanPayload,
+} from "./proxy.js";
+
+/**
+ * The only write surface an observer receives. Implementations enqueue on the
+ * same per-session tail as recorded entries so a `needs_human` event can never
+ * be overtaken by an entry the recorder already accepted.
+ */
+export interface ProxyEventSink {
+  appendProxyDecision(
+    payload: ProxyDecisionPayload,
+  ): Promise<CanonicalEvent>;
+  appendNeedsHuman(
+    payload: ProxyNeedsHumanPayload,
+  ): Promise<CanonicalEvent>;
+}
+
+/** Steer delivery is owned by pi-node, which verifies evidence and records it. */
+export interface ProxySteerSink {
+  steer(content: string, evidence: SteeringEvidence[]): Promise<void>;
+}
+
+/**
+ * Best-effort live notifications. The canonical event is the source of truth;
+ * a notification is only sent after that event is durable.
+ */
+export interface ProxyNotifier {
+  proxyEvent(notification: ProxyEventNotification): void;
+  needsHuman(notification: ProxyNeedsHumanNotification): void;
+}
+
+/**
+ * Everything a harness plugin may know about the session it runs in. The host
+ * composes this per session so a plugin never guesses node or project identity
+ * from the current working directory.
+ */
+export interface SessionPluginContext {
+  session_id: string;
+  cwd: string;
+  project_id: string | null;
+  generation: number;
+  git_head: string | null;
+  reader: HubReader;
+  memory: MemoryProvider;
+  proxy: ProxyEventSink;
+  steer: ProxySteerSink;
+  notify: ProxyNotifier;
+  logger: (message: string) => void;
+}
+
+/**
+ * Read scopes available to a running agent: global policy plus the project it
+ * is working in. A session without a project sees only global memory.
+ */
+export function memoryScopesForProject(
+  projectId: string | null,
+): MemoryScope[] {
+  return projectId === null
+    ? ["global"]
+    : ["global", `project:${projectId}`];
+}

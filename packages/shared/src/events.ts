@@ -59,6 +59,12 @@ export interface CanonicalEvent<T = unknown> {
   kind: EventKind;
   payload: T;
   meta: EventMeta;
+  /**
+   * Hub append order. Assigned by the store when an event is read; callers
+   * never supply it on append. It is the deterministic tie-breaker when two
+   * events carry the same `ts`, which is common for restored entries.
+   */
+  seq?: number;
 }
 
 export interface EventReadQuery {
@@ -157,6 +163,13 @@ export function parseCanonicalEvent<T = unknown>(
     kind,
     payload,
     meta: parseEventMeta(record["meta"], "event.meta"),
+    ...(record["seq"] === undefined
+      ? {}
+      : {
+          seq: expectInteger(record["seq"], "event.seq", {
+            min: 0,
+          }),
+        }),
   };
 
   return event;
