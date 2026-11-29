@@ -7,7 +7,10 @@ import {
   type HubEventWriter,
 } from "@pi-nest/shared";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { EventRecorder } from "../src/recorder.js";
+import {
+  EventRecorder,
+  type EventRecorderOptions,
+} from "../src/recorder.js";
 
 class MemoryWriter implements HubEventWriter {
   readonly events: CanonicalEvent[] = [];
@@ -51,6 +54,7 @@ function recorder(
   writer: HubEventWriter,
   blobs: HubBlobStore,
   threshold = 1024,
+  overrides: Partial<EventRecorderOptions> = {},
 ): EventRecorder {
   return new EventRecorder({
     writer,
@@ -65,6 +69,7 @@ function recorder(
     blobThresholdBytes: threshold,
     maxAttempts: 2,
     baseDelayMs: 1,
+    ...overrides,
   });
 }
 
@@ -79,6 +84,40 @@ function userEntry(text: string): SessionEntry {
       content: [{ type: "text", text }],
       timestamp: 1,
     },
+  } as unknown as SessionEntry;
+}
+
+function messageEntry(
+  id: string,
+  parentId: string | null,
+  text: string,
+): SessionEntry {
+  return {
+    type: "message",
+    id,
+    parentId,
+    timestamp: "2026-01-01T00:00:01.000Z",
+    message: {
+      role: "user",
+      content: [{ type: "text", text }],
+      timestamp: 1,
+    },
+  } as unknown as SessionEntry;
+}
+
+function compaction(
+  id: string,
+  parentId: string,
+  firstKeptEntryId: string,
+): SessionEntry {
+  return {
+    type: "compaction",
+    id,
+    parentId,
+    timestamp: "2026-01-01T00:00:02.000Z",
+    summary: "summary",
+    firstKeptEntryId,
+    tokensBefore: 10,
   } as unknown as SessionEntry;
 }
 
@@ -223,5 +262,89 @@ describe("EventRecorder", () => {
         unit_ids: [],
       }),
     ).rejects.toBeInstanceOf(HubClientError);
+  });
+
+  it("backfills entries Pi does not announce before their child", async () => {
+    const writer = new MemoryWriter();
+    const root = messageEntry("entry-1", null, "hello");
+    const compacted = compaction("entry-2", "entry-1", "entry-1");
+    const after = messageEntry("entry-3", "entry-2", "after");
+    const byId = new Map(
+      [root, compacted, after].map((entry) => [entry.id, entry]),
+    );
+    const events = recorder(writer, new MemoryBlobs(), 1024, {
+      lookupEntry: (id) => byId.get(id),
+    });
+
+    events.recordEntry(after);
+    await events.flush();
+
+    expect(
+      writer.events.map(
+        (event) =>
+          (event.payload as { entry_id: string; entry_type: string })
+            .entry_id,
+      ),
+    ).toEqual(["entry-1", "entry-2", "entry-3"]);
+    expect(writer.events[1]?.payload).toMatchObject({
+      entry_type: "compaction",
+      text: "summary",
+    });
+  });
+
+  it("does not re-append entries seeded from a restored session", async () => {
+    const writer = new MemoryWriter();
+    const root = messageEntry("entry-1", null, "hello");
+    const compacted = compaction("entry-2", "entry-1", "entry-1");
+    const after = messageEntry("entry-3", "entry-2", "after");
+    const byId = new Map(
+      [root, compacted, after].map((entry) => [entry.id, entry]),
+    );
+    const events = recorder(writer, new MemoryBlobs(), 1024, {
+      lookupEntry: (id) => byId.get(id),
+      knownEntryIds: ["entry-1", "entry-2"],
+    });
+
+    events.recordEntry(after);
+    await events.flush();
+
+    expect(writer.events).toHaveLength(1);
+    expect(writer.events[0]?.payload).toMatchObject({
+      entry_id: "entry-3",
+    });
+  });
+
+  it("fails fast when a parent entry is missing", async () => {
+    const writer = new MemoryWriter();
+    const events = recorder(writer, new MemoryBlobs(), 1024, {
+      lookupEntry: () => undefined,
+    });
+
+    events.recordEntry(messageEntry("entry-2", "missing", "after"));
+    await expect(events.flush()).rejects.toThrow(
+      /entry-2 references missing parent missing/,
+    );
+    expect(writer.events).toHaveLength(0);
+  });
+
+  it("records a trailing entry with recordBranch", async () => {
+    const writer = new MemoryWriter();
+    const root = messageEntry("entry-1", null, "hello");
+    const compacted = compaction("entry-2", "entry-1", "entry-1");
+    const byId = new Map([root, compacted].map((entry) => [entry.id, entry]));
+    const events = recorder(writer, new MemoryBlobs(), 1024, {
+      lookupEntry: (id) => byId.get(id),
+    });
+
+    events.recordBranch([root, compacted]);
+    await events.flush();
+
+    expect(writer.events.map((event) => event.kind)).toEqual([
+      "entry",
+      "entry",
+    ]);
+    expect(writer.events[1]?.payload).toMatchObject({
+      entry_type: "compaction",
+    });
   });
 });

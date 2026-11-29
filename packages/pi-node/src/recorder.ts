@@ -44,6 +44,14 @@ export interface EventRecorderOptions {
   blobThresholdBytes: number;
   maxAttempts: number;
   baseDelayMs: number;
+  /**
+   * Resolves an entry by id on the current branch. Compaction, branch summaries,
+   * model changes, and other entry types are appended by Pi without an
+   * `entry_appended` event, so the recorder walks parents through this lookup.
+   */
+  lookupEntry?: (id: string) => SessionEntry | undefined;
+  /** Entries already present in the canonical log (restored sessions). */
+  knownEntryIds?: Iterable<string>;
   onFatal?: (error: Error) => void;
 }
 
@@ -87,6 +95,9 @@ export class EventRecorder {
 
   constructor(options: EventRecorderOptions) {
     this.options = options;
+    for (const id of options.knownEntryIds ?? []) {
+      this.recordedEntryIds.add(id);
+    }
   }
 
   async recordSessionMeta(
@@ -143,9 +154,61 @@ export class EventRecorder {
   }
 
   recordEntry(entry: SessionEntry): void {
-    if (this.fatalError !== null) {
+    this.recordChain(entry);
+  }
+
+  /**
+   * Records every entry of a branch that is missing from the canonical log.
+   * The branch is the only complete source for entries Pi persists without
+   * announcing them (compaction, branch summaries, model and thinking-level
+   * changes), and walking it in order also repairs a parent recorded late.
+   */
+  recordBranch(entries: readonly SessionEntry[]): void {
+    for (const entry of entries) {
+      this.recordChain(entry);
+    }
+  }
+
+  private recordChain(entry: SessionEntry): void {
+    if (this.fatalError !== null || this.recordedEntryIds.has(entry.id)) {
       return;
     }
+
+    // Collect the missing path from the entry up to the first already recorded
+    // ancestor, then enqueue it root-first so the Hub never sees a child first.
+    const chain: SessionEntry[] = [];
+    const visited = new Set<string>();
+    let current: SessionEntry | undefined = entry;
+    while (current !== undefined && !this.recordedEntryIds.has(current.id)) {
+      if (visited.has(current.id)) {
+        this.fail(
+          new Error(`Session entry ${current.id} has a cyclic parent chain`),
+        );
+        return;
+      }
+      visited.add(current.id);
+      chain.push(current);
+      if (current.parentId === null) {
+        break;
+      }
+      const parentId: string = current.parentId;
+      current = this.options.lookupEntry?.(parentId);
+      if (current === undefined) {
+        this.fail(
+          new Error(
+            `Session entry ${entry.id} references missing parent ${parentId}`,
+          ),
+        );
+        return;
+      }
+    }
+
+    for (let index = chain.length - 1; index >= 0; index -= 1) {
+      this.enqueueEntry(chain[index]!);
+    }
+  }
+
+  private enqueueEntry(entry: SessionEntry): void {
     if (this.recordedEntryIds.has(entry.id)) {
       return;
     }
@@ -164,7 +227,7 @@ export class EventRecorder {
       this.options.blobThresholdBytes;
 
     this.enqueue(async () => {
-      let payloadEntry: SessionEntry | null = entry;
+      let payloadEntry: SessionEntry | null = null;
       let blob: EventBlobDigest | null = null;
       if (shouldOffload) {
         const bytes = Buffer.from(entryJson, "utf8");
@@ -173,7 +236,11 @@ export class EventRecorder {
         blob = await this.retry(() =>
           this.options.blobs.putBlob(key, bytes, "application/json"),
         );
-        payloadEntry = null;
+      } else {
+        // Pi writes explicit `undefined` fields on compaction and branch
+        // summaries. Canonical payloads are JSON, so normalize the exact bytes
+        // the blob path would have stored instead of passing those through.
+        payloadEntry = JSON.parse(entryJson) as SessionEntry;
       }
 
       const payload: EntryEventPayload = {
@@ -193,6 +260,14 @@ export class EventRecorder {
         ts: entry.timestamp,
       });
     });
+  }
+
+  private fail(error: Error): void {
+    if (this.fatalError !== null) {
+      return;
+    }
+    this.fatalError = error;
+    this.options.onFatal?.(error);
   }
 
   async flush(): Promise<void> {
@@ -279,10 +354,10 @@ export class EventRecorder {
       try {
         return await operation();
       } catch (error) {
-        this.fatalError =
+        const failure =
           error instanceof Error ? error : new Error(String(error));
-        this.options.onFatal?.(this.fatalError);
-        throw this.fatalError;
+        this.fail(failure);
+        throw failure;
       }
     });
     this.tail = run.then(

@@ -372,6 +372,7 @@ export class SessionRuntime {
       generation: input.generation,
       reason: "startup",
       entries: undefined,
+      knownEntryIds: [],
       title: input.title ?? null,
       gitHead: resolved.git.head,
       gitBranch: resolved.git.branch,
@@ -410,6 +411,9 @@ export class SessionRuntime {
       await this.deps.projects.remember(input.cwd, projectId);
     }
     const git = await readGitInfo(input.cwd);
+    const knownEntryIds = restored.entries.flatMap((entry) =>
+      entry.type === "session" ? [] : [entry.id],
+    );
     const { agent, recorder } = await this.createAgent({
       sessionId: input.sessionId,
       cwd: input.cwd,
@@ -417,6 +421,7 @@ export class SessionRuntime {
       generation: input.generation,
       reason: "resume",
       entries: restored.entries,
+      knownEntryIds,
       title: restored.meta?.title ?? null,
       gitHead: git.head,
       gitBranch: git.branch,
@@ -457,6 +462,9 @@ export class SessionRuntime {
           images.length === 0 ? undefined : { images },
         );
       } finally {
+        session.recorder.recordBranch(
+          session.agent.sessionManager.getBranch(),
+        );
         await session.recorder.flush();
       }
       return stopReasonFor(session.agent);
@@ -512,6 +520,7 @@ export class SessionRuntime {
     this.sessions.delete(sessionId);
     try {
       await session.agent.abort();
+      session.recorder.recordBranch(session.agent.sessionManager.getBranch());
       await session.recorder.recordSessionEnd(reason);
       await session.recorder.flush();
     } finally {
@@ -547,6 +556,7 @@ export class SessionRuntime {
     generation: number;
     reason: "startup" | "resume";
     entries: FileEntry[] | undefined;
+    knownEntryIds: readonly string[];
     title: string | null;
     gitHead: string | null;
     gitBranch: string | null;
@@ -566,6 +576,8 @@ export class SessionRuntime {
       blobThresholdBytes: this.deps.config.blobThresholdBytes,
       maxAttempts: this.deps.config.outboxMaxAttempts,
       baseDelayMs: this.deps.config.outboxBaseDelayMs,
+      knownEntryIds: input.knownEntryIds,
+      lookupEntry: (id) => agent?.sessionManager.getEntry(id),
       onFatal: () => {
         void agent?.abort();
       },
