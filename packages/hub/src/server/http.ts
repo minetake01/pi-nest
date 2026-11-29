@@ -5,7 +5,9 @@ import {
   ValidationError,
   expectRecord,
   expectString,
+  parseActor,
   parseCreateProjectInput,
+  parseEventKind,
   type EventReadQuery,
   type SessionStatus,
 } from "@pi-nest/shared";
@@ -18,6 +20,7 @@ import {
 import type { AuthPrincipal, TokenVerifier } from "../auth/index.js";
 import {
   BlobNotFoundError,
+  CursorConflictError,
   CursorEventNotFoundError,
   CursorRegressionError,
   DuplicateEventError,
@@ -25,6 +28,7 @@ import {
   NodeProjectPathUnavailableError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
+  SessionClosedError,
   SessionGenerationConflictError,
   SessionNotFoundError,
   SessionOwnerOnlineError,
@@ -79,14 +83,6 @@ function sendJson(
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Length", Buffer.byteLength(payload));
   response.end(payload);
-}
-
-function sendNoContent(response: ServerResponse): void {
-  if (response.writableEnded) {
-    return;
-  }
-  response.statusCode = 204;
-  response.end();
 }
 
 function errorBody(
@@ -209,6 +205,30 @@ function parseStatus(url: URL): SessionStatus | undefined {
   return raw as SessionStatus;
 }
 
+function parseRepeated(url: URL, name: string): string[] {
+  return url.searchParams
+    .getAll(name)
+    .flatMap((value) => value.split(","))
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+}
+
+function parseAfterSeq(url: URL): number | undefined {
+  const raw = url.searchParams.get("after_seq");
+  if (raw === null) {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new HttpError(
+      400,
+      "invalid_request",
+      "after_seq must be a non-negative integer",
+    );
+  }
+  return value;
+}
+
 function authorize(
   request: IncomingMessage,
   verifier: TokenVerifier,
@@ -217,6 +237,27 @@ function authorize(
   return authenticateBearer(
     verifier,
     Array.isArray(header) ? null : header,
+  );
+}
+
+function requireBlobScope(
+  principal: AuthPrincipal,
+  key: string,
+  write: boolean,
+): void {
+  if (principal.scopes.includes("hub:meta")) {
+    if (!key.startsWith("memory/")) {
+      throw new HttpError(
+        403,
+        "forbidden",
+        "hub:meta may only access memory blobs",
+      );
+    }
+    return;
+  }
+  requireAnyScope(
+    principal,
+    write ? ["hub:write", "hub:node"] : ["hub:read", "hub:node", "hub:ui"],
   );
 }
 
@@ -277,17 +318,27 @@ async function route(
       return;
     }
     if (method === "GET") {
-      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
       const sessionId = optionalQueryString(url, "session_id");
       const projectId = optionalQueryString(url, "project_id");
       const afterEventId = optionalQueryString(url, "after_event_id");
+      const afterSeq = parseAfterSeq(url);
+      const kinds = parseRepeated(url, "kind").map((kind) =>
+        parseEventKind(kind, "kind"),
+      );
+      const actors = parseRepeated(url, "actor").map((actor) =>
+        parseActor(actor, "actor"),
+      );
       const limit = parseLimit(url, 5000);
       const query: EventReadQuery = {
         ...(sessionId === undefined ? {} : { session_id: sessionId }),
         ...(projectId === undefined ? {} : { project_id: projectId }),
+        ...(afterSeq === undefined ? {} : { after_seq: afterSeq }),
         ...(afterEventId === undefined
           ? {}
           : { after_event_id: afterEventId }),
+        ...(kinds.length === 0 ? {} : { kinds }),
+        ...(actors.length === 0 ? {} : { actors }),
         ...(limit === undefined ? {} : { limit }),
       };
       const events = await options.hub.readEvents(query);
@@ -303,7 +354,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
     const query = url.searchParams.get("q");
     if (query === null || query.trim().length === 0) {
       throw new HttpError(400, "invalid_request", "q is required");
@@ -326,7 +377,7 @@ async function route(
     if (method !== "GET") {
       throw new HttpError(404, "not_found", "Route not found");
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
     const eventId = decodePathSegment(eventMatch[1]!, "event_id");
     const event = await options.hub.getEvent(eventId);
     if (event === null) {
@@ -341,7 +392,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
     const projectId = optionalQueryString(url, "project_id");
     const status = parseStatus(url);
     const needsHuman = parseBoolean(url, "needs_human");
@@ -359,7 +410,7 @@ async function route(
 
   if (url.pathname === "/api/projects") {
     if (method === "GET") {
-      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
       const projects = await options.hub.listProjects();
       sendJson(response, 200, { projects });
       return;
@@ -381,7 +432,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
     const alias = url.searchParams.get("alias");
     if (alias === null || alias.trim().length === 0) {
       throw new HttpError(400, "invalid_request", "alias is required");
@@ -417,7 +468,7 @@ async function route(
   if (blobMatch !== null) {
     const key = decodePathSegment(blobMatch[1]!, "blob key");
     if (method === "PUT") {
-      requireAnyScope(principal, ["hub:write", "hub:node"]);
+      requireBlobScope(principal, key, true);
       const data = await readBody(request, MAX_BLOB_BYTES);
       if (data.length === 0) {
         throw new HttpError(400, "invalid_request", "Blob body is required");
@@ -433,7 +484,7 @@ async function route(
       return;
     }
     if (method === "GET" || method === "HEAD") {
-      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+      requireBlobScope(principal, key, false);
       const object = await options.hub.blobs.get(key);
       response.statusCode = 200;
       response.setHeader(
@@ -460,26 +511,43 @@ async function route(
   if (cursorMatch !== null) {
     const cursorName = decodePathSegment(cursorMatch[1]!, "cursor name");
     if (method === "GET") {
-      requireAnyScope(principal, ["hub:read", "hub:write", "hub:node"]);
-      const value = await options.hub.getCursor(cursorName);
-      if (value === null) {
+      requireAnyScope(principal, [
+        "hub:read",
+        "hub:write",
+        "hub:node",
+        "hub:meta",
+      ]);
+      const cursor = await options.hub.getCursor(cursorName);
+      if (cursor === null) {
         throw new HttpError(404, "cursor_not_found", "Cursor does not exist");
       }
-      sendJson(response, 200, {
-        name: cursorName,
-        last_processed_event_id: value,
-      });
+      sendJson(response, 200, { cursor });
       return;
     }
     if (method === "PUT") {
-      requireAnyScope(principal, ["hub:write"]);
+      requireAnyScope(principal, ["hub:write", "hub:meta"]);
       const body = expectRecord(await readJsonBody(request), "body");
       const eventId = expectString(
         body["last_processed_event_id"],
         "body.last_processed_event_id",
       );
-      await options.hub.setCursor(cursorName, eventId);
-      sendNoContent(response);
+      const expectedValue = body["expected_event_id"];
+      if (expectedValue === undefined) {
+        throw new ValidationError(
+          "body.expected_event_id",
+          "is required (use null to create a new cursor)",
+        );
+      }
+      const expected =
+        expectedValue === null
+          ? null
+          : expectString(expectedValue, "body.expected_event_id");
+      const cursor = await options.hub.setCursor(
+        cursorName,
+        eventId,
+        expected,
+      );
+      sendJson(response, 200, { cursor });
       return;
     }
     methodNotAllowed(response, ["GET", "PUT"]);
@@ -526,7 +594,6 @@ function handleError(
     return;
   }
   if (
-    error instanceof ProjectNotFoundError ||
     error instanceof SessionNotFoundError ||
     error instanceof BlobNotFoundError
   ) {
@@ -553,6 +620,10 @@ function handleError(
     sendJson(response, 409, errorBody("invalid_cursor", error.message));
     return;
   }
+  if (error instanceof CursorConflictError) {
+    sendJson(response, 409, errorBody("cursor_conflict", error.message));
+    return;
+  }
   if (error instanceof CursorRegressionError) {
     sendJson(response, 409, errorBody("cursor_regression", error.message));
     return;
@@ -567,6 +638,10 @@ function handleError(
   }
   if (error instanceof SessionGenerationConflictError) {
     sendJson(response, 409, errorBody("session_generation_conflict", error.message));
+    return;
+  }
+  if (error instanceof SessionClosedError) {
+    sendJson(response, 409, errorBody("session_closed", error.message));
     return;
   }
   if (error instanceof SessionOwnerOnlineError) {

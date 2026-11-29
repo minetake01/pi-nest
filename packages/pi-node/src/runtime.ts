@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
   ACP_EXTENSION_METHODS,
+  HubHttpClient,
   type MemoryProvider,
   type ProxyNotifier,
 } from "@pi-nest/shared";
@@ -14,7 +15,6 @@ import {
   RevisionStore,
   type HarnessFactoryForContext,
 } from "./health.js";
-import { HubHttpClient } from "./http-client.js";
 import { NodeIdentityStore } from "./identity.js";
 import { createHarnessExtension, type HarnessOptions } from "./harness.js";
 import {
@@ -42,6 +42,9 @@ export class PiNodeRuntime {
   private readonly transport: NodeTransport;
   private readonly bridge: AcpBridge;
   private readonly revisions: RevisionStore | null;
+  private readonly factoryLoader: (
+    revision: string | null,
+  ) => Promise<HarnessFactoryForContext>;
   private started = false;
 
   private constructor(
@@ -51,6 +54,9 @@ export class PiNodeRuntime {
     transport: NodeTransport,
     bridge: AcpBridge,
     revisions: RevisionStore | null,
+    factoryLoader: (
+      revision: string | null,
+    ) => Promise<HarnessFactoryForContext>,
   ) {
     this.config = config;
     this.client = client;
@@ -58,6 +64,7 @@ export class PiNodeRuntime {
     this.transport = transport;
     this.bridge = bridge;
     this.revisions = revisions;
+    this.factoryLoader = factoryLoader;
   }
 
   static async create(
@@ -89,13 +96,14 @@ export class PiNodeRuntime {
     const resolver = new ProjectResolver({
       client,
       mapPath: join(config.stateDir, "projects.json"),
+      treatTmpAsEphemeral: config.treatTmpAsEphemeral,
     });
     const identity = await NodeIdentityStore.open(
       config.stateDir,
       config.epoch,
     );
     const revisions =
-      config.harnessDir === null
+      config.harnessDir === null || options.pluginFactory !== undefined
         ? null
         : await RevisionStore.open(
             config.stateDir,
@@ -118,7 +126,9 @@ export class PiNodeRuntime {
 
     const inProcessFactoryFor: HarnessFactoryForContext = (context) =>
       createHarnessExtension(context, harnessOptions);
-    const loadDefaultFactory = async (): Promise<HarnessFactoryForContext> => {
+    const factoryLoader = async (
+      revision: string | null,
+    ): Promise<HarnessFactoryForContext> => {
       if (options.pluginFactory !== undefined) {
         const factory = options.pluginFactory;
         return () => factory;
@@ -126,12 +136,14 @@ export class PiNodeRuntime {
       if (config.harnessDir !== null) {
         return loadRevisionFactory({
           harnessDir: config.harnessDir,
-          revision: revisions!.active,
+          revision: revision ?? revisions!.active,
         });
       }
       return inProcessFactoryFor;
     };
-    const initialFactoryFor = await loadDefaultFactory();
+    const unavailableFactoryFor: HarnessFactoryForContext = () => () => {
+      throw new Error("Harness factory was requested before the node started");
+    };
 
     let transport: NodeTransport | null = null;
     const notifier: ProxyNotifier = {
@@ -149,7 +161,7 @@ export class PiNodeRuntime {
       writer: client,
       blobs: client,
       projects: resolver,
-      pluginFactoryFor: initialFactoryFor,
+      pluginFactoryFor: unavailableFactoryFor,
       memoryForSession,
       notify: notifier,
       ...(logger === undefined ? {} : { logger }),
@@ -182,6 +194,7 @@ export class PiNodeRuntime {
       nodeTransport,
       bridge,
       revisions,
+      factoryLoader,
     );
   }
 
@@ -191,30 +204,30 @@ export class PiNodeRuntime {
     }
     await this.transport.start();
     try {
-      await this.sessions.probe(this.config.stateDir);
-    } catch (error) {
-      const rolledBack =
-        this.revisions === null ? null : await this.revisions.rollback();
-      if (rolledBack === null || this.config.harnessDir === null) {
-        await this.transport.stop();
-        throw error;
-      }
-      const factory = await loadRevisionFactory({
-        harnessDir: this.config.harnessDir,
-        revision: rolledBack,
-      });
-      this.sessions.setPluginFactoryFor(factory);
       try {
-        await this.sessions.probe(this.config.stateDir);
-      } catch (secondError) {
-        await this.transport.stop();
-        throw secondError;
+        await this.activateRevision(null);
+      } catch (error) {
+        const rolledBack =
+          this.revisions === null ? null : await this.revisions.rollback();
+        if (rolledBack === null) {
+          throw error;
+        }
+        await this.activateRevision(rolledBack);
       }
+      if (this.revisions !== null) {
+        await this.revisions.markHealthy(this.revisions.active);
+      }
+      this.started = true;
+    } catch (error) {
+      await this.transport.stop().catch(() => undefined);
+      throw error;
     }
-    if (this.revisions !== null) {
-      await this.revisions.markHealthy(this.revisions.active);
-    }
-    this.started = true;
+  }
+
+  private async activateRevision(revision: string | null): Promise<void> {
+    const factory = await this.factoryLoader(revision);
+    this.sessions.setPluginFactoryFor(factory);
+    await this.sessions.probe(this.config.stateDir);
   }
 
   async stop(): Promise<void> {

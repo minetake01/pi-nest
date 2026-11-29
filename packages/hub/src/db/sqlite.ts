@@ -5,7 +5,9 @@ import {
   type CanonicalEvent,
   type EventReadQuery,
   type EventSearchQuery,
+  type HostOs,
   type Project,
+  type RunnerCursor,
   type SessionStatus,
   type SessionSummary,
   ValidationError,
@@ -15,6 +17,7 @@ import {
   parseCanonicalEvent,
 } from "@pi-nest/shared";
 import {
+  CursorConflictError,
   CursorEventNotFoundError,
   CursorRegressionError,
   DuplicateEventError,
@@ -119,8 +122,11 @@ END;
 CREATE TABLE IF NOT EXISTS session_owners (
   session_id TEXT PRIMARY KEY,
   node_id TEXT NOT NULL,
+  host_os TEXT NOT NULL,
   generation INTEGER NOT NULL,
-  updated_at TEXT NOT NULL
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  released_at TEXT
 );
 `;
 
@@ -274,6 +280,39 @@ export class SqliteHubDatabase implements HubDatabase {
       conditions.push("project_id = ?");
       parameters.push(query.project_id);
     }
+    if (query.kinds !== undefined) {
+      if (query.kinds.length === 0) {
+        throw new ValidationError("kinds", "must not be empty");
+      }
+      conditions.push(`kind IN (${query.kinds.map(() => "?").join(", ")})`);
+      parameters.push(...query.kinds);
+    }
+    if (query.actors !== undefined) {
+      if (query.actors.length === 0) {
+        throw new ValidationError("actors", "must not be empty");
+      }
+      conditions.push(`actor IN (${query.actors.map(() => "?").join(", ")})`);
+      parameters.push(...query.actors);
+    }
+    if (
+      query.after_seq !== undefined &&
+      query.after_event_id !== undefined
+    ) {
+      throw new ValidationError(
+        "after_seq",
+        "cannot be combined with after_event_id",
+      );
+    }
+    if (query.after_seq !== undefined) {
+      if (!Number.isSafeInteger(query.after_seq) || query.after_seq < 0) {
+        throw new ValidationError(
+          "after_seq",
+          "must be a non-negative integer",
+        );
+      }
+      conditions.push("seq > ?");
+      parameters.push(query.after_seq);
+    }
 
     if (query.after_event_id !== undefined) {
       if (query.session_id === undefined) {
@@ -379,8 +418,10 @@ export class SqliteHubDatabase implements HubDatabase {
            GROUP BY session_id
          )
          SELECT e.session_id, e.parent_session_id, e.node_id, e.kind, e.ts,
+                CASE WHEN e.kind = 'session_end' THEN 1 ELSE 0 END AS closed,
                 CASE
-                  WHEN needs.seq IS NOT NULL
+                  WHEN e.kind <> 'session_end'
+                   AND needs.seq IS NOT NULL
                    AND (human.seq IS NULL OR needs.seq > human.seq)
                   THEN 1 ELSE 0
                 END AS needs_human,
@@ -414,9 +455,14 @@ export class SqliteHubDatabase implements HubDatabase {
       .all();
 
     const summaries: SessionSummary[] = rows.map((row) => {
+      const closed = asNumber(row["closed"], "closed") === 1;
       const needsHuman =
-        asNumber(row["needs_human"], "needs_human") === 1;
-      const status: SessionStatus = needsHuman ? "needs_human" : "idle";
+        !closed && asNumber(row["needs_human"], "needs_human") === 1;
+      const status: SessionStatus = closed
+        ? "closed"
+        : needsHuman
+          ? "needs_human"
+          : "idle";
       return {
         session_id: asString(row["session_id"], "session_id"),
         parent_session_id: asNullableString(
@@ -451,18 +497,20 @@ export class SqliteHubDatabase implements HubDatabase {
       return true;
     });
 
-    const limit = readLimit(
-      query.limit,
-      DEFAULT_SESSION_LIMIT,
-      MAX_SESSION_LIMIT,
+    if (query.limit === undefined) {
+      return filtered;
+    }
+    return filtered.slice(
+      0,
+      readLimit(query.limit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT),
     );
-    return filtered.slice(0, limit);
   }
 
   async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
     const row = this.db
       .prepare(
-        `SELECT session_id, node_id, generation, updated_at
+        `SELECT session_id, node_id, host_os, generation, active,
+                updated_at, released_at
          FROM session_owners WHERE session_id = ?`,
       )
       .get(sessionId);
@@ -472,19 +520,21 @@ export class SqliteHubDatabase implements HubDatabase {
   async bindSessionOwner(
     sessionId: string,
     nodeId: string,
+    hostOs: HostOs,
     updatedAt: string,
   ): Promise<SessionOwnerRecord> {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.db
         .prepare(
-          `SELECT session_id, node_id, generation, updated_at
+          `SELECT session_id, node_id, host_os, generation, active,
+                  updated_at, released_at
            FROM session_owners WHERE session_id = ?`,
         )
         .get(sessionId);
       if (current !== undefined) {
         const owner = toSessionOwner(current);
-        if (owner.node_id !== nodeId || owner.generation !== 1) {
+        if (owner.node_id !== nodeId || owner.generation !== 1 || !owner.active) {
           throw new SessionGenerationConflictError(
             sessionId,
             1,
@@ -497,16 +547,20 @@ export class SqliteHubDatabase implements HubDatabase {
 
       this.db
         .prepare(
-          `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
-           VALUES (?, ?, 1, ?)`,
+          `INSERT INTO session_owners (
+             session_id, node_id, host_os, generation, active, updated_at, released_at
+           ) VALUES (?, ?, ?, 1, 1, ?, NULL)`,
         )
-        .run(sessionId, nodeId, updatedAt);
+        .run(sessionId, nodeId, hostOs, updatedAt);
       this.db.exec("COMMIT");
       return {
         session_id: sessionId,
         node_id: nodeId,
+        host_os: hostOs,
         generation: 1,
+        active: true,
         updated_at: updatedAt,
+        released_at: null,
       };
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -517,6 +571,7 @@ export class SqliteHubDatabase implements HubDatabase {
   async claimSessionOwner(
     sessionId: string,
     nodeId: string,
+    hostOs: HostOs,
     expectedGeneration: number,
     updatedAt: string,
   ): Promise<SessionOwnerRecord> {
@@ -524,7 +579,8 @@ export class SqliteHubDatabase implements HubDatabase {
     try {
       const current = this.db
         .prepare(
-          `SELECT session_id, node_id, generation, updated_at
+          `SELECT session_id, node_id, host_os, generation, active,
+                  updated_at, released_at
            FROM session_owners WHERE session_id = ?`,
         )
         .get(sessionId);
@@ -538,16 +594,20 @@ export class SqliteHubDatabase implements HubDatabase {
         }
         this.db
           .prepare(
-            `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
-             VALUES (?, ?, 1, ?)`,
+            `INSERT INTO session_owners (
+               session_id, node_id, host_os, generation, active, updated_at, released_at
+             ) VALUES (?, ?, ?, 1, 1, ?, NULL)`,
           )
-          .run(sessionId, nodeId, updatedAt);
+          .run(sessionId, nodeId, hostOs, updatedAt);
         this.db.exec("COMMIT");
         return {
           session_id: sessionId,
           node_id: nodeId,
+          host_os: hostOs,
           generation: 1,
+          active: true,
           updated_at: updatedAt,
+          released_at: null,
         };
       }
 
@@ -563,16 +623,20 @@ export class SqliteHubDatabase implements HubDatabase {
       this.db
         .prepare(
           `UPDATE session_owners
-           SET node_id = ?, generation = ?, updated_at = ?
+           SET node_id = ?, host_os = ?, generation = ?, active = 1,
+               updated_at = ?, released_at = NULL
            WHERE session_id = ?`,
         )
-        .run(nodeId, generation, updatedAt, sessionId);
+        .run(nodeId, hostOs, generation, updatedAt, sessionId);
       this.db.exec("COMMIT");
       return {
         session_id: sessionId,
         node_id: nodeId,
+        host_os: hostOs,
         generation,
+        active: true,
         updated_at: updatedAt,
+        released_at: null,
       };
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -583,9 +647,11 @@ export class SqliteHubDatabase implements HubDatabase {
   async releaseSessionOwner(sessionId: string, nodeId: string): Promise<void> {
     this.db
       .prepare(
-        `DELETE FROM session_owners WHERE session_id = ? AND node_id = ?`,
+        `UPDATE session_owners
+         SET active = 0, released_at = ?, updated_at = ?
+         WHERE session_id = ? AND node_id = ?`,
       )
-      .run(sessionId, nodeId);
+      .run(nowRfc3339(), nowRfc3339(), sessionId, nodeId);
   }
 
   async createProject(input: CreateProjectRecord): Promise<Project> {    const name = input.name.trim();
@@ -698,20 +764,24 @@ export class SqliteHubDatabase implements HubDatabase {
     return rows.map((row) => this.toProject(row));
   }
 
-  async getCursor(name: string): Promise<string | null> {
+  async getCursor(name: string): Promise<RunnerCursor | null> {
     validateCursorName(name);
     const row = this.db
-      .prepare("SELECT last_processed_event_id FROM cursors WHERE name = ?")
+      .prepare(
+        `SELECT c.name, c.last_processed_event_id, c.updated_at, e.seq
+         FROM cursors c
+         JOIN canonical_events e ON e.event_id = c.last_processed_event_id
+         WHERE c.name = ?`,
+      )
       .get(name);
-    return row === undefined
-      ? null
-      : asString(row["last_processed_event_id"], "last_processed_event_id");
+    return row === undefined ? null : toCursor(row);
   }
 
   async setCursor(
     name: string,
     lastProcessedEventId: string,
-  ): Promise<void> {
+    expectedEventId: string | null,
+  ): Promise<RunnerCursor> {
     validateCursorName(name);
     if (lastProcessedEventId.length === 0) {
       throw new ValidationError(
@@ -720,76 +790,81 @@ export class SqliteHubDatabase implements HubDatabase {
       );
     }
 
-    const event = this.db
-      .prepare("SELECT seq FROM canonical_events WHERE event_id = ?")
-      .get(lastProcessedEventId);
-    if (event === undefined) {
-      throw new CursorEventNotFoundError(lastProcessedEventId);
-    }
-
-    const current = this.db
-      .prepare(
-        "SELECT last_processed_event_id FROM cursors WHERE name = ?",
-      )
-      .get(name);
-    const currentEventId =
-      current === undefined
-        ? null
-        : asString(
-            current["last_processed_event_id"],
-            "last_processed_event_id",
-          );
-
-    if (currentEventId === null) {
-      this.db
-        .prepare(
-          `INSERT INTO cursors (name, last_processed_event_id, updated_at)
-           VALUES (?, ?, ?)`,
-        )
-        .run(name, lastProcessedEventId, nowRfc3339());
-      return;
-    }
-
-    if (currentEventId === lastProcessedEventId) {
-      return;
-    }
-
-    const currentEvent = this.db
-      .prepare("SELECT seq FROM canonical_events WHERE event_id = ?")
-      .get(currentEventId);
-    if (currentEvent === undefined) {
-      throw new CursorEventNotFoundError(currentEventId);
-    }
-    if (
-      asNumber(event["seq"], "seq") <
-      asNumber(currentEvent["seq"], "seq")
-    ) {
-      throw new CursorRegressionError(
-        name,
-        currentEventId,
-        lastProcessedEventId,
-      );
-    }
-
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db
+      const current = this.db
         .prepare(
-          `UPDATE cursors
-           SET last_processed_event_id = ?, updated_at = ?
-           WHERE name = ?`,
+          `SELECT c.name, c.last_processed_event_id, c.updated_at, e.seq
+           FROM cursors c
+           LEFT JOIN canonical_events e ON e.event_id = c.last_processed_event_id
+           WHERE c.name = ?`,
         )
-        .run(lastProcessedEventId, nowRfc3339(), name);
-    } catch (error) {
+        .get(name);
+      const currentCursor =
+        current === undefined ? null : toCursor(current);
+      if (currentCursor === null && expectedEventId !== null) {
+        throw new CursorConflictError(name, expectedEventId, null);
+      }
       if (
-        error instanceof Error &&
-        error.message.includes("cursor must advance")
+        currentCursor !== null &&
+        currentCursor.last_processed_event_id !== expectedEventId
       ) {
+        throw new CursorConflictError(
+          name,
+          expectedEventId,
+          currentCursor.last_processed_event_id,
+        );
+      }
+
+      const event = this.db
+        .prepare("SELECT seq FROM canonical_events WHERE event_id = ?")
+        .get(lastProcessedEventId);
+      if (event === undefined) {
+        throw new CursorEventNotFoundError(lastProcessedEventId);
+      }
+      const seq = asNumber(event["seq"], "seq");
+
+      if (currentCursor !== null && seq < currentCursor.seq) {
         throw new CursorRegressionError(
           name,
-          currentEventId,
+          currentCursor.last_processed_event_id,
           lastProcessedEventId,
         );
       }
+      if (
+        currentCursor !== null &&
+        currentCursor.last_processed_event_id === lastProcessedEventId
+      ) {
+        this.db.exec("COMMIT");
+        return currentCursor;
+      }
+
+      const updatedAt = nowRfc3339();
+      if (currentCursor === null) {
+        this.db
+          .prepare(
+            `INSERT INTO cursors (name, last_processed_event_id, updated_at)
+             VALUES (?, ?, ?)`,
+          )
+          .run(name, lastProcessedEventId, updatedAt);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE cursors
+             SET last_processed_event_id = ?, updated_at = ?
+             WHERE name = ?`,
+          )
+          .run(lastProcessedEventId, updatedAt, name);
+      }
+      this.db.exec("COMMIT");
+      return {
+        name,
+        last_processed_event_id: lastProcessedEventId,
+        seq,
+        updated_at: updatedAt,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -869,7 +944,22 @@ function toSessionOwner(row: Record<string, unknown>): SessionOwnerRecord {
   return {
     session_id: asString(row["session_id"], "session_id"),
     node_id: asString(row["node_id"], "node_id"),
+    host_os: asString(row["host_os"], "host_os") as HostOs,
     generation: asNumber(row["generation"], "generation"),
+    active: asNumber(row["active"], "active") === 1,
+    updated_at: asString(row["updated_at"], "updated_at"),
+    released_at: asNullableString(row["released_at"], "released_at"),
+  };
+}
+
+function toCursor(row: Record<string, unknown>): RunnerCursor {
+  return {
+    name: asString(row["name"], "name"),
+    last_processed_event_id: asString(
+      row["last_processed_event_id"],
+      "last_processed_event_id",
+    ),
+    seq: asNumber(row["seq"], "seq"),
     updated_at: asString(row["updated_at"], "updated_at"),
   };
 }

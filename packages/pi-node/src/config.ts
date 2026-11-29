@@ -1,23 +1,19 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { ValidationError, type HostOs } from "@pi-nest/shared";
+import type { SessionHostConfig } from "./host-config.js";
 
-export interface PiNodeConfig {
+export interface PiNodeConfig extends SessionHostConfig {
   hubUrl: string;
   wsUrl: string;
   token: string;
-  nodeId: string;
   epoch: number;
-  hostOs: HostOs;
   stateDir: string;
-  agentDir: string;
   harnessDir: string | null;
   harnessRevision: string | null;
   heartbeatIntervalMs: number;
-  blobThresholdBytes: number;
-  outboxMaxAttempts: number;
-  outboxBaseDelayMs: number;
   memoryBlobPrefix: string;
+  treatTmpAsEphemeral: boolean;
   observerMode: "shadow" | "active";
   observerMaxSteers: number;
   observerTimeoutMs: number;
@@ -115,6 +111,22 @@ function optionalModel(value: string | undefined): string | null {
   return trimmed;
 }
 
+function booleanFlag(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+  throw new ValidationError(
+    "PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL",
+    "must be true or false",
+  );
+}
+
 function memoryPrefix(value: string | undefined): string {
   const prefix = (value ?? "memory/v1").trim().replace(/\/+$/u, "");
   if (prefix.length === 0) {
@@ -173,6 +185,10 @@ export function loadNodeConfig(
       250,
     ),
     memoryBlobPrefix: memoryPrefix(env["PI_NEST_NODE_MEMORY_PREFIX"]),
+    treatTmpAsEphemeral: booleanFlag(
+      env["PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL"],
+      true,
+    ),
     observerMode: observerMode(env["PI_NEST_NODE_OBSERVER_MODE"]),
     observerMaxSteers: positiveInteger(
       env,

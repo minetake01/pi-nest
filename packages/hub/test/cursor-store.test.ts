@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CursorConflictError,
   CursorEventNotFoundError,
   CursorRegressionError,
 } from "../src/errors.js";
@@ -13,7 +14,7 @@ async function openDatabase(): Promise<SqliteHubDatabase> {
 }
 
 describe("SqliteHubDatabase cursor store", () => {
-  it("stores and advances last_processed_event_id", async () => {
+  it("stores, advances, and reports the cursor sequence", async () => {
     const database = await openDatabase();
     const first = makeEvent({ ts: timestamp(0) });
     const second = makeEvent({ ts: timestamp(1) });
@@ -21,30 +22,45 @@ describe("SqliteHubDatabase cursor store", () => {
     await database.appendEvent(second);
 
     expect(await database.getCursor("meta-runner")).toBeNull();
-    await database.setCursor("meta-runner", first.event_id);
-    expect(await database.getCursor("meta-runner")).toBe(first.event_id);
+    const created = await database.setCursor("meta-runner", first.event_id, null);
+    expect(created).toMatchObject({
+      name: "meta-runner",
+      last_processed_event_id: first.event_id,
+      seq: 1,
+    });
 
-    await database.setCursor("meta-runner", second.event_id);
-    expect(await database.getCursor("meta-runner")).toBe(second.event_id);
+    const advanced = await database.setCursor(
+      "meta-runner",
+      second.event_id,
+      first.event_id,
+    );
+    expect(advanced).toMatchObject({
+      last_processed_event_id: second.event_id,
+      seq: 2,
+    });
 
-    await database.setCursor("meta-runner", second.event_id);
-    expect(await database.getCursor("meta-runner")).toBe(second.event_id);
+    expect(
+      await database.setCursor("meta-runner", second.event_id, second.event_id),
+    ).toMatchObject({ last_processed_event_id: second.event_id });
     await database.close();
   });
 
-  it("rejects cursor regression and unknown events", async () => {
+  it("rejects a stale compare-and-swap and cursor regression", async () => {
     const database = await openDatabase();
     const first = makeEvent({ ts: timestamp(0) });
     const second = makeEvent({ ts: timestamp(1) });
     await database.appendEvent(first);
     await database.appendEvent(second);
-    await database.setCursor("meta-runner", second.event_id);
+    await database.setCursor("meta-runner", second.event_id, null);
 
     await expect(
-      database.setCursor("meta-runner", first.event_id),
+      database.setCursor("meta-runner", first.event_id, null),
+    ).rejects.toBeInstanceOf(CursorConflictError);
+    await expect(
+      database.setCursor("meta-runner", first.event_id, second.event_id),
     ).rejects.toBeInstanceOf(CursorRegressionError);
     await expect(
-      database.setCursor("meta-runner", "unknown-event"),
+      database.setCursor("meta-runner", "unknown-event", second.event_id),
     ).rejects.toBeInstanceOf(CursorEventNotFoundError);
     await database.close();
   });

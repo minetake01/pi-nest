@@ -45,6 +45,92 @@ describe("SqliteHubDatabase event log", () => {
     await database.close();
   });
 
+  it("scans forward across sessions with kind and actor filters", async () => {
+    const database = await openDatabase();
+    const first = makeEvent({
+      session_id: "session-1",
+      ts: timestamp(0),
+      kind: "prompt",
+      actor: "user",
+      payload: { text: "one" },
+    });
+    const second = makeEvent({
+      session_id: "session-2",
+      ts: timestamp(1),
+      kind: "needs_human",
+      actor: "proxy",
+      payload: { summary: "two" },
+    });
+    const third = makeEvent({
+      session_id: "session-1",
+      ts: timestamp(2),
+      kind: "session_end",
+      actor: "system",
+      payload: { reason: "closed" },
+    });
+    await database.appendEvent(first);
+    await database.appendEvent(second);
+    await database.appendEvent(third);
+
+    expect(
+      (await database.readEvents({ after_seq: 0 })).map(
+        (event) => event.event_id,
+      ),
+    ).toEqual([first.event_id, second.event_id, third.event_id]);
+    expect(
+      (await database.readEvents({ after_seq: 1 })).map(
+        (event) => event.event_id,
+      ),
+    ).toEqual([second.event_id, third.event_id]);
+    expect(
+      (
+        await database.readEvents({
+          after_seq: 0,
+          kinds: ["needs_human", "session_end"],
+        })
+      ).map((event) => event.event_id),
+    ).toEqual([second.event_id, third.event_id]);
+    expect(
+      (
+        await database.readEvents({
+          after_seq: 0,
+          actors: ["user"],
+        })
+      ).map((event) => event.event_id),
+    ).toEqual([first.event_id]);
+    await database.close();
+  });
+
+  it("derives closed status from a session_end event", async () => {
+    const database = await openDatabase();
+    await database.appendEvent(
+      makeEvent({
+        session_id: "session-1",
+        ts: timestamp(0),
+        kind: "prompt",
+      }),
+    );
+    await database.appendEvent(
+      makeEvent({
+        session_id: "session-1",
+        ts: timestamp(1),
+        kind: "session_end",
+        actor: "system",
+        payload: { reason: "closed" },
+      }),
+    );
+    const sessions = await database.listSessions();
+    expect(sessions[0]).toMatchObject({
+      session_id: "session-1",
+      status: "closed",
+      needs_human: false,
+    });
+    expect(
+      await database.listSessions({ status: "needs_human" }),
+    ).toEqual([]);
+    await database.close();
+  });
+
   it("rejects a cursor from another session", async () => {
     const database = await openDatabase();
     const other = makeEvent({ session_id: "session-2" });

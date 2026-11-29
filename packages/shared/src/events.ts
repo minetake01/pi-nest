@@ -32,6 +32,7 @@ export const EVENT_KINDS = [
   "proxy_decision",
   "needs_human",
   "session_meta",
+  "session_end",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -70,8 +71,24 @@ export interface CanonicalEvent<T = unknown> {
 export interface EventReadQuery {
   session_id?: string;
   project_id?: string;
+  /** Exclusive Hub append-order cursor for forward scans across sessions. */
+  after_seq?: number;
   after_event_id?: string;
+  kinds?: EventKind[];
+  actors?: Actor[];
   limit?: number;
+}
+
+export const SESSION_END_REASONS = [
+  "closed",
+  "shutdown",
+  "offline",
+  "crashed",
+] as const;
+export type SessionEndReason = (typeof SESSION_END_REASONS)[number];
+
+export interface SessionEndPayload {
+  reason: SessionEndReason;
 }
 
 export interface EventSearchQuery {
@@ -109,6 +126,16 @@ export function parseEventKind(value: unknown, path = "kind"): EventKind {
   return expectEnum(value, path, EVENT_KINDS);
 }
 
+export function parseSessionEndPayload(
+  value: unknown,
+  path = "payload",
+): SessionEndPayload {
+  const record = expectRecord(value, path);
+  return {
+    reason: expectEnum(record["reason"], `${path}.reason`, SESSION_END_REASONS),
+  };
+}
+
 export function parseEventMeta(value: unknown, path = "meta"): EventMeta {
   const record = expectRecord(value, path);
   return {
@@ -141,6 +168,8 @@ export function parseCanonicalEvent<T = unknown>(
       payload = parseEntryEventPayload(record["payload"], payloadPath) as T;
     } else if (kind === "session_meta") {
       payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "session_end") {
+      payload = parseSessionEndPayload(record["payload"], payloadPath) as T;
     } else {
       payload = record["payload"] as T;
     }

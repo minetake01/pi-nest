@@ -2,10 +2,14 @@ import {
   type CanonicalEvent,
   type EventReadQuery,
   type EventSearchQuery,
+  type HostOs,
   type NodeRegisterParams,
   type Project,
+  type RunnerCursor,
+  type SessionEndReason,
   type SessionSummary,
   ValidationError,
+  createCanonicalEvent,
   nowRfc3339,
   parseCanonicalEvent,
 } from "@pi-nest/shared";
@@ -19,6 +23,7 @@ import type {
 import {
   NodeNotFoundError,
   SessionBindingConflictError,
+  SessionClosedError,
   SessionGenerationConflictError,
   SessionOwnerOnlineError,
   StaleNodeEpochError,
@@ -41,12 +46,6 @@ export interface AppendEventContext {
   nodeEpoch?: number | null;
   /** When set, the event must carry this generation. */
   generation?: number;
-}
-
-export interface HubOptions {
-  database: HubDatabase;
-  blobs: BlobStore;
-  onSubscriberError?: SubscriberErrorHandler;
 }
 
 const DEFAULT_SESSION_LIMIT = 100;
@@ -130,8 +129,11 @@ export class Hub {
       await this.database.bindSessionOwner(
         event.session_id,
         event.meta.node_id,
+        event.meta.host_os,
         event.ts,
       );
+    } else if (!owner.active) {
+      throw new SessionClosedError(event.session_id);
     } else if (
       owner.node_id !== event.meta.node_id ||
       owner.generation !== event.meta.generation
@@ -158,9 +160,11 @@ export class Hub {
         "a newly created session starts at generation 1",
       );
     }
+    const hostOs = this.hostOsOf(nodeId);
     const owner = await this.database.bindSessionOwner(
       sessionId,
       nodeId,
+      hostOs,
       nowRfc3339(),
     );
     this.nodes.bindSession(sessionId, nodeId, projectId, owner.generation);
@@ -175,6 +179,7 @@ export class Hub {
         const created = await this.database.bindSessionOwner(
           session.session_id,
           params.node_id,
+          params.host_os,
           nowRfc3339(),
         );
         sessions.push({
@@ -190,6 +195,9 @@ export class Hub {
           owner.node_id,
           params.node_id,
         );
+      }
+      if (!owner.active) {
+        throw new SessionClosedError(session.session_id);
       }
       sessions.push({
         session_id: session.session_id,
@@ -220,6 +228,7 @@ export class Hub {
         );
       }
       if (
+        current.active &&
         current.node_id !== nodeId &&
         this.nodes.isOnline(current.node_id)
       ) {
@@ -245,6 +254,7 @@ export class Hub {
     const claimed = await this.database.claimSessionOwner(
       sessionId,
       nodeId,
+      this.hostOsOf(nodeId),
       expectedGeneration,
       nowRfc3339(),
     );
@@ -264,6 +274,41 @@ export class Hub {
     if (owner === nodeId) {
       this.nodes.unbindSession(sessionId);
     }
+  }
+
+  /**
+   * Ends a session on behalf of an offline owner. The owning node normally
+   * records `session_end` itself before the Hub releases it; this path exists so
+   * an offline close is still visible in the canonical log.
+   */
+  async endSession(
+    sessionId: string,
+    reason: SessionEndReason,
+  ): Promise<CanonicalEvent | null> {
+    const owner = await this.database.getSessionOwner(sessionId);
+    if (owner === null || !owner.active) {
+      return null;
+    }
+    const event = createCanonicalEvent({
+      session_id: sessionId,
+      parent_session_id: null,
+      actor: "system",
+      kind: "session_end",
+      payload: { reason },
+      meta: {
+        node_id: owner.node_id,
+        host_os: owner.host_os,
+        project_id: this.nodes.projectIdForSession(sessionId),
+        git_head: null,
+        generation: owner.generation,
+      },
+    });
+    await this.appendEvent(event, {
+      nodeId: owner.node_id,
+      generation: owner.generation,
+    });
+    await this.releaseSession(sessionId, owner.node_id);
+    return event;
   }
 
   async getEvent(eventId: string): Promise<CanonicalEvent | null> {
@@ -294,7 +339,6 @@ export class Hub {
       ...(query.needs_human === undefined
         ? {}
         : { needs_human: query.needs_human }),
-      limit: MAX_SESSION_LIMIT,
     });
 
     const sessions = new Map<string, SessionSummary>();
@@ -336,7 +380,11 @@ export class Hub {
     }
 
     const withRuntimeState = [...sessions.values()].map((summary) => {
-      if (this.locks.isHeld(summary.session_id) && !summary.needs_human) {
+      if (
+        summary.status !== "closed" &&
+        this.locks.isHeld(summary.session_id) &&
+        !summary.needs_human
+      ) {
         return { ...summary, status: "active" as const };
       }
       return summary;
@@ -382,11 +430,23 @@ export class Hub {
     return this.database.listProjects();
   }
 
-  async getCursor(name: string): Promise<string | null> {
+  async getCursor(name: string): Promise<RunnerCursor | null> {
     return this.database.getCursor(name);
   }
 
-  async setCursor(name: string, eventId: string): Promise<void> {
-    return this.database.setCursor(name, eventId);
+  async setCursor(
+    name: string,
+    eventId: string,
+    expectedEventId: string | null,
+  ): Promise<RunnerCursor> {
+    return this.database.setCursor(name, eventId, expectedEventId);
+  }
+
+  private hostOsOf(nodeId: string): HostOs {
+    const node = this.nodes.get(nodeId);
+    if (node === null) {
+      throw new NodeNotFoundError(nodeId);
+    }
+    return node.hostOs;
   }
 }

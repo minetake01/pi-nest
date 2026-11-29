@@ -8,6 +8,7 @@ export const HUB_SCOPES = [
   "hub:write",
   "hub:node",
   "hub:ui",
+  "hub:meta",
 ] as const;
 
 export type HubScope = (typeof HUB_SCOPES)[number];

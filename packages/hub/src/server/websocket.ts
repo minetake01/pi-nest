@@ -853,7 +853,11 @@ export class WebSocketRelay {
     let generation: number;
     let projectId: string | null = null;
 
-    if (owner !== null && this.hub.nodes.isOnline(owner.node_id)) {
+    if (
+      owner !== null &&
+      owner.active &&
+      this.hub.nodes.isOnline(owner.node_id)
+    ) {
       targetNode = owner.node_id;
       generation = owner.generation;
       projectId = this.hub.nodes.projectIdForSession(sessionId);
@@ -910,12 +914,12 @@ export class WebSocketRelay {
     const record = expectRecord(request.params, "params");
     const sessionId = expectString(record["sessionId"], "params.sessionId");
     const owner = await this.hub.database.getSessionOwner(sessionId);
-    if (owner === null) {
+    if (owner === null || !owner.active) {
       this.send(client, jsonRpcResultResponse(request.id, {}));
       return;
     }
     if (!this.hub.nodes.isOnline(owner.node_id)) {
-      await this.hub.releaseSession(sessionId, owner.node_id);
+      await this.hub.endSession(sessionId, "offline");
       this.send(client, jsonRpcResultResponse(request.id, {}));
       return;
     }

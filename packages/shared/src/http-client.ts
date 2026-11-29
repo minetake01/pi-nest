@@ -1,17 +1,14 @@
 import { createHash } from "node:crypto";
-import {
-  HubClientError,
-  nowRfc3339,
-  type CanonicalEvent,
-  type CreateProjectInput,
-  type EventBlobDigest,
-  type EventReadQuery,
-  type EventSearchQuery,
-  type HubClient,
-  type Project,
-  type SessionStatus,
-  type SessionSummary,
-} from "@pi-nest/shared";
+import type { EventBlobDigest } from "./entries.js";
+import type {
+  CanonicalEvent,
+  EventReadQuery,
+  EventSearchQuery,
+  SessionSummary,
+} from "./events.js";
+import type { HubClient, RunnerCursor } from "./hub-client.js";
+import { HubClientError } from "./hub-client.js";
+import type { CreateProjectInput, Project } from "./projects.js";
 
 export interface HubHttpClientOptions {
   baseUrl: string;
@@ -27,6 +24,11 @@ function isRetryable(status: number): boolean {
   return status === 429 || status >= 500;
 }
 
+/**
+ * HTTP transport for the Hub. It lives in `shared` because both `pi-node` and
+ * `meta-runner` are hosts that need the same typed client, not because the
+ * Hub owns a network-facing SDK.
+ */
 export class HubHttpClient implements HubClient {
   readonly baseUrl: string;
   private readonly token: string;
@@ -77,8 +79,17 @@ export class HubHttpClient implements HubClient {
     if (query.project_id !== undefined) {
       params.set("project_id", query.project_id);
     }
+    if (query.after_seq !== undefined) {
+      params.set("after_seq", String(query.after_seq));
+    }
     if (query.after_event_id !== undefined) {
       params.set("after_event_id", query.after_event_id);
+    }
+    for (const kind of query.kinds ?? []) {
+      params.append("kind", kind);
+    }
+    for (const actor of query.actors ?? []) {
+      params.append("actor", actor);
     }
     if (query.limit !== undefined) {
       params.set("limit", String(query.limit));
@@ -237,6 +248,50 @@ export class HubHttpClient implements HubClient {
     return body.project;
   }
 
+  async listProjects(): Promise<Project[]> {
+    const response = await this.send("GET", "/api/projects");
+    await this.ensureOk(response);
+    const body = (await response.json()) as { projects?: Project[] };
+    return body.projects ?? [];
+  }
+
+  async getCursor(name: string): Promise<RunnerCursor | null> {
+    const response = await this.send(
+      "GET",
+      `/api/cursors/${encodeURIComponent(name)}`,
+    );
+    if (response.status === 404) {
+      return null;
+    }
+    await this.ensureOk(response);
+    const body = (await response.json()) as { cursor?: RunnerCursor };
+    if (body.cursor === undefined) {
+      throw new HubClientError("Hub returned no cursor");
+    }
+    return body.cursor;
+  }
+
+  async setCursor(
+    name: string,
+    lastProcessedEventId: string,
+    expectedEventId: string | null,
+  ): Promise<RunnerCursor> {
+    const response = await this.send(
+      "PUT",
+      `/api/cursors/${encodeURIComponent(name)}`,
+      {
+        last_processed_event_id: lastProcessedEventId,
+        expected_event_id: expectedEventId,
+      },
+    );
+    await this.ensureOk(response);
+    const body = (await response.json()) as { cursor?: RunnerCursor };
+    if (body.cursor === undefined) {
+      throw new HubClientError("Hub returned no cursor");
+    }
+    return body.cursor;
+  }
+
   private async send(
     method: string,
     path: string,
@@ -306,12 +361,4 @@ export class HubHttpClient implements HubClient {
       },
     );
   }
-}
-
-export function statusOf(value: string): SessionStatus {
-  return value as SessionStatus;
-}
-
-export function nodeClientTimestamp(): string {
-  return nowRfc3339();
 }

@@ -2,7 +2,9 @@ import type {
   CanonicalEvent,
   EventReadQuery,
   EventSearchQuery,
+  HostOs,
   Project,
+  RunnerCursor,
   SessionStatus,
   SessionSummary,
 } from "@pi-nest/shared";
@@ -22,8 +24,12 @@ export interface SessionListQuery {
 export interface SessionOwnerRecord {
   session_id: string;
   node_id: string;
+  host_os: HostOs;
   generation: number;
+  /** False after `session_end`; the row is retained so generation stays monotonic. */
+  active: boolean;
   updated_at: string;
+  released_at: string | null;
 }
 
 /**
@@ -48,8 +54,16 @@ export interface ProjectStore {
 }
 
 export interface CursorStore {
-  getCursor(name: string): Promise<string | null>;
-  setCursor(name: string, lastProcessedEventId: string): Promise<void>;
+  getCursor(name: string): Promise<RunnerCursor | null>;
+  /**
+   * Compare-and-swap write. `expectedEventId` must equal the current cursor
+   * event id, or be null when no cursor exists yet.
+   */
+  setCursor(
+    name: string,
+    lastProcessedEventId: string,
+    expectedEventId: string | null,
+  ): Promise<RunnerCursor>;
 }
 
 /**
@@ -63,12 +77,14 @@ export interface SessionOwnershipStore {
   bindSessionOwner(
     sessionId: string,
     nodeId: string,
+    hostOs: HostOs,
     updatedAt: string,
   ): Promise<SessionOwnerRecord>;
   /** Compare-and-swap the generation and move ownership. */
   claimSessionOwner(
     sessionId: string,
     nodeId: string,
+    hostOs: HostOs,
     expectedGeneration: number,
     updatedAt: string,
   ): Promise<SessionOwnerRecord>;

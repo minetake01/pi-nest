@@ -132,6 +132,84 @@ describe("HTTP transport", () => {
     });
   });
 
+  it("limits hub:meta to reads, cursors, and memory blobs", async () => {
+    await testHub.close();
+    testHub = await startTestHub({
+      tokens: [
+        {
+          token: "admin",
+          subject: "admin",
+          scopes: ["hub:read", "hub:write", "hub:node", "hub:ui"],
+        },
+        {
+          token: "meta",
+          subject: "meta",
+          scopes: ["hub:read", "hub:meta"],
+        },
+      ],
+    });
+    const event = makeEvent({
+      ts: "2026-01-01T00:00:00.000Z",
+      payload: { text: "meta read" },
+    });
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/events", {
+          method: "POST",
+          token: "admin",
+          body: event,
+        })
+      ).status,
+    ).toBe(201);
+
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/events", {
+          method: "POST",
+          token: "meta",
+          body: makeEvent({ ts: "2026-01-01T00:00:01.000Z" }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/events?after_seq=0", {
+          token: "meta",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/cursors/meta%2Fglobal", {
+          method: "PUT",
+          token: "meta",
+          body: {
+            last_processed_event_id: event.event_id,
+            expected_event_id: null,
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/blobs/memory%2Fv1%2Fstate.json", {
+          method: "PUT",
+          token: "meta",
+          body: { state: true },
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/blobs/events%2Fs1%2Fpayload.json", {
+          method: "PUT",
+          token: "meta",
+          body: { state: true },
+        })
+      ).status,
+    ).toBe(403);
+  });
+
   it("stores runner cursors and enforces monotonicity", async () => {
     const first = makeEvent({ ts: "2026-01-01T00:00:00.000Z" });
     const second = makeEvent({ ts: "2026-01-01T00:00:01.000Z" });
@@ -144,23 +222,65 @@ describe("HTTP transport", () => {
     );
     expect(missing.status).toBe(404);
 
+    const created = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta-runner",
+      {
+        method: "PUT",
+        body: {
+          last_processed_event_id: first.event_id,
+          expected_event_id: null,
+        },
+      },
+    );
+    expect(created.status).toBe(200);
+    expect(created.body).toMatchObject({
+      cursor: {
+        name: "meta-runner",
+        last_processed_event_id: first.event_id,
+        seq: 1,
+      },
+    });
+
     const advanced = await httpJson(
       testHub.baseUrl,
       "/api/cursors/meta-runner",
       {
         method: "PUT",
-        body: { last_processed_event_id: second.event_id },
+        body: {
+          last_processed_event_id: second.event_id,
+          expected_event_id: first.event_id,
+        },
       },
     );
-    expect(advanced.status).toBe(204);
+    expect(advanced.status).toBe(200);
 
     const read = await httpJson(
       testHub.baseUrl,
       "/api/cursors/meta-runner",
     );
-    expect(read.body).toEqual({
-      name: "meta-runner",
-      last_processed_event_id: second.event_id,
+    expect(read.body).toMatchObject({
+      cursor: {
+        name: "meta-runner",
+        last_processed_event_id: second.event_id,
+        seq: 2,
+      },
+    });
+
+    const stale = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta-runner",
+      {
+        method: "PUT",
+        body: {
+          last_processed_event_id: first.event_id,
+          expected_event_id: null,
+        },
+      },
+    );
+    expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({
+      error: { code: "cursor_conflict" },
     });
 
     const regressed = await httpJson(
@@ -168,9 +288,15 @@ describe("HTTP transport", () => {
       "/api/cursors/meta-runner",
       {
         method: "PUT",
-        body: { last_processed_event_id: first.event_id },
+        body: {
+          last_processed_event_id: first.event_id,
+          expected_event_id: second.event_id,
+        },
       },
     );
     expect(regressed.status).toBe(409);
+    expect(regressed.body).toMatchObject({
+      error: { code: "cursor_regression" },
+    });
   });
 });

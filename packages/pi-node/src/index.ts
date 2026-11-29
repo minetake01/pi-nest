@@ -2,7 +2,6 @@ export * from "./acp-bridge.js";
 export * from "./config.js";
 export * from "./harness.js";
 export * from "./health.js";
-export * from "./http-client.js";
 export * from "./identity.js";
 export * from "./project-resolver.js";
 export * from "./recorder.js";

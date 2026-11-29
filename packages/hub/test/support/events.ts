@@ -25,6 +25,7 @@ export interface MakeEventOptions {
   ts?: string;
   event_id?: string;
   git_head?: string | null;
+  generation?: number;
 }
 
 export function makeEvent(
@@ -41,7 +42,7 @@ export function makeEvent(
       host_os: options.host_os ?? "linux",
       project_id: options.project_id ?? null,
       git_head: options.git_head ?? null,
-      generation: 1,
+      generation: options.generation ?? 1,
     },
     ...(options.ts === undefined ? {} : { ts: options.ts }),
     ...(options.event_id === undefined

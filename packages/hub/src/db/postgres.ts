@@ -3,7 +3,9 @@ import type {
   EventMeta,
   EventReadQuery,
   EventSearchQuery,
+  HostOs,
   Project,
+  RunnerCursor,
   SessionStatus,
   SessionSummary,
 } from "@pi-nest/shared";
@@ -15,6 +17,7 @@ import {
   parseCanonicalEvent,
 } from "@pi-nest/shared";
 import {
+  CursorConflictError,
   CursorEventNotFoundError,
   CursorRegressionError,
   DuplicateEventError,
@@ -97,8 +100,11 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS session_owners (
      session_id TEXT PRIMARY KEY,
      node_id TEXT NOT NULL,
+     host_os TEXT NOT NULL,
      generation INTEGER NOT NULL,
-     updated_at TEXT NOT NULL
+     active BOOLEAN NOT NULL DEFAULT TRUE,
+     updated_at TEXT NOT NULL,
+     released_at TEXT
    )`,
   `CREATE OR REPLACE FUNCTION pi_nest_cursors_monotonic()
      RETURNS trigger LANGUAGE plpgsql AS $$
@@ -147,7 +153,10 @@ interface ProjectRow {
 }
 
 interface CursorRow {
+  name: string;
   last_processed_event_id: string;
+  updated_at: string;
+  seq: string | number | bigint;
 }
 
 interface SessionRow {
@@ -159,14 +168,18 @@ interface SessionRow {
   project_id: string | null;
   cwd: string | null;
   title: string | null;
-  needs_human: boolean | number;
+  closed: boolean;
+  needs_human: boolean;
 }
 
 interface SessionOwnerRow {
   session_id: string;
   node_id: string;
+  host_os: string;
   generation: number | string;
+  active: boolean;
   updated_at: string;
+  released_at: string | null;
 }
 
 function isPostgresError(error: unknown, code: string): boolean {
@@ -222,10 +235,31 @@ function toSessionOwner(row: SessionOwnerRow): SessionOwnerRecord {
   return {
     session_id: row.session_id,
     node_id: row.node_id,
+    host_os: row.host_os as HostOs,
     generation:
       typeof row.generation === "string"
         ? Number.parseInt(row.generation, 10)
         : row.generation,
+    active: row.active === true,
+    updated_at: row.updated_at,
+    released_at: row.released_at,
+  };
+}
+
+function toCursor(row: CursorRow): RunnerCursor {
+  const seq =
+    typeof row.seq === "bigint"
+      ? Number(row.seq)
+      : typeof row.seq === "string"
+        ? Number(row.seq)
+        : row.seq;
+  if (!Number.isSafeInteger(seq) || seq < 0) {
+    throw new Error("Postgres cursor seq is not a safe integer");
+  }
+  return {
+    name: row.name,
+    last_processed_event_id: row.last_processed_event_id,
+    seq,
     updated_at: row.updated_at,
   };
 }
@@ -309,6 +343,39 @@ export class PostgresHubDatabase implements HubDatabase {
       }
       parameters.push(query.project_id);
       conditions.push(`meta->>'project_id' = $${parameters.length}`);
+    }
+    if (query.kinds !== undefined) {
+      if (query.kinds.length === 0) {
+        throw new ValidationError("kinds", "must not be empty");
+      }
+      parameters.push(query.kinds);
+      conditions.push(`kind = ANY($${parameters.length}::text[])`);
+    }
+    if (query.actors !== undefined) {
+      if (query.actors.length === 0) {
+        throw new ValidationError("actors", "must not be empty");
+      }
+      parameters.push(query.actors);
+      conditions.push(`actor = ANY($${parameters.length}::text[])`);
+    }
+    if (
+      query.after_seq !== undefined &&
+      query.after_event_id !== undefined
+    ) {
+      throw new ValidationError(
+        "after_seq",
+        "cannot be combined with after_event_id",
+      );
+    }
+    if (query.after_seq !== undefined) {
+      if (!Number.isSafeInteger(query.after_seq) || query.after_seq < 0) {
+        throw new ValidationError(
+          "after_seq",
+          "must be a non-negative integer",
+        );
+      }
+      parameters.push(query.after_seq);
+      conditions.push(`seq > $${parameters.length}`);
     }
 
     if (query.after_event_id !== undefined) {
@@ -417,6 +484,7 @@ export class PostgresHubDatabase implements HubDatabase {
        )
        SELECT e.session_id, e.parent_session_id, e.meta->>'node_id' AS node_id,
               e.kind, e.ts,
+              (e.kind = 'session_end') AS closed,
               (
                 SELECT p.meta->>'project_id'
                 FROM canonical_events p
@@ -440,6 +508,7 @@ export class PostgresHubDatabase implements HubDatabase {
                 LIMIT 1
               ) AS title,
               CASE
+                WHEN e.kind = 'session_end' THEN FALSE
                 WHEN needs.seq IS NOT NULL
                  AND (human.seq IS NULL OR needs.seq > human.seq)
                 THEN TRUE ELSE FALSE
@@ -452,9 +521,13 @@ export class PostgresHubDatabase implements HubDatabase {
     );
 
     const summaries: SessionSummary[] = result.rows.map((row) => {
-      const needsHuman =
-        row.needs_human === true || row.needs_human === 1;
-      const status: SessionStatus = needsHuman ? "needs_human" : "idle";
+      const closed = row.closed === true;
+      const needsHuman = !closed && row.needs_human === true;
+      const status: SessionStatus = closed
+        ? "closed"
+        : needsHuman
+          ? "needs_human"
+          : "idle";
       return {
         session_id: row.session_id,
         parent_session_id: row.parent_session_id,
@@ -487,17 +560,19 @@ export class PostgresHubDatabase implements HubDatabase {
       return true;
     });
 
-    const limit = readLimit(
-      query.limit,
-      DEFAULT_SESSION_LIMIT,
-      MAX_SESSION_LIMIT,
+    if (query.limit === undefined) {
+      return filtered;
+    }
+    return filtered.slice(
+      0,
+      readLimit(query.limit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT),
     );
-    return filtered.slice(0, limit);
   }
 
   async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
     const result = await this.driver.query<SessionOwnerRow>(
-      `SELECT session_id, node_id, generation, updated_at
+      `SELECT session_id, node_id, host_os, generation, active,
+              updated_at, released_at
        FROM session_owners WHERE session_id = $1`,
       [sessionId],
     );
@@ -508,18 +583,20 @@ export class PostgresHubDatabase implements HubDatabase {
   async bindSessionOwner(
     sessionId: string,
     nodeId: string,
+    hostOs: HostOs,
     updatedAt: string,
   ): Promise<SessionOwnerRecord> {
     return this.driver.withTransaction(async (driver) => {
       const current = await driver.query<SessionOwnerRow>(
-        `SELECT session_id, node_id, generation, updated_at
+        `SELECT session_id, node_id, host_os, generation, active,
+                updated_at, released_at
          FROM session_owners WHERE session_id = $1 FOR UPDATE`,
         [sessionId],
       );
       const row = current.rows[0];
       if (row !== undefined) {
         const owner = toSessionOwner(row);
-        if (owner.node_id !== nodeId || owner.generation !== 1) {
+        if (owner.node_id !== nodeId || owner.generation !== 1 || !owner.active) {
           throw new SessionGenerationConflictError(
             sessionId,
             1,
@@ -530,15 +607,19 @@ export class PostgresHubDatabase implements HubDatabase {
       }
 
       await driver.query(
-        `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
-         VALUES ($1, $2, 1, $3)`,
-        [sessionId, nodeId, updatedAt],
+        `INSERT INTO session_owners (
+           session_id, node_id, host_os, generation, active, updated_at, released_at
+         ) VALUES ($1, $2, $3, 1, TRUE, $4, NULL)`,
+        [sessionId, nodeId, hostOs, updatedAt],
       );
       return {
         session_id: sessionId,
         node_id: nodeId,
+        host_os: hostOs,
         generation: 1,
+        active: true,
         updated_at: updatedAt,
+        released_at: null,
       };
     });
   }
@@ -546,12 +627,14 @@ export class PostgresHubDatabase implements HubDatabase {
   async claimSessionOwner(
     sessionId: string,
     nodeId: string,
+    hostOs: HostOs,
     expectedGeneration: number,
     updatedAt: string,
   ): Promise<SessionOwnerRecord> {
     return this.driver.withTransaction(async (driver) => {
       const current = await driver.query<SessionOwnerRow>(
-        `SELECT session_id, node_id, generation, updated_at
+        `SELECT session_id, node_id, host_os, generation, active,
+                updated_at, released_at
          FROM session_owners WHERE session_id = $1 FOR UPDATE`,
         [sessionId],
       );
@@ -565,15 +648,19 @@ export class PostgresHubDatabase implements HubDatabase {
           );
         }
         await driver.query(
-          `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
-           VALUES ($1, $2, 1, $3)`,
-          [sessionId, nodeId, updatedAt],
+          `INSERT INTO session_owners (
+             session_id, node_id, host_os, generation, active, updated_at, released_at
+           ) VALUES ($1, $2, $3, 1, TRUE, $4, NULL)`,
+          [sessionId, nodeId, hostOs, updatedAt],
         );
         return {
           session_id: sessionId,
           node_id: nodeId,
+          host_os: hostOs,
           generation: 1,
+          active: true,
           updated_at: updatedAt,
+          released_at: null,
         };
       }
 
@@ -588,23 +675,30 @@ export class PostgresHubDatabase implements HubDatabase {
       const generation = owner.generation + 1;
       await driver.query(
         `UPDATE session_owners
-         SET node_id = $1, generation = $2, updated_at = $3
-         WHERE session_id = $4`,
-        [nodeId, generation, updatedAt, sessionId],
+         SET node_id = $1, host_os = $2, generation = $3, active = TRUE,
+             updated_at = $4, released_at = NULL
+         WHERE session_id = $5`,
+        [nodeId, hostOs, generation, updatedAt, sessionId],
       );
       return {
         session_id: sessionId,
         node_id: nodeId,
+        host_os: hostOs,
         generation,
+        active: true,
         updated_at: updatedAt,
+        released_at: null,
       };
     });
   }
 
   async releaseSessionOwner(sessionId: string, nodeId: string): Promise<void> {
+    const now = nowRfc3339();
     await this.driver.query(
-      `DELETE FROM session_owners WHERE session_id = $1 AND node_id = $2`,
-      [sessionId, nodeId],
+      `UPDATE session_owners
+       SET active = FALSE, released_at = $1, updated_at = $1
+       WHERE session_id = $2 AND node_id = $3`,
+      [now, sessionId, nodeId],
     );
   }
 
@@ -712,16 +806,24 @@ export class PostgresHubDatabase implements HubDatabase {
     );
   }
 
-  async getCursor(name: string): Promise<string | null> {
+  async getCursor(name: string): Promise<RunnerCursor | null> {
     validateCursorName(name);
     const result = await this.driver.query<CursorRow>(
-      `SELECT last_processed_event_id FROM cursors WHERE name = $1`,
+      `SELECT c.name, c.last_processed_event_id, c.updated_at, e.seq
+       FROM cursors c
+       JOIN canonical_events e ON e.event_id = c.last_processed_event_id
+       WHERE c.name = $1`,
       [name],
     );
-    return result.rows[0]?.last_processed_event_id ?? null;
+    const row = result.rows[0];
+    return row === undefined ? null : toCursor(row);
   }
 
-  async setCursor(name: string, lastProcessedEventId: string): Promise<void> {
+  async setCursor(
+    name: string,
+    lastProcessedEventId: string,
+    expectedEventId: string | null,
+  ): Promise<RunnerCursor> {
     validateCursorName(name);
     if (lastProcessedEventId.length === 0) {
       throw new ValidationError(
@@ -730,60 +832,89 @@ export class PostgresHubDatabase implements HubDatabase {
       );
     }
 
-    const event = await this.driver.query<{ seq: string }>(
-      `SELECT seq FROM canonical_events WHERE event_id = $1`,
-      [lastProcessedEventId],
-    );
-    if (event.rows[0] === undefined) {
-      throw new CursorEventNotFoundError(lastProcessedEventId);
-    }
-
-    const current = await this.driver.query<CursorRow>(
-      `SELECT last_processed_event_id FROM cursors WHERE name = $1`,
-      [name],
-    );
-    const currentEventId = current.rows[0]?.last_processed_event_id;
-    if (currentEventId === undefined) {
-      await this.driver.query(
-        `INSERT INTO cursors (name, last_processed_event_id, updated_at)
-         VALUES ($1, $2, $3)`,
-        [name, lastProcessedEventId, nowRfc3339()],
-      );
-      return;
-    }
-    if (currentEventId === lastProcessedEventId) {
-      return;
-    }
-
-    const currentEvent = await this.driver.query<{ seq: string }>(
-      `SELECT seq FROM canonical_events WHERE event_id = $1`,
-      [currentEventId],
-    );
-    if (currentEvent.rows[0] === undefined) {
-      throw new CursorEventNotFoundError(currentEventId);
-    }
-    if (
-      BigInt(event.rows[0]!.seq) < BigInt(currentEvent.rows[0]!.seq)
-    ) {
-      throw new CursorRegressionError(
-        name,
-        currentEventId,
-        lastProcessedEventId,
-      );
-    }
-
     try {
-      await this.driver.query(
-        `UPDATE cursors
-         SET last_processed_event_id = $1, updated_at = $2
-         WHERE name = $3`,
-        [lastProcessedEventId, nowRfc3339(), name],
-      );
+      return await this.driver.withTransaction(async (driver) => {
+        const current = await driver.query<CursorRow>(
+          `SELECT c.name, c.last_processed_event_id, c.updated_at, e.seq
+           FROM cursors c
+           JOIN canonical_events e ON e.event_id = c.last_processed_event_id
+           WHERE c.name = $1
+           FOR UPDATE OF c`,
+          [name],
+        );
+        const currentCursor =
+          current.rows[0] === undefined ? null : toCursor(current.rows[0]);
+        if (currentCursor === null && expectedEventId !== null) {
+          throw new CursorConflictError(name, expectedEventId, null);
+        }
+        if (
+          currentCursor !== null &&
+          currentCursor.last_processed_event_id !== expectedEventId
+        ) {
+          throw new CursorConflictError(
+            name,
+            expectedEventId,
+            currentCursor.last_processed_event_id,
+          );
+        }
+
+        const event = await driver.query<{ seq: string }>(
+          `SELECT seq FROM canonical_events WHERE event_id = $1`,
+          [lastProcessedEventId],
+        );
+        const eventRow = event.rows[0];
+        if (eventRow === undefined) {
+          throw new CursorEventNotFoundError(lastProcessedEventId);
+        }
+        const seq = Number(eventRow.seq);
+        if (!Number.isSafeInteger(seq) || seq < 0) {
+          throw new Error("Postgres column seq is not a safe integer");
+        }
+
+        if (currentCursor !== null && seq < currentCursor.seq) {
+          throw new CursorRegressionError(
+            name,
+            currentCursor.last_processed_event_id,
+            lastProcessedEventId,
+          );
+        }
+        if (
+          currentCursor !== null &&
+          currentCursor.last_processed_event_id === lastProcessedEventId
+        ) {
+          return currentCursor;
+        }
+
+        const updatedAt = nowRfc3339();
+        if (currentCursor === null) {
+          await driver.query(
+            `INSERT INTO cursors (name, last_processed_event_id, updated_at)
+             VALUES ($1, $2, $3)`,
+            [name, lastProcessedEventId, updatedAt],
+          );
+        } else {
+          await driver.query(
+            `UPDATE cursors
+             SET last_processed_event_id = $1, updated_at = $2
+             WHERE name = $3`,
+            [lastProcessedEventId, updatedAt, name],
+          );
+        }
+        return {
+          name,
+          last_processed_event_id: lastProcessedEventId,
+          seq,
+          updated_at: updatedAt,
+        };
+      });
     } catch (error) {
+      if (isPostgresError(error, "23505")) {
+        throw new CursorConflictError(name, expectedEventId, null);
+      }
       if (isCursorRegression(error)) {
         throw new CursorRegressionError(
           name,
-          currentEventId,
+          expectedEventId ?? "",
           lastProcessedEventId,
         );
       }

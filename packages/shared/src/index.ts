@@ -5,6 +5,7 @@ export * from "./evidence.js";
 export * from "./events.js";
 export * from "./git-remote.js";
 export * from "./hub-client.js";
+export * from "./http-client.js";
 export * from "./ids.js";
 export * from "./jsonrpc.js";
 export * from "./memory.js";

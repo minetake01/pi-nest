@@ -78,6 +78,35 @@ export class CursorEventNotFoundError extends HubError {
   }
 }
 
+export class CursorConflictError extends HubError {
+  readonly cursorName: string;
+  readonly expected: string | null;
+  readonly actual: string | null;
+
+  constructor(
+    cursorName: string,
+    expected: string | null,
+    actual: string | null,
+  ) {
+    super(
+      "cursor_conflict",
+      `Cursor ${cursorName} compare-and-swap failed: expected ${String(expected)}, actual ${String(actual)}`,
+    );
+    this.cursorName = cursorName;
+    this.expected = expected;
+    this.actual = actual;
+  }
+}
+
+export class SessionClosedError extends HubError {
+  readonly sessionId: string;
+
+  constructor(sessionId: string) {
+    super("session_closed", `Session ${sessionId} has already ended`);
+    this.sessionId = sessionId;
+  }
+}
+
 export class InvalidBlobKeyError extends HubError {
   readonly key: string;
 
