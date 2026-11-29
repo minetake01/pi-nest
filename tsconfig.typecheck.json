@@ -14,6 +14,7 @@
       "@pi-nest/hub-sync": ["packages/plugins/hub-sync/src/index.ts"],
       "@pi-nest/memory": ["packages/plugins/memory/src/index.ts"],
       "@pi-nest/observer": ["packages/plugins/observer/src/index.ts"],
+      "@pi-nest/guard": ["packages/plugins/guard/src/index.ts"],
       "@pi-nest/pi-node": ["packages/pi-node/src/index.ts"],
       "@pi-nest/pi-node/host": ["packages/pi-node/src/host.ts"],
       "@pi-nest/meta-runner": ["packages/meta-runner/src/index.ts"]
@@ -30,6 +31,8 @@
     "packages/plugins/memory/test/**/*.ts",
     "packages/plugins/observer/src/**/*.ts",
     "packages/plugins/observer/test/**/*.ts",
+    "packages/plugins/guard/src/**/*.ts",
+    "packages/plugins/guard/test/**/*.ts",
     "packages/pi-node/src/**/*.ts",
     "packages/pi-node/test/**/*.ts",
     "packages/meta-runner/src/**/*.ts",

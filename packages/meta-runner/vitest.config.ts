@@ -13,6 +13,9 @@ const hubSyncEntry = fileURLToPath(
 const memoryEntry = fileURLToPath(
   new URL("../plugins/memory/src/index.ts", import.meta.url),
 );
+const guardEntry = fileURLToPath(
+  new URL("../plugins/guard/src/index.ts", import.meta.url),
+);
 const piNodeHostEntry = fileURLToPath(
   new URL("../pi-node/src/host.ts", import.meta.url),
 );
@@ -27,6 +30,7 @@ export default defineConfig({
       "@pi-nest/hub": hubEntry,
       "@pi-nest/hub-sync": hubSyncEntry,
       "@pi-nest/memory": memoryEntry,
+      "@pi-nest/guard": guardEntry,
       "@pi-nest/pi-node/host": piNodeHostEntry,
       "@pi-nest/pi-node": piNodeEntry,
     },

@@ -1,0 +1,16 @@
+{
+  "name": "@pi-nest/guard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0"
+  }
+}

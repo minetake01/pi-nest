@@ -11,6 +11,7 @@
     { "path": "../shared" },
     { "path": "../plugins/hub-sync" },
     { "path": "../plugins/memory" },
-    { "path": "../plugins/observer" }
+    { "path": "../plugins/observer" },
+    { "path": "../plugins/guard" }
   ]
 }
