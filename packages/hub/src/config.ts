@@ -119,6 +119,7 @@ function parseTokens(env: NodeJS.ProcessEnv): BearerTokenRecord[] {
         `PI_NEST_HUB_BEARER_TOKENS[${index}]`,
       );
       const scopes = record["scopes"];
+      const nodeId = record["node_id"];
       return {
         token: expectString(
           record["token"],
@@ -134,6 +135,14 @@ function parseTokens(env: NodeJS.ProcessEnv): BearerTokenRecord[] {
               scopes: expectStringArray(
                 scopes,
                 `PI_NEST_HUB_BEARER_TOKENS[${index}].scopes`,
+              ),
+            }),
+        ...(nodeId === undefined
+          ? {}
+          : {
+              node_id: expectString(
+                nodeId,
+                `PI_NEST_HUB_BEARER_TOKENS[${index}].node_id`,
               ),
             }),
       };

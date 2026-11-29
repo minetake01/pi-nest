@@ -84,7 +84,7 @@ export function loadNodeConfig(
     "",
   );
   const stateDir = resolve(
-    env["PI_NEST_NODE_STATE_DIR"] ?? join(process.cwd(), ".pi-nest-node"),
+    env["PI_NEST_NODE_STATE_DIR"] ?? join(homedir(), ".pi-nest", "node"),
   );
   const harnessDirRaw = env["PI_NEST_NODE_HARNESS_DIR"];
   return {

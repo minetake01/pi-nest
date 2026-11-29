@@ -417,7 +417,7 @@ async function route(
   if (blobMatch !== null) {
     const key = decodePathSegment(blobMatch[1]!, "blob key");
     if (method === "PUT") {
-      requireAnyScope(principal, ["hub:write"]);
+      requireAnyScope(principal, ["hub:write", "hub:node"]);
       const data = await readBody(request, MAX_BLOB_BYTES);
       if (data.length === 0) {
         throw new HttpError(400, "invalid_request", "Blob body is required");

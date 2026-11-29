@@ -197,6 +197,10 @@ export class SessionRuntime {
         );
       }
       await session.bindExtensions({ mode: "rpc" });
+      const core = await this.deps.memory.getGlobalCore();
+      if (!Array.isArray(core)) {
+        throw new Error("MemoryProvider.getGlobalCore did not return an array");
+      }
       const names = new Set(session.getAllTools().map((tool) => tool.name));
       for (const name of ["session_list", "session_search", "session_read"]) {
         if (!names.has(name)) {

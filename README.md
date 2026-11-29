@@ -214,7 +214,7 @@ node packages/pi-node/dist/main.js
 | `PI_NEST_HUB_TOKEN` | 必須 | node 用 Bearer |
 | `PI_NEST_NODE_ID` | 必須 | 永続的な node 識別子 |
 | `PI_NEST_NODE_EPOCH` | `1` | 初期 epoch（永続状態が優先） |
-| `PI_NEST_NODE_STATE_DIR` | `./.pi-nest-node` | project map / epoch / revision 状態 |
+| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | project map / epoch / revision 状態 |
 | `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | harness 専用 Pi agent dir |
 | `PI_NEST_NODE_HARNESS_DIR` | - | revision を置く harness ディレクトリ |
 | `PI_NEST_NODE_HARNESS_REVISION` | - | 起動する revision（HARNESS_DIR 指定時は必須） |
