@@ -350,6 +350,7 @@ function setup(options: {
   events?: CanonicalEvent[];
   maxConsecutiveSteers?: number;
   steerFail?: boolean;
+  timeoutMs?: number;
 } = {}): {
   pi: FakePi & {
     on(event: string, handler: (event: unknown, ctx: unknown) => unknown): void;
@@ -386,7 +387,7 @@ function setup(options: {
     session_id: "session-1",
     project_id: "p1",
     max_consecutive_steers: options.maxConsecutiveSteers ?? 3,
-    timeout_ms: 1000,
+    timeout_ms: options.timeoutMs ?? 1000,
     history_limit: 20,
     max_units: 10,
     max_events: 10,
@@ -644,6 +645,23 @@ describe("observer decisions", () => {
     expect(proxy.decisions[0]).toMatchObject({
       decision: "silent",
       error: expect.stringContaining("model exploded"),
+    });
+  });
+
+  it("times out a hung judge and records a silent error", async () => {
+    const judge = judgeWith({
+      stage1: () => new Promise<Stage1Result>(() => undefined),
+    });
+    const { pi, proxy, steer } = setup({ judge, timeoutMs: 20 });
+    const ctx = context();
+    await fire(pi, "session_start", {}, ctx);
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("output"), ctx);
+
+    expect(steer.calls).toEqual([]);
+    expect(proxy.decisions[0]).toMatchObject({
+      decision: "silent",
+      error: expect.stringContaining("timed out"),
     });
   });
 

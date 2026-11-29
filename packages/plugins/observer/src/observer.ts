@@ -180,7 +180,6 @@ export function createObserverExtension(
     const timer = setTimeout(() => {
       controller.abort(new Error("observer judge timed out"));
     }, deps.timeout_ms);
-    timer.unref();
     const aborted = new Promise<never>((_resolve, reject) => {
       controller.signal.addEventListener(
         "abort",
@@ -239,6 +238,7 @@ export function createObserverExtension(
       signal?: Stage1Signal;
       suppressed?: ProxyDecisionPayload["suppressed"];
       error?: string;
+      reason?: string;
     },
   ): Promise<void> {
     try {
@@ -256,6 +256,7 @@ export function createObserverExtension(
           ? {}
           : { suppressed: options.suppressed }),
         ...(options.error === undefined ? {} : { error: options.error }),
+        ...(options.reason === undefined ? {} : { reason: options.reason }),
       });
     } catch (error) {
       log(deps, `failed to record silent decision: ${errorMessage(error)}`);
@@ -263,11 +264,17 @@ export function createObserverExtension(
     turn.recordedThisTurn = true;
   }
 
-  async function recordSilentOnce(hook: ProxyHook): Promise<void> {
+  async function recordSilentOnce(
+    hook: ProxyHook,
+    reason?: string,
+  ): Promise<void> {
     if (turn.recordedThisTurn) {
       return;
     }
-    await recordSilent(hook, { stage: 1 });
+    await recordSilent(hook, {
+      stage: 1,
+      ...(reason === undefined ? {} : { reason }),
+    });
   }
 
   async function buildGrounding(
@@ -369,6 +376,7 @@ export function createObserverExtension(
     unitIds: string[];
     summary?: string;
     options?: string[];
+    reason: string;
   }> {
     const allowedEvents = new Map<string, GroundingEvent>();
     for (const event of [...grounding.events, ...grounding.prior_events]) {
@@ -379,7 +387,12 @@ export function createObserverExtension(
     );
 
     if (result.decision === "silent") {
-      return { decision: "silent", evidence: [], unitIds: [] };
+      return {
+        decision: "silent",
+        evidence: [],
+        unitIds: [],
+        reason: result.reason,
+      };
     }
 
     const unitIds = [...new Set(result.unit_ids)];
@@ -432,6 +445,7 @@ export function createObserverExtension(
         evidence,
         unitIds,
         summary,
+        reason: result.reason,
         ...(result.options === undefined
           ? {}
           : { options: result.options }),
@@ -443,6 +457,7 @@ export function createObserverExtension(
       content: result.content!,
       evidence,
       unitIds,
+      reason: result.reason,
     };
   }
 
@@ -464,6 +479,7 @@ export function createObserverExtension(
     const content = validated.content!;
     const evidence = validated.evidence;
     const unitIds = validated.unitIds;
+    const reason = validated.reason;
 
     if (deps.mode === "shadow") {
       await recordDecision({
@@ -475,6 +491,7 @@ export function createObserverExtension(
         content,
         evidence,
         unit_ids: unitIds,
+        reason,
       });
       turn.recordedThisTurn = true;
       return;
@@ -486,6 +503,7 @@ export function createObserverExtension(
         stage: 2,
         signal,
         suppressed: "duplicate_evidence",
+        reason,
       });
       return;
     }
@@ -494,6 +512,7 @@ export function createObserverExtension(
         stage: 2,
         signal,
         suppressed: "steer_limit",
+        reason,
       });
       return;
     }
@@ -505,6 +524,7 @@ export function createObserverExtension(
         stage: 2,
         signal,
         error: `steer failed: ${errorMessage(error)}`,
+        reason,
       });
       return;
     }
@@ -523,6 +543,7 @@ export function createObserverExtension(
         content,
         evidence,
         unit_ids: unitIds,
+        reason,
       });
     } catch (error) {
       log(deps, `failed to record steer decision: ${errorMessage(error)}`);
@@ -549,6 +570,7 @@ export function createObserverExtension(
         unit_ids: validated.unitIds,
         summary,
         ...(options === undefined ? {} : { options }),
+        reason: validated.reason,
       });
       turn.recordedThisTurn = true;
       return;
@@ -633,7 +655,10 @@ export function createObserverExtension(
       const signal = stage1.signal;
       if (signal === "none") {
         if (observation.hook === "turn_end") {
-          await recordSilentOnce(observation.hook);
+          await recordSilentOnce(
+            observation.hook,
+            stage1.reason || "stage 1 found no signal",
+          );
         }
         return;
       }
@@ -689,6 +714,8 @@ export function createObserverExtension(
           stage: 2,
           signal,
           suppressed: "no_evidence",
+          reason:
+            validated.reason || "stage 2 found no grounded intervention",
         });
         return;
       }
