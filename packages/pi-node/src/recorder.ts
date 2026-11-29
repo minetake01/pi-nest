@@ -100,6 +100,9 @@ export class EventRecorder {
       payload,
       ts: nowRfc3339(),
     });
+    if (this.fatalError !== null) {
+      throw this.fatalError;
+    }
   }
 
   noteSteer(

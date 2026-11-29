@@ -269,9 +269,9 @@ export class SessionRuntime {
       null;
     const mappedProjectId = await this.deps.projects.projectForPath(input.cwd);
     const projectId =
-      restored.meta === null
-        ? (await this.resolveProject(input.cwd, null)).projectId
-        : mappedProjectId ?? eventProjectId;
+      mappedProjectId ??
+      eventProjectId ??
+      (await this.resolveProject(input.cwd, null)).projectId;
     if (projectId !== null && mappedProjectId === null) {
       await this.deps.projects.remember(input.cwd, projectId);
     }
@@ -317,11 +317,14 @@ export class SessionRuntime {
     }
     session.running = true;
     try {
-      await session.agent.prompt(
-        text,
-        images.length === 0 ? undefined : { images },
-      );
-      await session.recorder.flush();
+      try {
+        await session.agent.prompt(
+          text,
+          images.length === 0 ? undefined : { images },
+        );
+      } finally {
+        await session.recorder.flush();
+      }
       return stopReasonFor(session.agent);
     } finally {
       session.running = false;
@@ -465,6 +468,11 @@ export class SessionRuntime {
       },
     });
 
+    session.subscribe((event) => {
+      if (event.type === "entry_appended") {
+        recorder.recordEntry(event.entry as SessionEntry);
+      }
+    });
     await session.bindExtensions({
       mode: "rpc",
       onError: (error) => {
@@ -474,11 +482,6 @@ export class SessionRuntime {
           `[pi-node] extension error ${error.extensionPath} ${error.event}: ${error.error}\n`,
         );
       },
-    });
-    session.subscribe((event) => {
-      if (event.type === "entry_appended") {
-        recorder.recordEntry(event.entry as SessionEntry);
-      }
     });
     await recorder.recordSessionMeta(input.cwd, input.title);
     return { agent: session, recorder };

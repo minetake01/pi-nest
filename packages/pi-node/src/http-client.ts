@@ -116,8 +116,8 @@ export class HubHttpClient implements HubClient {
     limit?: number;
   } = {}): Promise<SessionSummary[]> {
     const params = new URLSearchParams();
-    if (query.project_id !== undefined) {
-      params.set("project_id", query.project_id ?? "");
+    if (query.project_id !== undefined && query.project_id !== null) {
+      params.set("project_id", query.project_id);
     }
     if (query.status !== undefined) {
       params.set("status", query.status);
@@ -140,7 +140,20 @@ export class HubHttpClient implements HubClient {
   async appendEvent(event: CanonicalEvent): Promise<void> {
     const response = await this.send("POST", "/api/events", event);
     if (response.status === 409) {
-      return;
+      let code: string | undefined;
+      try {
+        const body = (await response.json()) as ErrorEnvelope;
+        code = body.error?.code;
+      } catch {
+        // The status is still a conflict.
+      }
+      if (code === "duplicate_event") {
+        return;
+      }
+      throw new HubClientError(
+        `Hub rejected event ${event.event_id} with conflict ${code ?? "unknown"}`,
+        { status: 409, code: code ?? null, retryable: false },
+      );
     }
     await this.ensureOk(response);
   }
