@@ -1,0 +1,113 @@
+import {
+  parseProxyDecisionPayload,
+  type CanonicalEvent,
+  type HubReader,
+} from "@pi-nest/shared";
+
+export interface ObserverSessionState {
+  consecutiveSteers: number;
+  injectedKeys: Set<string>;
+}
+
+const PAGE_SIZE = 5000;
+
+export async function readAllSessionEvents(
+  reader: HubReader,
+  sessionId: string,
+): Promise<CanonicalEvent[]> {
+  const events: CanonicalEvent[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await reader.readEvents({
+      session_id: sessionId,
+      ...(after === undefined ? {} : { after_event_id: after }),
+      limit: PAGE_SIZE,
+    });
+    events.push(...page);
+    if (page.length < PAGE_SIZE) {
+      return events;
+    }
+    after = page[page.length - 1]!.event_id;
+  }
+}
+
+function isHumanInput(event: CanonicalEvent): boolean {
+  return (
+    event.actor === "user" &&
+    (event.kind === "prompt" ||
+      event.kind === "entry" ||
+      event.kind === "steer")
+  );
+}
+
+function addEvidenceKeys(keys: Set<string>, evidence: unknown): void {
+  if (!Array.isArray(evidence)) {
+    return;
+  }
+  for (const item of evidence) {
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      typeof (item as { event_id?: unknown }).event_id === "string"
+    ) {
+      keys.add(`event:${(item as { event_id: string }).event_id}`);
+    }
+  }
+}
+
+/**
+ * Rebuild the anti-loop state from the canonical log so a session handed to
+ * another node or resumed later keeps the same steer budget and dedupe set.
+ * Only delivered (`steer` actor proxy) events consume the budget; a failed
+ * steer never produces one.
+ */
+export function reconstructObserverState(
+  events: readonly CanonicalEvent[],
+): { state: ObserverSessionState; errors: string[] } {
+  const state: ObserverSessionState = {
+    consecutiveSteers: 0,
+    injectedKeys: new Set(),
+  };
+  const errors: string[] = [];
+
+  for (const event of events) {
+    if (isHumanInput(event)) {
+      state.consecutiveSteers = 0;
+      state.injectedKeys.clear();
+      continue;
+    }
+    if (event.kind === "proxy_decision") {
+      try {
+        const payload = parseProxyDecisionPayload(event.payload);
+        if (payload.mode === "active" && payload.decision === "steer") {
+          for (const unitId of payload.unit_ids) {
+            state.injectedKeys.add(`unit:${unitId}`);
+          }
+          addEvidenceKeys(state.injectedKeys, payload.evidence);
+        }
+      } catch (error) {
+        errors.push(
+          `proxy_decision ${event.event_id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+      continue;
+    }
+    if (event.kind === "steer" && event.actor === "proxy") {
+      state.consecutiveSteers += 1;
+      if (
+        typeof event.payload === "object" &&
+        event.payload !== null &&
+        "evidence" in event.payload
+      ) {
+        addEvidenceKeys(
+          state.injectedKeys,
+          (event.payload as { evidence: unknown }).evidence,
+        );
+      }
+    }
+  }
+
+  return { state, errors };
+}

@@ -74,6 +74,30 @@ importers:
         specifier: ^1.3.27
         version: 1.4.7
 
+  packages/plugins/memory:
+    dependencies:
+      '@earendil-works/pi-coding-agent':
+        specifier: ^1.7.0
+        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
+      '@pi-nest/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      typebox:
+        specifier: ^1.3.27
+        version: 1.4.7
+
+  packages/plugins/observer:
+    dependencies:
+      '@earendil-works/pi-coding-agent':
+        specifier: ^1.7.0
+        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
+      '@pi-nest/hub-sync':
+        specifier: workspace:*
+        version: link:../hub-sync
+      '@pi-nest/shared':
+        specifier: workspace:*
+        version: link:../../shared
+
   packages/shared:
     dependencies:
       '@agentclientprotocol/sdk':

@@ -1,0 +1,114 @@
+import type {
+  ExtensionContext,
+  ModelRegistry,
+} from "@earendil-works/pi-coding-agent";
+import type {
+  MemoryProvider,
+  MemoryScope,
+  MemoryUnit,
+  ProxyDecisionPayload,
+  ProxyEventSink,
+  ProxyHook,
+  ProxyMode,
+  ProxyNeedsHumanPayload,
+  ProxyNotifier,
+  ProxySteerSink,
+  HubReader,
+  Stage1Signal,
+  SteeringEvidence,
+} from "@pi-nest/shared";
+
+export type ObserverMode = ProxyMode;
+
+export type PiModel = NonNullable<ExtensionContext["model"]>;
+
+/** The bounded slice of a turn the observer is allowed to look at. */
+export interface Observation {
+  hook: ProxyHook;
+  user_prompt: string;
+  prior_output: string;
+  thinking: string;
+  output: string;
+  tool_calls: Array<{ name: string; input: unknown }>;
+}
+
+export interface GroundingEvent {
+  event_id: string;
+  session_id: string;
+  ts: string;
+  text: string;
+}
+
+export interface Grounding {
+  units: MemoryUnit[];
+  events: GroundingEvent[];
+  prior_events: GroundingEvent[];
+}
+
+export interface Stage1Request {
+  stage: 1;
+  observation: Observation;
+  core: string;
+}
+
+export interface Stage1Result {
+  signal: Stage1Signal | "none";
+  reason: string;
+}
+
+export interface Stage2Request {
+  stage: 2;
+  signal: Stage1Signal;
+  observation: Observation;
+  grounding: Grounding;
+}
+
+export interface Stage2Result {
+  decision: "silent" | "steer" | "needs_human";
+  reason: string;
+  content?: string;
+  evidence: SteeringEvidence[];
+  unit_ids: string[];
+  summary?: string;
+  options?: string[];
+}
+
+export interface JudgeContext {
+  modelRegistry: ModelRegistry;
+  model: PiModel | undefined;
+  signal: AbortSignal;
+}
+
+/** Injected so tests never need a model and the host can pick a small one. */
+export interface ObserverJudge {
+  stage1(request: Stage1Request, context: JudgeContext): Promise<Stage1Result>;
+  stage2(request: Stage2Request, context: JudgeContext): Promise<Stage2Result>;
+}
+
+export interface ObserverDependencies {
+  mode: ObserverMode;
+  judge: ObserverJudge;
+  reader: HubReader;
+  memory: MemoryProvider;
+  proxy: ProxyEventSink;
+  steer: ProxySteerSink;
+  notify: ProxyNotifier;
+  scopes: MemoryScope[];
+  session_id: string;
+  project_id: string | null;
+  max_consecutive_steers: number;
+  timeout_ms: number;
+  history_limit: number;
+  max_units: number;
+  max_events: number;
+  logger?: (message: string) => void;
+}
+
+export interface DecisionContext {
+  hook: ProxyHook;
+  stage: 1 | 2;
+  signal?: Stage1Signal;
+}
+
+export type ProxyDecision = ProxyDecisionPayload;
+export type ProxyNeedsHuman = ProxyNeedsHumanPayload;
