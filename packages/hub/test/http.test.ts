@@ -1,0 +1,167 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeEvent } from "./support/events.js";
+import {
+  httpJson,
+  startTestHub,
+  type TestHub,
+} from "./support/server.js";
+
+let testHub: TestHub;
+
+beforeEach(async () => {
+  testHub = await startTestHub();
+});
+
+afterEach(async () => {
+  await testHub.close();
+});
+
+describe("HTTP transport", () => {
+  it("serves health without auth and rejects missing or invalid tokens", async () => {
+    expect(
+      (await httpJson(testHub.baseUrl, "/healthz", { token: null })).status,
+    ).toBe(200);
+
+    const missing = await httpJson(testHub.baseUrl, "/api/sessions", {
+      token: null,
+    });
+    expect(missing.status).toBe(401);
+
+    const invalid = await httpJson(testHub.baseUrl, "/api/sessions", {
+      token: "wrong",
+    });
+    expect(invalid.status).toBe(401);
+
+    const valid = await httpJson(testHub.baseUrl, "/api/sessions");
+    expect(valid.status).toBe(200);
+  });
+
+  it("appends and reads canonical events without exposing mutation routes", async () => {
+    const event = makeEvent({ payload: { text: "through http" } });
+    const created = await httpJson(testHub.baseUrl, "/api/events", {
+      method: "POST",
+      body: event,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body).toEqual({ event_id: event.event_id });
+
+    const listed = await httpJson(
+      testHub.baseUrl,
+      "/api/events?session_id=session-1",
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({
+      events: [{ event_id: event.event_id }],
+    });
+
+    const searched = await httpJson(
+      testHub.baseUrl,
+      "/api/events/search?q=through",
+    );
+    expect(searched.status).toBe(200);
+    expect(searched.body).toMatchObject({
+      events: [{ event_id: event.event_id }],
+    });
+
+    const update = await httpJson(
+      testHub.baseUrl,
+      `/api/events/${event.event_id}`,
+      { method: "PUT", body: { text: "mutate" } },
+    );
+    expect(update.status).toBe(404);
+  });
+
+  it("rejects invalid events with a validation error", async () => {
+    const response = await httpJson(testHub.baseUrl, "/api/events", {
+      method: "POST",
+      body: { event_id: "not-an-event" },
+    });
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({
+      error: { code: "invalid_request" },
+    });
+  });
+
+  it("creates projects, resolves aliases, and appends aliases", async () => {
+    const created = await httpJson(testHub.baseUrl, "/api/projects", {
+      method: "POST",
+      body: {
+        name: "PiNest",
+        aliases: ["git@github.com:Foo/Bar.git"],
+      },
+    });
+    expect(created.status).toBe(201);
+    const project = (created.body as { project: { project_id: string } })
+      .project;
+    expect(project.project_id).toBeTruthy();
+
+    const resolved = await httpJson(
+      testHub.baseUrl,
+      "/api/projects/resolve?alias=ssh%3A%2F%2Fgit%40github.com%2FFoo%2FBar.git",
+    );
+    expect(resolved.status).toBe(200);
+    expect(resolved.body).toMatchObject({
+      project: { project_id: project.project_id },
+    });
+
+    const added = await httpJson(
+      testHub.baseUrl,
+      `/api/projects/${project.project_id}/aliases`,
+      {
+        method: "POST",
+        body: { alias: "https://gitlab.com/team/other.git" },
+      },
+    );
+    expect(added.status).toBe(200);
+    expect(added.body).toMatchObject({
+      project: {
+        aliases: [
+          "https://github.com/foo/bar",
+          "https://gitlab.com/team/other",
+        ],
+      },
+    });
+  });
+
+  it("stores runner cursors and enforces monotonicity", async () => {
+    const first = makeEvent({ ts: "2026-01-01T00:00:00.000Z" });
+    const second = makeEvent({ ts: "2026-01-01T00:00:01.000Z" });
+    await testHub.hub.appendEvent(first);
+    await testHub.hub.appendEvent(second);
+
+    const missing = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta-runner",
+    );
+    expect(missing.status).toBe(404);
+
+    const advanced = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta-runner",
+      {
+        method: "PUT",
+        body: { last_processed_event_id: second.event_id },
+      },
+    );
+    expect(advanced.status).toBe(204);
+
+    const read = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta-runner",
+    );
+    expect(read.body).toEqual({
+      name: "meta-runner",
+      last_processed_event_id: second.event_id,
+    });
+
+    const regressed = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta-runner",
+      {
+        method: "PUT",
+        body: { last_processed_event_id: first.event_id },
+      },
+    );
+    expect(regressed.status).toBe(409);
+  });
+});
