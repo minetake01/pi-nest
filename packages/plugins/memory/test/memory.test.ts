@@ -660,6 +660,46 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
     ]);
   });
 
+  it("serializes concurrent patches across providers in one process", async () => {
+    const reader = new FakeReader();
+    const blobs = new FakeBlobs();
+    const options = {
+      reader,
+      blobs,
+      projectId: null,
+      now: () => "2026-02-01T00:00:00.000Z",
+    };
+    const first = new BlobMemoryProvider(options);
+    const second = new BlobMemoryProvider(options);
+    const source = reader.add(
+      textEvent({
+        id: "event-1",
+        text: "policy",
+        ts: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+
+    await Promise.all([
+      first.applyPatch([
+        {
+          op: "put",
+          unit: unit("unit-1", "global", "x", [evidence(source, "policy")]),
+        },
+      ]),
+      second.applyPatch([
+        {
+          op: "put",
+          unit: unit("unit-2", "global", "y", [evidence(source, "policy")]),
+        },
+      ]),
+    ]);
+
+    expect((await first.getGlobalCore()).map((item) => item.id)).toEqual([
+      "unit-1",
+      "unit-2",
+    ]);
+  });
+
   it("fails loudly on a corrupt state blob", async () => {
     const { blobs, provider } = setup();
     blobs.writeJson("memory/v1/scopes/global/state.json", {

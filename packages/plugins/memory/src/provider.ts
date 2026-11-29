@@ -56,6 +56,13 @@ const DEFAULT_PREFIX = "memory/v1";
 const DEFAULT_SEARCH_LIMIT = 20;
 
 /**
+ * All providers in one process share this tail. Sessions on the same node use
+ * separate provider instances, but a lost update between them would still be a
+ * bug, so the serialization is process-wide.
+ */
+let processWriteTail: Promise<unknown> = Promise.resolve();
+
+/**
  * Phase 3 memory: one immutable-state blob per scope, verified against the
  * canonical event log on every write. Writes are serialized per process so two
  * sessions on the same node cannot lose each other's patch. Cross-process
@@ -67,7 +74,6 @@ export class BlobMemoryProvider implements MemoryProvider {
   private readonly prefix: string;
   private readonly readScopes: MemoryScope[];
   private readonly now: () => string;
-  private writeTail: Promise<unknown> = Promise.resolve();
 
   constructor(options: BlobMemoryProviderOptions) {
     this.options = options;
@@ -476,8 +482,8 @@ export class BlobMemoryProvider implements MemoryProvider {
   }
 
   private serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.writeTail.then(operation, operation);
-    this.writeTail = run.then(
+    const run = processWriteTail.then(operation, operation);
+    processWriteTail = run.then(
       () => undefined,
       () => undefined,
     );
