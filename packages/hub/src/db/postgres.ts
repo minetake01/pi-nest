@@ -129,6 +129,7 @@ const DEFAULT_SESSION_LIMIT = 100;
 const MAX_SESSION_LIMIT = 1000;
 
 interface EventRow {
+  seq: string | number;
   event_id: string;
   session_id: string;
   parent_session_id: string | null;
@@ -158,6 +159,7 @@ interface SessionRow {
   project_id: string | null;
   cwd: string | null;
   title: string | null;
+  needs_human: boolean | number;
 }
 
 interface SessionOwnerRow {
@@ -282,7 +284,7 @@ export class PostgresHubDatabase implements HubDatabase {
 
   async getEvent(eventId: string): Promise<CanonicalEvent | null> {
     const result = await this.driver.query<EventRow>(
-      `SELECT event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
+      `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
        FROM canonical_events WHERE event_id = $1`,
       [eventId],
     );
@@ -347,7 +349,7 @@ export class PostgresHubDatabase implements HubDatabase {
     const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
 
     const result = await this.driver.query<EventRow>(
-      `SELECT event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
+      `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
        FROM canonical_events
        ${where}
        ORDER BY seq ASC
@@ -384,7 +386,7 @@ export class PostgresHubDatabase implements HubDatabase {
     parameters.push(limit);
 
     const result = await this.driver.query<EventRow>(
-      `SELECT event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
+      `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
        FROM canonical_events
        WHERE ${conditions.join(" AND ")}
        ORDER BY seq DESC
@@ -399,6 +401,18 @@ export class PostgresHubDatabase implements HubDatabase {
       `WITH latest AS (
          SELECT session_id, MAX(seq) AS seq
          FROM canonical_events
+         GROUP BY session_id
+       ),
+       human AS (
+         SELECT session_id, MAX(seq) AS seq
+         FROM canonical_events
+         WHERE actor = 'user' AND kind IN ('prompt', 'entry', 'steer')
+         GROUP BY session_id
+       ),
+       needs AS (
+         SELECT session_id, MAX(seq) AS seq
+         FROM canonical_events
+         WHERE kind = 'needs_human'
          GROUP BY session_id
        )
        SELECT e.session_id, e.parent_session_id, e.meta->>'node_id' AS node_id,
@@ -424,14 +438,22 @@ export class PostgresHubDatabase implements HubDatabase {
                 WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
                 ORDER BY m.seq DESC
                 LIMIT 1
-              ) AS title
+              ) AS title,
+              CASE
+                WHEN needs.seq IS NOT NULL
+                 AND (human.seq IS NULL OR needs.seq > human.seq)
+                THEN TRUE ELSE FALSE
+              END AS needs_human
        FROM canonical_events e
        JOIN latest l ON l.seq = e.seq
+       LEFT JOIN human ON human.session_id = e.session_id
+       LEFT JOIN needs ON needs.session_id = e.session_id
        ORDER BY e.seq DESC`,
     );
 
     const summaries: SessionSummary[] = result.rows.map((row) => {
-      const needsHuman = row.kind === "needs_human";
+      const needsHuman =
+        row.needs_human === true || row.needs_human === 1;
       const status: SessionStatus = needsHuman ? "needs_human" : "idle";
       return {
         session_id: row.session_id,
@@ -807,6 +829,11 @@ export class PostgresHubDatabase implements HubDatabase {
       typeof row.payload === "string"
         ? (JSON.parse(row.payload) as unknown)
         : row.payload;
+    const seq =
+      typeof row.seq === "string" ? Number(row.seq) : row.seq;
+    if (!Number.isSafeInteger(seq) || seq < 0) {
+      throw new Error(`Postgres column seq is not a non-negative integer`);
+    }
 
     return parseCanonicalEvent({
       event_id: row.event_id,
@@ -817,6 +844,7 @@ export class PostgresHubDatabase implements HubDatabase {
       kind: row.kind,
       payload,
       meta,
+      seq,
     });
   }
 }

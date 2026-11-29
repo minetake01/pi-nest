@@ -365,8 +365,25 @@ export class SqliteHubDatabase implements HubDatabase {
            SELECT session_id, MAX(seq) AS seq
            FROM canonical_events
            GROUP BY session_id
+         ),
+         human AS (
+           SELECT session_id, MAX(seq) AS seq
+           FROM canonical_events
+           WHERE actor = 'user' AND kind IN ('prompt', 'entry', 'steer')
+           GROUP BY session_id
+         ),
+         needs AS (
+           SELECT session_id, MAX(seq) AS seq
+           FROM canonical_events
+           WHERE kind = 'needs_human'
+           GROUP BY session_id
          )
          SELECT e.session_id, e.parent_session_id, e.node_id, e.kind, e.ts,
+                CASE
+                  WHEN needs.seq IS NOT NULL
+                   AND (human.seq IS NULL OR needs.seq > human.seq)
+                  THEN 1 ELSE 0
+                END AS needs_human,
                 (
                   SELECT p.project_id
                   FROM canonical_events p
@@ -390,13 +407,15 @@ export class SqliteHubDatabase implements HubDatabase {
                 ) AS title
          FROM canonical_events e
          JOIN latest l ON l.seq = e.seq
+         LEFT JOIN human ON human.session_id = e.session_id
+         LEFT JOIN needs ON needs.session_id = e.session_id
          ORDER BY e.seq DESC`,
       )
       .all();
 
     const summaries: SessionSummary[] = rows.map((row) => {
-      const kind = asString(row["kind"], "kind");
-      const needsHuman = kind === "needs_human";
+      const needsHuman =
+        asNumber(row["needs_human"], "needs_human") === 1;
       const status: SessionStatus = needsHuman ? "needs_human" : "idle";
       return {
         session_id: asString(row["session_id"], "session_id"),
@@ -805,6 +824,7 @@ export class SqliteHubDatabase implements HubDatabase {
         git_head: asNullableString(row["git_head"], "git_head"),
         generation: asNumber(row["generation"], "generation"),
       },
+      seq: asNumber(row["seq"], "seq"),
     });
   }
 

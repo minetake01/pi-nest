@@ -58,6 +58,28 @@ describe("Hub session listing", () => {
           }),
         ]);
         hub.locks.release("session-1", secondLease.token);
+
+        await hub.appendEvent(
+          makeEvent({
+            session_id: "session-1",
+            ts: timestamp(2),
+            kind: "prompt",
+            actor: "agent",
+          }),
+        );
+        expect(await hub.listSessions({ needs_human: true })).toEqual([
+          expect.objectContaining({ session_id: "session-1" }),
+        ]);
+
+        await hub.appendEvent(
+          makeEvent({
+            session_id: "session-1",
+            ts: timestamp(3),
+            kind: "prompt",
+            actor: "user",
+          }),
+        );
+        expect(await hub.listSessions({ needs_human: true })).toEqual([]);
       } finally {
         await hub.close();
       }

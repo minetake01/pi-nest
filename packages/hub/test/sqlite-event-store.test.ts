@@ -35,6 +35,7 @@ describe("SqliteHubDatabase event log", () => {
       second.event_id,
       third.event_id,
     ]);
+    expect(all.map((event) => event.seq)).toEqual([1, 2, 3]);
 
     const tail = await database.readEvents({
       session_id: "session-1",
@@ -131,6 +132,56 @@ describe("SqliteHubDatabase event log", () => {
     expect(needingHuman.map((session) => session.session_id)).toEqual([
       "session-2",
     ]);
+    await database.close();
+  });
+
+  it("keeps needs_human until a human prompt or steer arrives", async () => {
+    const database = await openDatabase();
+    await database.appendEvent(
+      makeEvent({
+        session_id: "session-1",
+        ts: timestamp(0),
+        kind: "prompt",
+      }),
+    );
+    await database.appendEvent(
+      makeEvent({
+        session_id: "session-1",
+        ts: timestamp(1),
+        kind: "needs_human",
+        actor: "proxy",
+      }),
+    );
+    await database.appendEvent(
+      makeEvent({
+        session_id: "session-1",
+        ts: timestamp(2),
+        kind: "prompt",
+        actor: "agent",
+      }),
+    );
+
+    expect(await database.listSessions({ needs_human: true })).toEqual([
+      expect.objectContaining({
+        session_id: "session-1",
+        needs_human: true,
+        status: "needs_human",
+      }),
+    ]);
+
+    await database.appendEvent(
+      makeEvent({
+        session_id: "session-1",
+        ts: timestamp(3),
+        kind: "prompt",
+        actor: "user",
+      }),
+    );
+    expect(await database.listSessions({ needs_human: true })).toEqual([]);
+    expect((await database.listSessions())[0]).toMatchObject({
+      needs_human: false,
+      status: "idle",
+    });
     await database.close();
   });
 
