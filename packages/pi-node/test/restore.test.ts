@@ -10,6 +10,18 @@ import {
 } from "@pi-nest/shared";
 import { replayEntries, restoreSession } from "../src/restore.js";
 
+const user: PiSessionEntry = {
+  type: "message",
+  id: "entry-1",
+  parentId: null,
+  timestamp: "2026-01-01T00:00:01.000Z",
+  message: {
+    role: "user",
+    content: [{ type: "text", text: "hello" }],
+    timestamp: 1,
+  },
+};
+
 const assistant: PiSessionEntry = {
   type: "message",
   id: "entry-2",
@@ -38,7 +50,7 @@ const assistant: PiSessionEntry = {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
     stopReason: "toolUse",
-    timestamp: 1,
+    timestamp: 2,
   },
 };
 
@@ -53,9 +65,42 @@ const toolResult: PiSessionEntry = {
     toolName: "read",
     content: [{ type: "text", text: "file contents" }],
     isError: false,
-    timestamp: 2,
+    timestamp: 3,
   },
 };
+
+function compactionEntry(
+  id: string,
+  parentId: string | null,
+  firstKeptEntryId: string,
+  summary = "compacted",
+): PiSessionEntry {
+  return {
+    type: "compaction",
+    id,
+    parentId,
+    timestamp: "2026-01-01T00:00:04.000Z",
+    summary,
+    firstKeptEntryId,
+    tokensBefore: 100,
+  };
+}
+
+function branchSummaryEntry(
+  id: string,
+  parentId: string | null,
+  fromId: string,
+  summary = "branch",
+): PiSessionEntry {
+  return {
+    type: "branch_summary",
+    id,
+    parentId,
+    timestamp: "2026-01-01T00:00:05.000Z",
+    fromId,
+    summary,
+  };
+}
 
 function entryEvent(entry: PiSessionEntry): CanonicalEvent {
   return createCanonicalEvent({
@@ -133,6 +178,7 @@ describe("restore and replay", () => {
         },
         ts: "2026-01-01T00:00:00.000Z",
       }),
+      entryEvent(user),
       entryEvent(assistant),
       entryEvent(toolResult),
     ];
@@ -152,13 +198,75 @@ describe("restore and replay", () => {
       "session",
       "message",
       "message",
+      "message",
     ]);
     expect(restored.meta).toMatchObject({ cwd: "/old", title: "demo" });
   });
 
+  it("restores compaction and branch summaries in append order", async () => {
+    const compaction = compactionEntry("entry-4", "entry-3", "entry-1");
+    const summary = branchSummaryEntry("entry-5", "entry-4", "entry-2");
+    const after = {
+      ...user,
+      id: "entry-6",
+      parentId: "entry-5",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "after" }],
+        timestamp: 6,
+      },
+    } satisfies PiSessionEntry;
+    const restored = await restoreSession(
+      new Reader([
+        entryEvent(user),
+        entryEvent(assistant),
+        entryEvent(toolResult),
+        entryEvent(compaction),
+        entryEvent(summary),
+        entryEvent(after),
+      ]),
+      blobs,
+      "session-1",
+      "/work",
+    );
+
+    expect(restored.entries.map((entry) => entry.type)).toEqual([
+      "session",
+      "message",
+      "message",
+      "message",
+      "compaction",
+      "branch_summary",
+      "message",
+    ]);
+    expect(restored.entries[4]).toMatchObject({
+      firstKeptEntryId: "entry-1",
+      summary: "compacted",
+    });
+  });
+
+  it("accepts a self-retaining compaction", async () => {
+    const compaction = compactionEntry("entry-4", "entry-1", "entry-4");
+    const restored = await restoreSession(
+      new Reader([entryEvent(user), entryEvent(compaction)]),
+      blobs,
+      "session-1",
+      "/work",
+    );
+    expect(restored.entries.map((entry) => entry.type)).toEqual([
+      "session",
+      "message",
+      "compaction",
+    ]);
+  });
+
   it("replays assistant text and tool calls as ACP updates", async () => {
     const restored = await restoreSession(
-      new Reader([entryEvent(assistant), entryEvent(toolResult)]),
+      new Reader([
+        entryEvent(user),
+        entryEvent(assistant),
+        entryEvent(toolResult),
+      ]),
       blobs,
       "session-1",
       "/work",
@@ -169,19 +277,85 @@ describe("restore and replay", () => {
     });
 
     expect(updates[0]).toMatchObject({
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "hello" },
+    });
+    expect(updates[1]).toMatchObject({
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "checking" },
     });
-    expect(updates[1]).toMatchObject({
+    expect(updates[2]).toMatchObject({
       sessionUpdate: "tool_call",
       toolCallId: "call-1",
       status: "completed",
     });
-    expect(updates[2]).toMatchObject({
+    expect(updates[3]).toMatchObject({
       sessionUpdate: "tool_call_update",
       toolCallId: "call-1",
       status: "completed",
     });
+  });
+
+  it("tags replayed summaries with their entry type", async () => {
+    const restored = await restoreSession(
+      new Reader([
+        entryEvent(user),
+        entryEvent(compactionEntry("entry-2", "entry-1", "entry-1")),
+        entryEvent(branchSummaryEntry("entry-3", "entry-2", "entry-1")),
+      ]),
+      blobs,
+      "session-1",
+      "/work",
+    );
+    const updates: Array<Record<string, unknown>> = [];
+    await replayEntries(restored.entries, async (update) => {
+      updates.push(update as Record<string, unknown>);
+    });
+
+    expect(updates[1]).toMatchObject({
+      content: { type: "text", text: "compacted" },
+      _meta: { "pi-nest/entry_type": "compaction" },
+    });
+    expect(updates[2]).toMatchObject({
+      content: { type: "text", text: "branch" },
+      _meta: { "pi-nest/entry_type": "branch_summary" },
+    });
+  });
+
+  it("rejects a duplicate entry id", async () => {
+    await expect(
+      restoreSession(
+        new Reader([entryEvent(user), entryEvent(user)]),
+        blobs,
+        "session-1",
+        "/work",
+      ),
+    ).rejects.toThrow(/duplicate entry id entry-1/);
+  });
+
+  it("rejects an entry whose parent is missing", async () => {
+    await expect(
+      restoreSession(
+        new Reader([entryEvent(assistant)]),
+        blobs,
+        "session-1",
+        "/work",
+      ),
+    ).rejects.toThrow(/references parent entry-1 before it exists/);
+  });
+
+  it("rejects a compaction whose kept entry is missing", async () => {
+    const compaction = compactionEntry("entry-2", "entry-1", "entry-9");
+    await expect(
+      restoreSession(
+        new Reader([entryEvent(user), entryEvent(compaction)]),
+        blobs,
+        "session-1",
+        "/work",
+      ),
+    ).rejects.toThrow(
+      /references firstKeptEntryId entry-9 before it exists/,
+    );
   });
 
   it("fetches and verifies offloaded entries", async () => {
@@ -225,11 +399,11 @@ describe("restore and replay", () => {
     };
 
     const restored = await restoreSession(
-      new Reader([event]),
+      new Reader([entryEvent(user), event]),
       blobStore,
       "session-1",
       "/work",
     );
-    expect(restored.entries[1]).toMatchObject({ id: assistant.id });
+    expect(restored.entries[2]).toMatchObject({ id: assistant.id });
   });
 });

@@ -70,6 +70,44 @@ async function resolveEntry(
 }
 
 /**
+ * Restores assume the log is a single append-only branch. A missing parent
+ * silently truncates Pi's context on load, so a structural defect is fatal
+ * instead of being repaired by guesswork.
+ */
+function validateEntries(
+  entries: readonly SessionEntry[],
+  sessionId: string,
+): void {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (seen.has(entry.id)) {
+      throw new Error(
+        `Session ${sessionId} contains duplicate entry id ${entry.id}`,
+      );
+    }
+    if (entry.parentId !== null && !seen.has(entry.parentId)) {
+      throw new Error(
+        `Session ${sessionId} entry ${entry.id} references parent ${entry.parentId} before it exists`,
+      );
+    }
+    if (entry.type === "compaction") {
+      const kept = entry.firstKeptEntryId;
+      // Self-retaining compaction points at itself; everything else must be an
+      // entry that precedes the compaction.
+      if (
+        typeof kept !== "string" ||
+        (kept !== entry.id && !seen.has(kept))
+      ) {
+        throw new Error(
+          `Session ${sessionId} compaction ${entry.id} references firstKeptEntryId ${String(kept)} before it exists`,
+        );
+      }
+    }
+    seen.add(entry.id);
+  }
+}
+
+/**
  * Rebuilds the exact `FileEntry[]` that Pi's in-memory SessionManager expects.
  * Raw entries are the restore source; no message-level re-synthesis happens.
  */
@@ -97,6 +135,11 @@ export async function restoreSession(
       entry: await resolveEntry(payload, blobs),
     });
   }
+
+  validateEntries(
+    entries.map((item) => item.entry),
+    sessionId,
+  );
 
   const firstTimestamp = events[0]?.ts ?? new Date().toISOString();
   const header: SessionHeader = {
@@ -260,6 +303,9 @@ export async function replayEntries(
           sessionUpdate: "agent_message_chunk",
           messageId: entry.id,
           content: { type: "text", text: entry.summary },
+          // A summary is not an assistant utterance; clients that care can
+          // render it differently while clients that do not still get text.
+          _meta: { "pi-nest/entry_type": entry.type },
         });
       }
     }
