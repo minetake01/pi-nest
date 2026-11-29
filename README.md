@@ -1,9 +1,9 @@
 # PiNest
 
-Piベース自作コーディングエージェントハーネスのモノレポです。Phase 2 では
-`@pi-nest/pi-node` と `@pi-nest/hub-sync` を追加し、Hub を ACP
-エンドポイントとして成立させるための前提改修（scope、node epoch、session
-generation、標準 ACP ライフサイクル）も行っています。
+Piベース自作コーディングエージェントハーネスのモノレポです。Phase 3 では
+`@pi-nest/memory` と `@pi-nest/observer` を追加し、`pi-node` をセッション単位の
+プラグイン DI と proxy 判定の直列追記へ配線しています。Hub の Canonical Event
+Store は記憶スキーマから独立したままで、記憶の派生状態だけを Blob に置きます。
 
 ## 要件
 
@@ -25,19 +25,22 @@ pnpm hub         # ビルド済み Hub を起動
 
 ```text
 packages/
-  shared/                 # Event / Project / Memory / ACP 拡張 / 本文抽出 / Hub client 型
+  shared/                 # Event / Project / Memory / Proxy / ACP 拡張 / 本文抽出 / Hub client 型
   hub/                    # Event Store / Project Store / Owner Store / Cursor / Blob / Relay / Auth
-  pi-node/                # Pi SDK 統合 / ACP ブリッジ / Outbound WS / recorder / 復元
+  pi-node/                # Pi SDK 統合 / セッション単位 DI / ACP ブリッジ / recorder / 復元
   plugins/
-    hub-sync/             # 横断参照ツール / steer evidence 検証 / MemoryProvider DI 口
+    hub-sync/             # 横断参照ツール / steer evidence 検証
+    memory/               # Blob-backed MemoryProvider / 読み取り専用ツール / global core 注入
+    observer/             # Scale 2（2段構え判定、proxy_decision、needs_human、steer）
 ```
 
 `packages/shared` は ACP の JSON-RPC 型とメソッド定数のために
 `@agentclientprotocol/sdk` に依存します。`packages/hub` は
 `@pi-nest/shared`、`ws`、`@aws-sdk/client-s3` に依存します。`packages/pi-node`
-は `@pi-nest/shared`、`@pi-nest/hub-sync`、`@earendil-works/pi-coding-agent`、
-`ws`、ACP SDK に依存します。`hub-sync` は Pi の extension API と TypeBox を
-使います。
+は `@pi-nest/shared`、`@pi-nest/hub-sync`、`@pi-nest/memory`、
+`@pi-nest/observer`、`@earendil-works/pi-coding-agent`、`ws`、ACP SDK に依存します。
+`memory` は Pi 拡張 API と TypeBox、`observer` は `memory` ではなく
+`hub-sync` の evidence 検証と `shared` に依存します。
 
 ## Canonical Event Store
 
@@ -59,9 +62,17 @@ export type EventKind =
 - `EventMeta.generation` は session ownership の世代です。Hub は現在の世代より
   古いイベントを拒否します。
 - イベントの `ts` は Pi の entry timestamp（発話・永続化時点）です。Hub の
-  `seq` が追記順の正本です。
+  `seq` が追記順の正本で、読み取り時だけ `CanonicalEvent.seq` として付きます。
+  Memory のユニット時刻が同じ `stated_at` を持つ場合のタイブレークに使います。
 - `extractEventText(event)` が、イベントから本文テキストを取り出す唯一の純粋
-  関数です。Phase 3 の `MemoryEvidence.quote` 検証もこれを使います。
+  関数です。Memory の `quote` 検証と steer の根拠検証はこれを使います。
+- `proxy_decision` / `needs_human` の payload は `shared/proxy.ts` の
+  `ProxyDecisionPayload` / `ProxyNeedsHumanPayload` で検証します。判定は
+  `mode`（shadow / active）、`stage`、`hook`、`signal`、`evidence`、
+  `unit_ids`、`suppressed`、`error` を持ちます。
+- `needs_human` は advisory です。セッション一覧の `needs_human` は
+  「最新の `needs_human` が最新の人間入力（`actor: "user"` の
+  prompt / entry / steer）より新しい」間だけ立ち、実行自体は止めません。
 
 ### SQLite / Postgres
 
@@ -159,16 +170,22 @@ Hub は次の標準 ACP メソッドを自身で処理します。
   entries)` で Hub のイベント列から復元します。
 - harness 専用 `agentDir` と `noContextFiles: true` を使い、ユーザーの
   `~/.pi/agent` 拡張やプロジェクトの `AGENTS.md` を勝手に混ぜません。
-- `hub-sync` は `extensionFactories` に DI して明示ロードします。
-  `MemoryProvider` は Phase 2 では空実装を注入します。
+- `pluginFactoryFor(context)` でセッションごとに harness を組み立てます。
+  `context` は `session_id` / `project_id` / `generation` / `reader` /
+  `memory` / `proxy` / `steer` / `notify` を持ち、`hub-sync`・`memory`・
+  `observer` はこの口だけを使います。
 - steer は注入前に evidence（`event_id` 実在 + `quote` 包含）を Hub で検証し、
   配信された user entry に来歴を統合して 1 本の `steer` event にします。
+  observer の steer も `ProxySteerSink` 経由で同じ経路を通ります。
+- proxy の判定は `EventRecorder` の同じ直列キューに積みます。`needs_human` が
+  後続 entry に追い越されないためです。追記が成功した後に `_proxy/event`
+  通知を送り、`event_id` / `unit_ids` / `stage` を載せます。
 - 追記は outbox で再送し、409 は成功扱いです。恒久的な追記失敗では無言継続
   せず、セッションを abort してターンを失敗させます。大きい entry は Blob に
   退避します。
-- 起動時に Hub 接続・プラグインロード・3 ツール登録をヘルスチェックし、
-  harness revision の last-known-good があれば自動でロールバックして再試行
-  します。
+- 起動時に Hub 接続・プラグインロード・5 ツール登録・memory 接続・
+  observer フック登録をヘルスチェックし、harness revision の
+  last-known-good があれば自動でロールバックして再試行します。
 
 ### 起動
 
@@ -222,14 +239,85 @@ node packages/pi-node/dist/main.js
 | `PI_NEST_NODE_BLOB_THRESHOLD_BYTES` | `262144` | Blob 退避の閾値 |
 | `PI_NEST_NODE_OUTBOX_ATTEMPTS` | `6` | outbox 最大試行回数 |
 | `PI_NEST_NODE_OUTBOX_DELAY_MS` | `250` | outbox 初回バックオフ |
+| `PI_NEST_NODE_MEMORY_PREFIX` | `memory/v1` | Memory 状態 Blob の接頭辞 |
+| `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
+| `PI_NEST_NODE_OBSERVER_MAX_STEERS` | `3` | 人間入力なしで連続注入できる上限 |
+| `PI_NEST_NODE_OBSERVER_TIMEOUT_MS` | `8000` | Stage 1 / Stage 2 の判定タイムアウト |
+| `PI_NEST_NODE_OBSERVER_HISTORY_LIMIT` | `20` | Stage 2 に渡す前半履歴の件数 |
+| `PI_NEST_NODE_OBSERVER_MAX_UNITS` | `10` | Stage 2 に渡す Memory ユニット数 |
+| `PI_NEST_NODE_OBSERVER_MAX_EVENTS` | `10` | Stage 2 に渡す他セッションイベント数 |
+| `PI_NEST_NODE_OBSERVER_MODEL` | - | 判定に使う `provider/model-id`（未指定はセッションモデル） |
 
 harness revision は次の配置を想定します。
 
 ```text
-<PI_NEST_NODE_HARNESS_DIR>/revisions/<revision>/hub-sync.js
+<PI_NEST_NODE_HARNESS_DIR>/revisions/<revision>/harness.js
 ```
 
-`hub-sync.js` は `createHubSyncExtension({ reader, memory })` を export します。
+`harness.js` は `createHarnessExtension(context)` を export し、`context` から
+必要なプラグインを組み立てた `ExtensionFactory` を返します。revision は
+プラグイン構成（observer の有無や mode を含む）を自分で所有します。
+
+## Memory
+
+`@pi-nest/memory` は `MemoryProvider` の第 1 実装です。Canonical Event Store に
+記憶用の kind は追加せず、Hub の Blob Store だけに派生状態を置きます。
+
+- スコープごとに 1 オブジェクト:
+  `memory/v1/scopes/global/state.json` /
+  `memory/v1/scopes/projects/<encoded project_id>/state.json`。
+  中身は `units`、`tombstones`、`history`、`revision`、`updated_at` です。
+- `applyPatch` は書き込み前に、全 source について `event_id` の実在、
+  `stated_at` と `event.ts` の完全一致、`extractEventText(event)` への
+  `quote` の完全包含を検証します。project スコープの根拠は同じ
+  `project_id` のイベントでなければ拒否します。検証は全件先に行い、
+  1 件でも失敗すれば Blob は変更しません（Fail-Fast）。
+- `put` は id の再利用、存在しない `supersedes` 先、自己参照、同一 patch 内の
+  参照、循環を拒否します。`retire` は内部 tombstone を残し、同じ id の
+  再作成はできません。`supersedes` されたユニットは読み取りから外れます。
+- ユニットの時刻は `max(sources[].stated_at)`、同時刻は Hub `seq`、最後に id で
+  並びます。`getGlobalCore()` は `global` の全アクティブユニットです。
+- 実行中エージェントには `memory_search` / `memory_get` の 2 つだけを公開し、
+  スコープは `["global", "project:<session project>"]` に固定します。
+  `applyPatch` はエージェントに渡しません。
+- セッション開始時に global コアを `pi-nest/memory-core` の custom message と
+  して 1 回だけ注入します。resume 時は復元済みの同 customType を見て
+  再注入しません。
+- 同一プロセス内の patch は直列化します。Blob API に conditional put が
+  ないため、プロセスをまたぐ同時書き込みはまだ fence しません。複数スコープに
+  またがる patch も Blob 単位でしか原子化されません（通常の patch は 1 スコープ）。
+
+## Observer
+
+`@pi-nest/observer` は Scale 2 の監視プラグインです。実行 Pi と同じ
+プロセス・同じセッションに入り、root セッションだけを見ます。
+
+- LLM 判定を呼ぶのは `thinking_end` / `text_end` / `turn_end` だけです。
+  `tool_call` は引数を記録するだけで、ツール実行を判定で遅らせません。
+  `message_update` はトークンごとに await されるため、delta では即座に戻ります。
+- Stage 1 は直近の thinking・tool call・出力（＋極小 global コア）だけを見て
+  `contradiction` / `hesitation` / `fork` / `none` を返します。Stage 2 は兆候が
+  あるときだけ、Memory・同一プロジェクトの他セッション・当該セッションの
+  前半履歴から根拠を照合します。
+- Stage 2 が引用できるのは、既に確定したイベントと Memory の source だけです。
+  現在ターンの未確定 entry や tool call 引数は引用できません。引用は Hub で
+  `extractEventText` の完全部分一致を再検証し、失敗すれば steer しません。
+- `mode: "shadow"` は判定と想定介入を `proxy_decision` に記録するだけで、
+  steer も `needs_human` イベントも出しません。`active` は
+  `ProxySteerSink` で steer し、`needs_human` を追記します。
+- dedupe のキー（`unit:<id>` / `event:<id>`）と連続 steer 回数は canonical
+  イベントからセッション開始時に復元します。人間の prompt / steer
+  （`actor: "user"`）でリセットされます。
+- 判定エラー・タイムアウト・不正な引用はメインターンを止めず、`silent` と
+  `error` を `proxy_decision` に記録します（fail-open）。`applyPatch` は
+  Fail-Fast のままです。
+- `_proxy/event` は追記成功後に `event_id` / `unit_ids` / `stage` を載せて
+  送ります。`needs_human` は同じ `_proxy/event` に加えて
+  `_proxy/needs_human`（summary / options）を送ります。通知は best-effort で、
+  正本はイベントログです。
+- 判定器は `ObserverJudge` として注入できます。既定の LLM 判定は
+  `PI_NEST_NODE_OBSERVER_MODEL`（未指定はセッションモデル）を使い、
+  `PI_NEST_NODE_OBSERVER_TIMEOUT_MS` で打ち切ります。
 
 ## HTTP API
 
@@ -251,9 +339,10 @@ harness revision は次の配置を想定します。
 
 ## 残りの Phase
 
-- Phase 3: `plugins/memory` の `MemoryProvider` 第 1 実装、`plugins/observer` の
-  2 段構え監視・steer 注入・needs_human。
 - Phase 4: `meta-runner` のカーソル管理・クリーンプロファイル起動・Harness Git
   Repo の改修フロー・自動昇格。
-- Phase 2 では ACP permission、MCP、`additionalDirectories`、サブエージェントを
-  非対応としています。
+- Phase 3 のうち、プロセスをまたぐ Memory 書き込みの fencing と、複数スコープ
+  patch の原子性は未実装です。Blob API に conditional put が入るまで、
+  memory の書き手は 1 プロセスに寄せてください。
+- Phase 2 から継続して、ACP permission、MCP、`additionalDirectories`、
+  サブエージェントは非対応です。
