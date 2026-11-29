@@ -79,6 +79,8 @@ describe("pi-node runtime", () => {
       observerMaxUnits: 10,
       observerMaxEvents: 10,
       observerModel: null,
+      guardMode: "active",
+      guardAllow: [],
     };
 
     const runtime = await PiNodeRuntime.create({
@@ -103,6 +105,19 @@ describe("pi-node runtime", () => {
         meta: { node_id: "node-test", generation: 1 },
       });
       await runtime.sessions.close(session.sessionId);
+
+      // The probe must fail when a factory replaces the composed harness and
+      // therefore drops the mandatory guard.
+      runtime.sessions.setPluginFactoryFor(() => (pi) => {
+        pi.on("tool_call", () => undefined);
+      });
+      await expect(
+        runtime.sessions.probe(workspace, {
+          tools: [],
+          hooks: [],
+          expectGuardBlock: true,
+        }),
+      ).rejects.toThrow(/guard/);
     } finally {
       await runtime.stop();
       await server.stop();
@@ -157,6 +172,8 @@ describe("pi-node runtime", () => {
       observerMaxUnits: 10,
       observerMaxEvents: 10,
       observerModel: null,
+      guardMode: "active",
+      guardAllow: [],
     };
 
     hub.nodes.register({
@@ -358,6 +375,8 @@ describe("pi-node runtime", () => {
       observerMaxUnits: 10,
       observerMaxEvents: 10,
       observerModel: null,
+      guardMode: "active",
+      guardAllow: [],
     };
 
     const runtime = await PiNodeRuntime.create({

@@ -22,6 +22,7 @@ import {
   type SteeringActor,
   type SteeringEvidence,
 } from "@pi-nest/shared";
+import { GUARD_PROBE_COMMAND } from "@pi-nest/guard";
 import { verifySteeringEvidence } from "@pi-nest/hub-sync";
 import type { SessionHostConfig } from "./host-config.js";
 import { EventRecorder } from "./recorder.js";
@@ -70,6 +71,42 @@ export interface SessionDependencies {
 export interface ProbeExpectations {
   tools?: readonly string[];
   hooks?: readonly string[];
+  /** Active mode must demonstrably block the guard's probe command. */
+  expectGuardBlock?: boolean;
+}
+
+const GUARD_PROBE_MESSAGE =
+  "the harness guard is not composed, or it allowed a release command";
+
+/**
+ * Drives the real `tool_call` hook chain with a command that is blocked by
+ * construction (not by allowlist), so a missing or shadow guard cannot pass.
+ */
+async function assertGuardBlocksProbe(agent: AgentSession): Promise<void> {
+  const hook = agent.agent.beforeToolCall;
+  if (hook === undefined) {
+    throw new Error("Agent session did not install a tool call hook");
+  }
+  const call = hook as unknown as (
+    context: unknown,
+  ) => Promise<{ block?: boolean; reason?: string } | undefined>;
+  const result = await call({
+    assistantMessage: { role: "assistant", content: [] },
+    toolCall: {
+      type: "toolCall",
+      id: "pi-nest-guard-probe",
+      name: "bash",
+      arguments: { command: GUARD_PROBE_COMMAND },
+    },
+    args: { command: GUARD_PROBE_COMMAND },
+    context: { messages: [], tools: [] },
+  });
+  if (result?.block !== true) {
+    throw new Error(`Harness probe failed: ${GUARD_PROBE_MESSAGE}`);
+  }
+  if ((result.reason ?? "").trim().length === 0) {
+    throw new Error("Harness probe failed: guard blocked without a reason");
+  }
 }
 
 export const DEFAULT_PROBE_TOOLS = [
@@ -336,6 +373,9 @@ export class SessionRuntime {
         if (!handlers.has(handler)) {
           throw new Error(`Harness plugin did not register ${handler}`);
         }
+      }
+      if (expectations.expectGuardBlock === true) {
+        await assertGuardBlocksProbe(session);
       }
     } finally {
       session.dispose();

@@ -98,6 +98,8 @@ function config(options: {
     observerMaxUnits: 10,
     observerMaxEvents: 10,
     observerModel: null,
+    guardMode: "active",
+    guardAllow: [],
   };
 }
 

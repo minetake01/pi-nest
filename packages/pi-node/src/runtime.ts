@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { GuardExtensionOptions } from "@pi-nest/guard";
 import {
   ACP_EXTENSION_METHODS,
   HubHttpClient,
@@ -16,7 +17,11 @@ import {
   type HarnessFactoryForContext,
 } from "./health.js";
 import { NodeIdentityStore } from "./identity.js";
-import { createHarnessExtension, type HarnessOptions } from "./harness.js";
+import {
+  createHarnessExtension,
+  withGuardExtension,
+  type HarnessOptions,
+} from "./harness.js";
 import {
   ProjectResolver,
   readGitInfo,
@@ -126,20 +131,34 @@ export class PiNodeRuntime {
 
     const inProcessFactoryFor: HarnessFactoryForContext = (context) =>
       createHarnessExtension(context, harnessOptions);
+    const guardOptions: GuardExtensionOptions = {
+      mode: config.guardMode,
+      allow: config.guardAllow,
+      ...(logger === undefined ? {} : { logger }),
+    };
+    const guarded = (factory: ExtensionFactory): ExtensionFactory =>
+      withGuardExtension(factory, guardOptions);
+    const guardedFactoryFor = (
+      factoryFor: HarnessFactoryForContext,
+    ): HarnessFactoryForContext => {
+      return (context) => guarded(factoryFor(context));
+    };
     const factoryLoader = async (
       revision: string | null,
     ): Promise<HarnessFactoryForContext> => {
       if (options.pluginFactory !== undefined) {
         const factory = options.pluginFactory;
-        return () => factory;
+        return () => guarded(factory);
       }
       if (config.harnessDir !== null) {
-        return loadRevisionFactory({
-          harnessDir: config.harnessDir,
-          revision: revision ?? revisions!.active,
-        });
+        return guardedFactoryFor(
+          await loadRevisionFactory({
+            harnessDir: config.harnessDir,
+            revision: revision ?? revisions!.active,
+          }),
+        );
       }
-      return inProcessFactoryFor;
+      return guardedFactoryFor(inProcessFactoryFor);
     };
     const unavailableFactoryFor: HarnessFactoryForContext = () => () => {
       throw new Error("Harness factory was requested before the node started");
@@ -227,7 +246,9 @@ export class PiNodeRuntime {
   private async activateRevision(revision: string | null): Promise<void> {
     const factory = await this.factoryLoader(revision);
     this.sessions.setPluginFactoryFor(factory);
-    await this.sessions.probe(this.config.stateDir);
+    await this.sessions.probe(this.config.stateDir, {
+      expectGuardBlock: this.config.guardMode === "active",
+    });
   }
 
   async stop(): Promise<void> {

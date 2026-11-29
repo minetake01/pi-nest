@@ -1,5 +1,11 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import {
+  GUARD_ACTIONS,
+  isGuardAction,
+  type GuardAction,
+  type GuardMode,
+} from "@pi-nest/guard";
 import { ValidationError, type HostOs } from "@pi-nest/shared";
 import type { SessionHostConfig } from "./host-config.js";
 
@@ -21,6 +27,8 @@ export interface PiNodeConfig extends SessionHostConfig {
   observerMaxUnits: number;
   observerMaxEvents: number;
   observerModel: string | null;
+  guardMode: GuardMode;
+  guardAllow: GuardAction[];
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -109,6 +117,42 @@ function optionalModel(value: string | undefined): string | null {
     );
   }
   return trimmed;
+}
+
+function guardMode(value: string | undefined): GuardMode {
+  if (value === undefined) {
+    return "active";
+  }
+  if (value === "shadow" || value === "active") {
+    return value;
+  }
+  throw new ValidationError(
+    "PI_NEST_NODE_GUARD_MODE",
+    'must be "active" or "shadow"',
+  );
+}
+
+function guardAllow(value: string | undefined): GuardAction[] {
+  if (value === undefined) {
+    return [];
+  }
+  const allowed: GuardAction[] = [];
+  for (const raw of value.split(",")) {
+    const action = raw.trim();
+    if (action.length === 0) {
+      continue;
+    }
+    if (!isGuardAction(action)) {
+      throw new ValidationError(
+        "PI_NEST_NODE_GUARD_ALLOW",
+        `unknown action "${action}"; expected one of ${GUARD_ACTIONS.join(", ")}`,
+      );
+    }
+    if (!allowed.includes(action)) {
+      allowed.push(action);
+    }
+  }
+  return allowed;
 }
 
 function booleanFlag(value: string | undefined, fallback: boolean): boolean {
@@ -216,5 +260,7 @@ export function loadNodeConfig(
       10,
     ),
     observerModel: optionalModel(env["PI_NEST_NODE_OBSERVER_MODEL"]),
+    guardMode: guardMode(env["PI_NEST_NODE_GUARD_MODE"]),
+    guardAllow: guardAllow(env["PI_NEST_NODE_GUARD_ALLOW"]),
   };
 }

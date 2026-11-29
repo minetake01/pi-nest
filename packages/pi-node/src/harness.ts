@@ -1,5 +1,9 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
+  createGuardExtension,
+  type GuardExtensionOptions,
+} from "@pi-nest/guard";
+import {
   memoryScopesForProject,
   type SessionPluginContext,
 } from "@pi-nest/shared";
@@ -32,6 +36,22 @@ function parseModel(
   return {
     provider: value.slice(0, slash),
     id: value.slice(slash + 1),
+  };
+}
+
+/**
+ * Applies the mandatory guard before any harness plugin registers handlers.
+ * The host wraps both the in-process composition and a revision factory, so a
+ * revision cannot silently drop the policy.
+ */
+export function withGuardExtension(
+  factory: ExtensionFactory,
+  options: GuardExtensionOptions,
+): ExtensionFactory {
+  const guard = createGuardExtension(options);
+  return async (pi) => {
+    await guard(pi);
+    await factory(pi);
   };
 }
 
