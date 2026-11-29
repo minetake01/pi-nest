@@ -2,7 +2,6 @@ import {
   extractEventText,
   type CanonicalEvent,
   type HubReader,
-  type MemoryProvider,
   type SteeringEvidence,
 } from "@pi-nest/shared";
 
@@ -66,6 +65,4 @@ export function summarizeEvent(event: CanonicalEvent): Record<string, unknown> {
 
 export interface HubSyncDependencies {
   reader: HubReader;
-  /** Phase 3 replaces the empty provider; the boundary exists now. */
-  memory?: MemoryProvider;
 }
