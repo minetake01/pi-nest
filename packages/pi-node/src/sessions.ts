@@ -16,17 +16,18 @@ import {
   type MemoryProvider,
   type NodeSessionRegistration,
   type ProxyNotifier,
+  type SessionEndReason,
   type SessionPluginContext,
   type SessionStatus,
   type SteeringActor,
   type SteeringEvidence,
 } from "@pi-nest/shared";
 import { verifySteeringEvidence } from "@pi-nest/hub-sync";
-import type { PiNodeConfig } from "./config.js";
+import type { SessionHostConfig } from "./host-config.js";
 import { EventRecorder } from "./recorder.js";
 import {
   readGitInfo,
-  type ProjectResolver,
+  type ProjectResolverLike,
   type ResolvedProject,
 } from "./project-resolver.js";
 import { replayEntries, restoreSession } from "./restore.js";
@@ -53,16 +54,39 @@ export interface RestoreSessionInput {
 }
 
 export interface SessionDependencies {
-  config: PiNodeConfig;
+  config: SessionHostConfig;
   reader: HubReader;
   writer: HubEventWriter;
   blobs: HubBlobStore;
-  projects: ProjectResolver;
+  projects: ProjectResolverLike;
   pluginFactoryFor: (context: SessionPluginContext) => ExtensionFactory;
   memoryForSession: (projectId: string | null) => MemoryProvider;
   notify: ProxyNotifier;
+  /** Tool allowlist passed to Pi. Undefined keeps Pi's default tools. */
+  tools?: readonly string[];
   logger?: (message: string) => void;
 }
+
+export interface ProbeExpectations {
+  tools?: readonly string[];
+  hooks?: readonly string[];
+}
+
+export const DEFAULT_PROBE_TOOLS = [
+  "session_list",
+  "session_search",
+  "session_read",
+  "memory_search",
+  "memory_get",
+] as const;
+
+export const DEFAULT_PROBE_HOOKS = [
+  "session_start",
+  "input",
+  "tool_call",
+  "message_update",
+  "turn_end",
+] as const;
 
 export interface ManagedSession {
   sessionId: string;
@@ -220,7 +244,10 @@ export class SessionRuntime {
    * assert the expected tools and hooks registered. Proxy writes are disabled:
    * the probe must not create canonical events.
    */
-  async probe(cwd: string): Promise<void> {
+  async probe(
+    cwd: string,
+    expectations: ProbeExpectations = {},
+  ): Promise<void> {
     const memory = this.deps.memoryForSession(null);
     const probeId = newUuidv7();
     const context: SessionPluginContext = {
@@ -276,6 +303,9 @@ export class SessionRuntime {
       sessionManager,
       settingsManager,
       resourceLoader,
+      ...(this.deps.tools === undefined
+        ? {}
+        : { tools: [...this.deps.tools] }),
       sessionStartEvent: { type: "session_start", reason: "startup" },
     });
     try {
@@ -292,13 +322,7 @@ export class SessionRuntime {
         throw new Error("MemoryProvider.getGlobalCore did not return an array");
       }
       const names = new Set(session.getAllTools().map((tool) => tool.name));
-      for (const name of [
-        "session_list",
-        "session_search",
-        "session_read",
-        "memory_search",
-        "memory_get",
-      ]) {
+      for (const name of expectations.tools ?? DEFAULT_PROBE_TOOLS) {
         if (!names.has(name)) {
           throw new Error(`Harness plugin did not register ${name}`);
         }
@@ -308,13 +332,7 @@ export class SessionRuntime {
           ...extension.handlers.keys(),
         ]),
       );
-      for (const handler of [
-        "session_start",
-        "input",
-        "tool_call",
-        "message_update",
-        "turn_end",
-      ]) {
+      for (const handler of expectations.hooks ?? DEFAULT_PROBE_HOOKS) {
         if (!handlers.has(handler)) {
           throw new Error(`Harness plugin did not register ${handler}`);
         }
@@ -483,19 +501,27 @@ export class SessionRuntime {
     await session.agent.abort();
   }
 
-  async close(sessionId: string): Promise<void> {
+  async close(
+    sessionId: string,
+    reason: SessionEndReason = "closed",
+  ): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (session === undefined) {
       return;
     }
     this.sessions.delete(sessionId);
-    await session.agent.abort();
-    session.agent.dispose();
+    try {
+      await session.agent.abort();
+      await session.recorder.recordSessionEnd(reason);
+      await session.recorder.flush();
+    } finally {
+      session.agent.dispose();
+    }
   }
 
   async shutdown(): Promise<void> {
     for (const session of [...this.sessions.values()]) {
-      await this.close(session.sessionId);
+      await this.close(session.sessionId, "shutdown");
     }
   }
 
@@ -597,6 +623,9 @@ export class SessionRuntime {
       sessionManager,
       settingsManager,
       resourceLoader,
+      ...(this.deps.tools === undefined
+        ? {}
+        : { tools: [...this.deps.tools] }),
       sessionStartEvent: {
         type: "session_start",
         reason: input.reason,

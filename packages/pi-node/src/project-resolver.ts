@@ -90,12 +90,19 @@ export interface ProjectResolverOptions {
   treatTmpAsEphemeral?: boolean;
 }
 
+/** The narrow read/write surface `SessionRuntime` needs from a resolver. */
+export interface ProjectResolverLike {
+  resolve(cwd: string): Promise<ResolvedProject>;
+  projectForPath(cwd: string): Promise<string | null>;
+  remember(cwd: string, projectId: string): Promise<void>;
+}
+
 /**
  * Project identity resolution: git remote alias, then a node-local path map,
  * then a new project. A remote added after the fact is attached to the existing
  * project instead of splitting its history.
  */
-export class ProjectResolver {
+export class ProjectResolver implements ProjectResolverLike {
   private readonly client: HubProjectStore;
   private readonly mapPath: string;
   private readonly ephemeralPaths: readonly string[];

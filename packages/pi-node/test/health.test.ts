@@ -30,4 +30,41 @@ describe("RevisionStore", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("does not retry a failed revision after restart", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-nest-rev-"));
+    try {
+      await writeFile(
+        join(directory, "harness-revisions.json"),
+        JSON.stringify({
+          version: 1,
+          active: "rev-2",
+          lastKnownGood: "rev-2",
+          failed: ["rev-3"],
+        }),
+        "utf8",
+      );
+      const store = await RevisionStore.open(directory, "rev-3");
+      expect(store.active).toBe("rev-2");
+      expect(store.failed).toContain("rev-3");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails fast on corrupt state", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-nest-rev-"));
+    try {
+      await writeFile(
+        join(directory, "harness-revisions.json"),
+        "{not-json",
+        "utf8",
+      );
+      await expect(
+        RevisionStore.open(directory, "rev-1"),
+      ).rejects.toThrow();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

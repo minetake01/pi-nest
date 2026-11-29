@@ -15,6 +15,8 @@ import {
   type HubBlobStore,
   type ProxyDecisionPayload,
   type ProxyNeedsHumanPayload,
+  type SessionEndPayload,
+  type SessionEndReason,
   type SteeringActor,
   type SteeringEvidence,
   type EntryEventPayload,
@@ -106,6 +108,18 @@ export class EventRecorder {
     if (this.fatalError !== null) {
       throw this.fatalError;
     }
+  }
+
+  async recordSessionEnd(reason: SessionEndReason): Promise<CanonicalEvent> {
+    const payload: SessionEndPayload = { reason };
+    return this.enqueueWithResult(() =>
+      this.appendEvent({
+        actor: "system",
+        kind: "session_end",
+        payload,
+        ts: nowRfc3339(),
+      }),
+    );
   }
 
   noteSteer(

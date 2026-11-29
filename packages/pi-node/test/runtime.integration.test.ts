@@ -66,6 +66,7 @@ describe("pi-node runtime", () => {
       agentDir: join(nodeDirectory, "agent"),
       harnessDir: null,
       harnessRevision: null,
+      treatTmpAsEphemeral: false,
       heartbeatIntervalMs: 500,
       blobThresholdBytes: 256 * 1024,
       outboxMaxAttempts: 3,
@@ -143,6 +144,7 @@ describe("pi-node runtime", () => {
       agentDir: join(nodeDirectory, "agent"),
       harnessDir: null,
       harnessRevision: null,
+      treatTmpAsEphemeral: false,
       heartbeatIntervalMs: 500,
       blobThresholdBytes: 256 * 1024,
       outboxMaxAttempts: 3,
@@ -299,7 +301,7 @@ describe("pi-node runtime", () => {
       "memory/v1/scopes/global/state.json",
       Buffer.from(
         JSON.stringify({
-          version: 1,
+          version: 2,
           scope: "global",
           revision: 1,
           updated_at: statedAt,
@@ -343,6 +345,7 @@ describe("pi-node runtime", () => {
       agentDir: join(nodeDirectory, "agent"),
       harnessDir: null,
       harnessRevision: null,
+      treatTmpAsEphemeral: false,
       heartbeatIntervalMs: 500,
       blobThresholdBytes: 256 * 1024,
       outboxMaxAttempts: 3,

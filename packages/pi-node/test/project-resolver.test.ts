@@ -54,6 +54,10 @@ class FakeProjectStore implements HubProjectStore {
     this.aliases.set(normalized, projectId);
     return project;
   }
+
+  async listProjects(): Promise<Project[]> {
+    return [...this.projects.values()];
+  }
 }
 
 const directories: string[] = [];
