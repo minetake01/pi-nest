@@ -21,11 +21,13 @@ import {
   InvalidCursorError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
+  SessionGenerationConflictError,
 } from "../errors.js";
 import type {
   CreateProjectRecord,
   HubDatabase,
   SessionListQuery,
+  SessionOwnerRecord,
 } from "./interfaces.js";
 
 export interface PostgresQueryResult<T = Record<string, unknown>> {
@@ -92,6 +94,12 @@ const SCHEMA_STATEMENTS = [
      last_processed_event_id TEXT NOT NULL REFERENCES canonical_events(event_id),
      updated_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS session_owners (
+     session_id TEXT PRIMARY KEY,
+     node_id TEXT NOT NULL,
+     generation INTEGER NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
   `CREATE OR REPLACE FUNCTION pi_nest_cursors_monotonic()
      RETURNS trigger LANGUAGE plpgsql AS $$
      BEGIN
@@ -148,6 +156,15 @@ interface SessionRow {
   kind: string;
   ts: string;
   project_id: string | null;
+  cwd: string | null;
+  title: string | null;
+}
+
+interface SessionOwnerRow {
+  session_id: string;
+  node_id: string;
+  generation: number | string;
+  updated_at: string;
 }
 
 function isPostgresError(error: unknown, code: string): boolean {
@@ -197,6 +214,18 @@ function validateCursorName(name: string): void {
   if (typeof name !== "string" || name.trim().length === 0) {
     throw new ValidationError("cursor name", "must not be blank");
   }
+}
+
+function toSessionOwner(row: SessionOwnerRow): SessionOwnerRecord {
+  return {
+    session_id: row.session_id,
+    node_id: row.node_id,
+    generation:
+      typeof row.generation === "string"
+        ? Number.parseInt(row.generation, 10)
+        : row.generation,
+    updated_at: row.updated_at,
+  };
 }
 
 /**
@@ -381,7 +410,21 @@ export class PostgresHubDatabase implements HubDatabase {
                   AND p.meta->>'project_id' IS NOT NULL
                 ORDER BY p.seq DESC
                 LIMIT 1
-              ) AS project_id
+              ) AS project_id,
+              (
+                SELECT m.payload->>'cwd'
+                FROM canonical_events m
+                WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                ORDER BY m.seq DESC
+                LIMIT 1
+              ) AS cwd,
+              (
+                SELECT m.payload->>'title'
+                FROM canonical_events m
+                WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                ORDER BY m.seq DESC
+                LIMIT 1
+              ) AS title
        FROM canonical_events e
        JOIN latest l ON l.seq = e.seq
        ORDER BY e.seq DESC`,
@@ -398,6 +441,8 @@ export class PostgresHubDatabase implements HubDatabase {
         status,
         needs_human: needsHuman,
         updated_at: row.ts,
+        cwd: row.cwd,
+        title: row.title,
       };
     });
 
@@ -426,6 +471,119 @@ export class PostgresHubDatabase implements HubDatabase {
       MAX_SESSION_LIMIT,
     );
     return filtered.slice(0, limit);
+  }
+
+  async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
+    const result = await this.driver.query<SessionOwnerRow>(
+      `SELECT session_id, node_id, generation, updated_at
+       FROM session_owners WHERE session_id = $1`,
+      [sessionId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : toSessionOwner(row);
+  }
+
+  async bindSessionOwner(
+    sessionId: string,
+    nodeId: string,
+    updatedAt: string,
+  ): Promise<SessionOwnerRecord> {
+    return this.driver.withTransaction(async (driver) => {
+      const current = await driver.query<SessionOwnerRow>(
+        `SELECT session_id, node_id, generation, updated_at
+         FROM session_owners WHERE session_id = $1 FOR UPDATE`,
+        [sessionId],
+      );
+      const row = current.rows[0];
+      if (row !== undefined) {
+        const owner = toSessionOwner(row);
+        if (owner.node_id !== nodeId || owner.generation !== 1) {
+          throw new SessionGenerationConflictError(
+            sessionId,
+            1,
+            owner.generation,
+          );
+        }
+        return owner;
+      }
+
+      await driver.query(
+        `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
+         VALUES ($1, $2, 1, $3)`,
+        [sessionId, nodeId, updatedAt],
+      );
+      return {
+        session_id: sessionId,
+        node_id: nodeId,
+        generation: 1,
+        updated_at: updatedAt,
+      };
+    });
+  }
+
+  async claimSessionOwner(
+    sessionId: string,
+    nodeId: string,
+    expectedGeneration: number,
+    updatedAt: string,
+  ): Promise<SessionOwnerRecord> {
+    return this.driver.withTransaction(async (driver) => {
+      const current = await driver.query<SessionOwnerRow>(
+        `SELECT session_id, node_id, generation, updated_at
+         FROM session_owners WHERE session_id = $1 FOR UPDATE`,
+        [sessionId],
+      );
+      const row = current.rows[0];
+      if (row === undefined) {
+        if (expectedGeneration !== 0) {
+          throw new SessionGenerationConflictError(
+            sessionId,
+            expectedGeneration,
+            0,
+          );
+        }
+        await driver.query(
+          `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
+           VALUES ($1, $2, 1, $3)`,
+          [sessionId, nodeId, updatedAt],
+        );
+        return {
+          session_id: sessionId,
+          node_id: nodeId,
+          generation: 1,
+          updated_at: updatedAt,
+        };
+      }
+
+      const owner = toSessionOwner(row);
+      if (owner.generation !== expectedGeneration) {
+        throw new SessionGenerationConflictError(
+          sessionId,
+          expectedGeneration,
+          owner.generation,
+        );
+      }
+      const generation = owner.generation + 1;
+      await driver.query(
+        `UPDATE session_owners
+         SET node_id = $1, generation = $2, updated_at = $3
+         WHERE session_id = $4`,
+        [nodeId, generation, updatedAt, sessionId],
+      );
+      return {
+        session_id: sessionId,
+        node_id: nodeId,
+        generation,
+        updated_at: updatedAt,
+      };
+    });
+  }
+
+  async releaseSessionOwner(sessionId: string, nodeId: string): Promise<void> {
+    await this.driver.query(
+      `DELETE FROM session_owners WHERE session_id = $1 AND node_id = $2`,
+      [sessionId, nodeId],
+    );
   }
 
   async createProject(input: CreateProjectRecord): Promise<Project> {

@@ -19,6 +19,13 @@ export interface SessionListQuery {
   limit?: number;
 }
 
+export interface SessionOwnerRecord {
+  session_id: string;
+  node_id: string;
+  generation: number;
+  updated_at: string;
+}
+
 /**
  * The only write on the canonical log is append. There is deliberately no
  * update or delete method: immutability is expressed by the type, enforced by
@@ -45,7 +52,34 @@ export interface CursorStore {
   setCursor(name: string, lastProcessedEventId: string): Promise<void>;
 }
 
-export interface HubDatabase extends EventStore, ProjectStore, CursorStore {
+/**
+ * Durable session ownership and generation fencing. A session can be handed to
+ * another node, but never at the same generation: the new owner increments it
+ * and the Hub rejects events that still carry the old generation.
+ */
+export interface SessionOwnershipStore {
+  getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null>;
+  /** Insert generation 1, or verify the existing owner matches exactly. */
+  bindSessionOwner(
+    sessionId: string,
+    nodeId: string,
+    updatedAt: string,
+  ): Promise<SessionOwnerRecord>;
+  /** Compare-and-swap the generation and move ownership. */
+  claimSessionOwner(
+    sessionId: string,
+    nodeId: string,
+    expectedGeneration: number,
+    updatedAt: string,
+  ): Promise<SessionOwnerRecord>;
+  releaseSessionOwner(sessionId: string, nodeId: string): Promise<void>;
+}
+
+export interface HubDatabase
+  extends EventStore,
+    ProjectStore,
+    CursorStore,
+    SessionOwnershipStore {
   initialize(): Promise<void>;
   close(): Promise<void>;
 }

@@ -12,6 +12,8 @@ export async function main(): Promise<void> {
     host: config.host,
     port: config.port,
     nodeRequestTimeoutMs: config.nodeRequestTimeoutMs,
+    heartbeatIntervalMs: config.heartbeatIntervalMs,
+    heartbeatTimeoutMs: config.heartbeatTimeoutMs,
   });
 
   const address = await server.start();

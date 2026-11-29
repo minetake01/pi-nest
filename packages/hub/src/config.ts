@@ -39,6 +39,8 @@ export interface HubConfig {
   blob: BlobConfig;
   tokens: BearerTokenRecord[];
   nodeRequestTimeoutMs: number;
+  heartbeatIntervalMs: number;
+  heartbeatTimeoutMs: number;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -191,6 +193,16 @@ export function loadHubConfig(
       env,
       "PI_NEST_HUB_NODE_TIMEOUT_MS",
       30_000,
+    ),
+    heartbeatIntervalMs: parsePositiveInteger(
+      env,
+      "PI_NEST_HUB_HEARTBEAT_INTERVAL_MS",
+      15_000,
+    ),
+    heartbeatTimeoutMs: parsePositiveInteger(
+      env,
+      "PI_NEST_HUB_HEARTBEAT_TIMEOUT_MS",
+      45_000,
     ),
   };
 }

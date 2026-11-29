@@ -14,17 +14,25 @@ import {
   InvalidCursorError,
   NodeAlreadyRegisteredError,
   NodeDisconnectedError,
+  NodeEpochConflictError,
   NodeNotFoundError,
   NodeProjectPathUnavailableError,
   NoSubscriberError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
   SessionBindingConflictError,
+  SessionGenerationConflictError,
   SessionNotFoundError,
+  SessionOwnerOnlineError,
+  StaleNodeEpochError,
+  StaleSessionGenerationError,
   WriterLockConflictError,
   WriterLockOwnershipError,
 } from "../errors.js";
-import { AuthenticationError } from "../auth/index.js";
+import {
+  AuthenticationError,
+  AuthorizationError,
+} from "../auth/index.js";
 
 export function toJsonRpcError(error: unknown): JsonRpcErrorObject {
   if (error instanceof JsonRpcCallError) {
@@ -78,6 +86,48 @@ export function toJsonRpcError(error: unknown): JsonRpcErrorObject {
       code: HUB_ERROR_CODES.nodeConflict,
       message: error.message,
       data: { node_id: error.nodeId },
+    };
+  }
+  if (error instanceof NodeEpochConflictError) {
+    return {
+      code: HUB_ERROR_CODES.nodeConflict,
+      message: error.message,
+      data: { node_id: error.nodeId, epoch: error.epoch },
+    };
+  }
+  if (error instanceof SessionGenerationConflictError) {
+    return {
+      code: HUB_ERROR_CODES.sessionGenerationConflict,
+      message: error.message,
+      data: {
+        session_id: error.sessionId,
+        expected_generation: error.expected,
+        actual_generation: error.actual,
+      },
+    };
+  }
+  if (error instanceof SessionOwnerOnlineError) {
+    return {
+      code: HUB_ERROR_CODES.sessionOwnerOnline,
+      message: error.message,
+      data: { session_id: error.sessionId, node_id: error.nodeId },
+    };
+  }
+  if (error instanceof StaleSessionGenerationError) {
+    return {
+      code: HUB_ERROR_CODES.staleSessionGeneration,
+      message: error.message,
+      data: {
+        session_id: error.sessionId,
+        generation: error.generation,
+      },
+    };
+  }
+  if (error instanceof StaleNodeEpochError) {
+    return {
+      code: HUB_ERROR_CODES.forbidden,
+      message: error.message,
+      data: { node_id: error.nodeId, epoch: error.epoch },
     };
   }
   if (error instanceof SessionBindingConflictError) {
@@ -174,6 +224,13 @@ export function toJsonRpcError(error: unknown): JsonRpcErrorObject {
     return {
       code: JSON_RPC_ERROR_CODES.invalidRequest,
       message: "Authentication required",
+    };
+  }
+  if (error instanceof AuthorizationError) {
+    return {
+      code: HUB_ERROR_CODES.forbidden,
+      message: error.message,
+      data: { required_scopes: [...error.requiredScopes] },
     };
   }
   if (error instanceof HubError) {

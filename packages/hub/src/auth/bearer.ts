@@ -6,6 +6,8 @@ export interface BearerTokenRecord {
   token: string;
   subject: string;
   scopes?: readonly string[];
+  /** Binds this credential to one node identity. */
+  node_id?: string;
 }
 
 interface StoredPrincipal {
@@ -27,10 +29,17 @@ function validateRecord(record: BearerTokenRecord): void {
   if (record.subject.trim().length === 0) {
     throw new Error("Bearer token subject must not be empty");
   }
+  if (record.node_id !== undefined && record.node_id.trim().length === 0) {
+    throw new Error("Bearer token node_id must not be empty");
+  }
 }
 
 function copyPrincipal(principal: AuthPrincipal): AuthPrincipal {
-  return { subject: principal.subject, scopes: [...principal.scopes] };
+  return {
+    subject: principal.subject,
+    scopes: [...principal.scopes],
+    ...(principal.nodeId === undefined ? {} : { nodeId: principal.nodeId }),
+  };
 }
 
 /**
@@ -60,6 +69,7 @@ export class StaticBearerTokenVerifier implements TokenVerifier {
         principal: {
           subject: record.subject,
           scopes: [...(record.scopes ?? [])],
+          ...(record.node_id === undefined ? {} : { nodeId: record.node_id }),
         },
       });
     }

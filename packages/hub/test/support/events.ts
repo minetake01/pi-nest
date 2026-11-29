@@ -41,6 +41,7 @@ export function makeEvent(
       host_os: options.host_os ?? "linux",
       project_id: options.project_id ?? null,
       git_head: options.git_head ?? null,
+      generation: 1,
     },
     ...(options.ts === undefined ? {} : { ts: options.ts }),
     ...(options.event_id === undefined

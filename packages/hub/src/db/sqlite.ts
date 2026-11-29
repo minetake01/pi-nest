@@ -21,11 +21,13 @@ import {
   InvalidCursorError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
+  SessionGenerationConflictError,
 } from "../errors.js";
 import type {
   CreateProjectRecord,
   HubDatabase,
   SessionListQuery,
+  SessionOwnerRecord,
 } from "./interfaces.js";
 
 const DEFAULT_READ_LIMIT = 500;
@@ -47,6 +49,7 @@ CREATE TABLE IF NOT EXISTS canonical_events (
   payload_json TEXT NOT NULL,
   node_id TEXT NOT NULL,
   host_os TEXT NOT NULL,
+  generation INTEGER NOT NULL,
   project_id TEXT,
   git_head TEXT
 );
@@ -112,6 +115,13 @@ WHEN (
 BEGIN
   SELECT RAISE(ABORT, 'cursor must advance monotonically');
 END;
+
+CREATE TABLE IF NOT EXISTS session_owners (
+  session_id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 function asString(value: unknown, column: string): string {
@@ -210,8 +220,8 @@ export class SqliteHubDatabase implements HubDatabase {
         .prepare(
           `INSERT INTO canonical_events (
              event_id, session_id, parent_session_id, ts, actor, kind,
-             payload_json, node_id, host_os, project_id, git_head
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             payload_json, node_id, host_os, project_id, git_head, generation
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           event.event_id,
@@ -225,6 +235,7 @@ export class SqliteHubDatabase implements HubDatabase {
           event.meta.host_os,
           event.meta.project_id,
           event.meta.git_head,
+          event.meta.generation,
         );
     } catch (error) {
       if (isConstraintError(error)) {
@@ -238,7 +249,7 @@ export class SqliteHubDatabase implements HubDatabase {
     const row = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
-                payload_json, node_id, host_os, project_id, git_head
+                payload_json, node_id, host_os, project_id, git_head, generation
          FROM canonical_events WHERE event_id = ?`,
       )
       .get(eventId);
@@ -300,7 +311,7 @@ export class SqliteHubDatabase implements HubDatabase {
     const rows = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
-                payload_json, node_id, host_os, project_id, git_head
+                payload_json, node_id, host_os, project_id, git_head, generation
          FROM canonical_events
          ${where}
          ORDER BY seq ASC
@@ -336,7 +347,7 @@ export class SqliteHubDatabase implements HubDatabase {
     const rows = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
-                payload_json, node_id, host_os, project_id, git_head
+                payload_json, node_id, host_os, project_id, git_head, generation
          FROM canonical_events
          WHERE ${conditions.join(" AND ")}
          ORDER BY seq DESC
@@ -362,7 +373,21 @@ export class SqliteHubDatabase implements HubDatabase {
                   WHERE p.session_id = e.session_id AND p.project_id IS NOT NULL
                   ORDER BY p.seq DESC
                   LIMIT 1
-                ) AS project_id
+                ) AS project_id,
+                (
+                  SELECT json_extract(m.payload_json, '$.cwd')
+                  FROM canonical_events m
+                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                  ORDER BY m.seq DESC
+                  LIMIT 1
+                ) AS cwd,
+                (
+                  SELECT json_extract(m.payload_json, '$.title')
+                  FROM canonical_events m
+                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                  ORDER BY m.seq DESC
+                  LIMIT 1
+                ) AS title
          FROM canonical_events e
          JOIN latest l ON l.seq = e.seq
          ORDER BY e.seq DESC`,
@@ -384,6 +409,8 @@ export class SqliteHubDatabase implements HubDatabase {
         status,
         needs_human: needsHuman,
         updated_at: asString(row["ts"], "ts"),
+        cwd: asNullableString(row["cwd"], "cwd"),
+        title: asNullableString(row["title"], "title"),
       };
     });
 
@@ -413,8 +440,136 @@ export class SqliteHubDatabase implements HubDatabase {
     return filtered.slice(0, limit);
   }
 
-  async createProject(input: CreateProjectRecord): Promise<Project> {
-    const name = input.name.trim();
+  async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
+    const row = this.db
+      .prepare(
+        `SELECT session_id, node_id, generation, updated_at
+         FROM session_owners WHERE session_id = ?`,
+      )
+      .get(sessionId);
+    return row === undefined ? null : toSessionOwner(row);
+  }
+
+  async bindSessionOwner(
+    sessionId: string,
+    nodeId: string,
+    updatedAt: string,
+  ): Promise<SessionOwnerRecord> {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.db
+        .prepare(
+          `SELECT session_id, node_id, generation, updated_at
+           FROM session_owners WHERE session_id = ?`,
+        )
+        .get(sessionId);
+      if (current !== undefined) {
+        const owner = toSessionOwner(current);
+        if (owner.node_id !== nodeId || owner.generation !== 1) {
+          throw new SessionGenerationConflictError(
+            sessionId,
+            1,
+            owner.generation,
+          );
+        }
+        this.db.exec("COMMIT");
+        return owner;
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
+           VALUES (?, ?, 1, ?)`,
+        )
+        .run(sessionId, nodeId, updatedAt);
+      this.db.exec("COMMIT");
+      return {
+        session_id: sessionId,
+        node_id: nodeId,
+        generation: 1,
+        updated_at: updatedAt,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async claimSessionOwner(
+    sessionId: string,
+    nodeId: string,
+    expectedGeneration: number,
+    updatedAt: string,
+  ): Promise<SessionOwnerRecord> {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.db
+        .prepare(
+          `SELECT session_id, node_id, generation, updated_at
+           FROM session_owners WHERE session_id = ?`,
+        )
+        .get(sessionId);
+      if (current === undefined) {
+        if (expectedGeneration !== 0) {
+          throw new SessionGenerationConflictError(
+            sessionId,
+            expectedGeneration,
+            0,
+          );
+        }
+        this.db
+          .prepare(
+            `INSERT INTO session_owners (session_id, node_id, generation, updated_at)
+             VALUES (?, ?, 1, ?)`,
+          )
+          .run(sessionId, nodeId, updatedAt);
+        this.db.exec("COMMIT");
+        return {
+          session_id: sessionId,
+          node_id: nodeId,
+          generation: 1,
+          updated_at: updatedAt,
+        };
+      }
+
+      const owner = toSessionOwner(current);
+      if (owner.generation !== expectedGeneration) {
+        throw new SessionGenerationConflictError(
+          sessionId,
+          expectedGeneration,
+          owner.generation,
+        );
+      }
+      const generation = owner.generation + 1;
+      this.db
+        .prepare(
+          `UPDATE session_owners
+           SET node_id = ?, generation = ?, updated_at = ?
+           WHERE session_id = ?`,
+        )
+        .run(nodeId, generation, updatedAt, sessionId);
+      this.db.exec("COMMIT");
+      return {
+        session_id: sessionId,
+        node_id: nodeId,
+        generation,
+        updated_at: updatedAt,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async releaseSessionOwner(sessionId: string, nodeId: string): Promise<void> {
+    this.db
+      .prepare(
+        `DELETE FROM session_owners WHERE session_id = ? AND node_id = ?`,
+      )
+      .run(sessionId, nodeId);
+  }
+
+  async createProject(input: CreateProjectRecord): Promise<Project> {    const name = input.name.trim();
     if (name.length === 0) {
       throw new ValidationError("name", "must not be empty");
     }
@@ -648,6 +803,7 @@ export class SqliteHubDatabase implements HubDatabase {
         host_os: asString(row["host_os"], "host_os"),
         project_id: asNullableString(row["project_id"], "project_id"),
         git_head: asNullableString(row["git_head"], "git_head"),
+        generation: asNumber(row["generation"], "generation"),
       },
     });
   }
@@ -687,4 +843,13 @@ function validateCursorName(name: string): void {
   if (typeof name !== "string" || name.trim().length === 0) {
     throw new ValidationError("cursor name", "must not be blank");
   }
+}
+
+function toSessionOwner(row: Record<string, unknown>): SessionOwnerRecord {
+  return {
+    session_id: asString(row["session_id"], "session_id"),
+    node_id: asString(row["node_id"], "node_id"),
+    generation: asNumber(row["generation"], "generation"),
+    updated_at: asString(row["updated_at"], "updated_at"),
+  };
 }

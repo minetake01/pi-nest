@@ -9,7 +9,12 @@ import {
   type EventReadQuery,
   type SessionStatus,
 } from "@pi-nest/shared";
-import { AuthenticationError, authenticateBearer } from "../auth/index.js";
+import {
+  AuthenticationError,
+  AuthorizationError,
+  authenticateBearer,
+  requireAnyScope,
+} from "../auth/index.js";
 import type { AuthPrincipal, TokenVerifier } from "../auth/index.js";
 import {
   BlobNotFoundError,
@@ -20,7 +25,11 @@ import {
   NodeProjectPathUnavailableError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
+  SessionGenerationConflictError,
   SessionNotFoundError,
+  SessionOwnerOnlineError,
+  StaleNodeEpochError,
+  StaleSessionGenerationError,
   WriterLockConflictError,
 } from "../errors.js";
 import type { Hub } from "../hub.js";
@@ -28,6 +37,7 @@ import type { SessionListQuery } from "../db/interfaces.js";
 import type { Logger } from "./logger.js";
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_BLOB_BYTES = 64 * 1024 * 1024;
 const MAX_SESSION_LIMIT = 1000;
 
 export interface HttpHandlerOptions {
@@ -94,6 +104,21 @@ function errorBody(
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const buffer = await readBody(request, MAX_BODY_BYTES);
+  if (buffer.length === 0) {
+    throw new HttpError(400, "invalid_request", "Request body is required");
+  }
+  try {
+    return JSON.parse(buffer.toString("utf8")) as unknown;
+  } catch {
+    throw new HttpError(400, "invalid_json", "Request body is not valid JSON");
+  }
+}
+
+async function readBody(
+  request: IncomingMessage,
+  maxBytes: number,
+): Promise<Buffer> {
   const declared = request.headers["content-length"];
   if (declared !== undefined) {
     if (Array.isArray(declared)) {
@@ -103,7 +128,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
     if (!Number.isSafeInteger(length) || length < 0) {
       throw new HttpError(400, "invalid_request", "Malformed Content-Length");
     }
-    if (length > MAX_BODY_BYTES) {
+    if (length > maxBytes) {
       throw new HttpError(413, "payload_too_large", "Request body is too large");
     }
   }
@@ -113,7 +138,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buffer.byteLength;
-    if (total > MAX_BODY_BYTES) {
+    if (total > maxBytes) {
       throw new HttpError(
         413,
         "payload_too_large",
@@ -122,16 +147,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
     }
     chunks.push(buffer);
   }
-
-  if (total === 0) {
-    throw new HttpError(400, "invalid_request", "Request body is required");
-  }
-
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } catch {
-    throw new HttpError(400, "invalid_json", "Request body is not valid JSON");
-  }
+  return Buffer.concat(chunks);
 }
 
 function optionalQueryString(
@@ -148,17 +164,17 @@ function optionalQueryString(
   return value;
 }
 
-function parseLimit(url: URL): number | undefined {
+function parseLimit(url: URL, max = MAX_SESSION_LIMIT): number | undefined {
   const raw = url.searchParams.get("limit");
   if (raw === null) {
     return undefined;
   }
   const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_SESSION_LIMIT) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
     throw new HttpError(
       400,
       "invalid_request",
-      `limit must be an integer between 1 and ${MAX_SESSION_LIMIT}`,
+      `limit must be an integer between 1 and ${max}`,
     );
   }
   return value;
@@ -229,20 +245,43 @@ async function route(
     return;
   }
 
-  await authorize(request, options.verifier);
+  const principal = await authorize(request, options.verifier);
 
   if (url.pathname === "/api/events") {
     if (method === "POST") {
+      requireAnyScope(principal, ["hub:write", "hub:node"]);
       const body = await readJsonBody(request);
-      const event = await options.hub.appendEvent(body);
+      const epochHeader = request.headers["x-pi-nest-node-epoch"];
+      const rawEpoch = Array.isArray(epochHeader)
+        ? epochHeader[0]
+        : epochHeader;
+      const nodeEpoch =
+        rawEpoch === undefined ? null : Number(rawEpoch);
+      if (
+        nodeEpoch !== null &&
+        (!Number.isSafeInteger(nodeEpoch) || nodeEpoch < 0)
+      ) {
+        throw new HttpError(
+          400,
+          "invalid_request",
+          "X-PiNest-Node-Epoch must be a non-negative integer",
+        );
+      }
+      const event = await options.hub.appendEvent(body, {
+        ...(principal.nodeId === undefined
+          ? {}
+          : { nodeId: principal.nodeId }),
+        ...(nodeEpoch === null ? {} : { nodeEpoch }),
+      });
       sendJson(response, 201, { event_id: event.event_id });
       return;
     }
     if (method === "GET") {
+      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
       const sessionId = optionalQueryString(url, "session_id");
       const projectId = optionalQueryString(url, "project_id");
       const afterEventId = optionalQueryString(url, "after_event_id");
-      const limit = parseLimit(url);
+      const limit = parseLimit(url, 5000);
       const query: EventReadQuery = {
         ...(sessionId === undefined ? {} : { session_id: sessionId }),
         ...(projectId === undefined ? {} : { project_id: projectId }),
@@ -264,13 +303,14 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
     const query = url.searchParams.get("q");
     if (query === null || query.trim().length === 0) {
       throw new HttpError(400, "invalid_request", "q is required");
     }
     const sessionId = optionalQueryString(url, "session_id");
     const projectId = optionalQueryString(url, "project_id");
-    const limit = parseLimit(url);
+    const limit = parseLimit(url, 500);
     const events = await options.hub.searchEvents({
       query,
       ...(sessionId === undefined ? {} : { session_id: sessionId }),
@@ -281,11 +321,27 @@ async function route(
     return;
   }
 
+  const eventMatch = /^\/api\/events\/([^/]+)$/.exec(url.pathname);
+  if (eventMatch !== null) {
+    if (method !== "GET") {
+      throw new HttpError(404, "not_found", "Route not found");
+    }
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+    const eventId = decodePathSegment(eventMatch[1]!, "event_id");
+    const event = await options.hub.getEvent(eventId);
+    if (event === null) {
+      throw new HttpError(404, "event_not_found", "Event does not exist");
+    }
+    sendJson(response, 200, { event });
+    return;
+  }
+
   if (url.pathname === "/api/sessions") {
     if (method !== "GET") {
       methodNotAllowed(response, ["GET"]);
       return;
     }
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
     const projectId = optionalQueryString(url, "project_id");
     const status = parseStatus(url);
     const needsHuman = parseBoolean(url, "needs_human");
@@ -303,11 +359,13 @@ async function route(
 
   if (url.pathname === "/api/projects") {
     if (method === "GET") {
+      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
       const projects = await options.hub.listProjects();
       sendJson(response, 200, { projects });
       return;
     }
     if (method === "POST") {
+      requireAnyScope(principal, ["hub:write", "hub:node"]);
       const body = await readJsonBody(request);
       const input = parseCreateProjectInput(body);
       const project = await options.hub.createProject(input);
@@ -323,6 +381,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
     const alias = url.searchParams.get("alias");
     if (alias === null || alias.trim().length === 0) {
       throw new HttpError(400, "invalid_request", "alias is required");
@@ -345,6 +404,7 @@ async function route(
       methodNotAllowed(response, ["POST"]);
       return;
     }
+    requireAnyScope(principal, ["hub:write", "hub:node"]);
     const projectId = decodePathSegment(aliasMatch[1]!, "project_id");
     const body = expectRecord(await readJsonBody(request), "body");
     const alias = expectString(body["alias"], "body.alias");
@@ -353,10 +413,54 @@ async function route(
     return;
   }
 
+  const blobMatch = /^\/api\/blobs\/([^/]+)$/.exec(url.pathname);
+  if (blobMatch !== null) {
+    const key = decodePathSegment(blobMatch[1]!, "blob key");
+    if (method === "PUT") {
+      requireAnyScope(principal, ["hub:write"]);
+      const data = await readBody(request, MAX_BLOB_BYTES);
+      if (data.length === 0) {
+        throw new HttpError(400, "invalid_request", "Blob body is required");
+      }
+      const contentType =
+        request.headers["content-type"] ?? "application/octet-stream";
+      const metadata = await options.hub.blobs.put(key, data, {
+        contentType: Array.isArray(contentType)
+          ? contentType[0]!
+          : contentType,
+      });
+      sendJson(response, 201, { blob: metadata });
+      return;
+    }
+    if (method === "GET" || method === "HEAD") {
+      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui"]);
+      const object = await options.hub.blobs.get(key);
+      response.statusCode = 200;
+      response.setHeader(
+        "Content-Type",
+        object.contentType ?? "application/octet-stream",
+      );
+      response.setHeader("Content-Length", object.data.byteLength);
+      response.setHeader("Cache-Control", "no-store");
+      if (object.etag !== null) {
+        response.setHeader("ETag", object.etag);
+      }
+      if (method === "HEAD") {
+        response.end();
+        return;
+      }
+      response.end(Buffer.from(object.data));
+      return;
+    }
+    methodNotAllowed(response, ["GET", "HEAD", "PUT"]);
+    return;
+  }
+
   const cursorMatch = /^\/api\/cursors\/([^/]+)$/.exec(url.pathname);
   if (cursorMatch !== null) {
     const cursorName = decodePathSegment(cursorMatch[1]!, "cursor name");
     if (method === "GET") {
+      requireAnyScope(principal, ["hub:read", "hub:write", "hub:node"]);
       const value = await options.hub.getCursor(cursorName);
       if (value === null) {
         throw new HttpError(404, "cursor_not_found", "Cursor does not exist");
@@ -368,6 +472,7 @@ async function route(
       return;
     }
     if (method === "PUT") {
+      requireAnyScope(principal, ["hub:write"]);
       const body = expectRecord(await readJsonBody(request), "body");
       const eventId = expectString(
         body["last_processed_event_id"],
@@ -398,6 +503,16 @@ function handleError(
     sendJson(response, 401, errorBody("unauthorized", error.message));
     return;
   }
+  if (error instanceof AuthorizationError) {
+    sendJson(
+      response,
+      403,
+      errorBody("forbidden", error.message, {
+        required_scopes: [...error.requiredScopes],
+      }),
+    );
+    return;
+  }
   if (error instanceof ValidationError) {
     sendJson(
       response,
@@ -425,7 +540,11 @@ function handleError(
     error instanceof InvalidCursorError ||
     error instanceof CursorRegressionError ||
     error instanceof CursorEventNotFoundError ||
-    error instanceof NodeProjectPathUnavailableError
+    error instanceof NodeProjectPathUnavailableError ||
+    error instanceof SessionGenerationConflictError ||
+    error instanceof SessionOwnerOnlineError ||
+    error instanceof StaleSessionGenerationError ||
+    error instanceof StaleNodeEpochError
   ) {
     sendJson(response, 409, errorBody("conflict", error.message));
     return;

@@ -8,6 +8,7 @@ import {
 } from "@pi-nest/shared";
 import {
   NodeAlreadyRegisteredError,
+  NodeEpochConflictError,
   NodeNotFoundError,
   NodeProjectPathUnavailableError,
   SessionBindingConflictError,
@@ -16,35 +17,56 @@ import {
 export interface RegisteredNode {
   nodeId: string;
   hostOs: HostOs;
+  epoch: number;
+  online: boolean;
   projects: readonly NodeProject[];
   sessions: readonly string[];
   registeredAt: string;
+  lastSeenAt: string;
 }
 
 interface SessionState {
   project_id: string | null;
+  generation: number;
 }
 
 interface NodeState {
   node_id: string;
   host_os: HostOs;
+  epoch: number;
+  online: boolean;
   projects: NodeProject[];
   sessions: Map<string, SessionState>;
   registered_at: string;
+  last_seen_at: string;
 }
 
 /**
  * Online node inventory and session ownership. A session has at most one owning
- * node; claiming it from a second node is an immediate conflict rather than a
- * last-writer-wins reassignment.
+ * node; claiming it is an explicit operation with a generation bump, never a
+ * last-writer-wins reassignment. Offline nodes keep their inventory so a newer
+ * connection can be recognised as a takeover and old sessions remain visible.
  */
 export class NodeRegistry {
   private readonly nodes = new Map<string, NodeState>();
   private readonly sessionOwners = new Map<string, string>();
 
-  register(params: NodeRegisterParams, registeredAt = nowRfc3339()): void {
-    if (this.nodes.has(params.node_id)) {
-      throw new NodeAlreadyRegisteredError(params.node_id);
+  register(
+    params: NodeRegisterParams,
+    registeredAt = nowRfc3339(),
+  ): { replaced: boolean } {
+    const existing = this.nodes.get(params.node_id);
+    let replaced = false;
+
+    const epoch = params.epoch ?? 0;
+    if (existing !== undefined) {
+      if (existing.epoch > epoch) {
+        throw new NodeEpochConflictError(params.node_id, epoch);
+      }
+      if (existing.epoch === epoch && existing.online) {
+        throw new NodeAlreadyRegisteredError(params.node_id);
+      }
+      replaced = existing.online;
     }
 
     const sessions = params.sessions ?? [];
@@ -59,34 +81,80 @@ export class NodeRegistry {
       seen.add(session.session_id);
       const owner = this.sessionOwners.get(session.session_id);
       if (owner !== undefined && owner !== params.node_id) {
-        throw new SessionBindingConflictError(
-          session.session_id,
-          owner,
-          params.node_id,
-        );
+        const ownerOnline = this.nodes.get(owner)?.online ?? false;
+        if (ownerOnline) {
+          throw new SessionBindingConflictError(
+            session.session_id,
+            owner,
+            params.node_id,
+          );
+        }
+      }
+    }
+
+    if (existing !== undefined) {
+      for (const sessionId of existing.sessions.keys()) {
+        if (!seen.has(sessionId) && this.sessionOwners.get(sessionId) === params.node_id) {
+          this.sessionOwners.delete(sessionId);
+        }
       }
     }
 
     const state: NodeState = {
       node_id: params.node_id,
       host_os: params.host_os,
+      epoch,
+      online: true,
       projects: params.projects.map((project) => ({ ...project })),
       sessions: new Map(),
       registered_at: registeredAt,
+      last_seen_at: registeredAt,
     };
 
     this.nodes.set(params.node_id, state);
     for (const session of sessions) {
       state.sessions.set(session.session_id, {
         project_id: session.project_id,
+        generation: session.generation ?? 1,
       });
       this.sessionOwners.set(session.session_id, params.node_id);
     }
+    return { replaced };
   }
 
-  unregister(nodeId: string): string[] {
+  markOffline(nodeId: string, epoch: number): string[] {
+    const state = this.nodes.get(nodeId);
+    if (state === undefined || state.epoch !== epoch) {
+      return [];
+    }
+    state.online = false;
+    state.last_seen_at = nowRfc3339();
+    return [...state.sessions.keys()];
+  }
+
+  heartbeat(nodeId: string, epoch: number): boolean {
+    const state = this.nodes.get(nodeId);
+    if (state === undefined || state.epoch !== epoch || !state.online) {
+      return false;
+    }
+    state.last_seen_at = nowRfc3339();
+    return true;
+  }
+
+  isOnline(nodeId: string): boolean {
+    return this.nodes.get(nodeId)?.online ?? false;
+  }
+
+  epochOf(nodeId: string): number | null {
+    return this.nodes.get(nodeId)?.epoch ?? null;
+  }
+
+  unregister(nodeId: string, epoch?: number): string[] {
     const state = this.nodes.get(nodeId);
     if (state === undefined) {
+      return [];
+    }
+    if (epoch !== undefined && state.epoch !== epoch) {
       return [];
     }
     this.nodes.delete(nodeId);
@@ -112,17 +180,36 @@ export class NodeRegistry {
     return [...this.nodes.values()].map((state) => ({
       node_id: state.node_id,
       host_os: state.host_os,
-      online: true,
+      online: state.online,
       projects: state.projects.map((project) => ({ ...project })),
     }));
+  }
+
+  rememberProject(
+    nodeId: string,
+    projectId: string,
+    localPath: string,
+  ): void {
+    const state = this.nodes.get(nodeId);
+    if (state === undefined) {
+      throw new NodeNotFoundError(nodeId);
+    }
+    if (
+      state.projects.some(
+        (project) => project.project_id === projectId,
+      )
+    ) {
+      return;
+    }
+    state.projects.push({ project_id: projectId, local_path: localPath });
   }
 
   bindSession(
     sessionId: string,
     nodeId: string,
     projectId: string | null = null,
-  ): void {
-    const state = this.nodes.get(nodeId);
+    generation = 1,
+  ): void {    const state = this.nodes.get(nodeId);
     if (state === undefined) {
       throw new NodeNotFoundError(nodeId);
     }
@@ -130,7 +217,7 @@ export class NodeRegistry {
     if (owner !== undefined && owner !== nodeId) {
       throw new SessionBindingConflictError(sessionId, owner, nodeId);
     }
-    state.sessions.set(sessionId, { project_id: projectId });
+    state.sessions.set(sessionId, { project_id: projectId, generation });
     this.sessionOwners.set(sessionId, nodeId);
   }
 
@@ -160,6 +247,14 @@ export class NodeRegistry {
     return this.nodes.get(owner)?.sessions.get(sessionId)?.project_id ?? null;
   }
 
+  generationForSession(sessionId: string): number | null {
+    const owner = this.sessionOwners.get(sessionId);
+    if (owner === undefined) {
+      return null;
+    }
+    return this.nodes.get(owner)?.sessions.get(sessionId)?.generation ?? null;
+  }
+
   registeredAt(nodeId: string): string | null {
     return this.nodes.get(nodeId)?.registered_at ?? null;
   }
@@ -168,13 +263,17 @@ export class NodeRegistry {
     session_id: string;
     node_id: string;
     project_id: string | null;
+    generation: number;
     registered_at: string;
+    online: boolean;
   }> {
     const entries: Array<{
       session_id: string;
       node_id: string;
       project_id: string | null;
+      generation: number;
       registered_at: string;
+      online: boolean;
     }> = [];
     for (const state of this.nodes.values()) {
       for (const [sessionId, session] of state.sessions) {
@@ -182,7 +281,9 @@ export class NodeRegistry {
           session_id: sessionId,
           node_id: state.node_id,
           project_id: session.project_id,
+          generation: session.generation,
           registered_at: state.registered_at,
+          online: state.online,
         });
       }
     }
@@ -212,8 +313,11 @@ function toView(state: NodeState): RegisteredNode {
   return {
     nodeId: state.node_id,
     hostOs: state.host_os,
+    epoch: state.epoch,
+    online: state.online,
     projects: state.projects.map((project) => ({ ...project })),
     sessions: [...state.sessions.keys()],
     registeredAt: state.registered_at,
+    lastSeenAt: state.last_seen_at,
   };
 }

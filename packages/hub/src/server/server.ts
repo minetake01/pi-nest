@@ -17,6 +17,8 @@ export interface HubServerOptions {
   logger?: Logger;
   wsPath?: string;
   nodeRequestTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
 }
 
 export interface HubServerAddress {
@@ -60,6 +62,12 @@ export class HubServer {
       ...(options.nodeRequestTimeoutMs === undefined
         ? {}
         : { nodeRequestTimeoutMs: options.nodeRequestTimeoutMs }),
+      ...(options.heartbeatIntervalMs === undefined
+        ? {}
+        : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
+      ...(options.heartbeatTimeoutMs === undefined
+        ? {}
+        : { heartbeatTimeoutMs: options.heartbeatTimeoutMs }),
     });
 
     this.httpServer.on("upgrade", (request, socket, head) => {

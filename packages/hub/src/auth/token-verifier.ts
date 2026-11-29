@@ -1,6 +1,8 @@
 export interface AuthPrincipal {
   subject: string;
   scopes: readonly string[];
+  /** Present for node-bound tokens; the Hub refuses writes for another node. */
+  nodeId?: string;
 }
 
 /**
@@ -26,4 +28,27 @@ export class AuthenticationError extends Error {
     super(message);
     this.name = "AuthenticationError";
   }
+}
+
+export class AuthorizationError extends Error {
+  readonly requiredScopes: readonly string[];
+
+  constructor(message: string, requiredScopes: readonly string[]) {
+    super(message);
+    this.name = "AuthorizationError";
+    this.requiredScopes = requiredScopes;
+  }
+}
+
+export function requireAnyScope(
+  principal: AuthPrincipal,
+  requiredScopes: readonly string[],
+): void {
+  if (requiredScopes.some((scope) => principal.scopes.includes(scope))) {
+    return;
+  }
+  throw new AuthorizationError(
+    `This credential lacks one of the required scopes: ${requiredScopes.join(", ")}`,
+    requiredScopes,
+  );
 }

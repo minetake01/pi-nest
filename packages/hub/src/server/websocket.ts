@@ -8,6 +8,7 @@ import {
   JSON_RPC_ERROR_CODES,
   JsonRpcCallError,
   ValidationError,
+  expectArray,
   expectRecord,
   expectString,
   isJsonRpcNotification,
@@ -18,11 +19,14 @@ import {
   jsonRpcRequest,
   jsonRpcResultResponse,
   newUuidv7,
+  nowRfc3339,
   parseJsonRpcMessage,
+  parseNodeHeartbeatParams,
   parseNodeRegisterParams,
   parseNodesListParams,
   parseProxyEventNotification,
   parseProxyNeedsHumanNotification,
+  parseSessionClaimParams,
   parseSessionSteeringParams,
   parseSessionsCreateParams,
   parseSessionsListParams,
@@ -36,7 +40,9 @@ import {
 } from "@pi-nest/shared";
 import {
   AuthenticationError,
+  AuthorizationError,
   authenticateBearer,
+  requireAnyScope,
   type AuthPrincipal,
   type TokenVerifier,
 } from "../auth/index.js";
@@ -59,13 +65,16 @@ interface ClientState {
   principal: AuthPrincipal;
   role: Role;
   nodeId: string | null;
+  epoch: number;
+  lastSeenAt: number;
   subscriptions: Map<string, () => void>;
 }
 
 interface PendingNodeRequest {
   nodeId: string;
+  client: ClientState;
   resolve: (outcome: NodeCallOutcome) => void;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | null;
 }
 
 interface PendingClientRequest {
@@ -84,11 +93,21 @@ export interface WebSocketRelayOptions {
   logger: Logger;
   path?: string;
   nodeRequestTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
   maxPayloadBytes?: number;
 }
 
 const DEFAULT_NODE_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000;
+
+const LONG_RUNNING_METHODS: ReadonlySet<string> = new Set([
+  ACP_METHODS.agent.session.prompt,
+  ACP_METHODS.agent.session.load,
+  ACP_METHODS.agent.session.resume,
+]);
 
 function rawDataToString(data: RawData): string {
   if (Array.isArray(data)) {
@@ -98,6 +117,14 @@ function rawDataToString(data: RawData): string {
     return data.toString("utf8");
   }
   return Buffer.from(data).toString("utf8");
+}
+
+function normalizeLocalPath(value: string): string {
+  return value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function isAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("/") || value.startsWith("\\\\");
 }
 
 function failUpgrade(
@@ -110,10 +137,15 @@ function failUpgrade(
     return;
   }
   const body = JSON.stringify({
-    error: { code: status === 401 ? "unauthorized" : "not_found", message },
+    error: {
+      code: status === 401 ? "unauthorized" : status === 403 ? "forbidden" : "not_found",
+      message,
+    },
   });
+  const reason =
+    status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Not Found";
   const lines = [
-    `HTTP/1.1 ${status} ${status === 401 ? "Unauthorized" : "Not Found"}`,
+    `HTTP/1.1 ${status} ${reason}`,
     "Connection: close",
     "Content-Type: application/json",
     `Content-Length: ${Buffer.byteLength(body)}`,
@@ -133,10 +165,28 @@ function sessionIdOf(params: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+function metaOf(params: unknown): Record<string, unknown> {
+  if (!isRecord(params)) {
+    return {};
+  }
+  const meta = params["_meta"];
+  return isRecord(meta) ? meta : {};
+}
+
+function projectIdOfMeta(params: unknown): string | null {
+  const value = metaOf(params)["pi-nest/project_id"];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function nodeIdOfMeta(params: unknown): string | null {
+  const value = metaOf(params)["pi-nest/node_id"];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 /**
- * ACP-over-WebSocket relay. Nodes register here and UIs talk JSON-RPC 2.0 to
- * the same endpoint. Session-scoped ACP requests are forwarded to the owning
- * node; session events are broadcast to every subscribed reader.
+ * ACP-over-WebSocket relay. Nodes register outbound and UIs talk JSON-RPC 2.0
+ * to the same endpoint. Standard ACP lifecycle requests are answered or routed
+ * by the Hub; harness-specific methods stay behind the `_hub/` prefix.
  */
 export class WebSocketRelay {
   private readonly hub: Hub;
@@ -144,7 +194,9 @@ export class WebSocketRelay {
   private readonly logger: Logger;
   private readonly path: string;
   private readonly nodeRequestTimeoutMs: number;
+  private readonly heartbeatTimeoutMs: number;
   private readonly server: WebSocketServer;
+  private readonly heartbeatTimer: NodeJS.Timeout;
   private readonly clients = new Set<ClientState>();
   private readonly nodeConnections = new Map<string, ClientState>();
   private readonly sessionClients = new Map<string, Set<ClientState>>();
@@ -160,10 +212,18 @@ export class WebSocketRelay {
     this.path = options.path ?? "/ws";
     this.nodeRequestTimeoutMs =
       options.nodeRequestTimeoutMs ?? DEFAULT_NODE_REQUEST_TIMEOUT_MS;
+    this.heartbeatTimeoutMs =
+      options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    const heartbeatIntervalMs =
+      options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.server = new WebSocketServer({
       noServer: true,
       maxPayload: options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES,
     });
+    this.heartbeatTimer = setInterval(() => {
+      this.sweepHeartbeats();
+    }, Math.max(1, Math.min(heartbeatIntervalMs, this.heartbeatTimeoutMs)));
+    this.heartbeatTimer.unref();
   }
 
   handleUpgrade(
@@ -184,6 +244,7 @@ export class WebSocketRelay {
       return;
     }
     this.closing = true;
+    clearInterval(this.heartbeatTimer);
     for (const client of this.clients) {
       try {
         client.ws.close(1001, "Hub is shutting down");
@@ -230,11 +291,16 @@ export class WebSocketRelay {
         this.verifier,
         Array.isArray(header) ? null : header,
       );
+      requireAnyScope(principal, ["hub:read", "hub:write", "hub:node", "hub:ui"]);
     } catch (error) {
       if (error instanceof AuthenticationError) {
         failUpgrade(socket, 401, "Authentication required", [
           "WWW-Authenticate: Bearer",
         ]);
+        return;
+      }
+      if (error instanceof AuthorizationError) {
+        failUpgrade(socket, 403, "Credential has no Hub scope");
         return;
       }
       throw error;
@@ -252,6 +318,8 @@ export class WebSocketRelay {
       principal,
       role: "unknown",
       nodeId: null,
+      epoch: 0,
+      lastSeenAt: Date.now(),
       subscriptions: new Map(),
     };
     this.clients.add(client);
@@ -321,11 +389,71 @@ export class WebSocketRelay {
   ): Promise<void> {
     try {
       if (client.role === "node") {
+        if (request.method === ACP_EXTENSION_METHODS.nodesHeartbeat) {
+          requireAnyScope(client.principal, ["hub:node"]);
+          this.handleHeartbeat(client, request);
+          return;
+        }
+        if (request.method === ACP_EXTENSION_METHODS.sessionsClaim) {
+          requireAnyScope(client.principal, ["hub:node"]);
+          await this.handleClaim(client, request);
+          return;
+        }
+        if (request.method === ACP_EXTENSION_METHODS.sessionSteering) {
+          await this.handleSteering(client, request);
+          return;
+        }
         this.handleNodeRequest(client, request);
         return;
       }
+
       if (request.method === ACP_EXTENSION_METHODS.nodesRegister) {
-        this.registerNode(client, request);
+        requireAnyScope(client.principal, ["hub:node"]);
+        await this.registerNode(client, request);
+        return;
+      }
+      if (request.method === ACP_EXTENSION_METHODS.nodesHeartbeat) {
+        requireAnyScope(client.principal, ["hub:node"]);
+        this.handleHeartbeat(client, request);
+        return;
+      }
+      if (request.method === ACP_EXTENSION_METHODS.sessionsClaim) {
+        requireAnyScope(client.principal, ["hub:node"]);
+        await this.handleClaim(client, request);
+        return;
+      }
+
+      if (request.method === ACP_METHODS.agent.initialize) {
+        this.ensureUi(client);
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.send(client, jsonRpcResultResponse(request.id, initializeResult()));
+        return;
+      }
+      if (request.method === ACP_METHODS.agent.session.new) {
+        this.ensureUi(client);
+        requireAnyScope(client.principal, ["hub:ui"]);
+        await this.handleStandardNew(client, request);
+        return;
+      }
+      if (request.method === ACP_METHODS.agent.session.list) {
+        this.ensureUi(client);
+        requireAnyScope(client.principal, ["hub:ui"]);
+        await this.handleStandardList(client, request);
+        return;
+      }
+      if (
+        request.method === ACP_METHODS.agent.session.load ||
+        request.method === ACP_METHODS.agent.session.resume
+      ) {
+        this.ensureUi(client);
+        requireAnyScope(client.principal, ["hub:ui"]);
+        await this.handleLoadOrResume(client, request);
+        return;
+      }
+      if (request.method === ACP_METHODS.agent.session.close) {
+        this.ensureUi(client);
+        requireAnyScope(client.principal, ["hub:ui"]);
+        await this.handleSessionClose(client, request);
         return;
       }
       if (request.method.startsWith("_hub/")) {
@@ -390,7 +518,10 @@ export class WebSocketRelay {
     }
   }
 
-  private registerNode(client: ClientState, request: AnyRequest): void {
+  private async registerNode(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
     if (client.role !== "unknown") {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidRequest,
@@ -398,22 +529,102 @@ export class WebSocketRelay {
       );
     }
     const params = parseNodeRegisterParams(request.params);
-    this.hub.nodes.register(params);
-    const registered = this.hub.nodes.get(params.node_id);
-    if (registered === null) {
-      throw new Error("Node registration disappeared immediately");
+    if (
+      client.principal.nodeId !== undefined &&
+      client.principal.nodeId !== params.node_id
+    ) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.forbidden,
+        `This credential is bound to node ${client.principal.nodeId}`,
+      );
     }
+
+    await this.hub.registerNode(params);
+
+    const previous = this.nodeConnections.get(params.node_id);
+    if (previous !== undefined && previous !== client) {
+      previous.ws.close(4001, "Replaced by a newer node connection");
+    }
+
     client.role = "node";
     client.nodeId = params.node_id;
+    client.epoch = params.epoch ?? 0;
+    client.lastSeenAt = Date.now();
     this.nodeConnections.set(params.node_id, client);
     this.send(
       client,
       jsonRpcResultResponse(request.id, {
         node_id: params.node_id,
-        registered_at: registered.registeredAt,
+        registered_at:
+          this.hub.nodes.registeredAt(params.node_id) ?? nowRfc3339(),
+        epoch: params.epoch ?? 0,
       }),
     );
-    this.logger.info(`Node ${params.node_id} registered`);
+    this.logger.info(`Node ${params.node_id} registered (epoch ${params.epoch})`);
+  }
+
+  private handleHeartbeat(client: ClientState, request: AnyRequest): void {
+    const params = parseNodeHeartbeatParams(request.params);
+    if (
+      client.principal.nodeId !== undefined &&
+      client.principal.nodeId !== params.node_id
+    ) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.forbidden,
+        `This credential is bound to node ${client.principal.nodeId}`,
+      );
+    }
+    if (
+      client.nodeId !== params.node_id ||
+      client.epoch !== params.epoch ||
+      !this.hub.nodes.heartbeat(params.node_id, params.epoch)
+    ) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.nodeOffline,
+        `Node ${params.node_id} epoch ${params.epoch} is not the active connection`,
+      );
+    }
+    client.lastSeenAt = Date.now();
+    this.send(
+      client,
+      jsonRpcResultResponse(request.id, {
+        node_id: params.node_id,
+        online: true,
+        server_time: nowRfc3339(),
+      }),
+    );
+  }
+
+  private async handleClaim(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    const params = parseSessionClaimParams(request.params);
+    if (
+      client.nodeId !== params.node_id ||
+      (client.principal.nodeId !== undefined &&
+        client.principal.nodeId !== params.node_id)
+    ) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.forbidden,
+        "A node can only claim sessions for its own identity",
+      );
+    }
+    const projectId = this.hub.nodes.projectIdForSession(params.session_id);
+    const claimed = await this.hub.claimSession(
+      params.session_id,
+      params.node_id,
+      params.expected_generation,
+      projectId,
+    );
+    this.send(
+      client,
+      jsonRpcResultResponse(request.id, {
+        session_id: claimed.session_id,
+        node_id: claimed.node_id,
+        generation: claimed.generation,
+      }),
+    );
   }
 
   private async handleHubRequest(
@@ -423,6 +634,7 @@ export class WebSocketRelay {
     this.ensureUi(client);
     switch (request.method) {
       case ACP_EXTENSION_METHODS.nodesList: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         parseNodesListParams(request.params);
         this.send(
           client,
@@ -433,6 +645,7 @@ export class WebSocketRelay {
         return;
       }
       case ACP_EXTENSION_METHODS.sessionsList: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         const params = parseSessionsListParams(request.params);
         const sessions = await this.hub.listSessions(params);
         this.send(
@@ -442,11 +655,13 @@ export class WebSocketRelay {
         return;
       }
       case ACP_EXTENSION_METHODS.sessionsCreate: {
+        requireAnyScope(client.principal, ["hub:ui"]);
         const params = parseSessionsCreateParams(request.params);
         await this.createSession(client, request.id, params);
         return;
       }
       case ACP_EXTENSION_METHODS.sessionsSubscribe: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         const params = parseSessionsSubscribeParams(request.params);
         await this.subscribe(client, request.id, params);
         return;
@@ -480,28 +695,307 @@ export class WebSocketRelay {
       cwd = this.hub.nodes.localPathForProject(params.node_id, projectId);
     }
 
-    const outcome = await this.sendNodeRequest(
+    const created = await this.createNodeSession(
       params.node_id,
-      ACP_METHODS.agent.session.new,
-      { cwd, mcpServers: [] },
+      cwd,
+      projectId,
+      1,
     );
-    if (!outcome.ok) {
-      this.send(client, jsonRpcErrorResponse(requestId, outcome.error));
-      return;
-    }
-
-    const result = expectRecord(outcome.result, "session/new result");
-    const sessionId = expectString(result["sessionId"], "sessionId");
-    this.hub.nodes.bindSession(sessionId, params.node_id, projectId);
-    this.addSessionClient(sessionId, client);
+    await this.hub.bindSession(
+      created.sessionId,
+      params.node_id,
+      created.projectId,
+      created.generation,
+    );
+    this.addSessionClient(created.sessionId, client);
     this.send(
       client,
       jsonRpcResultResponse(requestId, {
-        session_id: sessionId,
+        session_id: created.sessionId,
         node_id: params.node_id,
-        project_id: projectId,
+        project_id: created.projectId,
+        generation: created.generation,
       }),
     );
+  }
+
+  private async handleStandardNew(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    const record = expectRecord(request.params, "params");
+    const cwd = expectString(record["cwd"], "params.cwd");
+    if (!isAbsolutePath(cwd)) {
+      throw new ValidationError("params.cwd", "must be an absolute path");
+    }
+    const mcpServers = record["mcpServers"];
+    if (mcpServers !== undefined && expectArray(mcpServers, "params.mcpServers").length > 0) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Phase 2 does not support MCP servers",
+      );
+    }
+    const additional = record["additionalDirectories"];
+    if (additional !== undefined && expectArray(additional, "params.additionalDirectories").length > 0) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Phase 2 does not support additional directories",
+      );
+    }
+
+    const nodeId = this.selectNodeForCwd(cwd, nodeIdOfMeta(request.params));
+    const projectId = this.projectIdForCwd(nodeId, cwd);
+    const created = await this.createNodeSession(
+      nodeId,
+      cwd,
+      projectId,
+      1,
+    );
+    await this.hub.bindSession(
+      created.sessionId,
+      nodeId,
+      created.projectId,
+      1,
+    );
+    this.addSessionClient(created.sessionId, client);
+    this.send(
+      client,
+      jsonRpcResultResponse(request.id, {
+        sessionId: created.sessionId,
+        _meta: {
+          "pi-nest/project_id": created.projectId,
+          "pi-nest/generation": 1,
+        },
+      }),
+    );
+  }
+
+  private async handleStandardList(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    void client;
+    const record =
+      request.params === undefined
+        ? {}
+        : expectRecord(request.params, "params");
+    const cwdValue = record["cwd"];
+    const cwd =
+      cwdValue === undefined || cwdValue === null
+        ? null
+        : expectString(cwdValue, "params.cwd");
+    const sessions = await this.hub.listSessions({ limit: 1000 });
+    const visible = sessions
+      .filter((session) => session.cwd !== null)
+      .filter(
+        (session) =>
+          cwd === null ||
+          normalizeLocalPath(session.cwd!) === normalizeLocalPath(cwd),
+      )
+      .map((session) => ({
+        sessionId: session.session_id,
+        cwd: session.cwd!,
+        ...(session.title === null ? {} : { title: session.title }),
+        updatedAt: session.updated_at,
+        _meta: {
+          "pi-nest/project_id": session.project_id,
+          "pi-nest/node_id": session.node_id,
+        },
+      }));
+    this.send(
+      client,
+      jsonRpcResultResponse(request.id, { sessions: visible }),
+    );
+  }
+
+  private async handleLoadOrResume(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    const record = expectRecord(request.params, "params");
+    const sessionId = expectString(record["sessionId"], "params.sessionId");
+    const cwd = expectString(record["cwd"], "params.cwd");
+    if (!isAbsolutePath(cwd)) {
+      throw new ValidationError("params.cwd", "must be an absolute path");
+    }
+    const mcpServers = record["mcpServers"];
+    if (mcpServers !== undefined && expectArray(mcpServers, "params.mcpServers").length > 0) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Phase 2 does not support MCP servers",
+      );
+    }
+    const additional = record["additionalDirectories"];
+    if (additional !== undefined && expectArray(additional, "params.additionalDirectories").length > 0) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Phase 2 does not support additional directories",
+      );
+    }
+
+    const owner = await this.hub.database.getSessionOwner(sessionId);
+    let targetNode: string;
+    let generation: number;
+    let projectId: string | null = null;
+
+    if (owner !== null && this.hub.nodes.isOnline(owner.node_id)) {
+      targetNode = owner.node_id;
+      generation = owner.generation;
+      projectId = this.hub.nodes.projectIdForSession(sessionId);
+    } else {
+      targetNode = this.selectNodeForCwd(cwd, nodeIdOfMeta(request.params));
+      const claimed = await this.hub.claimSession(
+        sessionId,
+        targetNode,
+        owner?.generation ?? 0,
+        this.projectIdForCwd(targetNode, cwd),
+      );
+      generation = claimed.generation;
+      projectId = this.hub.nodes.projectIdForSession(sessionId);
+    }
+
+    this.addSessionClient(sessionId, client);
+    const generationMeta = {
+      ...metaOf(request.params),
+      "pi-nest/generation": generation,
+      ...(projectId === null ? {} : { "pi-nest/project_id": projectId }),
+    };
+    const outcome = await this.sendNodeRequest(
+      targetNode,
+      request.method,
+      { ...record, _meta: generationMeta },
+      { timeoutMs: null },
+    );
+    if (outcome.ok) {
+      this.send(client, jsonRpcResultResponse(request.id, outcome.result));
+    } else {
+      this.send(client, jsonRpcErrorResponse(request.id, outcome.error));
+    }
+  }
+
+  private async handleSessionClose(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    const record = expectRecord(request.params, "params");
+    const sessionId = expectString(record["sessionId"], "params.sessionId");
+    const owner = await this.hub.database.getSessionOwner(sessionId);
+    if (owner === null) {
+      this.send(client, jsonRpcResultResponse(request.id, {}));
+      return;
+    }
+    if (!this.hub.nodes.isOnline(owner.node_id)) {
+      await this.hub.releaseSession(sessionId, owner.node_id);
+      this.send(client, jsonRpcResultResponse(request.id, {}));
+      return;
+    }
+
+    this.addSessionClient(sessionId, client);
+    const outcome = await this.sendNodeRequest(
+      owner.node_id,
+      request.method,
+      record,
+      { timeoutMs: this.nodeRequestTimeoutMs },
+    );
+    if (!outcome.ok) {
+      this.send(client, jsonRpcErrorResponse(request.id, outcome.error));
+      return;
+    }
+    await this.hub.releaseSession(sessionId, owner.node_id);
+    this.send(client, jsonRpcResultResponse(request.id, outcome.result));
+  }
+
+  private selectNodeForCwd(cwd: string, explicitNodeId: string | null): string {
+    if (explicitNodeId !== null) {
+      if (!this.hub.nodes.isOnline(explicitNodeId)) {
+        throw new NodeNotFoundError(explicitNodeId);
+      }
+      return explicitNodeId;
+    }
+
+    const candidates = this.hub.nodes
+      .list()
+      .filter((node) => node.online)
+      .filter((node) =>
+        node.projects.some(
+          (project) =>
+            project.local_path !== null &&
+            normalizeLocalPath(project.local_path) === normalizeLocalPath(cwd),
+        ),
+      );
+    if (candidates.length === 1) {
+      return candidates[0]!.node_id;
+    }
+    if (candidates.length > 1) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Multiple nodes host this cwd; set _meta['pi-nest/node_id']",
+      );
+    }
+
+    const online = this.hub.nodes.list().filter((node) => node.online);
+    if (online.length === 1) {
+      return online[0]!.node_id;
+    }
+    throw new JsonRpcCallError(
+      JSON_RPC_ERROR_CODES.invalidParams,
+      "Cannot select a node; set _meta['pi-nest/node_id']",
+    );
+  }
+
+  private projectIdForCwd(nodeId: string, cwd: string): string | null {
+    return (
+      this.hub.nodes
+        .get(nodeId)
+        ?.projects.find(
+          (project) =>
+            project.local_path !== null &&
+            normalizeLocalPath(project.local_path) === normalizeLocalPath(cwd),
+        )?.project_id ?? null
+    );
+  }
+
+  private async createNodeSession(
+    nodeId: string,
+    cwd: string,
+    projectId: string | null,
+    generation: number,
+  ): Promise<{
+    sessionId: string;
+    projectId: string | null;
+    generation: number;
+  }> {
+    const outcome = await this.sendNodeRequest(
+      nodeId,
+      ACP_METHODS.agent.session.new,
+      {
+        cwd,
+        mcpServers: [],
+        _meta: {
+          ...(projectId === null ? {} : { "pi-nest/project_id": projectId }),
+          "pi-nest/generation": generation,
+        },
+      },
+    );
+    if (!outcome.ok) {
+      throw new JsonRpcCallError(
+        outcome.error.code,
+        outcome.error.message,
+        outcome.error.data,
+      );
+    }
+    const result = expectRecord(outcome.result, "session/new result");
+    const sessionId = expectString(result["sessionId"], "sessionId");
+    const responseProjectId = projectIdOfMeta(result);
+    const resolvedProjectId = responseProjectId ?? projectId;
+    if (resolvedProjectId !== null) {
+      this.hub.nodes.rememberProject(nodeId, resolvedProjectId, cwd);
+    }
+    return {
+      sessionId,
+      projectId: resolvedProjectId,
+      generation,
+    };
   }
 
   private async subscribe(
@@ -560,8 +1054,20 @@ export class WebSocketRelay {
     client: ClientState,
     request: AnyRequest,
   ): Promise<void> {
-    this.ensureUi(client);
     const params = parseSessionSteeringParams(request.params);
+    if (client.role === "node") {
+      if (client.nodeId !== this.hub.nodes.nodeForSession(params.session_id)) {
+        throw new JsonRpcCallError(
+          HUB_ERROR_CODES.forbidden,
+          "A node can only steer sessions it owns",
+        );
+      }
+      requireAnyScope(client.principal, ["hub:node"]);
+    } else {
+      this.ensureUi(client);
+      requireAnyScope(client.principal, ["hub:ui"]);
+    }
+
     if (!this.hub.locks.isHeld(params.session_id)) {
       throw new JsonRpcCallError(
         HUB_ERROR_CODES.writerLockConflict,
@@ -590,10 +1096,11 @@ export class WebSocketRelay {
     request: AnyRequest,
   ): Promise<void> {
     this.ensureUi(client);
+    requireAnyScope(client.principal, ["hub:ui"]);
     if (request.method === ACP_METHODS.agent.session.new) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidRequest,
-        "Use _hub/sessions.create so the Hub can bind the session",
+        "Use session/new or _hub/sessions.create so the Hub can bind the session",
       );
     }
 
@@ -618,6 +1125,7 @@ export class WebSocketRelay {
           nodeId,
           request.method,
           request.params,
+          { timeoutMs: null },
         );
         if (outcome.ok) {
           this.send(client, jsonRpcResultResponse(request.id, outcome.result));
@@ -637,6 +1145,9 @@ export class WebSocketRelay {
       nodeId,
       request.method,
       request.params,
+      LONG_RUNNING_METHODS.has(request.method)
+        ? { timeoutMs: null }
+        : { timeoutMs: this.nodeRequestTimeoutMs },
     );
     if (outcome.ok) {
       this.send(client, jsonRpcResultResponse(request.id, outcome.result));
@@ -654,6 +1165,8 @@ export class WebSocketRelay {
         this.handleNodeNotification(client, notification);
         return;
       }
+      this.ensureUi(client);
+      requireAnyScope(client.principal, ["hub:ui", "hub:node"]);
       if (
         notification.method === ACP_EXTENSION_METHODS.proxyEvent ||
         notification.method === ACP_EXTENSION_METHODS.proxyNeedsHuman
@@ -662,7 +1175,6 @@ export class WebSocketRelay {
         return;
       }
 
-      this.ensureUi(client);
       const sessionId = sessionIdOf(notification.params);
       if (sessionId === null) {
         this.logger.error(
@@ -763,9 +1275,11 @@ export class WebSocketRelay {
         const pendingNode = this.pendingNodeRequests.get(response.id);
         if (
           pendingNode !== undefined &&
-          pendingNode.nodeId === client.nodeId
+          pendingNode.client === client
         ) {
-          clearTimeout(pendingNode.timer);
+          if (pendingNode.timer !== null) {
+            clearTimeout(pendingNode.timer);
+          }
           this.pendingNodeRequests.delete(response.id);
           pendingNode.resolve(
             "error" in response
@@ -816,6 +1330,7 @@ export class WebSocketRelay {
     nodeId: string,
     method: string,
     params: unknown,
+    options: { timeoutMs?: number | null } = {},
   ): Promise<NodeCallOutcome> {
     const node = this.nodeConnections.get(nodeId);
     if (node === undefined) {
@@ -831,28 +1346,37 @@ export class WebSocketRelay {
 
     const id = this.nextHubRequestId;
     this.nextHubRequestId += 1;
+    const timeoutMs =
+      options.timeoutMs === undefined
+        ? this.nodeRequestTimeoutMs
+        : options.timeoutMs;
 
     return new Promise<NodeCallOutcome>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.pendingNodeRequests.delete(id)) {
-          resolve({
-            ok: false,
-            error: {
-              code: HUB_ERROR_CODES.nodeOffline,
-              message: `Node ${nodeId} did not respond within ${this.nodeRequestTimeoutMs}ms`,
-              data: { node_id: nodeId },
-            },
-          });
-        }
-      }, this.nodeRequestTimeoutMs);
+      const timer =
+        timeoutMs === null
+          ? null
+          : setTimeout(() => {
+              if (this.pendingNodeRequests.delete(id)) {
+                resolve({
+                  ok: false,
+                  error: {
+                    code: HUB_ERROR_CODES.nodeOffline,
+                    message: `Node ${nodeId} did not respond within ${timeoutMs}ms`,
+                    data: { node_id: nodeId },
+                  },
+                });
+              }
+            }, timeoutMs);
 
-      this.pendingNodeRequests.set(id, { nodeId, resolve, timer });
+      this.pendingNodeRequests.set(id, { nodeId, client: node, resolve, timer });
       const sent = this.send(
         node,
         jsonRpcRequest(id, method, params),
       );
       if (!sent) {
-        clearTimeout(timer);
+        if (timer !== null) {
+          clearTimeout(timer);
+        }
         this.pendingNodeRequests.delete(id);
         resolve({
           ok: false,
@@ -935,12 +1459,14 @@ export class WebSocketRelay {
       const nodeId = client.nodeId;
       if (this.nodeConnections.get(nodeId) === client) {
         this.nodeConnections.delete(nodeId);
+        this.hub.nodes.markOffline(nodeId, client.epoch);
       }
-      this.hub.nodes.unregister(nodeId);
 
       for (const [id, pending] of this.pendingNodeRequests) {
-        if (pending.nodeId === nodeId) {
-          clearTimeout(pending.timer);
+        if (pending.client === client) {
+          if (pending.timer !== null) {
+            clearTimeout(pending.timer);
+          }
           this.pendingNodeRequests.delete(id);
           pending.resolve({
             ok: false,
@@ -974,6 +1500,20 @@ export class WebSocketRelay {
             message: "UI client disconnected before responding",
           }),
         );
+      }
+    }
+  }
+
+  private sweepHeartbeats(): void {
+    const now = Date.now();
+    for (const [nodeId, client] of this.nodeConnections) {
+      if (now - client.lastSeenAt > this.heartbeatTimeoutMs) {
+        this.logger.info(`Node ${nodeId} heartbeat timed out`);
+        try {
+          client.ws.close(4002, "Heartbeat timeout");
+        } catch {
+          client.ws.terminate();
+        }
       }
     }
   }
@@ -1020,4 +1560,31 @@ export class WebSocketRelay {
       return false;
     }
   }
+}
+
+function initializeResult(): Record<string, unknown> {
+  return {
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: true,
+      promptCapabilities: {
+        image: true,
+        audio: false,
+        embeddedContext: false,
+      },
+      sessionCapabilities: {
+        list: {},
+        resume: {},
+        close: {},
+      },
+    },
+    agentInfo: {
+      name: "PiNest Hub",
+      version: "0.0.0",
+    },
+    _meta: {
+      "pi-nest/nodes": true,
+      "pi-nest/cross_session": true,
+    },
+  };
 }

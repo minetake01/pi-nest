@@ -31,24 +31,49 @@ export interface TestHub {
   close: () => Promise<void>;
 }
 
-export async function startTestHub(): Promise<TestHub> {
+export interface TestHubOptions {
+  tokens?: Array<{
+    token: string;
+    subject: string;
+    scopes?: readonly string[];
+    node_id?: string;
+  }>;
+  nodeRequestTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
+}
+
+export async function startTestHub(
+  options: TestHubOptions = {},
+): Promise<TestHub> {
   const directory = await mkdtemp(join(tmpdir(), "pi-nest-hub-"));
   const database = new SqliteHubDatabase(":memory:");
   const blobs = new LocalFsBlobStore(join(directory, "blobs"));
   const hub = await Hub.open({ database, blobs });
-  const verifier = new StaticBearerTokenVerifier([
-    {
-      token: TEST_TOKEN,
-      subject: TEST_SUBJECT,
-      scopes: ["hub"],
-    },
-  ]);
+  const verifier = new StaticBearerTokenVerifier(
+    options.tokens ?? [
+      {
+        token: TEST_TOKEN,
+        subject: TEST_SUBJECT,
+        scopes: ["hub:read", "hub:write", "hub:node", "hub:ui"],
+      },
+    ],
+  );
   const server = new HubServer({
     hub,
     verifier,
     host: "127.0.0.1",
     port: 0,
     logger: silentLogger,
+    ...(options.nodeRequestTimeoutMs === undefined
+      ? {}
+      : { nodeRequestTimeoutMs: options.nodeRequestTimeoutMs }),
+    ...(options.heartbeatIntervalMs === undefined
+      ? {}
+      : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
+    ...(options.heartbeatTimeoutMs === undefined
+      ? {}
+      : { heartbeatTimeoutMs: options.heartbeatTimeoutMs }),
   });
 
   try {
@@ -125,9 +150,14 @@ export class TestWebSocketClient {
   private readonly messages: AnyMessage[] = [];
   private readonly waiters: Waiter[] = [];
   private closed = false;
+  private readonly closedPromise: Promise<void>;
+  private resolveClosed!: () => void;
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
+    this.closedPromise = new Promise<void>((resolve) => {
+      this.resolveClosed = resolve;
+    });
     ws.on("message", (data) => {
       const text = Buffer.isBuffer(data)
         ? data.toString("utf8")
@@ -146,6 +176,7 @@ export class TestWebSocketClient {
     });
     ws.on("close", () => {
       this.closed = true;
+      this.resolveClosed();
       for (const waiter of this.waiters.splice(0)) {
         clearTimeout(waiter.timer);
         waiter.reject(new Error("WebSocket closed"));
@@ -213,6 +244,15 @@ export class TestWebSocketClient {
       this.ws.once("close", () => resolve());
       this.ws.close();
     });
+  }
+
+  async waitClosed(timeoutMs = 3000): Promise<void> {
+    await Promise.race([
+      this.closedPromise,
+      new Promise<void>((_resolve, reject) => {
+        setTimeout(() => reject(new Error("Timed out waiting for close")), timeoutMs);
+      }),
+    ]);
   }
 }
 
