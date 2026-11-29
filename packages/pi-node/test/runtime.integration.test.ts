@@ -70,6 +70,14 @@ describe("pi-node runtime", () => {
       blobThresholdBytes: 256 * 1024,
       outboxMaxAttempts: 3,
       outboxBaseDelayMs: 10,
+      memoryBlobPrefix: "memory/v1",
+      observerMode: "shadow",
+      observerMaxSteers: 3,
+      observerTimeoutMs: 8000,
+      observerHistoryLimit: 20,
+      observerMaxUnits: 10,
+      observerMaxEvents: 10,
+      observerModel: null,
     };
 
     const runtime = await PiNodeRuntime.create({
@@ -139,6 +147,14 @@ describe("pi-node runtime", () => {
       blobThresholdBytes: 256 * 1024,
       outboxMaxAttempts: 3,
       outboxBaseDelayMs: 10,
+      memoryBlobPrefix: "memory/v1",
+      observerMode: "shadow",
+      observerMaxSteers: 3,
+      observerTimeoutMs: 8000,
+      observerHistoryLimit: 20,
+      observerMaxUnits: 10,
+      observerMaxEvents: 10,
+      observerModel: null,
     };
 
     hub.nodes.register({
@@ -248,6 +264,128 @@ describe("pi-node runtime", () => {
       expect(loaded.projectId).toBe("p1");
       expect(loaded.agent.messages).toHaveLength(1);
       await runtime.sessions.close("session-restore");
+    } finally {
+      await runtime.stop();
+      await server.stop();
+      await hub.close();
+    }
+  }, 30_000);
+
+  it("injects a global core once and records the custom entry", async () => {
+    const hubDirectory = await tempDir("pi-nest-hub-");
+    const nodeDirectory = await tempDir("pi-nest-node-");
+    const workspace = await tempDir("pi-nest-work-");
+    const blobs = new LocalFsBlobStore(join(hubDirectory, "blobs"));
+    const database = new SqliteHubDatabase(":memory:");
+    const hub = await Hub.open({ database, blobs });
+    const server = new HubServer({
+      hub,
+      verifier: new StaticBearerTokenVerifier([
+        {
+          token: "node-token",
+          subject: "node-test",
+          scopes: ["hub:node", "hub:read", "hub:write"],
+        },
+      ]),
+      host: "127.0.0.1",
+      port: 0,
+      heartbeatIntervalMs: 500,
+      heartbeatTimeoutMs: 5000,
+    });
+    const address = await server.start();
+
+    const statedAt = "2026-01-01T00:00:00.000Z";
+    await blobs.put(
+      "memory/v1/scopes/global/state.json",
+      Buffer.from(
+        JSON.stringify({
+          version: 1,
+          scope: "global",
+          revision: 1,
+          updated_at: statedAt,
+          units: [
+            {
+              unit: {
+                id: "core-1",
+                scope: "global",
+                content: "Prefer explicit failures.",
+                sources: [
+                  {
+                    event_id: "core-evidence",
+                    stated_at: statedAt,
+                    quote: "explicit failures",
+                  },
+                ],
+                supersedes: [],
+              },
+              unit_time: statedAt,
+              seq: 0,
+              created_at: statedAt,
+              superseded_by: null,
+            },
+          ],
+          tombstones: [],
+          history: [],
+        }),
+        "utf8",
+      ),
+      { contentType: "application/json" },
+    );
+
+    const config: PiNodeConfig = {
+      hubUrl: `http://${address.host}:${address.port}`,
+      wsUrl: `ws://${address.host}:${address.port}/ws`,
+      token: "node-token",
+      nodeId: "node-test",
+      epoch: 1,
+      hostOs: "linux",
+      stateDir: nodeDirectory,
+      agentDir: join(nodeDirectory, "agent"),
+      harnessDir: null,
+      harnessRevision: null,
+      heartbeatIntervalMs: 500,
+      blobThresholdBytes: 256 * 1024,
+      outboxMaxAttempts: 3,
+      outboxBaseDelayMs: 10,
+      memoryBlobPrefix: "memory/v1",
+      observerMode: "shadow",
+      observerMaxSteers: 3,
+      observerTimeoutMs: 8000,
+      observerHistoryLimit: 20,
+      observerMaxUnits: 10,
+      observerMaxEvents: 10,
+      observerModel: null,
+    };
+
+    const runtime = await PiNodeRuntime.create({
+      config,
+      logger: () => undefined,
+    });
+    try {
+      await runtime.start();
+      const session = await runtime.sessions.create({
+        cwd: workspace,
+        projectId: null,
+        generation: 1,
+      });
+      await session.recorder.flush();
+      const events = await hub.readEvents({
+        session_id: session.sessionId,
+      });
+      const core = events.find((event) => {
+        if (event.kind !== "entry") {
+          return false;
+        }
+        const payload = event.payload as {
+          entry?: { type?: string; customType?: string };
+        };
+        return (
+          payload.entry?.type === "custom_message" &&
+          payload.entry.customType === "pi-nest/memory-core"
+        );
+      });
+      expect(core).toBeDefined();
+      await runtime.sessions.close(session.sessionId);
     } finally {
       await runtime.stop();
       await server.stop();

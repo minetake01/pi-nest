@@ -1,13 +1,22 @@
 import { join } from "node:path";
-import { createHubSyncExtension } from "@pi-nest/hub-sync";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import type { MemoryProvider } from "@pi-nest/shared";
+import {
+  ACP_EXTENSION_METHODS,
+  type MemoryProvider,
+  type ProxyNotifier,
+} from "@pi-nest/shared";
+import { BlobMemoryProvider } from "@pi-nest/memory";
+import type { ObserverJudge } from "@pi-nest/observer";
 import { AcpBridge } from "./acp-bridge.js";
 import { loadNodeConfig, type PiNodeConfig } from "./config.js";
-import { loadRevisionFactory, RevisionStore } from "./health.js";
+import {
+  loadRevisionFactory,
+  RevisionStore,
+  type HarnessFactoryForContext,
+} from "./health.js";
 import { HubHttpClient } from "./http-client.js";
 import { NodeIdentityStore } from "./identity.js";
-import { createEmptyMemoryProvider } from "./memory.js";
+import { createHarnessExtension, type HarnessOptions } from "./harness.js";
 import {
   ProjectResolver,
   readGitInfo,
@@ -17,9 +26,12 @@ import { NodeTransport } from "./ws-client.js";
 
 export interface PiNodeRuntimeOptions {
   config?: PiNodeConfig;
+  /** Test override: one provider for every session. */
   memory?: MemoryProvider;
-  /** Tests inject a factory instead of importing a harness revision. */
+  /** Tests inject a factory instead of the composed harness or a revision. */
   pluginFactory?: ExtensionFactory;
+  /** Tests inject a judge so no model credentials are needed. */
+  observerJudge?: ObserverJudge;
   logger?: (message: string) => void;
 }
 
@@ -30,7 +42,6 @@ export class PiNodeRuntime {
   private readonly transport: NodeTransport;
   private readonly bridge: AcpBridge;
   private readonly revisions: RevisionStore | null;
-  private readonly memory: MemoryProvider;
   private started = false;
 
   private constructor(
@@ -40,7 +51,6 @@ export class PiNodeRuntime {
     transport: NodeTransport,
     bridge: AcpBridge,
     revisions: RevisionStore | null,
-    memory: MemoryProvider,
   ) {
     this.config = config;
     this.client = client;
@@ -48,7 +58,6 @@ export class PiNodeRuntime {
     this.transport = transport;
     this.bridge = bridge;
     this.revisions = revisions;
-    this.memory = memory;
   }
 
   static async create(
@@ -60,12 +69,23 @@ export class PiNodeRuntime {
         "PI_NEST_NODE_HARNESS_REVISION is required when PI_NEST_NODE_HARNESS_DIR is set",
       );
     }
+    const logger = options.logger;
+    const log = (message: string): void => {
+      logger?.(message);
+    };
 
     const client = new HubHttpClient({
       baseUrl: config.hubUrl,
       token: config.token,
     });
-    const memory = options.memory ?? createEmptyMemoryProvider();
+    const memoryForSession = (projectId: string | null): MemoryProvider =>
+      options.memory ??
+      new BlobMemoryProvider({
+        reader: client,
+        blobs: client,
+        projectId,
+        prefix: config.memoryBlobPrefix,
+      });
     const resolver = new ProjectResolver({
       client,
       mapPath: join(config.stateDir, "projects.json"),
@@ -82,33 +102,60 @@ export class PiNodeRuntime {
             config.harnessRevision!,
           );
 
-    const loadFactory = async (): Promise<ExtensionFactory> => {
+    const harnessOptions: HarnessOptions = {
+      observerMode: config.observerMode,
+      observerMaxSteers: config.observerMaxSteers,
+      observerTimeoutMs: config.observerTimeoutMs,
+      observerHistoryLimit: config.observerHistoryLimit,
+      observerMaxUnits: config.observerMaxUnits,
+      observerMaxEvents: config.observerMaxEvents,
+      observerModel: config.observerModel,
+      ...(logger === undefined ? {} : { logger }),
+      ...(options.observerJudge === undefined
+        ? {}
+        : { judge: options.observerJudge }),
+    };
+
+    const inProcessFactoryFor: HarnessFactoryForContext = (context) =>
+      createHarnessExtension(context, harnessOptions);
+    const loadDefaultFactory = async (): Promise<HarnessFactoryForContext> => {
       if (options.pluginFactory !== undefined) {
-        return options.pluginFactory;
+        const factory = options.pluginFactory;
+        return () => factory;
       }
       if (config.harnessDir !== null) {
         return loadRevisionFactory({
           harnessDir: config.harnessDir,
           revision: revisions!.active,
-          reader: client,
-          memory,
         });
       }
-      return createHubSyncExtension({ reader: client, memory });
+      return inProcessFactoryFor;
+    };
+    const initialFactoryFor = await loadDefaultFactory();
+
+    let transport: NodeTransport | null = null;
+    const notifier: ProxyNotifier = {
+      proxyEvent: (notification) => {
+        transport?.notify(ACP_EXTENSION_METHODS.proxyEvent, notification);
+      },
+      needsHuman: (notification) => {
+        transport?.notify(ACP_EXTENSION_METHODS.proxyNeedsHuman, notification);
+      },
     };
 
-    const initialFactory = await loadFactory();
     const sessions = new SessionRuntime({
       config,
       reader: client,
       writer: client,
       blobs: client,
       projects: resolver,
-      pluginFactory: initialFactory,
-      memory,
+      pluginFactoryFor: initialFactoryFor,
+      memoryForSession,
+      notify: notifier,
+      ...(logger === undefined ? {} : { logger }),
     });
     const bridge = new AcpBridge(sessions);
-    const transport = new NodeTransport({
+    const nodeTransport = new NodeTransport({
       wsUrl: config.wsUrl,
       token: config.token,
       nodeId: config.nodeId,
@@ -121,17 +168,20 @@ export class PiNodeRuntime {
       getProjects: () => resolver.knownProjects(),
       getSessions: async () => sessions.registrations(),
       openAttachment: (send) => bridge.attach(send),
-      ...(options.logger === undefined ? {} : { logger: options.logger }),
+      ...(logger === undefined ? {} : { logger }),
     });
+    transport = nodeTransport;
+    log(
+      `[pi-node] runtime composed for ${config.nodeId} (${config.observerMode} observer)`,
+    );
 
     return new PiNodeRuntime(
       config,
       client,
       sessions,
-      transport,
+      nodeTransport,
       bridge,
       revisions,
-      memory,
     );
   }
 
@@ -152,10 +202,8 @@ export class PiNodeRuntime {
       const factory = await loadRevisionFactory({
         harnessDir: this.config.harnessDir,
         revision: rolledBack,
-        reader: this.client,
-        memory: this.memory,
       });
-      this.sessions.setPluginFactory(factory);
+      this.sessions.setPluginFactoryFor(factory);
       try {
         await this.sessions.probe(this.config.stateDir);
       } catch (secondError) {

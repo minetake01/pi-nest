@@ -124,6 +124,16 @@ describe("EventRecorder", () => {
     });
   });
 
+  it("records the same persisted entry id only once", async () => {
+    const writer = new MemoryWriter();
+    const events = recorder(writer, new MemoryBlobs());
+    events.recordEntry(userEntry("hello"));
+    events.recordEntry(userEntry("hello"));
+    await events.flush();
+
+    expect(writer.events).toHaveLength(1);
+  });
+
   it("offloads a large raw entry and keeps the text extraction inline", async () => {
     const writer = new MemoryWriter();
     const blobs = new MemoryBlobs();
@@ -148,5 +158,70 @@ describe("EventRecorder", () => {
     const events = recorder(writer, new MemoryBlobs());
     events.recordEntry(userEntry("hello"));
     await expect(events.flush()).rejects.toBeInstanceOf(HubClientError);
+  });
+
+  it("appends proxy decisions after entries already accepted", async () => {
+    const writer = new MemoryWriter();
+    const events = recorder(writer, new MemoryBlobs());
+    events.recordEntry(userEntry("finished"));
+    const decision = await events.appendProxyDecision({
+      mode: "active",
+      stage: 2,
+      decision: "steer",
+      hook: "turn_end",
+      content: "Follow the policy.",
+      evidence: [{ event_id: "event-1", quote: "policy" }],
+      unit_ids: ["unit-1"],
+    });
+    await events.flush();
+
+    expect(writer.events.map((event) => event.kind)).toEqual([
+      "entry",
+      "proxy_decision",
+    ]);
+    expect(decision.kind).toBe("proxy_decision");
+    expect(decision.actor).toBe("proxy");
+    expect(writer.events[1]?.event_id).toBe(decision.event_id);
+  });
+
+  it("returns a needs_human event from the same tail", async () => {
+    const writer = new MemoryWriter();
+    const events = recorder(writer, new MemoryBlobs());
+    const event = await events.appendNeedsHuman({
+      mode: "active",
+      stage: 2,
+      hook: "turn_end",
+      summary: "Choose a database.",
+      options: ["sqlite", "postgres"],
+      evidence: [],
+      unit_ids: [],
+    });
+    await events.flush();
+
+    expect(event.kind).toBe("needs_human");
+    expect(event.payload).toMatchObject({
+      summary: "Choose a database.",
+    });
+  });
+
+  it("rejects a proxy append when the outbox is already fatal", async () => {
+    const writer = new MemoryWriter();
+    writer.fail = new HubClientError("bad event", {
+      status: 400,
+      retryable: false,
+    });
+    const events = recorder(writer, new MemoryBlobs());
+    events.recordEntry(userEntry("hello"));
+    await expect(events.flush()).rejects.toBeInstanceOf(HubClientError);
+    await expect(
+      events.appendNeedsHuman({
+        mode: "active",
+        stage: 2,
+        hook: "turn_end",
+        summary: "Choose.",
+        evidence: [],
+        unit_ids: [],
+      }),
+    ).rejects.toBeInstanceOf(HubClientError);
   });
 });

@@ -7,6 +7,12 @@ const sharedEntry = fileURLToPath(
 const hubSyncEntry = fileURLToPath(
   new URL("../plugins/hub-sync/src/index.ts", import.meta.url),
 );
+const memoryEntry = fileURLToPath(
+  new URL("../plugins/memory/src/index.ts", import.meta.url),
+);
+const observerEntry = fileURLToPath(
+  new URL("../plugins/observer/src/index.ts", import.meta.url),
+);
 
 const hubEntry = fileURLToPath(
   new URL("../hub/src/index.ts", import.meta.url),
@@ -17,6 +23,8 @@ export default defineConfig({
     alias: {
       "@pi-nest/shared": sharedEntry,
       "@pi-nest/hub-sync": hubSyncEntry,
+      "@pi-nest/memory": memoryEntry,
+      "@pi-nest/observer": observerEntry,
       "@pi-nest/hub": hubEntry,
     },
   },

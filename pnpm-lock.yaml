@@ -48,6 +48,12 @@ importers:
       '@pi-nest/hub-sync':
         specifier: workspace:*
         version: link:../plugins/hub-sync
+      '@pi-nest/memory':
+        specifier: workspace:*
+        version: link:../plugins/memory
+      '@pi-nest/observer':
+        specifier: workspace:*
+        version: link:../plugins/observer
       '@pi-nest/shared':
         specifier: workspace:*
         version: link:../shared

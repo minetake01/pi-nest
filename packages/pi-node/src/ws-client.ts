@@ -4,6 +4,7 @@ import {
   parseJsonRpcMessage,
   isJsonRpcNotification,
   isJsonRpcRequest,
+  jsonRpcNotification,
   jsonRpcRequest,
   type AnyMessage,
   type AnyNotification,
@@ -106,6 +107,14 @@ export class NodeTransport {
       return;
     }
     this.ws.send(JSON.stringify(message));
+  }
+
+  /**
+   * Best-effort live notification. The canonical event is the source of truth;
+   * an offline socket drops the signal instead of buffering it.
+   */
+  notify(method: string, params: unknown): void {
+    this.send(jsonRpcNotification(method, params));
   }
 
   private async connectOnce(): Promise<void> {

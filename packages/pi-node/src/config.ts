@@ -17,6 +17,14 @@ export interface PiNodeConfig {
   blobThresholdBytes: number;
   outboxMaxAttempts: number;
   outboxBaseDelayMs: number;
+  memoryBlobPrefix: string;
+  observerMode: "shadow" | "active";
+  observerMaxSteers: number;
+  observerTimeoutMs: number;
+  observerHistoryLimit: number;
+  observerMaxUnits: number;
+  observerMaxEvents: number;
+  observerModel: string | null;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -76,6 +84,48 @@ function deriveWsUrl(hubUrl: string): string {
   return url.toString();
 }
 
+function observerMode(value: string | undefined): "shadow" | "active" {
+  if (value === undefined) {
+    return "shadow";
+  }
+  if (value === "shadow" || value === "active") {
+    return value;
+  }
+  throw new ValidationError(
+    "PI_NEST_NODE_OBSERVER_MODE",
+    'must be "shadow" or "active"',
+  );
+}
+
+function optionalModel(value: string | undefined): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) {
+    throw new ValidationError(
+      "PI_NEST_NODE_OBSERVER_MODEL",
+      'must be "provider/model-id"',
+    );
+  }
+  return trimmed;
+}
+
+function memoryPrefix(value: string | undefined): string {
+  const prefix = (value ?? "memory/v1").trim().replace(/\/+$/u, "");
+  if (prefix.length === 0) {
+    throw new ValidationError(
+      "PI_NEST_NODE_MEMORY_PREFIX",
+      "must not be empty",
+    );
+  }
+  return prefix;
+}
+
 export function loadNodeConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): PiNodeConfig {
@@ -122,5 +172,33 @@ export function loadNodeConfig(
       "PI_NEST_NODE_OUTBOX_DELAY_MS",
       250,
     ),
+    memoryBlobPrefix: memoryPrefix(env["PI_NEST_NODE_MEMORY_PREFIX"]),
+    observerMode: observerMode(env["PI_NEST_NODE_OBSERVER_MODE"]),
+    observerMaxSteers: positiveInteger(
+      env,
+      "PI_NEST_NODE_OBSERVER_MAX_STEERS",
+      3,
+    ),
+    observerTimeoutMs: positiveInteger(
+      env,
+      "PI_NEST_NODE_OBSERVER_TIMEOUT_MS",
+      8_000,
+    ),
+    observerHistoryLimit: positiveInteger(
+      env,
+      "PI_NEST_NODE_OBSERVER_HISTORY_LIMIT",
+      20,
+    ),
+    observerMaxUnits: positiveInteger(
+      env,
+      "PI_NEST_NODE_OBSERVER_MAX_UNITS",
+      10,
+    ),
+    observerMaxEvents: positiveInteger(
+      env,
+      "PI_NEST_NODE_OBSERVER_MAX_EVENTS",
+      10,
+    ),
+    observerModel: optionalModel(env["PI_NEST_NODE_OBSERVER_MODEL"]),
   };
 }

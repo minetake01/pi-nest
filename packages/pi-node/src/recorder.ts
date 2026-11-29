@@ -13,6 +13,8 @@ import {
   type HostOs,
   type HubEventWriter,
   type HubBlobStore,
+  type ProxyDecisionPayload,
+  type ProxyNeedsHumanPayload,
   type SteeringActor,
   type SteeringEvidence,
   type EntryEventPayload,
@@ -79,6 +81,7 @@ export class EventRecorder {
   private tail: Promise<void> = Promise.resolve();
   private fatalError: Error | null = null;
   private readonly pendingSteers: PendingSteer[] = [];
+  private readonly recordedEntryIds = new Set<string>();
 
   constructor(options: EventRecorderOptions) {
     this.options = options;
@@ -129,6 +132,10 @@ export class EventRecorder {
     if (this.fatalError !== null) {
       return;
     }
+    if (this.recordedEntryIds.has(entry.id)) {
+      return;
+    }
+    this.recordedEntryIds.add(entry.id);
     const text = extractEventText({
       kind: "entry",
       payload: { entry },
@@ -206,29 +213,69 @@ export class EventRecorder {
     return matched ?? null;
   }
 
-  private enqueueEvent(input: {
+  /**
+   * Proxy decisions share the entry tail: the Hub derives needs_human from
+   * append order, so a decision must never overtake an entry the recorder
+   * already accepted.
+   */
+  async appendProxyDecision(
+    payload: ProxyDecisionPayload,
+  ): Promise<CanonicalEvent> {
+    return this.enqueueWithResult(() =>
+      this.appendEvent({
+        actor: "proxy",
+        kind: "proxy_decision",
+        payload,
+        ts: nowRfc3339(),
+      }),
+    );
+  }
+
+  async appendNeedsHuman(
+    payload: ProxyNeedsHumanPayload,
+  ): Promise<CanonicalEvent> {
+    return this.enqueueWithResult(() =>
+      this.appendEvent({
+        actor: "proxy",
+        kind: "needs_human",
+        payload,
+        ts: nowRfc3339(),
+      }),
+    );
+  }
+
+  private async enqueueEvent(input: {
     actor: Actor;
     kind: EventKind;
     payload: unknown;
     ts: string;
   }): Promise<void> {
-    this.enqueue(() => this.appendEvent(input));
-    return this.tail;
+    await this.enqueueWithResult(() => this.appendEvent(input));
   }
 
   private enqueue(operation: () => Promise<void>): void {
-    this.tail = this.tail.then(async () => {
+    void this.enqueueWithResult(operation).catch(() => undefined);
+  }
+
+  private enqueueWithResult<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(async () => {
       if (this.fatalError !== null) {
-        return;
+        throw this.fatalError;
       }
       try {
-        await operation();
+        return await operation();
       } catch (error) {
         this.fatalError =
           error instanceof Error ? error : new Error(String(error));
         this.options.onFatal?.(this.fatalError);
+        throw this.fatalError;
       }
     });
+    this.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private async appendEvent(input: {
@@ -236,7 +283,7 @@ export class EventRecorder {
     kind: EventKind;
     payload: unknown;
     ts: string;
-  }): Promise<void> {
+  }): Promise<CanonicalEvent> {
     const meta: EventMeta = {
       node_id: this.options.nodeId,
       host_os: this.options.hostOs,
@@ -255,6 +302,7 @@ export class EventRecorder {
       ts: input.ts,
     });
     await this.retry(() => this.options.writer.appendEvent(event));
+    return event;
   }
 
   private async retry<T>(operation: () => Promise<T>): Promise<T> {

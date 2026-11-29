@@ -15,6 +15,8 @@ import {
   type HubReader,
   type MemoryProvider,
   type NodeSessionRegistration,
+  type ProxyNotifier,
+  type SessionPluginContext,
   type SessionStatus,
   type SteeringActor,
   type SteeringEvidence,
@@ -56,8 +58,10 @@ export interface SessionDependencies {
   writer: HubEventWriter;
   blobs: HubBlobStore;
   projects: ProjectResolver;
-  pluginFactory: ExtensionFactory;
-  memory: MemoryProvider;
+  pluginFactoryFor: (context: SessionPluginContext) => ExtensionFactory;
+  memoryForSession: (projectId: string | null) => MemoryProvider;
+  notify: ProxyNotifier;
+  logger?: (message: string) => void;
 }
 
 export interface ManagedSession {
@@ -144,25 +148,111 @@ function stopReasonFor(agent: AgentSession): string {
   }
 }
 
+/**
+ * `message_end` reaches public subscribers just before Pi persists the message,
+ * so the recorder resolves the persisted entry on the following microtask.
+ * Identity works for normal messages; custom messages are matched by type and
+ * content/details because `CustomMessageEntry` has no message object.
+ */
+function sameJson(left: unknown, right: unknown): boolean {
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return left === right;
+  }
+}
+
+function findPersistedEntry(
+  session: AgentSession,
+  message: unknown,
+): SessionEntry | null {
+  const branch = session.sessionManager.getBranch();
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index]!;
+    if (entry.type === "message" && entry.message === message) {
+      return entry;
+    }
+  }
+  if (
+    typeof message === "object" &&
+    message !== null &&
+    !Array.isArray(message)
+  ) {
+    const record = message as Record<string, unknown>;
+    if (
+      record["role"] === "custom" &&
+      typeof record["customType"] === "string"
+    ) {
+      for (let index = branch.length - 1; index >= 0; index -= 1) {
+        const entry = branch[index]!;
+        if (
+          entry.type === "custom_message" &&
+          entry.customType === record["customType"] &&
+          (entry.details === record["details"] ||
+            sameJson(entry.content, record["content"]))
+        ) {
+          return entry;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export class SessionRuntime {
   private readonly deps: SessionDependencies;
   private readonly sessions = new Map<string, ManagedSession>();
-  private pluginFactory: ExtensionFactory;
+  private pluginFactoryFor: (context: SessionPluginContext) => ExtensionFactory;
 
   constructor(deps: SessionDependencies) {
     this.deps = deps;
-    this.pluginFactory = deps.pluginFactory;
+    this.pluginFactoryFor = deps.pluginFactoryFor;
   }
 
-  setPluginFactory(factory: ExtensionFactory): void {
-    this.pluginFactory = factory;
+  setPluginFactoryFor(
+    factory: (context: SessionPluginContext) => ExtensionFactory,
+  ): void {
+    this.pluginFactoryFor = factory;
   }
 
   /**
-   * Startup health check: load the harness extension in a throwaway session and
-   * assert that the three cross-session tools registered.
+   * Startup health check: load the composed harness in a throwaway session and
+   * assert the expected tools and hooks registered. Proxy writes are disabled:
+   * the probe must not create canonical events.
    */
   async probe(cwd: string): Promise<void> {
+    const memory = this.deps.memoryForSession(null);
+    const probeId = newUuidv7();
+    const context: SessionPluginContext = {
+      session_id: probeId,
+      cwd,
+      project_id: null,
+      generation: 1,
+      git_head: null,
+      reader: this.deps.reader,
+      memory,
+      proxy: {
+        async appendProxyDecision(): Promise<never> {
+          throw new Error("proxy events are unavailable during the startup probe");
+        },
+        async appendNeedsHuman(): Promise<never> {
+          throw new Error("proxy events are unavailable during the startup probe");
+        },
+      },
+      steer: {
+        async steer(): Promise<never> {
+          throw new Error("steering is unavailable during the startup probe");
+        },
+      },
+      notify: {
+        proxyEvent: () => undefined,
+        needsHuman: () => undefined,
+      },
+      ...(this.deps.logger === undefined
+        ? {}
+        : { logger: this.deps.logger }),
+    };
+    const pluginFactory = this.pluginFactoryFor(context);
     const settingsManager = SettingsManager.create(cwd, this.deps.config.agentDir);
     settingsManager.setProjectTrusted(false);
     const resourceLoader = new DefaultResourceLoader({
@@ -174,11 +264,11 @@ export class SessionRuntime {
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
-      extensionFactories: [this.pluginFactory],
+      extensionFactories: [pluginFactory],
     });
     await resourceLoader.reload();
     const sessionManager = SessionManager.inMemory(cwd, {
-      id: newUuidv7(),
+      id: probeId,
     });
     const { session, extensionsResult } = await createAgentSession({
       cwd,
@@ -197,14 +287,36 @@ export class SessionRuntime {
         );
       }
       await session.bindExtensions({ mode: "rpc" });
-      const core = await this.deps.memory.getGlobalCore();
+      const core = await memory.getGlobalCore();
       if (!Array.isArray(core)) {
         throw new Error("MemoryProvider.getGlobalCore did not return an array");
       }
       const names = new Set(session.getAllTools().map((tool) => tool.name));
-      for (const name of ["session_list", "session_search", "session_read"]) {
+      for (const name of [
+        "session_list",
+        "session_search",
+        "session_read",
+        "memory_search",
+        "memory_get",
+      ]) {
         if (!names.has(name)) {
           throw new Error(`Harness plugin did not register ${name}`);
+        }
+      }
+      const handlers = new Set(
+        extensionsResult.extensions.flatMap((extension) => [
+          ...extension.handlers.keys(),
+        ]),
+      );
+      for (const handler of [
+        "session_start",
+        "input",
+        "tool_call",
+        "message_update",
+        "turn_end",
+      ]) {
+        if (!handlers.has(handler)) {
+          throw new Error(`Harness plugin did not register ${handler}`);
         }
       }
     } finally {
@@ -413,6 +525,49 @@ export class SessionRuntime {
     gitHead: string | null;
     gitBranch: string | null;
   }): Promise<{ agent: AgentSession; recorder: EventRecorder }> {
+    const memory = this.deps.memoryForSession(input.projectId);
+    let agent: AgentSession | null = null;
+    const recorder = new EventRecorder({
+      writer: this.deps.writer,
+      blobs: this.deps.blobs,
+      sessionId: input.sessionId,
+      nodeId: this.deps.config.nodeId,
+      hostOs: this.deps.config.hostOs,
+      projectId: input.projectId,
+      generation: input.generation,
+      gitHead: input.gitHead,
+      gitBranch: input.gitBranch,
+      blobThresholdBytes: this.deps.config.blobThresholdBytes,
+      maxAttempts: this.deps.config.outboxMaxAttempts,
+      baseDelayMs: this.deps.config.outboxBaseDelayMs,
+      onFatal: () => {
+        void agent?.abort();
+      },
+    });
+    const context: SessionPluginContext = {
+      session_id: input.sessionId,
+      cwd: input.cwd,
+      project_id: input.projectId,
+      generation: input.generation,
+      git_head: input.gitHead,
+      reader: this.deps.reader,
+      memory,
+      proxy: {
+        appendProxyDecision: (payload) =>
+          recorder.appendProxyDecision(payload),
+        appendNeedsHuman: (payload) => recorder.appendNeedsHuman(payload),
+      },
+      steer: {
+        steer: (content, evidence) =>
+          this.steer(input.sessionId, "proxy", content, evidence),
+      },
+      notify: this.deps.notify,
+      ...(this.deps.logger === undefined
+        ? {}
+        : { logger: this.deps.logger }),
+    };
+    const pluginFactory = this.pluginFactoryFor(context);
+
     const settingsManager = SettingsManager.create(
       input.cwd,
       this.deps.config.agentDir,
@@ -427,7 +582,7 @@ export class SessionRuntime {
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
-      extensionFactories: [this.pluginFactory],
+      extensionFactories: [pluginFactory],
     });
     await resourceLoader.reload();
 
@@ -447,6 +602,7 @@ export class SessionRuntime {
         reason: input.reason,
       },
     });
+    agent = session;
     if (extensionsResult.errors.length > 0) {
       const message = extensionsResult.errors
         .map((error) => `${error.path}: ${error.error}`)
@@ -454,27 +610,21 @@ export class SessionRuntime {
       session.dispose();
       throw new Error(`Harness plugin failed to load:\n${message}`);
     }
-    const recorder = new EventRecorder({
-      writer: this.deps.writer,
-      blobs: this.deps.blobs,
-      sessionId: input.sessionId,
-      nodeId: this.deps.config.nodeId,
-      hostOs: this.deps.config.hostOs,
-      projectId: input.projectId,
-      generation: input.generation,
-      gitHead: input.gitHead,
-      gitBranch: input.gitBranch,
-      blobThresholdBytes: this.deps.config.blobThresholdBytes,
-      maxAttempts: this.deps.config.outboxMaxAttempts,
-      baseDelayMs: this.deps.config.outboxBaseDelayMs,
-      onFatal: () => {
-        void session.abort();
-      },
-    });
 
     session.subscribe((event) => {
       if (event.type === "entry_appended") {
         recorder.recordEntry(event.entry as SessionEntry);
+        return;
+      }
+      if (event.type === "message_end") {
+        // Pi persists the message immediately after this subscriber returns;
+        // wait one microtask so the canonical entry can carry its id/parentId.
+        queueMicrotask(() => {
+          const entry = findPersistedEntry(session, event.message);
+          if (entry !== null) {
+            recorder.recordEntry(entry);
+          }
+        });
       }
     });
     try {

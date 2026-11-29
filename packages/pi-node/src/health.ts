@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import type { HubReader, MemoryProvider } from "@pi-nest/shared";
+import type { SessionPluginContext } from "@pi-nest/shared";
 
 interface RevisionState {
   version: 1;
@@ -83,31 +83,32 @@ export class RevisionStore {
   }
 }
 
+export type HarnessFactoryForContext = (
+  context: SessionPluginContext,
+) => ExtensionFactory;
+
+/**
+ * A harness revision is a directory that owns the composition of its plugins,
+ * not a single `hub-sync.js`. The host supplies the per-session context and the
+ * revision decides which plugins to load from it.
+ */
 export async function loadRevisionFactory(options: {
   harnessDir: string;
   revision: string;
-  reader: HubReader;
-  memory: MemoryProvider;
-}): Promise<ExtensionFactory> {
+}): Promise<HarnessFactoryForContext> {
   const modulePath = join(
     options.harnessDir,
     "revisions",
     options.revision,
-    "hub-sync.js",
+    "harness.js",
   );
   const module = (await import(pathToFileURL(modulePath).href)) as {
-    createHubSyncExtension?: (deps: {
-      reader: HubReader;
-      memory: MemoryProvider;
-    }) => ExtensionFactory;
+    createHarnessExtension?: HarnessFactoryForContext;
   };
-  if (typeof module.createHubSyncExtension !== "function") {
+  if (typeof module.createHarnessExtension !== "function") {
     throw new Error(
-      `Harness revision ${options.revision} does not export createHubSyncExtension`,
+      `Harness revision ${options.revision} does not export createHarnessExtension`,
     );
   }
-  return module.createHubSyncExtension({
-    reader: options.reader,
-    memory: options.memory,
-  });
+  return module.createHarnessExtension;
 }
