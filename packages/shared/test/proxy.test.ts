@@ -66,6 +66,20 @@ describe("proxy payload validators", () => {
     ).toThrow(ValidationError);
   });
 
+  it("parses a needs-human decision with a summary and options", () => {
+    const payload = {
+      mode: "active",
+      stage: 2,
+      decision: "needs_human",
+      hook: "turn_end",
+      evidence: [],
+      unit_ids: [],
+      summary: "Choose a database.",
+      options: ["sqlite", "postgres"],
+    };
+    expect(parseProxyDecisionPayload(payload)).toEqual(payload);
+  });
+
   it("parses a needs-human payload with optional options", () => {
     const payload = {
       mode: "active",
