@@ -7,6 +7,36 @@ import {
 import { createMetaToolsExtension, META_TOOL_NAMES } from "./tools.js";
 import type { MetaAgent, MetaAgentInput } from "./types.js";
 
+export interface MetaTurnMessage {
+  role: string;
+  stopReason?: string;
+  errorMessage?: string;
+}
+
+/**
+ * Pi's `session.prompt` resolves even when the underlying model call ends in
+ * `error` or `aborted`, so the meta runner must check the final assistant turn
+ * explicitly before allowing the cursor to advance.
+ */
+export function assertMetaTurnSucceeded(
+  messages: readonly MetaTurnMessage[],
+): void {
+  const lastAssistant = [...messages]
+    .reverse()
+    .find((message) => message.role === "assistant");
+  if (lastAssistant === undefined) {
+    throw new Error("meta turn produced no assistant response");
+  }
+  if (lastAssistant.stopReason === "error") {
+    throw new Error(
+      lastAssistant.errorMessage ?? "meta turn stopped with an error",
+    );
+  }
+  if (lastAssistant.stopReason === "aborted") {
+    throw new Error("meta turn was aborted");
+  }
+}
+
 export interface PiMetaAgentOptions {
   agentDir: string;
   cwd: string;
@@ -92,6 +122,9 @@ export class PiMetaAgent implements MetaAgent {
           `meta turn exceeded ${this.options.turnTimeoutMs}ms`,
         );
       }
+      assertMetaTurnSucceeded(
+        session.messages as readonly MetaTurnMessage[],
+      );
     } finally {
       session.dispose();
     }
