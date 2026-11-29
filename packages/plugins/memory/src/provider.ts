@@ -263,9 +263,14 @@ export class BlobMemoryProvider implements MemoryProvider {
     }
     for (const scope of touched) {
       const state = states.get(scope)!;
+      const scopeOps = ops.filter(
+        (op) =>
+          (op.op === "put" ? op.unit.scope : retireTargets.get(op.id)) ===
+          scope,
+      );
       state.revision += 1;
       state.updated_at = appliedAt;
-      state.history.push({ applied_at: appliedAt, ops: [...ops] });
+      state.history.push({ applied_at: appliedAt, ops: scopeOps });
     }
 
     // Scopes are written in a stable order. A batch spanning scopes is not
