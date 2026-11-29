@@ -745,6 +745,12 @@ export class WebSocketRelay {
         "Phase 2 does not support additional directories",
       );
     }
+    if (record["systemPrompt"] !== undefined && record["systemPrompt"] !== null) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Phase 2 does not support client-provided system prompts",
+      );
+    }
 
     const nodeId = this.selectNodeForCwd(cwd, nodeIdOfMeta(request.params));
     const projectId = this.projectIdForCwd(nodeId, cwd);
@@ -833,6 +839,12 @@ export class WebSocketRelay {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
         "Phase 2 does not support additional directories",
+      );
+    }
+    if (record["systemPrompt"] !== undefined && record["systemPrompt"] !== null) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        "Phase 2 does not support client-provided system prompts",
       );
     }
 

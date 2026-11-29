@@ -477,17 +477,22 @@ export class SessionRuntime {
         recorder.recordEntry(event.entry as SessionEntry);
       }
     });
-    await session.bindExtensions({
-      mode: "rpc",
-      onError: (error) => {
-        // Extension failures are reported, but the recorder owns canonical
-        // durability; a failing tool must not silently masquerade as success.
-        process.stderr.write(
-          `[pi-node] extension error ${error.extensionPath} ${error.event}: ${error.error}\n`,
-        );
-      },
-    });
-    await recorder.recordSessionMeta(input.cwd, input.title);
+    try {
+      await session.bindExtensions({
+        mode: "rpc",
+        onError: (error) => {
+          // Extension failures are reported, but the recorder owns canonical
+          // durability; a failing tool must not silently masquerade as success.
+          process.stderr.write(
+            `[pi-node] extension error ${error.extensionPath} ${error.event}: ${error.error}\n`,
+          );
+        },
+      });
+      await recorder.recordSessionMeta(input.cwd, input.title);
+    } catch (error) {
+      session.dispose();
+      throw error;
+    }
     return { agent: session, recorder };
   }
 }
