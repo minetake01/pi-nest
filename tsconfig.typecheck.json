@@ -9,13 +9,20 @@
     "rootDir": ".",
     "baseUrl": ".",
     "paths": {
-      "@pi-nest/shared": ["packages/shared/src/index.ts"]
+      "@pi-nest/shared": ["packages/shared/src/index.ts"],
+      "@pi-nest/hub": ["packages/hub/src/index.ts"],
+      "@pi-nest/hub-sync": ["packages/plugins/hub-sync/src/index.ts"],
+      "@pi-nest/pi-node": ["packages/pi-node/src/index.ts"]
     }
   },
   "include": [
     "packages/shared/src/**/*.ts",
     "packages/shared/test/**/*.ts",
     "packages/hub/src/**/*.ts",
-    "packages/hub/test/**/*.ts"
+    "packages/hub/test/**/*.ts",
+    "packages/plugins/hub-sync/src/**/*.ts",
+    "packages/plugins/hub-sync/test/**/*.ts",
+    "packages/pi-node/src/**/*.ts",
+    "packages/pi-node/test/**/*.ts"
   ]
 }

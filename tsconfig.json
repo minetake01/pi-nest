@@ -2,6 +2,8 @@
   "files": [],
   "references": [
     { "path": "./packages/shared" },
-    { "path": "./packages/hub" }
+    { "path": "./packages/hub" },
+    { "path": "./packages/plugins/hub-sync" },
+    { "path": "./packages/pi-node" }
   ]
 }

@@ -1,0 +1,349 @@
+import {
+  agent,
+  RequestError,
+  type AgentConnection,
+  type AgentContext,
+  type AnyMessage,
+  type AnyNotification,
+  type AnyRequest,
+  type Stream,
+} from "@agentclientprotocol/sdk";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import {
+  newUuidv7,
+  parseSessionSteeringParams,
+} from "@pi-nest/shared";
+import type { SessionRuntime, PromptBlock } from "./sessions.js";
+
+type Send = (message: AnyMessage) => void;
+type AcpStopReason =
+  | "end_turn"
+  | "max_tokens"
+  | "max_turn_requests"
+  | "refusal"
+  | "cancelled";
+
+export interface AcpAttachment {
+  push(message: AnyRequest | AnyNotification): void;
+  close(): void;
+}
+
+function toolKind(name: string): string {
+  switch (name) {
+    case "read":
+    case "ls":
+      return "read";
+    case "grep":
+    case "find":
+      return "search";
+    case "write":
+    case "edit":
+      return "edit";
+    case "bash":
+    case "powershell":
+      return "execute";
+    default:
+      return "other";
+  }
+}
+
+function toolContent(result: unknown): Array<Record<string, unknown>> {
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    !("content" in result) ||
+    !Array.isArray((result as { content?: unknown }).content)
+  ) {
+    return [];
+  }
+  const blocks: Array<Record<string, unknown>> = [];
+  for (const item of (result as { content: unknown[] }).content) {
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    const block = item as Record<string, unknown>;
+    if (block["type"] === "text" && typeof block["text"] === "string") {
+      blocks.push({
+        type: "content",
+        content: { type: "text", text: block["text"] },
+      });
+    } else if (
+      block["type"] === "image" &&
+      typeof block["data"] === "string" &&
+      typeof block["mimeType"] === "string"
+    ) {
+      blocks.push({
+        type: "content",
+        content: {
+          type: "image",
+          data: block["data"],
+          mimeType: block["mimeType"],
+        },
+      });
+    }
+  }
+  return blocks;
+}
+
+function startLiveUpdates(
+  session: AgentSession,
+  notify: (update: unknown) => Promise<void>,
+): () => void {
+  let messageId: string | null = null;
+  return session.subscribe((event) => {
+    if (event.type === "message_start") {
+      messageId =
+        event.message.role === "assistant" ? newUuidv7() : null;
+      return;
+    }
+    if (event.type === "message_end") {
+      messageId = null;
+      return;
+    }
+    if (event.type === "message_update") {
+      const assistant = event.assistantMessageEvent;
+      if (assistant.type === "text_delta") {
+        void notify({
+          sessionUpdate: "agent_message_chunk",
+          messageId,
+          content: { type: "text", text: assistant.delta },
+        }).catch(() => undefined);
+      } else if (assistant.type === "thinking_delta") {
+        void notify({
+          sessionUpdate: "agent_thought_chunk",
+          messageId,
+          content: { type: "text", text: assistant.delta },
+        }).catch(() => undefined);
+      }
+      return;
+    }
+    if (event.type === "tool_execution_start") {
+      void notify({
+        sessionUpdate: "tool_call",
+        toolCallId: event.toolCallId,
+        title: event.toolName,
+        name: event.toolName,
+        kind: toolKind(event.toolName),
+        status: "in_progress",
+        rawInput: event.args,
+      }).catch(() => undefined);
+      return;
+    }
+    if (event.type === "tool_execution_end") {
+      void notify({
+        sessionUpdate: "tool_call_update",
+        toolCallId: event.toolCallId,
+        status: event.isError ? "failed" : "completed",
+        content: toolContent(event.result),
+        rawOutput: event.result,
+      }).catch(() => undefined);
+    }
+  });
+}
+
+function requestError(error: unknown): RequestError {
+  if (error instanceof RequestError) {
+    return error;
+  }
+  return new RequestError(
+    -32000,
+    error instanceof Error ? error.message : String(error),
+  );
+}
+
+/**
+ * ACP agent face of the node. The Hub is the ACP endpoint; this bridge is the
+ * internal agent that answers the requests the Hub routes to it.
+ */
+export class AcpBridge {
+  private readonly runtime: SessionRuntime;
+  private readonly app = agent({ name: "PiNest pi-node" });
+  private connection: AgentConnection | null = null;
+  private inbound:
+    | ReadableStreamDefaultController<AnyMessage>
+    | null = null;
+
+  constructor(runtime: SessionRuntime) {
+    this.runtime = runtime;
+    this.installHandlers();
+  }
+
+  attach(send: Send): AcpAttachment {
+    this.close();
+    const readable = new ReadableStream<AnyMessage>({
+      start: (controller) => {
+        this.inbound = controller;
+      },
+      cancel: () => {
+        this.inbound = null;
+      },
+    });
+    const writable = new WritableStream<AnyMessage>({
+      write: (message) => {
+        send(message);
+      },
+    });
+    const stream: Stream = { readable, writable };
+    const connection = this.app.connect(stream);
+    this.connection = connection;
+    return {
+      push: (message) => {
+        this.inbound?.enqueue(message);
+      },
+      close: () => {
+        this.close();
+      },
+    };
+  }
+
+  close(): void {
+    if (this.connection !== null) {
+      this.connection.close();
+      this.connection = null;
+    }
+    try {
+      this.inbound?.close();
+    } catch {
+      // Already closed by the transport.
+    }
+    this.inbound = null;
+  }
+
+  private installHandlers(): void {
+    this.app.onRequest("session/new", async (context) => {
+      const params = context.params;
+      if (params.mcpServers.length > 0) {
+        throw RequestError.invalidParams({
+          reason: "Phase 2 does not support MCP servers",
+        });
+      }
+      const meta = params._meta ?? {};
+      const projectId =
+        typeof meta["pi-nest/project_id"] === "string"
+          ? meta["pi-nest/project_id"]
+          : null;
+      const generation =
+        typeof meta["pi-nest/generation"] === "number"
+          ? meta["pi-nest/generation"]
+          : 1;
+      try {
+        const session = await this.runtime.create({
+          cwd: params.cwd,
+          projectId,
+          generation,
+        });
+        return {
+          sessionId: session.sessionId,
+          _meta: {
+            "pi-nest/project_id": session.projectId,
+            "pi-nest/generation": session.generation,
+          },
+        };
+      } catch (error) {
+        throw requestError(error);
+      }
+    });
+
+    this.app.onRequest("session/prompt", async (context) => {
+      const session = this.runtime.get(context.params.sessionId);
+      const notify = (update: unknown): Promise<void> =>
+        context.client.notify("session/update", {
+          sessionId: session.sessionId,
+          update,
+        });
+      const unsubscribe = startLiveUpdates(
+        session.agent,
+        notify,
+      );
+      try {
+        const stopReason = await this.runtime.prompt(
+          session.sessionId,
+          context.params.prompt as readonly PromptBlock[],
+        );
+        return { stopReason: stopReason as AcpStopReason };
+      } catch (error) {
+        throw requestError(error);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    this.app.onRequest(
+      "_session/steering",
+      parseSessionSteeringParams,
+      async (context) => {
+        try {
+          await this.runtime.steer(
+            context.params.session_id,
+            context.params.actor,
+            context.params.content,
+            context.params.evidence,
+          );
+          return { accepted: true as const };
+        } catch (error) {
+          throw requestError(error);
+        }
+      },
+    );
+
+    this.app.onRequest("session/load", async (context) => {
+      return this.load(context.params, true, context.client);
+    });
+
+    this.app.onRequest("session/resume", async (context) => {
+      return this.load(context.params, false, context.client);
+    });
+
+    this.app.onRequest("session/close", async (context) => {
+      await this.runtime.close(context.params.sessionId);
+      return {};
+    });
+
+    this.app.onNotification("session/cancel", async (context) => {
+      await this.runtime.cancel(context.params.sessionId);
+    });
+  }
+
+  private async load(
+    params: {
+      sessionId: string;
+      cwd: string;
+      mcpServers?: readonly unknown[];
+      _meta?: Record<string, unknown> | null;
+    },
+    replay: boolean,
+    client: AgentContext,
+  ): Promise<Record<string, unknown>> {
+    if ((params.mcpServers?.length ?? 0) > 0) {
+      throw RequestError.invalidParams({
+        reason: "Phase 2 does not support MCP servers",
+      });
+    }
+    const meta = params._meta ?? {};
+    const generation =
+      typeof meta["pi-nest/generation"] === "number"
+        ? meta["pi-nest/generation"]
+        : 1;
+    try {
+      const session = await this.runtime.load({
+        sessionId: params.sessionId,
+        cwd: params.cwd,
+        generation,
+        replay,
+        notify: (update) =>
+          client.notify("session/update", {
+            sessionId: params.sessionId,
+            update,
+          }),
+      });
+      return {
+        _meta: {
+          "pi-nest/project_id": session.projectId,
+          "pi-nest/generation": session.generation,
+        },
+      };
+    } catch (error) {
+      throw requestError(error);
+    }
+  }
+}

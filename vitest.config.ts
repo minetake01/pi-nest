@@ -12,7 +12,12 @@ export default defineConfig({
     },
   },
   test: {
-    projects: ["packages/*"],
+    projects: [
+      "packages/shared",
+      "packages/hub",
+      "packages/pi-node",
+      "packages/plugins/hub-sync",
+    ],
     testTimeout: 10_000,
     hookTimeout: 10_000,
     sequence: {
