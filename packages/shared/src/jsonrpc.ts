@@ -33,6 +33,7 @@ export const JSON_RPC_ERROR_CODES = {
  * implementation-specific failures, so Hub failures stay inside that window.
  */
 export const HUB_ERROR_CODES = {
+  forbidden: -32003,
   writerLockConflict: -32010,
   nodeOffline: -32011,
   sessionNotFound: -32002,
@@ -44,6 +45,9 @@ export const HUB_ERROR_CODES = {
   alreadySubscribed: -32017,
   duplicateEvent: -32018,
   projectPathUnavailable: -32019,
+  sessionGenerationConflict: -32020,
+  sessionOwnerOnline: -32021,
+  staleSessionGeneration: -32022,
   hubError: -32000,
 } as const;
 

@@ -7,12 +7,23 @@ import {
   parseCanonicalEvent,
 } from "./events.js";
 import { HOST_OSES } from "./events.js";
+import {
+  parseSteeringEvidenceArray,
+  type SteeringEvidence,
+} from "./evidence.js";
+import type {
+  NodeHeartbeatParams,
+  NodeHeartbeatResult,
+  SessionClaimParams,
+  SessionClaimResult,
+} from "./hub-client.js";
 import { ValidationError } from "./errors.js";
 import { isRfc3339Timestamp } from "./time.js";
 import {
   expectArray,
   expectBoolean,
   expectEnum,
+  expectInteger,
   expectNullableString,
   expectOptionalBoolean,
   expectOptionalInteger,
@@ -32,8 +43,10 @@ export { methods as ACP_METHODS } from "@agentclientprotocol/sdk";
 export const ACP_EXTENSION_METHODS = {
   nodesList: "_hub/nodes.list",
   nodesRegister: "_hub/nodes.register",
+  nodesHeartbeat: "_hub/nodes.heartbeat",
   sessionsList: "_hub/sessions.list",
   sessionsCreate: "_hub/sessions.create",
+  sessionsClaim: "_hub/sessions.claim",
   sessionsSubscribe: "_hub/sessions.subscribe",
   sessionSteering: "_session/steering",
   proxyEvent: "_proxy/event",
@@ -44,8 +57,10 @@ export const ACP_EXTENSION_METHODS = {
 export const ACP_EXTENSION_REQUESTS = [
   ACP_EXTENSION_METHODS.nodesList,
   ACP_EXTENSION_METHODS.nodesRegister,
+  ACP_EXTENSION_METHODS.nodesHeartbeat,
   ACP_EXTENSION_METHODS.sessionsList,
   ACP_EXTENSION_METHODS.sessionsCreate,
+  ACP_EXTENSION_METHODS.sessionsClaim,
   ACP_EXTENSION_METHODS.sessionsSubscribe,
   ACP_EXTENSION_METHODS.sessionSteering,
 ] as const;
@@ -64,11 +79,17 @@ export interface NodeProject {
 export interface NodeSessionRegistration {
   session_id: string;
   project_id: string | null;
+  generation?: number;
 }
 
 export interface NodeRegisterParams {
   node_id: string;
   host_os: HostOs;
+  /**
+   * Monotonically increasing connection incarnation. A newer epoch replaces an
+   * older connection for the same node_id; an older one is rejected.
+   */
+  epoch?: number;
   projects: NodeProject[];
   sessions?: NodeSessionRegistration[];
 }
@@ -76,6 +97,7 @@ export interface NodeRegisterParams {
 export interface NodeRegisterResult {
   node_id: string;
   registered_at: string;
+  epoch: number;
 }
 
 export interface HubNodeSummary {
@@ -112,6 +134,7 @@ export interface SessionsCreateResult {
   session_id: string;
   node_id: string;
   project_id: string | null;
+  generation: number;
 }
 
 export interface SessionsSubscribeParams {
@@ -131,11 +154,6 @@ export interface SessionEventNotification {
 export type SteeringActor = "user" | "proxy";
 export const STEERING_ACTORS = ["user", "proxy"] as const;
 
-export interface SteeringEvidence {
-  event_id: string;
-  quote: string;
-}
-
 export interface SessionSteeringParams {
   session_id: string;
   actor: SteeringActor;
@@ -153,10 +171,7 @@ export const PROXY_MODES = ["shadow", "active"] as const;
 export type ProxyDecision = "silent" | "steer" | "needs_human";
 export const PROXY_DECISIONS = ["silent", "steer", "needs_human"] as const;
 
-export interface ProxyEvidence {
-  event_id: string;
-  quote: string;
-}
+export type ProxyEvidence = SteeringEvidence;
 
 export interface ProxyEventNotification {
   session_id: string;
@@ -182,23 +197,6 @@ function parseNonBlankText(value: unknown, path: string): string {
   return text;
 }
 
-function parseEvidence(
-  value: unknown,
-  path: string,
-): SteeringEvidence {
-  const record = expectRecord(value, path);
-  return {
-    event_id: expectString(record["event_id"], `${path}.event_id`),
-    quote: parseNonBlankText(record["quote"], `${path}.quote`),
-  };
-}
-
-function parseEvidenceArray(value: unknown, path: string): SteeringEvidence[] {
-  return expectArray(value, path).map((item, index) =>
-    parseEvidence(item, `${path}[${index}]`),
-  );
-}
-
 export function parseNodeProject(
   value: unknown,
   path = "project",
@@ -218,12 +216,18 @@ export function parseNodeSessionRegistration(
   path = "session",
 ): NodeSessionRegistration {
   const record = expectRecord(value, path);
+  const generation = expectOptionalInteger(
+    record["generation"],
+    `${path}.generation`,
+    { min: 1 },
+  );
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
     project_id: expectNullableString(
       record["project_id"],
       `${path}.project_id`,
     ),
+    ...(generation === undefined ? {} : { generation }),
   };
 }
 
@@ -236,12 +240,16 @@ export function parseNodeRegisterParams(
     (project, index) =>
       parseNodeProject(project, `${path}.projects[${index}]`),
   );
+  const epoch = expectOptionalInteger(record["epoch"], `${path}.epoch`, {
+    min: 0,
+  });
 
   const sessions = record["sessions"];
   if (sessions === undefined) {
     return {
       node_id: expectString(record["node_id"], `${path}.node_id`),
       host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
+      epoch: epoch ?? 0,
       projects,
     };
   }
@@ -249,6 +257,7 @@ export function parseNodeRegisterParams(
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
     host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
+    epoch: epoch ?? 0,
     projects,
     sessions: expectArray(sessions, `${path}.sessions`).map((session, index) =>
       parseNodeSessionRegistration(session, `${path}.sessions[${index}]`),
@@ -274,6 +283,77 @@ export function parseNodeRegisterResult(
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
     registered_at: registeredAt,
+    epoch: expectInteger(record["epoch"] ?? 0, `${path}.epoch`, {
+      min: 0,
+    }),
+  };
+}
+
+export function parseNodeHeartbeatParams(
+  value: unknown,
+  path = "params",
+): NodeHeartbeatParams {
+  const record = expectRecord(value, path);
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    epoch: expectInteger(record["epoch"], `${path}.epoch`, { min: 0 }),
+  };
+}
+
+export function parseNodeHeartbeatResult(
+  value: unknown,
+  path = "result",
+): NodeHeartbeatResult {
+  const record = expectRecord(value, path);
+  const serverTime = expectString(
+    record["server_time"],
+    `${path}.server_time`,
+  );
+  if (!isRfc3339Timestamp(serverTime)) {
+    throw new ValidationError(
+      `${path}.server_time`,
+      "must be an RFC3339 timestamp",
+    );
+  }
+  if (record["online"] !== true) {
+    throw new ValidationError(`${path}.online`, "expected true");
+  }
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    online: true,
+    server_time: serverTime,
+  };
+}
+
+export function parseSessionClaimParams(
+  value: unknown,
+  path = "params",
+): SessionClaimParams {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    expected_generation: expectInteger(
+      record["expected_generation"],
+      `${path}.expected_generation`,
+      { min: 0 },
+    ),
+  };
+}
+
+export function parseSessionClaimResult(
+  value: unknown,
+  path = "result",
+): SessionClaimResult {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    generation: expectInteger(
+      record["generation"],
+      `${path}.generation`,
+      { min: 1 },
+    ),
   };
 }
 
@@ -356,6 +436,14 @@ export function parseSessionSummary(
       `${path}.needs_human`,
     ),
     updated_at: updatedAt,
+    cwd:
+      record["cwd"] === undefined
+        ? null
+        : expectNullableString(record["cwd"], `${path}.cwd`),
+    title:
+      record["title"] === undefined
+        ? null
+        : expectNullableString(record["title"], `${path}.title`),
   };
 }
 
@@ -450,6 +538,11 @@ export function parseSessionsCreateResult(
       record["project_id"],
       `${path}.project_id`,
     ),
+    generation: expectInteger(
+      record["generation"],
+      `${path}.generation`,
+      { min: 1 },
+    ),
   };
 }
 
@@ -504,7 +597,10 @@ export function parseSessionSteeringParams(
     session_id: expectString(record["session_id"], `${path}.session_id`),
     actor: expectEnum(record["actor"], `${path}.actor`, STEERING_ACTORS),
     content: parseNonBlankText(record["content"], `${path}.content`),
-    evidence: parseEvidenceArray(record["evidence"], `${path}.evidence`),
+    evidence: parseSteeringEvidenceArray(
+      record["evidence"],
+      `${path}.evidence`,
+    ),
   };
 }
 
@@ -535,7 +631,10 @@ export function parseProxyEventNotification(
       PROXY_DECISIONS,
     ),
     ...(content === undefined ? {} : { content }),
-    evidence: parseEvidenceArray(record["evidence"], `${path}.evidence`),
+    evidence: parseSteeringEvidenceArray(
+      record["evidence"],
+      `${path}.evidence`,
+    ),
   };
 }
 

@@ -14,6 +14,7 @@ describe("ACP extension validators", () => {
     const params = {
       node_id: "node-1",
       host_os: "linux",
+      epoch: 3,
       projects: [{ project_id: "p1", local_path: "/work/p1" }],
     };
     expect(parseNodeRegisterParams(params)).toEqual(params);

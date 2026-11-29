@@ -1,7 +1,12 @@
+import {
+  parseEntryEventPayload,
+  parseSessionMetaPayload,
+} from "./entries.js";
 import { newUuidv7 } from "./ids.js";
 import { isRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
   expectEnum,
+  expectInteger,
   expectJsonValue,
   expectNullableString,
   expectOptionalInteger,
@@ -15,12 +20,13 @@ export const ACTORS = ["user", "agent", "proxy", "system"] as const;
 export type Actor = (typeof ACTORS)[number];
 
 export const EVENT_KINDS = [
+  "entry",
+  "steer",
   "prompt",
   "thinking",
   "text",
   "tool_call",
   "tool_result",
-  "steer",
   "compaction",
   "branch",
   "proxy_decision",
@@ -37,6 +43,11 @@ export interface EventMeta {
   host_os: HostOs;
   project_id: string | null;
   git_head: string | null;
+  /**
+   * Session ownership generation. The Hub rejects writes carrying an older
+   * generation, so a node that was replaced cannot append to the session.
+   */
+  generation: number;
 }
 
 export interface CanonicalEvent<T = unknown> {
@@ -80,6 +91,8 @@ export interface SessionSummary {
   status: SessionStatus;
   needs_human: boolean;
   updated_at: string;
+  cwd: string | null;
+  title: string | null;
 }
 
 export function parseActor(value: unknown, path = "actor"): Actor {
@@ -100,6 +113,9 @@ export function parseEventMeta(value: unknown, path = "meta"): EventMeta {
       `${path}.project_id`,
     ),
     git_head: expectNullableString(record["git_head"], `${path}.git_head`),
+    generation: expectInteger(record["generation"], `${path}.generation`, {
+      min: 1,
+    }),
   };
 }
 
@@ -109,12 +125,19 @@ export function parseCanonicalEvent<T = unknown>(
 ): CanonicalEvent<T> {
   const record = expectRecord(value, "event");
   const payloadPath = "event.payload";
+  const kind = parseEventKind(record["kind"], "event.kind");
   let payload: T;
   if (parsePayload) {
     payload = parsePayload(record["payload"], payloadPath);
   } else {
     expectJsonValue(record["payload"], payloadPath);
-    payload = record["payload"] as T;
+    if (kind === "entry" || kind === "steer") {
+      payload = parseEntryEventPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "session_meta") {
+      payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
+    } else {
+      payload = record["payload"] as T;
+    }
   }
 
   const ts = expectString(record["ts"], "event.ts");
@@ -131,7 +154,7 @@ export function parseCanonicalEvent<T = unknown>(
     ),
     ts,
     actor: parseActor(record["actor"], "event.actor"),
-    kind: parseEventKind(record["kind"], "event.kind"),
+    kind,
     payload,
     meta: parseEventMeta(record["meta"], "event.meta"),
   };
@@ -145,7 +168,7 @@ export interface CreateCanonicalEventInput<T> {
   actor: Actor;
   kind: EventKind;
   payload: T;
-  meta: EventMeta;
+  meta: Omit<EventMeta, "generation"> & { generation?: number };
   event_id?: string;
   ts?: string;
 }
@@ -161,7 +184,10 @@ export function createCanonicalEvent<T>(
     actor: input.actor,
     kind: input.kind,
     payload: input.payload,
-    meta: input.meta,
+    meta: {
+      ...input.meta,
+      generation: input.meta.generation ?? 1,
+    },
   };
 
   return parseCanonicalEvent(event);

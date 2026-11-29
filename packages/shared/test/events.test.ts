@@ -19,6 +19,7 @@ const validEvent = {
     host_os: "windows",
     project_id: "project-1",
     git_head: null,
+    generation: 1,
   },
 };
 
