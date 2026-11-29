@@ -1,15 +1,16 @@
 # PiNest
 
-Piベース自作コーディングエージェントハーネスのモノレポです。Phase 3 では
-`@pi-nest/memory` と `@pi-nest/observer` を追加し、`pi-node` をセッション単位の
-プラグイン DI と proxy 判定の直列追記へ配線しています。Hub の Canonical Event
-Store は記憶スキーマから独立したままで、記憶の派生状態だけを Blob に置きます。
+Piベース自作コーディングエージェントハーネスのモノレポです。Phase 4 まで完了し、
+`packages/meta-runner` による Scale 3（俯瞰 Pi）の非同期実行、カーソル CAS に
+よる直列処理、冪等 Memory パッチ、Harness Git Repo の専用ブランチ改修と
+検証レポート生成までを実装しています。
 
 ## 要件
 
 - Node.js 24（`v24.22.1` で検証）
 - pnpm 11（`11.25.0` で検証）
 - TypeScript strict / ESM / NodeNext
+- Git（`meta-runner` の Harness ブランチ操作と `pi-node` のプロジェクト解決）
 
 ## コマンド
 
@@ -17,43 +18,46 @@ Store は記憶スキーマから独立したままで、記憶の派生状態�
 pnpm install
 pnpm typecheck   # src と test の型検査（emit なし）
 pnpm build       # packages/* を dist へビルド
-pnpm test        # Vitest ワークスペース
+pnpm test        # Vitest ワークスペース（決定論的 E2E を含む）
 pnpm hub         # ビルド済み Hub を起動
+pnpm meta        # ビルド済み meta-runner を起動
 ```
+
+`pi-node` は `node packages/pi-node/dist/main.js` で起動します。
 
 ## 構成
 
 ```text
 packages/
-  shared/                 # Event / Project / Memory / Proxy / ACP 拡張 / 本文抽出 / Hub client 型
-  hub/                    # Event Store / Project Store / Owner Store / Cursor / Blob / Relay / Auth
-  pi-node/                # Pi SDK 統合 / セッション単位 DI / ACP ブリッジ / recorder / 復元
+  shared/                 # Event / Project / Memory / Proxy / ACP / Hub client 型
+  hub/                    # Event Store / Project / Owner / Cursor / Blob / Relay / Auth
+  pi-node/                # Pi SDK 統合 / ACP / recorder / 復元 / revision health
   plugins/
     hub-sync/             # 横断参照ツール / steer evidence 検証
-    memory/               # Blob-backed MemoryProvider / 読み取り専用ツール / global core 注入
+    memory/               # Blob-backed MemoryProvider / 読み取り専用ツール
     observer/             # Scale 2（2段構え判定、proxy_decision、needs_human、steer）
+  meta-runner/            # Scale 3（クリーンプロファイル、cursor、Harness Git）
 ```
 
-`packages/shared` は ACP の JSON-RPC 型とメソッド定数のために
-`@agentclientprotocol/sdk` に依存します。`packages/hub` は
-`@pi-nest/shared`、`ws`、`@aws-sdk/client-s3` に依存します。`packages/pi-node`
-は `@pi-nest/shared`、`@pi-nest/hub-sync`、`@pi-nest/memory`、
-`@pi-nest/observer`、`@earendil-works/pi-coding-agent`、`ws`、ACP SDK に依存します。
-`memory` は Pi 拡張 API と TypeBox、`observer` は `memory` ではなく
-`hub-sync` の evidence 検証と `shared` に依存します。
+依存は単方向です。`shared` は型と純粋関数、`hub` は保存・中継、`pi-node` は
+実行ノード、`meta-runner` は独立ホストです。`meta-runner` は
+`@pi-nest/pi-node/host` のセッションホストだけを共有し、`pi-node` の
+`harness.ts`（observer を含む既定 composition）は読み込みません。
 
 ## Canonical Event Store
 
 すべてのイベントは追記専用です。更新・削除 API は型にも実装にも存在しません。
+SQLite では UPDATE / DELETE / 重複 INSERT をトリガーで拒否します。
 
 ```ts
 export type EventKind =
   | "entry"          // Pi の永続化済み SessionEntry（復元の正本）
   | "steer"          // 配信された steer を 1 本の entry event に統合したもの
   | "session_meta"   // cwd / title / branch / generation
+  | "session_end"    // セッション終了（reason: closed / shutdown / offline / crashed）
   | "proxy_decision"
   | "needs_human"
-  | ...              // 意味イベント用の予約 kind
+  | ...              // prompt / thinking / tool_call などの予約 kind
 ```
 
 - `entry` / `steer` の payload は raw `SessionEntry`（id / parentId / timestamp
@@ -74,11 +78,32 @@ export type EventKind =
   「最新の `needs_human` が最新の人間入力（`actor: "user"` の
   prompt / entry / steer）より新しい」間だけ立ち、実行自体は止めません。
 
+### セッション終了と generation
+
+- graceful close では、所有ノードが `session_end` を追記してから Hub が
+  ownership を解放します。ノードがオフラインの close では Hub が
+  `reason: "offline"` の `session_end` を代行追記します。
+- `session_owners` の行は削除しません。`active = false` にして generation を
+  保持し、再開時の `claim` で単調増加させます。close 後に同じ generation で
+  イベントを追記することはできません（`session_closed`）。
+- セッション一覧の `status` は `idle` / `active` / `needs_human` / `closed` を
+  返します。`closed` は最新イベントが `session_end` のときに立ちます。
+
+### 全イベント前進走査
+
+`GET /api/events` は `after_seq` と `kind` / `actor` フィルタを受け付けます。
+`after_seq` は Hub の追記順 seq を排他的カーソルとして全セッション横断で
+前進走査します。セッション内の `after_event_id` は従来どおり使えますが、
+`after_seq` とは併用できません。
+
 ### SQLite / Postgres
 
 - SQLite は `node:sqlite`。`canonical_events` の UPDATE / DELETE / 重複 INSERT
   をトリガーで拒否します。
-- `session_owners` が session の node 所有権と世代を永続化します。
+- `session_owners` が session の node 所有権、host OS、世代、active 状態を
+  永続化します。
+- `cursors` は `last_processed_event_id` と更新時刻を持ち、`seq` は event との
+  join で返します。更新は compare-and-swap です。
 - Postgres は `PostgresDriver`（`query` と `withTransaction`）を注入する
   アダプタです。`PostgresHubDatabase.initialize()` を呼んでから使用します。
 
@@ -93,6 +118,11 @@ Bearer は静的トークン（`StaticBearerTokenVerifier`）を実装済みで�
 | `hub:write` | イベント追記（管理用）、プロジェクト作成、Blob 書き込み |
 | `hub:node` | node 登録、heartbeat、session claim、node としての読み書き |
 | `hub:ui` | initialize、session 作成/購読/load/prompt/steer |
+| `hub:meta` | meta-runner 用。イベント読み取り、cursor、`memory/` Blob のみ |
+
+`hub:meta` はイベントを追記できません。Blob も `memory/` 接頭辞だけを読み書き
+できます。meta-runner のトークンは node トークンと分離し、node の認証情報を
+meta エージェントへ渡さないでください。
 
 トークンに `node_id` を付けると node に束縛されます。node 束縛トークンは
 `event.meta.node_id` が一致しないイベントを追記できません。node は接続ごとに
@@ -114,8 +144,8 @@ pi-node の解決順:
    別プロジェクトが所有する alias だった場合は Fail-Fast。
 
 `local_path` は表示用に元のパスを保持し、照合キーは OS 非依存に正規化します。
-OS の一時ディレクトリ配下は単発ワークスペースとして `project_id: null` になり
-ます（`ProjectResolver` の `treatTmpAsEphemeral` で変更可能）。
+OS の一時ディレクトリ配下は既定で単発ワークスペースとして `project_id: null` に
+なります。`PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL=false` で無効化できます。
 
 ## ACP Relay
 
@@ -128,12 +158,10 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 - `session/list`
 - `session/new`（ノード選択は `_meta["pi-nest/node_id"]`、cwd が一致する
   ノード、またはオンラインノードが 1 台の場合の自動選択）
-- `session/load` / `session/resume`（所有ノードへ転送。owner が offline なら
-  claim して世代を進める）
-- `session/close`
-- `session/prompt` / `session/cancel`
-
-ハーネス固有の操作は `_` 接頭辞の拡張です。
+- `session/load` / `session/resume`（所有ノードへ転送。owner が offline または
+  closed なら claim して世代を進める）
+- `session/close`（所有ノードが `session_end` を追記してから解放）
+- `session/prompt` / `session/cancel` / `_session/steering`
 
 | Request | 用途 |
 |---|---|
@@ -144,21 +172,11 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 | `_hub/sessions.create` | 指定ノード・パスでセッション開始 |
 | `_hub/sessions.claim` | 別ノードへの所有権移譲（expected_generation 必須） |
 | `_hub/sessions.subscribe` | `after_event_id` からのイベント購読 |
-| `_session/steering` | 稼働中ターンへの steer（actor / evidence 付き） |
 
 - `session/prompt` は汎用 node timeout の対象外です。長時間ターンでも Writer
   lease は解放されません。ノード側にも「同一セッションで実行中なら拒否」の
   ローカルロックがあります。
-- node からの `session/update` などは購読 UI 群へファンアウトします。node から
-  の要求（permission 等）は先頭の購読 UI へ中継します。
 - 複数 UI の同時購読、`after_event_id` による欠損なしの途中合流に対応します。
-
-### Phase 2 で非対応のもの
-
-- MCP サーバー（`mcpServers` が非空なら明示エラー）
-- `additionalDirectories`（非空なら明示エラー）
-- ACP permission 要求（広告・送信しない）
-- サブエージェント（`parent_session_id` は `null`）
 
 ## pi-node
 
@@ -171,26 +189,45 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 - harness 専用 `agentDir` と `noContextFiles: true` を使い、ユーザーの
   `~/.pi/agent` 拡張やプロジェクトの `AGENTS.md` を勝手に混ぜません。
 - `pluginFactoryFor(context)` でセッションごとに harness を組み立てます。
-  `context` は `session_id` / `project_id` / `generation` / `reader` /
-  `memory` / `proxy` / `steer` / `notify` を持ち、`hub-sync`・`memory`・
-  `observer` はこの口だけを使います。
+  `context` は `session_id` / `project_id` / `generation` / `git_head` /
+  `reader` / `memory` / `proxy` / `steer` / `notify` を持ち、
+  `hub-sync`・`memory`・`observer` はこの口だけを使います。
 - steer は注入前に evidence（`event_id` 実在 + `quote` 包含）を Hub で検証し、
   配信された user entry に来歴を統合して 1 本の `steer` event にします。
-  observer の steer も `ProxySteerSink` 経由で同じ経路を通ります。
-- proxy の判定は `EventRecorder` の同じ直列キューに積みます。`needs_human` が
-  後続 entry に追い越されないためです。追記が成功した後に `_proxy/event`
-  通知を送り、`event_id` / `unit_ids` / `stage` を載せます。
+- proxy の判定は `EventRecorder` の同じ直列キューに積みます。追記が成功した
+  後に `_proxy/event` 通知を送り、`event_id` / `unit_ids` / `stage` を載せます。
 - 追記は outbox で再送し、409 は成功扱いです。恒久的な追記失敗では無言継続
   せず、セッションを abort してターンを失敗させます。大きい entry は Blob に
   退避します。
-- 起動時に Hub 接続・プラグインロード・5 ツール登録・memory 接続・
-  observer フック登録をヘルスチェックし、harness revision の
-  last-known-good があれば自動でロールバックして再試行します。
+
+### revision とヘルスチェック
+
+`<PI_NEST_NODE_HARNESS_DIR>/revisions/<revision>/harness.js` を動的 import し、
+`createHarnessExtension(context)` を組み立てます。revision はプラグイン構成
+（observer の有無や mode を含む）を自分で所有します。
+
+- `RevisionStore` は `<state>/harness-revisions.json` に `active`、
+  `lastKnownGood`、`failed` を保存します。起動時に要求 revision が `failed`
+  なら `lastKnownGood` を使います。失敗した revision は再起動をまたいで
+  再試行されません（新しい immutable revision を使う）。
+- 起動時は Hub 接続 → revision の import → `sessions.probe` の順で検証します。
+  import 失敗・probe 失敗のどちらでも `lastKnownGood` へロールバックして
+  再試行します。ロールバック先がない場合や再試行も失敗した場合は transport を
+  停止して起動を失敗させます。
+- `probe` はプロファイル別の期待 tools / hooks を引数で受け取ります。既定は
+  Phase 3 composition（5 tools / 5 hooks）です。meta-runner は clean profile の
+  期待値を渡します。
+- revision 名は安全な slug に限定し、`harness.js` は ESM として解決します。
+  revision ディレクトリに `package.json`（`"type": "module"`）を置くか、
+  `.mjs` を使ってください。
+- `probe` は起動用の捨てセッションで、プラグインロード、期待 tools、期待
+  hooks、`MemoryProvider.getGlobalCore()` を確認します。proxy 書き込みと steer
+  は無効化されています。
 
 ### 起動
 
 ```sh
-$env:PI_NEST_HUB_BEARER_TOKENS='[{"token":"node-token","subject":"pc-a","scopes":["hub:node","hub:read","hub:write"],"node_id":"pc-a"},{"token":"ui-token","subject":"ui","scopes":["hub:ui"]}]'
+$env:PI_NEST_HUB_BEARER_TOKENS='[{"token":"node-token","subject":"pc-a","scopes":["hub:node","hub:read","hub:write"],"node_id":"pc-a"},{"token":"ui-token","subject":"ui","scopes":["hub:ui"]},{"token":"meta-token","subject":"meta","scopes":["hub:read","hub:meta"]}]'
 $env:PI_NEST_HUB_DB_PATH='./data/hub.sqlite'
 pnpm build
 pnpm hub
@@ -202,7 +239,211 @@ $env:PI_NEST_NODE_AGENT_DIR="$HOME/.pi-nest/agent"
 node packages/pi-node/dist/main.js
 ```
 
-主な Hub 環境変数:
+## Memory
+
+`@pi-nest/memory` は `MemoryProvider` の第 1 実装です。Canonical Event Store に
+記憶用の kind は追加せず、Hub の Blob Store だけに派生状態を置きます。
+
+- スコープごとに 1 オブジェクト:
+  `memory/v1/scopes/global/state.json` /
+  `memory/v1/scopes/projects/<encoded project_id>/state.json`。
+  中身は `units`、`tombstones`、`history`、`revision`、`updated_at` です。
+- `applyPatch({ patch_id, ops })` は書き込み前に、全 source について
+  `event_id` の実在、`stated_at` と `event.ts` の完全一致、
+  `extractEventText(event)` への `quote` の完全包含を検証します。project
+  スコープの根拠は同じ `project_id` のイベントでなければ拒否します。検証は
+  全件先に行い、1 件でも失敗すれば Blob は変更しません（Fail-Fast）。
+- `patch_id` は冪等性の単位です。同じ `patch_id` と同じ ops の再適用は no-op、
+  同じ `patch_id` で異なる ops は拒否します。cursor の at-least-once リプレイで
+  Memory が壊れません。
+- 1 つの patch は 1 スコープだけを対象にします。複数スコープにまたがる patch は
+  Blob 単位の原子性を保証できないため、明示的に拒否します。
+- `put` は id の再利用、存在しない `supersedes` 先、自己参照、同一 patch 内の
+  参照、循環を拒否します。`retire` は内部 tombstone を残し、同じ id の
+  再作成はできません。`supersedes` されたユニットは読み取りから外れます。
+- ユニットの時刻は `max(sources[].stated_at)`、同時刻は Hub `seq`、最後に id で
+  並びます。`getGlobalCore()` は `global` の全アクティブユニットです。
+- 実行中エージェントには `memory_search` / `memory_get` の 2 つだけを公開し、
+  スコープは `["global", "project:<session project>"]` に固定します。
+  `applyPatch` は通常の pi-node セッションには公開しません。
+- セッション開始時に global コアを `pi-nest/memory-core` の custom message と
+  して 1 回だけ注入します。resume 時は復元済みの同 customType を見て
+  再注入しません。
+- `MEMORY_STATE_VERSION = 2`。v1 からの移行は実装していません（開発中のため、
+  既存 Blob は削除して再構築してください）。同一プロセス内の patch は直列化
+  しますが、複数プロセス間の fencing は cursor CAS と単一 meta-runner 運用に
+  依存します。
+
+## Observer
+
+`@pi-nest/observer` は Scale 2 の監視プラグインです。実行 Pi と同じ
+プロセス・同じセッションに入り、root セッションだけを見ます。
+
+- LLM 判定を呼ぶのは `thinking_end` / `text_end` / `turn_end` だけです。
+  `tool_call` は引数を記録するだけで、ツール実行を判定で遅らせません。
+- Stage 1 は直近の thinking・tool call・出力（＋極小 global コア）だけを見て
+  `contradiction` / `hesitation` / `fork` / `none` を返します。Stage 2 は兆候が
+  あるときだけ、Memory・同一プロジェクトの他セッション・当該セッションの
+  前半履歴から根拠を照合します。
+- Stage 2 が引用できるのは、既に確定したイベントと Memory の source だけです。
+  引用は Hub で `extractEventText` の完全部分一致を再検証し、失敗すれば
+  steer しません。
+- `mode: "shadow"` は判定と想定介入を `proxy_decision` に記録するだけで、
+  steer も `needs_human` イベントも出しません。`active` は
+  `ProxySteerSink` で steer し、`needs_human` を追記します。
+- dedupe のキーと連続 steer 回数は canonical イベントから復元します。人間の
+  prompt / steer でリセットされます。
+- 判定エラー・タイムアウト・不正な引用はメインターンを止めず、`silent` と
+  `error` を `proxy_decision` に記録します（fail-open）。`applyPatch` は
+  Fail-Fast のままです。
+
+## Meta runner（Scale 3）
+
+`@pi-nest/meta-runner` は独立ホストです。WS で node 登録せず、固定の clean
+profile で Pi セッションを起動します。
+
+### 実行モデル
+
+- 1 本の named cursor（既定 `meta/global`）を `GET /api/cursors/:name` で読み、
+  `after_seq = cursor.seq` からイベントを取得します。イベントがなければ何もし
+  ません。
+- バッチは in-process の直列キューで処理します。agent、Memory patch、
+  Harness commit / test / Shadow report がすべて完了した後だけ、
+  `PUT /api/cursors/:name` で CAS 更新します。
+- CAS の `expected_event_id` が現在値と一致しない場合は 409
+  `cursor_conflict`。別の runner が先に進めた場合は、そのバッチを再処理しません。
+- run id はバッチの先頭・末尾 seq から決定論的に作ります
+  （`meta-<first_seq>-<last_seq>`）。同じバッチをリプレイしても同じ Harness
+  ブランチ・同じ report を使い、patch_id も同じになるため Memory は no-op に
+  なります。
+- `PI_NEST_META_EVENT_KINDS` で対象 kind を絞れます。未指定は全 kind です。
+  セッション終了だけを軽量に処理したい場合は `session_end` を指定します。
+- 定期的に `PI_NEST_META_INTERVAL_MS` で `runOnce` を呼びます。多重実行は
+  直列化されます。
+
+### Clean profile と allowlist
+
+meta セッションに公開するツールは次の allowlist だけです。Pi の built-in
+`bash` / `read` / `write` / `edit` は `tools` allowlist により無効化されます。
+
+- `session_list` / `session_search` / `session_read`（Read-Only Event Store）
+- `events_after`（`after_seq` と kind / project フィルタ）
+- `memory_search` / `memory_get`（読み取り）
+- `memory_apply_patch`（`patch_id` 付きの冪等 patch）
+- `harness_read_file` / `harness_write_file` / `harness_status` / `harness_diff`
+  （この run の専用 Git worktree 内のみ）
+
+observer は読み込みません。`probe` は `tools: META_TOOL_NAMES` と
+`hooks: ["session_start"]` を期待値として渡します。
+
+### Harness Git Repo のフロー
+
+Phase 4 では次の範囲までを実装しています。ノードへの自動配布・自動昇格は
+含みません。
+
+1. `PI_NEST_META_HARNESS_REPO` の base branch から
+   `meta/<first_seq>-<last_seq>` ブランチと専用 worktree を作る。
+2. エージェントは allowlist ツールで worktree 内のファイルだけを編集する。
+3. ターン終了後、ホストが変更を commit する。
+4. `PI_NEST_META_TEST_COMMAND` を worktree で実行する。
+5. `PI_NEST_META_SHADOW_COMMAND` を base worktree と candidate worktree の両方で
+   実行し、stdout を比較する。未設定なら `skipped`。
+6. テスト結果・Shadow 比較・commit・branch・worktree を
+   `<report_dir>/<run_id>.json` と `.md` に書く。テスト成功時は
+   `promotion: "pending"`、失敗時は `"rejected"`。
+7. 人間が report を確認し、必要ならブランチをマージしてノードへ配備する。
+   ノード同期は現時点では自動化していません。
+
+### 起動
+
+```sh
+$env:PI_NEST_HUB_URL='http://127.0.0.1:8080'
+$env:PI_NEST_META_TOKEN='meta-token'
+$env:PI_NEST_META_HARNESS_REPO='C:\path\to\harness-repo'
+$env:PI_NEST_META_BASE_BRANCH='main'
+$env:PI_NEST_META_TEST_COMMAND='["pnpm","test"]'
+$env:PI_NEST_META_SHADOW_COMMAND='["node","scripts/shadow.mjs"]'
+pnpm build
+pnpm meta
+```
+
+`PI_NEST_META_HARNESS_REPO` を設定しない場合、meta-runner は Memory 更新だけを
+行い、Harness ツールは「未設定」エラーを返します。
+
+### E2E
+
+`packages/meta-runner/test/e2e.test.ts` は決定論的 fake agent で次を一気通貫に
+検証します。
+
+- ノードのセッション開始 → 人間 entry 追記 → `session_end` → Hub の closed 表示
+- meta-runner の cursor 前進（CAS）
+- `patch_id` 付き Memory patch の適用と、cursor 失敗後のリプレイ no-op
+- Harness ブランチ作成 → commit → 固定テスト → Shadow 比較レポート
+- 同じ run id のブランチ再利用と report 再利用
+
+`packages/pi-node/test/revision-rollback.test.ts` は import 時失敗の自動
+ロールバック、再起動をまたぐ `failed` / `lastKnownGood` の保持、ロールバック
+不能時の transport 停止を検証します。実 LLM の meta ターンは CI では実行せず、
+fake agent でオーケストレーションを検証します。
+
+## HTTP API
+
+`/healthz` 以外は Bearer 認証が必要です。
+
+| メソッド | パス | 用途 |
+|---|---|---|
+| GET | `/healthz` | ヘルスチェック |
+| POST | `/api/events` | イベント追記（`hub:write` / `hub:node`） |
+| GET | `/api/events?session_id=&project_id=&after_event_id=&after_seq=&kind=&actor=&limit=` | イベント読み取り |
+| GET | `/api/events/:event_id` | 単一イベント |
+| GET | `/api/events/search?q=&session_id=&project_id=&limit=` | payload 検索 |
+| GET | `/api/sessions?project_id=&status=&needs_human=&limit=` | セッション一覧 |
+| GET/POST | `/api/projects` | プロジェクト一覧 / 作成 |
+| GET | `/api/projects/resolve?alias=` | alias 照合 |
+| POST | `/api/projects/:project_id/aliases` | alias 追加 |
+| GET/PUT | `/api/cursors/:name` | cursor の取得 / CAS 前進 |
+| PUT/GET | `/api/blobs/:key` | Blob の保存 / 取得 |
+
+`kind` と `actor` は繰り返し、またはカンマ区切りで複数指定できます。
+
+### Cursor API
+
+`GET /api/cursors/:name` は存在すれば次を返します。
+
+```json
+{
+  "cursor": {
+    "name": "meta/global",
+    "last_processed_event_id": "01...",
+    "seq": 42,
+    "updated_at": "2026-01-01T00:00:00.000Z"
+  }
+}
+```
+
+`PUT /api/cursors/:name` は CAS です。`expected_event_id` は必須で、初回作成は
+`null` を渡します。
+
+```json
+{
+  "last_processed_event_id": "01...",
+  "expected_event_id": "01..."
+}
+```
+
+成功時は 200 で `{ "cursor": ... }`、CAS 不一致は 409 `cursor_conflict`、
+戻り方向は 409 `cursor_regression` です。
+
+### `hub:meta` の制約
+
+- `GET /api/events*`、`GET /api/sessions`、`GET /api/projects*` は読み取り可。
+- `GET/PUT /api/cursors/:name` は可。
+- `GET/PUT /api/blobs/:key` は `memory/` 接頭辞のみ可。
+- `POST /api/events`、プロジェクト作成、alias 追加は不可。
+
+## 環境変数
+
+### Hub
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
@@ -222,7 +463,7 @@ node packages/pi-node/dist/main.js
 | `PI_NEST_HUB_HEARTBEAT_INTERVAL_MS` | `15000` | heartbeat 監視間隔 |
 | `PI_NEST_HUB_HEARTBEAT_TIMEOUT_MS` | `45000` | 接続失効までの猶予 |
 
-主な pi-node 環境変数:
+### pi-node
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
@@ -235,6 +476,7 @@ node packages/pi-node/dist/main.js
 | `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | harness 専用 Pi agent dir |
 | `PI_NEST_NODE_HARNESS_DIR` | - | revision を置く harness ディレクトリ |
 | `PI_NEST_NODE_HARNESS_REVISION` | - | 起動する revision（HARNESS_DIR 指定時は必須） |
+| `PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL` | `true` | OS tmp 配下を `project_id: null` にする |
 | `PI_NEST_NODE_HEARTBEAT_MS` | `5000` | node heartbeat 間隔 |
 | `PI_NEST_NODE_BLOB_THRESHOLD_BYTES` | `262144` | Blob 退避の閾値 |
 | `PI_NEST_NODE_OUTBOX_ATTEMPTS` | `6` | outbox 最大試行回数 |
@@ -248,101 +490,54 @@ node packages/pi-node/dist/main.js
 | `PI_NEST_NODE_OBSERVER_MAX_EVENTS` | `10` | Stage 2 に渡す他セッションイベント数 |
 | `PI_NEST_NODE_OBSERVER_MODEL` | - | 判定に使う `provider/model-id`（未指定はセッションモデル） |
 
-harness revision は次の配置を想定します。
+### meta-runner
 
-```text
-<PI_NEST_NODE_HARNESS_DIR>/revisions/<revision>/harness.js
-```
-
-`harness.js` は `createHarnessExtension(context)` を export し、`context` から
-必要なプラグインを組み立てた `ExtensionFactory` を返します。revision は
-プラグイン構成（observer の有無や mode を含む）を自分で所有します。
-
-## Memory
-
-`@pi-nest/memory` は `MemoryProvider` の第 1 実装です。Canonical Event Store に
-記憶用の kind は追加せず、Hub の Blob Store だけに派生状態を置きます。
-
-- スコープごとに 1 オブジェクト:
-  `memory/v1/scopes/global/state.json` /
-  `memory/v1/scopes/projects/<encoded project_id>/state.json`。
-  中身は `units`、`tombstones`、`history`、`revision`、`updated_at` です。
-- `applyPatch` は書き込み前に、全 source について `event_id` の実在、
-  `stated_at` と `event.ts` の完全一致、`extractEventText(event)` への
-  `quote` の完全包含を検証します。project スコープの根拠は同じ
-  `project_id` のイベントでなければ拒否します。検証は全件先に行い、
-  1 件でも失敗すれば Blob は変更しません（Fail-Fast）。
-- `put` は id の再利用、存在しない `supersedes` 先、自己参照、同一 patch 内の
-  参照、循環を拒否します。`retire` は内部 tombstone を残し、同じ id の
-  再作成はできません。`supersedes` されたユニットは読み取りから外れます。
-- ユニットの時刻は `max(sources[].stated_at)`、同時刻は Hub `seq`、最後に id で
-  並びます。`getGlobalCore()` は `global` の全アクティブユニットです。
-- 実行中エージェントには `memory_search` / `memory_get` の 2 つだけを公開し、
-  スコープは `["global", "project:<session project>"]` に固定します。
-  `applyPatch` はエージェントに渡しません。
-- セッション開始時に global コアを `pi-nest/memory-core` の custom message と
-  して 1 回だけ注入します。resume 時は復元済みの同 customType を見て
-  再注入しません。
-- 同一プロセス内の patch は直列化します。Blob API に conditional put が
-  ないため、プロセスをまたぐ同時書き込みはまだ fence しません。複数スコープに
-  またがる patch も Blob 単位でしか原子化されません（通常の patch は 1 スコープ）。
-
-## Observer
-
-`@pi-nest/observer` は Scale 2 の監視プラグインです。実行 Pi と同じ
-プロセス・同じセッションに入り、root セッションだけを見ます。
-
-- LLM 判定を呼ぶのは `thinking_end` / `text_end` / `turn_end` だけです。
-  `tool_call` は引数を記録するだけで、ツール実行を判定で遅らせません。
-  `message_update` はトークンごとに await されるため、delta では即座に戻ります。
-- Stage 1 は直近の thinking・tool call・出力（＋極小 global コア）だけを見て
-  `contradiction` / `hesitation` / `fork` / `none` を返します。Stage 2 は兆候が
-  あるときだけ、Memory・同一プロジェクトの他セッション・当該セッションの
-  前半履歴から根拠を照合します。
-- Stage 2 が引用できるのは、既に確定したイベントと Memory の source だけです。
-  現在ターンの未確定 entry や tool call 引数は引用できません。引用は Hub で
-  `extractEventText` の完全部分一致を再検証し、失敗すれば steer しません。
-- `mode: "shadow"` は判定と想定介入を `proxy_decision` に記録するだけで、
-  steer も `needs_human` イベントも出しません。`active` は
-  `ProxySteerSink` で steer し、`needs_human` を追記します。
-- dedupe のキー（`unit:<id>` / `event:<id>`）と連続 steer 回数は canonical
-  イベントからセッション開始時に復元します。人間の prompt / steer
-  （`actor: "user"`）でリセットされます。
-- 判定エラー・タイムアウト・不正な引用はメインターンを止めず、`silent` と
-  `error` を `proxy_decision` に記録します（fail-open）。`applyPatch` は
-  Fail-Fast のままです。
-- `_proxy/event` は追記成功後に `event_id` / `unit_ids` / `stage` を載せて
-  送ります。`needs_human` は同じ `_proxy/event` に加えて
-  `_proxy/needs_human`（summary / options）を送ります。通知は best-effort で、
-  正本はイベントログです。
-- 判定器は `ObserverJudge` として注入できます。既定の LLM 判定は
-  `PI_NEST_NODE_OBSERVER_MODEL`（未指定はセッションモデル）を使い、
-  `PI_NEST_NODE_OBSERVER_TIMEOUT_MS` で打ち切ります。
-
-## HTTP API
-
-すべて `/healthz` 以外は Bearer 認証が必要です。
-
-| メソッド | パス | 用途 |
+| 変数 | 既定値 | 説明 |
 |---|---|---|
-| GET | `/healthz` | ヘルスチェック |
-| POST | `/api/events` | イベント追記（`hub:write` / `hub:node`） |
-| GET | `/api/events?session_id=&project_id=&after_event_id=&limit=` | イベント読み取り |
-| GET | `/api/events/:event_id` | 単一イベント |
-| GET | `/api/events/search?q=&session_id=&project_id=&limit=` | payload 検索 |
-| GET | `/api/sessions?project_id=&status=&needs_human=&limit=` | セッション一覧 |
-| GET/POST | `/api/projects` | プロジェクト一覧 / 作成 |
-| GET | `/api/projects/resolve?alias=` | alias 照合 |
-| POST | `/api/projects/:project_id/aliases` | alias 追加 |
-| GET/PUT | `/api/cursors/:name` | `last_processed_event_id` の取得 / 前進 |
-| PUT/GET | `/api/blobs/:key` | Blob の保存 / 取得 |
+| `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub の HTTP URL |
+| `PI_NEST_META_TOKEN` | 必須 | `hub:read` + `hub:meta` の専用トークン |
+| `PI_NEST_META_STATE_DIR` | `~/.pi-nest/meta` | state / worktree / report の親 |
+| `PI_NEST_META_AGENT_DIR` | `<STATE_DIR>/agent` | meta 専用 Pi agent dir |
+| `PI_NEST_META_CURSOR` | `meta/global` | 使用する cursor 名 |
+| `PI_NEST_META_INTERVAL_MS` | `300000` | 定期実行間隔 |
+| `PI_NEST_META_BATCH_SIZE` | `500` | 1 回に読むイベント数 |
+| `PI_NEST_META_TURN_TIMEOUT_MS` | `600000` | meta ターンの上限。超過時は abort して cursor を進めない |
+| `PI_NEST_META_MEMORY_PREFIX` | `memory/v1` | Memory 状態 Blob の接頭辞 |
+| `PI_NEST_META_EVENT_KINDS` | 全 kind | 対象 kind のカンマ区切り |
+| `PI_NEST_META_HARNESS_REPO` | - | Harness Git Repo のパス |
+| `PI_NEST_META_BASE_BRANCH` | `main` | 分岐元ブランチ |
+| `PI_NEST_META_TEST_COMMAND` | REPO 指定時必須 | JSON 配列（例 `["pnpm","test"]`） |
+| `PI_NEST_META_SHADOW_COMMAND` | - | JSON 配列。base と candidate で実行 |
+| `PI_NEST_META_WORKTREE_DIR` | `<STATE_DIR>/worktrees` | 専用 worktree の親 |
+| `PI_NEST_META_REPORT_DIR` | `<STATE_DIR>/reports` | 検証レポートの出力先 |
+| `PI_NEST_META_COMMAND_TIMEOUT_MS` | `300000` | test / shadow コマンドの timeout |
 
-## 残りの Phase
+## セキュリティ境界
 
-- Phase 4: `meta-runner` のカーソル管理・クリーンプロファイル起動・Harness Git
-  Repo の改修フロー・自動昇格。
-- Phase 3 のうち、プロセスをまたぐ Memory 書き込みの fencing と、複数スコープ
-  patch の原子性は未実装です。Blob API に conditional put が入るまで、
-  memory の書き手は 1 プロセスに寄せてください。
-- Phase 2 から継続して、ACP permission、MCP、`additionalDirectories`、
-  サブエージェントは非対応です。
+- `hub:meta` は Event Store を読み取れるだけで、追記・改変・削除はできません。
+  Blob も `memory/` 配下だけです。meta-runner のトークンを node トークンと
+  共用しないでください。
+- meta エージェントに渡すツールは allowlist 済みで、shell や汎用ファイル
+  ツールはありません。Harness の読み書きは run 専用 worktree 内に制限され、
+  `..`・絶対パス・`.git` は拒否されます。
+- Event Store の不変性は DB トリガーで守っていますが、同一 OS ユーザーの
+  プロセスが DB ファイルへ直接触れる構成では構造的な保証になりません。
+  本番運用では meta-runner を別ユーザー / コンテナで動かし、Hub へは HTTP
+  だけを許可し、`PI_NEST_META_TOKEN` を agent の環境変数から外してください。
+- Harness のテストは agent が編集できる worktree 内のコマンドです。信頼性を
+  上げるには、pinned なテストランナーを別ディレクトリから実行するか、
+  人間のマージゲートを必須にしてください。
+
+## 既知の制約
+
+- Harness ブランチのノードへの自動配布・自動昇格は未実装です。Phase 4 は
+  ブランチ、commit、テスト、Shadow レポート、人間の昇格待ちまでです。
+- 実 LLM を使った meta ターンは CI では実行しません。E2E は決定論的 fake
+  agent です。実運用では meta 用 agent dir にモデル認証を設定してください。
+- OIDC はインターフェースのみです。ACP permission、MCP、
+  `additionalDirectories`、サブエージェントは未対応です。
+- Memory の patch は 1 スコープ単位です。複数スコープの原子性はありません。
+  cursor CAS は複数 runner の lost update を防ぎますが、同一 cursor を複数の
+  meta-runner プロセスで同時に回す運用は避けてください。
+- Memory state v1 からの移行は実装していません。開発中のため、既存の
+  `memory/v1/scopes/*/state.json` は削除して再構築してください。
