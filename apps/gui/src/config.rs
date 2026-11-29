@@ -46,7 +46,7 @@ pub fn load_startup() -> StartupConfig {
         .hub_url
         .clone()
         .or_else(|| env_string("PI_NEST_HUB_URL"))
-        .or_else(|| runtime_string(&runtime, &["hub_url", "hubUrl", "PI_NEST_HUB_URL"]))
+        .or_else(|| runtime_hub_url(&runtime))
         .or(saved_url);
     let ws_url = cli
         .ws_url
@@ -54,10 +54,7 @@ pub fn load_startup() -> StartupConfig {
         .or_else(|| env_string("PI_NEST_HUB_WS_URL"))
         .or_else(|| runtime_string(&runtime, &["ws_url", "wsUrl", "PI_NEST_HUB_WS_URL"]));
     let env_token = env_string("PI_NEST_UI_TOKEN");
-    let runtime_token = runtime_string(
-        &runtime,
-        &["token", "ui_token", "uiToken", "PI_NEST_UI_TOKEN"],
-    );
+    let runtime_token = runtime_ui_token(&runtime);
     let (stored_token, token_store_warning) = read_stored_token();
     let token = cli
         .token
@@ -176,6 +173,29 @@ fn runtime_string(value: &Value, names: &[&str]) -> Option<String> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn runtime_hub_url(value: &Value) -> Option<String> {
+    runtime_string(value, &["hubUrl", "hub_url", "PI_NEST_HUB_URL"]).or_else(|| {
+        value
+            .get("port")
+            .and_then(Value::as_u64)
+            .filter(|port| (1..=65535).contains(port))
+            .map(|port| format!("http://127.0.0.1:{port}"))
+    })
+}
+
+fn runtime_ui_token(value: &Value) -> Option<String> {
+    runtime_string(value, &["token", "ui_token", "uiToken", "PI_NEST_UI_TOKEN"]).or_else(|| {
+        value
+            .get("tokens")
+            .and_then(Value::as_object)
+            .and_then(|tokens| tokens.get("ui"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
             .map(str::to_owned)
     })
 }
@@ -323,6 +343,56 @@ fn trim_base(mut url: url::Url) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn runtime_env_reads_nested_ui_token_and_numeric_port() {
+        let runtime = json!({
+            "port": 8080,
+            "hubUrl": "http://127.0.0.1:8080",
+            "tokens": { "ui": "ui-token", "node": "node-token" }
+        });
+        assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("ui-token"));
+        assert_eq!(
+            runtime_hub_url(&runtime).as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+    }
+
+    #[test]
+    fn numeric_port_is_the_hub_url_fallback() {
+        let runtime = json!({ "port": 9123, "tokens": { "ui": "ui-token" } });
+        assert_eq!(
+            runtime_hub_url(&runtime).as_deref(),
+            Some("http://127.0.0.1:9123")
+        );
+        assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("ui-token"));
+    }
+
+    #[test]
+    fn explicit_runtime_url_and_token_win() {
+        let runtime = json!({
+            "port": 9123,
+            "hubUrl": "http://hub.example:8080",
+            "token": "top-level",
+            "tokens": { "ui": "nested" }
+        });
+        assert_eq!(
+            runtime_hub_url(&runtime).as_deref(),
+            Some("http://hub.example:8080")
+        );
+        assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("top-level"));
+    }
+
+    #[test]
+    fn invalid_port_is_ignored() {
+        for port in [0, 70000, -1] {
+            let runtime = json!({ "port": port });
+            assert_eq!(runtime_hub_url(&runtime), None, "port {port}");
+        }
+        let runtime = json!({ "port": "8080" });
+        assert_eq!(runtime_hub_url(&runtime), None);
+    }
 
     #[test]
     fn derives_ws_from_http_with_a_prefix() {

@@ -33,8 +33,17 @@ Precedence:
    `--no-connect`
 2. Environment: `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_UI_TOKEN`,
    `PI_NEST_SHOW_SILENT`, `PI_NEST_NO_CONNECT`
-3. `~/.pi-nest/runtime-env.json` (same key names, plus `hub_url`, `ws_url`,
-   `token`, `session_id`)
+3. `~/.pi-nest/runtime-env.json` (`hubUrl` / `hub_url` / `PI_NEST_HUB_URL`,
+   `tokens.ui`, `ws_url`, `token`, `session_id`). If no URL is present, a
+   numeric `port` becomes `http://127.0.0.1:<port>`:
+
+   ```json
+   {
+     "port": 8080,
+     "hubUrl": "http://127.0.0.1:8080",
+     "tokens": { "ui": "<hub:ui token>" }
+   }
+   ```
 4. Saved settings: `%APPDATA%\PiNest\gui-config.json` for the URL/session, and
    the token in the OS credential store (`rune::Credentials`, service
    `dev.pinest.gui`).
