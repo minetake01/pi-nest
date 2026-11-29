@@ -1,0 +1,555 @@
+import type { CanonicalEvent } from "./events.js";
+import {
+  SESSION_STATUSES,
+  type HostOs,
+  type SessionStatus,
+  type SessionSummary,
+  parseCanonicalEvent,
+} from "./events.js";
+import { HOST_OSES } from "./events.js";
+import { ValidationError } from "./errors.js";
+import { isRfc3339Timestamp } from "./time.js";
+import {
+  expectArray,
+  expectBoolean,
+  expectEnum,
+  expectNullableString,
+  expectOptionalBoolean,
+  expectOptionalInteger,
+  expectOptionalString,
+  expectRecord,
+  expectString,
+  expectStringArray,
+  type IntegerOptions,
+} from "./validation.js";
+
+export { methods as ACP_METHODS } from "@agentclientprotocol/sdk";
+
+/**
+ * Hub-specific ACP extension methods. Every name carries the `_` prefix so a
+ * stock ACP client can ignore them without mistaking them for protocol calls.
+ */
+export const ACP_EXTENSION_METHODS = {
+  nodesList: "_hub/nodes.list",
+  nodesRegister: "_hub/nodes.register",
+  sessionsList: "_hub/sessions.list",
+  sessionsCreate: "_hub/sessions.create",
+  sessionsSubscribe: "_hub/sessions.subscribe",
+  sessionSteering: "_session/steering",
+  proxyEvent: "_proxy/event",
+  proxyNeedsHuman: "_proxy/needs_human",
+  sessionEvent: "_hub/event",
+} as const;
+
+export const ACP_EXTENSION_REQUESTS = [
+  ACP_EXTENSION_METHODS.nodesList,
+  ACP_EXTENSION_METHODS.nodesRegister,
+  ACP_EXTENSION_METHODS.sessionsList,
+  ACP_EXTENSION_METHODS.sessionsCreate,
+  ACP_EXTENSION_METHODS.sessionsSubscribe,
+  ACP_EXTENSION_METHODS.sessionSteering,
+] as const;
+
+export const ACP_EXTENSION_NOTIFICATIONS = [
+  ACP_EXTENSION_METHODS.proxyEvent,
+  ACP_EXTENSION_METHODS.proxyNeedsHuman,
+  ACP_EXTENSION_METHODS.sessionEvent,
+] as const;
+
+export interface NodeProject {
+  project_id: string;
+  local_path: string | null;
+}
+
+export interface NodeSessionRegistration {
+  session_id: string;
+  project_id: string | null;
+}
+
+export interface NodeRegisterParams {
+  node_id: string;
+  host_os: HostOs;
+  projects: NodeProject[];
+  sessions?: NodeSessionRegistration[];
+}
+
+export interface NodeRegisterResult {
+  node_id: string;
+  registered_at: string;
+}
+
+export interface HubNodeSummary {
+  node_id: string;
+  host_os: HostOs;
+  online: boolean;
+  projects: NodeProject[];
+}
+
+export type NodesListParams = Record<string, never>;
+
+export interface NodesListResult {
+  nodes: HubNodeSummary[];
+}
+
+export interface SessionsListParams {
+  project_id?: string | null;
+  status?: SessionStatus;
+  needs_human?: boolean;
+  limit?: number;
+}
+
+export interface SessionsListResult {
+  sessions: SessionSummary[];
+}
+
+export interface SessionsCreateParams {
+  node_id: string;
+  local_path?: string;
+  project_id?: string;
+}
+
+export interface SessionsCreateResult {
+  session_id: string;
+  node_id: string;
+  project_id: string | null;
+}
+
+export interface SessionsSubscribeParams {
+  session_id: string;
+  after_event_id?: string;
+}
+
+export interface SessionsSubscribeResult {
+  session_id: string;
+  after_event_id: string | null;
+}
+
+export interface SessionEventNotification {
+  event: CanonicalEvent;
+}
+
+export type SteeringActor = "user" | "proxy";
+export const STEERING_ACTORS = ["user", "proxy"] as const;
+
+export interface SteeringEvidence {
+  event_id: string;
+  quote: string;
+}
+
+export interface SessionSteeringParams {
+  session_id: string;
+  actor: SteeringActor;
+  content: string;
+  evidence: SteeringEvidence[];
+}
+
+export interface SessionSteeringResult {
+  accepted: true;
+}
+
+export type ProxyMode = "shadow" | "active";
+export const PROXY_MODES = ["shadow", "active"] as const;
+
+export type ProxyDecision = "silent" | "steer" | "needs_human";
+export const PROXY_DECISIONS = ["silent", "steer", "needs_human"] as const;
+
+export interface ProxyEvidence {
+  event_id: string;
+  quote: string;
+}
+
+export interface ProxyEventNotification {
+  session_id: string;
+  mode: ProxyMode;
+  decision: ProxyDecision;
+  content?: string;
+  evidence: ProxyEvidence[];
+}
+
+export interface ProxyNeedsHumanNotification {
+  session_id: string;
+  summary: string;
+  options?: string[];
+}
+
+const LIMIT_OPTIONS: IntegerOptions = { min: 1, max: 1000 };
+
+function parseNonBlankText(value: unknown, path: string): string {
+  const text = expectString(value, path, { trim: false });
+  if (text.trim().length === 0) {
+    throw new ValidationError(path, "must not be blank");
+  }
+  return text;
+}
+
+function parseEvidence(
+  value: unknown,
+  path: string,
+): SteeringEvidence {
+  const record = expectRecord(value, path);
+  return {
+    event_id: expectString(record["event_id"], `${path}.event_id`),
+    quote: parseNonBlankText(record["quote"], `${path}.quote`),
+  };
+}
+
+function parseEvidenceArray(value: unknown, path: string): SteeringEvidence[] {
+  return expectArray(value, path).map((item, index) =>
+    parseEvidence(item, `${path}[${index}]`),
+  );
+}
+
+export function parseNodeProject(
+  value: unknown,
+  path = "project",
+): NodeProject {
+  const record = expectRecord(value, path);
+  return {
+    project_id: expectString(record["project_id"], `${path}.project_id`),
+    local_path: expectNullableString(
+      record["local_path"],
+      `${path}.local_path`,
+    ),
+  };
+}
+
+export function parseNodeSessionRegistration(
+  value: unknown,
+  path = "session",
+): NodeSessionRegistration {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    project_id: expectNullableString(
+      record["project_id"],
+      `${path}.project_id`,
+    ),
+  };
+}
+
+export function parseNodeRegisterParams(
+  value: unknown,
+  path = "params",
+): NodeRegisterParams {
+  const record = expectRecord(value, path);
+  const projects = expectArray(record["projects"], `${path}.projects`).map(
+    (project, index) =>
+      parseNodeProject(project, `${path}.projects[${index}]`),
+  );
+
+  const sessions = record["sessions"];
+  if (sessions === undefined) {
+    return {
+      node_id: expectString(record["node_id"], `${path}.node_id`),
+      host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
+      projects,
+    };
+  }
+
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
+    projects,
+    sessions: expectArray(sessions, `${path}.sessions`).map((session, index) =>
+      parseNodeSessionRegistration(session, `${path}.sessions[${index}]`),
+    ),
+  };
+}
+
+export function parseNodeRegisterResult(
+  value: unknown,
+  path = "result",
+): NodeRegisterResult {
+  const record = expectRecord(value, path);
+  const registeredAt = expectString(
+    record["registered_at"],
+    `${path}.registered_at`,
+  );
+  if (!isRfc3339Timestamp(registeredAt)) {
+    throw new ValidationError(
+      `${path}.registered_at`,
+      "must be an RFC3339 timestamp",
+    );
+  }
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    registered_at: registeredAt,
+  };
+}
+
+export function parseHubNodeSummary(
+  value: unknown,
+  path = "node",
+): HubNodeSummary {
+  const record = expectRecord(value, path);
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
+    online: expectBoolean(record["online"], `${path}.online`),
+    projects: expectArray(record["projects"], `${path}.projects`).map(
+      (project, index) =>
+        parseNodeProject(project, `${path}.projects[${index}]`),
+    ),
+  };
+}
+
+export function parseNodesListParams(
+  value: unknown,
+  path = "params",
+): NodesListParams {
+  if (value === undefined) {
+    return {};
+  }
+  const record = expectRecord(value, path);
+  const keys = Object.keys(record);
+  if (keys.length > 0) {
+    throw new ValidationError(
+      path,
+      `unexpected parameter(s): ${keys.join(", ")}`,
+    );
+  }
+  return {};
+}
+
+export function parseNodesListResult(
+  value: unknown,
+  path = "result",
+): NodesListResult {
+  const record = expectRecord(value, path);
+  return {
+    nodes: expectArray(record["nodes"], `${path}.nodes`).map((node, index) =>
+      parseHubNodeSummary(node, `${path}.nodes[${index}]`),
+    ),
+  };
+}
+
+export function parseSessionSummary(
+  value: unknown,
+  path = "session",
+): SessionSummary {
+  const record = expectRecord(value, path);
+  const updatedAt = expectString(
+    record["updated_at"],
+    `${path}.updated_at`,
+  );
+  if (!isRfc3339Timestamp(updatedAt)) {
+    throw new ValidationError(
+      `${path}.updated_at`,
+      "must be an RFC3339 timestamp",
+    );
+  }
+
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    parent_session_id: expectNullableString(
+      record["parent_session_id"],
+      `${path}.parent_session_id`,
+    ),
+    project_id: expectNullableString(
+      record["project_id"],
+      `${path}.project_id`,
+    ),
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    status: expectEnum(record["status"], `${path}.status`, SESSION_STATUSES),
+    needs_human: expectBoolean(
+      record["needs_human"],
+      `${path}.needs_human`,
+    ),
+    updated_at: updatedAt,
+  };
+}
+
+export function parseSessionsListParams(
+  value: unknown,
+  path = "params",
+): SessionsListParams {
+  if (value === undefined) {
+    return {};
+  }
+  const record = expectRecord(value, path);
+  const projectId = record["project_id"];
+  const status = record["status"];
+  const needsHuman = expectOptionalBoolean(
+    record["needs_human"],
+    `${path}.needs_human`,
+  );
+  const limit = expectOptionalInteger(
+    record["limit"],
+    `${path}.limit`,
+    LIMIT_OPTIONS,
+  );
+
+  return {
+    ...(projectId === undefined
+      ? {}
+      : {
+          project_id:
+            projectId === null
+              ? null
+              : expectString(projectId, `${path}.project_id`),
+        }),
+    ...(status === undefined
+      ? {}
+      : {
+          status: expectEnum(status, `${path}.status`, SESSION_STATUSES),
+        }),
+    ...(needsHuman === undefined ? {} : { needs_human: needsHuman }),
+    ...(limit === undefined ? {} : { limit }),
+  };
+}
+
+export function parseSessionsListResult(
+  value: unknown,
+  path = "result",
+): SessionsListResult {
+  const record = expectRecord(value, path);
+  return {
+    sessions: expectArray(record["sessions"], `${path}.sessions`).map(
+      (session, index) =>
+        parseSessionSummary(session, `${path}.sessions[${index}]`),
+    ),
+  };
+}
+
+export function parseSessionsCreateParams(
+  value: unknown,
+  path = "params",
+): SessionsCreateParams {
+  const record = expectRecord(value, path);
+  const nodeId = expectString(record["node_id"], `${path}.node_id`);
+  const localPath = record["local_path"];
+  const projectId = record["project_id"];
+
+  if ((localPath === undefined) === (projectId === undefined)) {
+    throw new ValidationError(
+      path,
+      "exactly one of local_path or project_id is required",
+    );
+  }
+
+  return {
+    node_id: nodeId,
+    ...(localPath === undefined
+      ? {}
+      : { local_path: expectString(localPath, `${path}.local_path`) }),
+    ...(projectId === undefined
+      ? {}
+      : { project_id: expectString(projectId, `${path}.project_id`) }),
+  };
+}
+
+export function parseSessionsCreateResult(
+  value: unknown,
+  path = "result",
+): SessionsCreateResult {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    project_id: expectNullableString(
+      record["project_id"],
+      `${path}.project_id`,
+    ),
+  };
+}
+
+export function parseSessionsSubscribeParams(
+  value: unknown,
+  path = "params",
+): SessionsSubscribeParams {
+  const record = expectRecord(value, path);
+  const afterEventId = expectOptionalString(
+    record["after_event_id"],
+    `${path}.after_event_id`,
+  );
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    ...(afterEventId === undefined ? {} : { after_event_id: afterEventId }),
+  };
+}
+
+export function parseSessionsSubscribeResult(
+  value: unknown,
+  path = "result",
+): SessionsSubscribeResult {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    after_event_id: expectNullableString(
+      record["after_event_id"],
+      `${path}.after_event_id`,
+    ),
+  };
+}
+
+export function parseSessionEventNotification(
+  value: unknown,
+  path = "params",
+): SessionEventNotification {
+  const record = expectRecord(value, path);
+  return {
+    event: parseCanonicalEvent(
+      record["event"],
+      undefined,
+    ),
+  };
+}
+
+export function parseSessionSteeringParams(
+  value: unknown,
+  path = "params",
+): SessionSteeringParams {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    actor: expectEnum(record["actor"], `${path}.actor`, STEERING_ACTORS),
+    content: parseNonBlankText(record["content"], `${path}.content`),
+    evidence: parseEvidenceArray(record["evidence"], `${path}.evidence`),
+  };
+}
+
+export function parseSessionSteeringResult(
+  value: unknown,
+  path = "result",
+): SessionSteeringResult {
+  const record = expectRecord(value, path);
+  if (record["accepted"] !== true) {
+    throw new ValidationError(`${path}.accepted`, "expected true");
+  }
+  return { accepted: true };
+}
+
+export function parseProxyEventNotification(
+  value: unknown,
+  path = "params",
+): ProxyEventNotification {
+  const record = expectRecord(value, path);
+  const content = expectOptionalString(record["content"], `${path}.content`);
+
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    mode: expectEnum(record["mode"], `${path}.mode`, PROXY_MODES),
+    decision: expectEnum(
+      record["decision"],
+      `${path}.decision`,
+      PROXY_DECISIONS,
+    ),
+    ...(content === undefined ? {} : { content }),
+    evidence: parseEvidenceArray(record["evidence"], `${path}.evidence`),
+  };
+}
+
+export function parseProxyNeedsHumanNotification(
+  value: unknown,
+  path = "params",
+): ProxyNeedsHumanNotification {
+  const record = expectRecord(value, path);
+  const options = record["options"];
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    summary: parseNonBlankText(record["summary"], `${path}.summary`),
+    ...(options === undefined
+      ? {}
+      : { options: expectStringArray(options, `${path}.options`) }),
+  };
+}

@@ -1,0 +1,167 @@
+import { ValidationError } from "./errors.js";
+import { isRfc3339Timestamp } from "./time.js";
+import {
+  expectArray,
+  expectOptionalInteger,
+  expectRecord,
+  expectString,
+  expectStringArray,
+} from "./validation.js";
+
+export type MemoryScope = "global" | `project:${string}`;
+
+export interface MemoryQuery {
+  scopes: MemoryScope[];
+  query: string;
+  limit?: number;
+}
+
+export interface MemoryEvidence {
+  event_id: string;
+  stated_at: string;
+  quote: string;
+}
+
+export interface MemoryUnit {
+  id: string;
+  scope: MemoryScope;
+  content: string;
+  sources: MemoryEvidence[];
+  supersedes: string[];
+}
+
+export type MemoryPatchOp =
+  | { op: "put"; unit: MemoryUnit }
+  | { op: "retire"; id: string; reason: string };
+
+export interface MemoryProvider {
+  getGlobalCore(): Promise<MemoryUnit[]>;
+  query(params: MemoryQuery): Promise<MemoryUnit[]>;
+  getById(id: string): Promise<MemoryUnit | null>;
+  applyPatch(ops: MemoryPatchOp[]): Promise<void>;
+}
+
+const PROJECT_SCOPE_PREFIX = "project:";
+
+export function parseMemoryScope(
+  value: unknown,
+  path = "scope",
+): MemoryScope {
+  const scope = expectString(value, path);
+  if (scope === "global") {
+    return "global";
+  }
+  if (
+    scope.startsWith(PROJECT_SCOPE_PREFIX) &&
+    scope.length > PROJECT_SCOPE_PREFIX.length
+  ) {
+    return scope as MemoryScope;
+  }
+  throw new ValidationError(
+    path,
+    'expected "global" or "project:<project_id>"',
+  );
+}
+
+function expectNonBlankText(value: unknown, path: string): string {
+  const text = expectString(value, path, { trim: false });
+  if (text.trim().length === 0) {
+    throw new ValidationError(path, "must not be blank");
+  }
+  return text;
+}
+
+export function parseMemoryEvidence(
+  value: unknown,
+  path = "evidence",
+): MemoryEvidence {
+  const record = expectRecord(value, path);
+  const statedAt = expectString(record["stated_at"], `${path}.stated_at`);
+  if (!isRfc3339Timestamp(statedAt)) {
+    throw new ValidationError(
+      `${path}.stated_at`,
+      "must be an RFC3339 timestamp",
+    );
+  }
+
+  return {
+    event_id: expectString(record["event_id"], `${path}.event_id`),
+    stated_at: statedAt,
+    quote: expectNonBlankText(record["quote"], `${path}.quote`),
+  };
+}
+
+export function parseMemoryUnit(value: unknown, path = "unit"): MemoryUnit {
+  const record = expectRecord(value, path);
+  const sources = expectArray(record["sources"], `${path}.sources`);
+
+  return {
+    id: expectString(record["id"], `${path}.id`),
+    scope: parseMemoryScope(record["scope"], `${path}.scope`),
+    content: expectNonBlankText(record["content"], `${path}.content`),
+    sources: sources.map((source, index) =>
+      parseMemoryEvidence(source, `${path}.sources[${index}]`),
+    ),
+    supersedes: expectStringArray(
+      record["supersedes"],
+      `${path}.supersedes`,
+    ),
+  };
+}
+
+export function parseMemoryQuery(value: unknown, path = "query"): MemoryQuery {
+  const record = expectRecord(value, path);
+  const scopes = expectArray(record["scopes"], `${path}.scopes`);
+  if (scopes.length === 0) {
+    throw new ValidationError(`${path}.scopes`, "must not be empty");
+  }
+
+  const limit = expectOptionalInteger(record["limit"], `${path}.limit`, {
+    min: 1,
+    max: 1000,
+  });
+
+  return {
+    scopes: scopes.map((scope, index) =>
+      parseMemoryScope(scope, `${path}.scopes[${index}]`),
+    ),
+    query: expectNonBlankText(record["query"], `${path}.query`),
+    ...(limit === undefined ? {} : { limit }),
+  };
+}
+
+export function parseMemoryPatchOp(
+  value: unknown,
+  path = "op",
+): MemoryPatchOp {
+  const record = expectRecord(value, path);
+  const op = expectString(record["op"], `${path}.op`);
+
+  switch (op) {
+    case "put":
+      return {
+        op: "put",
+        unit: parseMemoryUnit(record["unit"], `${path}.unit`),
+      };
+    case "retire":
+      return {
+        op: "retire",
+        id: expectString(record["id"], `${path}.id`),
+        reason: expectNonBlankText(record["reason"], `${path}.reason`),
+      };
+    default:
+      throw new ValidationError(
+        `${path}.op`,
+        'expected "put" or "retire"',
+      );
+  }
+}
+
+export function parseMemoryPatchOps(
+  value: unknown,
+  path = "ops",
+): MemoryPatchOp[] {
+  return expectArray(value, path).map((op, index) =>
+    parseMemoryPatchOp(op, `${path}[${index}]`),
+  );
+}
