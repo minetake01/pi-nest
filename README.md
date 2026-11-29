@@ -36,6 +36,7 @@ packages/
     hub-sync/             # 横断参照ツール / steer evidence 検証
     memory/               # Blob-backed MemoryProvider / 読み取り専用ツール
     observer/             # Scale 2（2段構え判定、proxy_decision、needs_human、steer）
+    guard/                # tool_call 前の release 操作ガード（fail-closed）
   meta-runner/            # Scale 3（クリーンプロファイル、cursor、Harness Git）
 ```
 
@@ -63,6 +64,16 @@ export type EventKind =
 - `entry` / `steer` の payload は raw `SessionEntry`（id / parentId / timestamp
   を含む）です。大きい entry は Blob に退避し、`sha256` と `size` を参照します。
   復元時は必ず digest を検証します。
+- Pi が `entry_appended` を出さない entry（compaction / branch_summary /
+  model_change など）も、recorder がセッションの branch を辿り、親から順に
+  未記録分を追記します。turn 終了時と close 時には branch 末尾も同期するため、
+  compaction 境界と要約が canonical log から欠けません。
+- 復元は構造不変条件（重複 `entry.id`、前方に存在しない `parentId`、
+  `compaction.firstKeptEntryId` の不在）を検証し、破損したログは Fail-Fast で
+  拒否します。親の欠落を許すと Pi が branch を途中で切り詰め、文脈が黙って
+  失われるためです。
+- `session/load` の replay は compaction / branch_summary の要約を
+  `_meta["pi-nest/entry_type"]` 付きで送ります。
 - `EventMeta.generation` は session ownership の世代です。Hub は現在の世代より
   古いイベントを拒否します。
 - イベントの `ts` は Pi の entry timestamp（発話・永続化時点）です。Hub の
@@ -183,9 +194,12 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 `pi-node` は Outbound WebSocket で Hub へ接続し、ACP の agent 側を
 インプロセスで実装します。
 
-- Pi の `AgentSession.subscribe` の `entry_appended` から raw `SessionEntry` を
-  記録します。ローカル JSONL は作らず、`SessionManager.inMemory(cwd, { id },
-  entries)` で Hub のイベント列から復元します。
+- Pi の `AgentSession.subscribe`（`message_end` / `entry_appended`）を入口に raw
+  `SessionEntry` を記録します。Pi が出さない entry は branch から親方向へ
+  バックフィルし、turn 終了時と close 時に branch 末尾を同期します。復元済みの
+  entry id は recorder に seed し、再追記しません。
+- ローカル JSONL は作らず、`SessionManager.inMemory(cwd, { id }, entries)` で
+  Hub のイベント列から復元します。
 - harness 専用 `agentDir` と `noContextFiles: true` を使い、ユーザーの
   `~/.pi/agent` 拡張やプロジェクトの `AGENTS.md` を勝手に混ぜません。
 - `pluginFactoryFor(context)` でセッションごとに harness を組み立てます。
@@ -222,7 +236,10 @@ Hub は次の標準 ACP メソッドを自身で処理します。
   `.mjs` を使ってください。
 - `probe` は起動用の捨てセッションで、プラグインロード、期待 tools、期待
   hooks、`MemoryProvider.getGlobalCore()` を確認します。proxy 書き込みと steer
-  は無効化されています。
+  は無効化されています。guard が `active` のときは実際の `tool_call` フックに
+  検証コマンドを通し、block と理由が返ることも確認します。
+- guard は revision factory の外側で host が適用します。revision が構成から
+  外しても無効化できず、probe でも検出されます。
 
 ### 起動
 
@@ -296,6 +313,31 @@ node packages/pi-node/dist/main.js
 - 判定エラー・タイムアウト・不正な引用はメインターンを止めず、`silent` と
   `error` を `proxy_decision` に記録します（fail-open）。`applyPatch` は
   Fail-Fast のままです。
+
+## Guard
+
+`@pi-nest/guard` は `tool_call` の実行前に release 系の操作を止める直交
+プラグインです。`harness.ts` の wrapper が in-process composition と revision
+factory の両方の先頭に適用します。
+
+- 対象は `git push` / `git send-pack`、`npm` / `pnpm` / `yarn` / `bun publish`、
+  `gh pr create`、`gh release create` です。各ツールが対応する `--dry-run` は
+  許可します（`gh release create` は対象外）。
+- `sudo` / `env` / `xargs` / `npx` などのラッパー、`if` / `for` などの制御構文、
+  `&&` / `;` で分割されたコマンドを解釈します。git の `-c alias.*` と
+  `-C` も扱います。
+- `sh -c` / `eval` / `$()` / heredoc / `npm exec` / `git rebase --exec` など
+  静的に検証できない間接実行は、対象コマンド語を含む場合に fail-closed で
+  block します。解釈不能な引用符も同様です。
+- block は `{ block: true, reason }` を返します。Pi はエラー `toolResult` と
+  して永続化するため、拒否理由は canonical log に残ります。
+- `mode: "shadow"` は block せずログだけを出します。`active` が既定です。
+- `PI_NEST_NODE_GUARD_ALLOW` に action id（`git.push` など）を列挙すると、
+  その action だけを許可できます。`unverifiable` は allowlist できません。
+- guard は sandbox ではありません。`write` でスクリプトを置いて実行する、
+  `npm run` の lifecycle script 経由で publish する、認証情報を直接使う、
+  といった経路は防げません。実境界は資格情報の分離、別ユーザー / コンテナ、
+  PATH の shim で作ってください。
 
 ## Meta runner（Scale 3）
 
@@ -489,6 +531,8 @@ fake agent でオーケストレーションを検証します。
 | `PI_NEST_NODE_OBSERVER_MAX_UNITS` | `10` | Stage 2 に渡す Memory ユニット数 |
 | `PI_NEST_NODE_OBSERVER_MAX_EVENTS` | `10` | Stage 2 に渡す他セッションイベント数 |
 | `PI_NEST_NODE_OBSERVER_MODEL` | - | 判定に使う `provider/model-id`（未指定はセッションモデル） |
+| `PI_NEST_NODE_GUARD_MODE` | `active` | `active` または `shadow`。shadow は block せずログのみ |
+| `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する action id のカンマ区切り（例 `git.push,gh.pr.create`） |
 
 ### meta-runner
 
@@ -527,6 +571,9 @@ fake agent でオーケストレーションを検証します。
 - Harness のテストは agent が編集できる worktree 内のコマンドです。信頼性を
   上げるには、pinned なテストランナーを別ディレクトリから実行するか、
   人間のマージゲートを必須にしてください。
+- guard は `bash` / `powershell` の直接実行を対象にした事故防止の policy gate
+  です。資格情報や OS 権限の境界ではありません。`PI_NEST_NODE_GUARD_ALLOW` を
+  緩めるほど、この保証は弱くなります。
 
 ## 既知の制約
 
@@ -539,5 +586,7 @@ fake agent でオーケストレーションを検証します。
 - Memory の patch は 1 スコープ単位です。複数スコープの原子性はありません。
   cursor CAS は複数 runner の lost update を防ぎますが、同一 cursor を複数の
   meta-runner プロセスで同時に回す運用は避けてください。
+- guard は built-in の `bash` / `powershell` の直接実行だけを見ます。独自ツール、
+  `user_bash`、lifecycle script、資格情報を使う経路は対象外です。
 - Memory state v1 からの移行は実装していません。開発中のため、既存の
   `memory/v1/scopes/*/state.json` は削除して再構築してください。
