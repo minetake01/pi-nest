@@ -858,6 +858,15 @@ export class WebSocketRelay {
       generation = owner.generation;
       projectId = this.hub.nodes.projectIdForSession(sessionId);
     } else {
+      if (owner === null) {
+        const existing = await this.hub.readEvents({
+          session_id: sessionId,
+          limit: 1,
+        });
+        if (existing.length === 0) {
+          throw new SessionNotFoundError(sessionId);
+        }
+      }
       targetNode = this.selectNodeForCwd(cwd, nodeIdOfMeta(request.params));
       const claimed = await this.hub.claimSession(
         sessionId,
