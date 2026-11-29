@@ -129,7 +129,7 @@ const DEFAULT_SESSION_LIMIT = 100;
 const MAX_SESSION_LIMIT = 1000;
 
 interface EventRow {
-  seq: string | number;
+  seq: string | number | bigint;
   event_id: string;
   session_id: string;
   parent_session_id: string | null;
@@ -830,7 +830,11 @@ export class PostgresHubDatabase implements HubDatabase {
         ? (JSON.parse(row.payload) as unknown)
         : row.payload;
     const seq =
-      typeof row.seq === "string" ? Number(row.seq) : row.seq;
+      typeof row.seq === "bigint"
+        ? Number(row.seq)
+        : typeof row.seq === "string"
+          ? Number(row.seq)
+          : row.seq;
     if (!Number.isSafeInteger(seq) || seq < 0) {
       throw new Error(`Postgres column seq is not a non-negative integer`);
     }
