@@ -78,6 +78,12 @@ describe("proxy payload validators", () => {
       options: ["sqlite", "postgres"],
     };
     expect(parseProxyDecisionPayload(payload)).toEqual(payload);
+    expect(
+      parseProxyDecisionPayload({
+        ...payload,
+        reason: "the policy is silent on storage",
+      }).reason,
+    ).toBe("the policy is silent on storage");
   });
 
   it("parses a needs-human payload with optional options", () => {

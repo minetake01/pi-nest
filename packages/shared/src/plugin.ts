@@ -55,7 +55,7 @@ export interface SessionPluginContext {
   proxy: ProxyEventSink;
   steer: ProxySteerSink;
   notify: ProxyNotifier;
-  logger: (message: string) => void;
+  logger?: (message: string) => void;
 }
 
 /**

@@ -59,6 +59,7 @@ export interface ProxyDecisionPayload {
   unit_ids: string[];
   summary?: string;
   options?: string[];
+  reason?: string;
   suppressed?: ProxySuppression;
   error?: string;
 }
@@ -136,6 +137,7 @@ export function parseProxyDecisionPayload(
   const error = expectOptionalString(record["error"], `${path}.error`);
   const signal = parseOptionalSignal(record["signal"], `${path}.signal`);
   const summary = expectOptionalString(record["summary"], `${path}.summary`);
+  const reason = expectOptionalString(record["reason"], `${path}.reason`);
   const options = record["options"] === undefined
     ? undefined
     : expectArray(record["options"], `${path}.options`).map(
@@ -173,6 +175,7 @@ export function parseProxyDecisionPayload(
     unit_ids: parseUnitIds(record["unit_ids"], `${path}.unit_ids`),
     ...(summary === undefined ? {} : { summary }),
     ...(options === undefined ? {} : { options }),
+    ...(reason === undefined ? {} : { reason }),
     ...(suppressed === undefined ? {} : { suppressed }),
     ...(error === undefined ? {} : { error }),
   };
