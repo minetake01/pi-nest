@@ -857,6 +857,12 @@ export class WebSocketRelay {
       projectId = this.hub.nodes.projectIdForSession(sessionId);
     }
 
+    this.hub.nodes.bindSession(
+      sessionId,
+      targetNode,
+      projectId,
+      generation,
+    );
     this.addSessionClient(sessionId, client);
     const generationMeta = {
       ...metaOf(request.params),

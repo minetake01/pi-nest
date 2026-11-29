@@ -194,11 +194,11 @@ export class NodeRegistry {
     if (state === undefined) {
       throw new NodeNotFoundError(nodeId);
     }
-    if (
-      state.projects.some(
-        (project) => project.project_id === projectId,
-      )
-    ) {
+    const existing = state.projects.find(
+      (project) => project.project_id === projectId,
+    );
+    if (existing !== undefined) {
+      existing.local_path = localPath;
       return;
     }
     state.projects.push({ project_id: projectId, local_path: localPath });
