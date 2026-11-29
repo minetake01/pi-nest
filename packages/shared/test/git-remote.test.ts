@@ -15,6 +15,10 @@ describe("normalizeGitRemoteUrl", () => {
     ],
     ["git://github.com/Foo/Bar.git", "https://github.com/foo/bar"],
     [
+      "https://github.com/Foo/Bar.GIT",
+      "https://github.com/foo/bar",
+    ],
+    [
       "ssh://git@example.com:2222/Team/Repo.git",
       "https://example.com:2222/team/repo",
     ],

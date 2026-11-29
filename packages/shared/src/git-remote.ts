@@ -95,7 +95,7 @@ export function normalizeGitRemoteUrl(input: string): string {
   }
 
   let path = pathPart.replace(/^\/+|\/+$/g, "").replace(/\/+/g, "/");
-  if (path.endsWith(".git")) {
+  if (path.toLowerCase().endsWith(".git")) {
     path = path.slice(0, -4);
   }
   if (path.length === 0) {
