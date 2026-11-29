@@ -4,6 +4,7 @@
     { "path": "./packages/shared" },
     { "path": "./packages/hub" },
     { "path": "./packages/plugins/hub-sync" },
+    { "path": "./packages/plugins/memory" },
     { "path": "./packages/pi-node" }
   ]
 }

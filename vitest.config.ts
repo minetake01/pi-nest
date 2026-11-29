@@ -17,6 +17,7 @@ export default defineConfig({
       "packages/hub",
       "packages/pi-node",
       "packages/plugins/hub-sync",
+      "packages/plugins/memory",
     ],
     testTimeout: 10_000,
     hookTimeout: 10_000,

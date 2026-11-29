@@ -12,6 +12,7 @@
       "@pi-nest/shared": ["packages/shared/src/index.ts"],
       "@pi-nest/hub": ["packages/hub/src/index.ts"],
       "@pi-nest/hub-sync": ["packages/plugins/hub-sync/src/index.ts"],
+      "@pi-nest/memory": ["packages/plugins/memory/src/index.ts"],
       "@pi-nest/pi-node": ["packages/pi-node/src/index.ts"]
     }
   },
@@ -22,6 +23,8 @@
     "packages/hub/test/**/*.ts",
     "packages/plugins/hub-sync/src/**/*.ts",
     "packages/plugins/hub-sync/test/**/*.ts",
+    "packages/plugins/memory/src/**/*.ts",
+    "packages/plugins/memory/test/**/*.ts",
     "packages/pi-node/src/**/*.ts",
     "packages/pi-node/test/**/*.ts"
   ]

@@ -1,0 +1,481 @@
+import {
+  HubClientError,
+  ValidationError,
+  extractEventText,
+  memoryScopesForProject,
+  nowRfc3339,
+  parseMemoryPatchOps,
+  type CanonicalEvent,
+  type HubBlobStore,
+  type HubReader,
+  type MemoryPatchOp,
+  type MemoryProvider,
+  type MemoryQuery,
+  type MemoryScope,
+  type MemoryUnit,
+} from "@pi-nest/shared";
+import { memoryMatchScore } from "./retrieval.js";
+import {
+  activeUnits,
+  compareStoredUnits,
+  emptyScopeState,
+  findStoredUnit,
+  isRetired,
+  latestSource,
+  parseScopeState,
+  projectIdOfScope,
+  stateBlobKey,
+  type MemoryScopeState,
+  type MemoryTombstone,
+  type StoredMemoryUnit,
+} from "./state.js";
+
+export class MemoryEvidenceError extends Error {
+  readonly eventId: string;
+
+  constructor(eventId: string, message: string) {
+    super(message);
+    this.name = "MemoryEvidenceError";
+    this.eventId = eventId;
+  }
+}
+
+export interface BlobMemoryProviderOptions {
+  reader: HubReader;
+  blobs: HubBlobStore;
+  /** Project bound to this session; null means global-only reads. */
+  projectId: string | null;
+  prefix?: string;
+  /** Scopes `query`/`getById` may read by default. */
+  readScopes?: MemoryScope[];
+  now?: () => string;
+  defaultLimit?: number;
+}
+
+const DEFAULT_PREFIX = "memory/v1";
+const DEFAULT_SEARCH_LIMIT = 20;
+
+/**
+ * Phase 3 memory: one immutable-state blob per scope, verified against the
+ * canonical event log on every write. Writes are serialized per process so two
+ * sessions on the same node cannot lose each other's patch. Cross-process
+ * writers are not fenced (the Blob API has no conditional put); Phase 3 keeps
+ * memory writes on the node that owns the session.
+ */
+export class BlobMemoryProvider implements MemoryProvider {
+  private readonly options: BlobMemoryProviderOptions;
+  private readonly prefix: string;
+  private readonly readScopes: MemoryScope[];
+  private readonly now: () => string;
+  private writeTail: Promise<unknown> = Promise.resolve();
+
+  constructor(options: BlobMemoryProviderOptions) {
+    this.options = options;
+    this.prefix = options.prefix ?? DEFAULT_PREFIX;
+    this.readScopes =
+      options.readScopes ?? memoryScopesForProject(options.projectId);
+    this.now = options.now ?? (() => nowRfc3339());
+  }
+
+  async getGlobalCore(): Promise<MemoryUnit[]> {
+    const state = await this.readState("global");
+    return activeUnits(state);
+  }
+
+  async query(params: MemoryQuery): Promise<MemoryUnit[]> {
+    const scopes = [...new Set(params.scopes)];
+    const states = await Promise.all(
+      scopes.map((scope) => this.readState(scope)),
+    );
+    const matches: Array<{ score: number; record: StoredMemoryUnit }> = [];
+    for (const state of states) {
+      for (const record of state.units) {
+        if (record.superseded_by !== null) {
+          continue;
+        }
+        const score = memoryMatchScore(record.unit, params.query);
+        if (score > 0) {
+          matches.push({ score, record });
+        }
+      }
+    }
+    matches.sort((left, right) => {
+      if (left.score !== right.score) {
+        return right.score - left.score;
+      }
+      return compareStoredUnits(left.record, right.record);
+    });
+    return matches
+      .slice(0, params.limit ?? DEFAULT_SEARCH_LIMIT)
+      .map((match) => match.record.unit);
+  }
+
+  async getById(id: string): Promise<MemoryUnit | null> {
+    for (const scope of this.readScopes) {
+      const state = await this.readState(scope);
+      const record = findStoredUnit(state, id);
+      if (record !== null) {
+        return record.superseded_by === null ? record.unit : null;
+      }
+    }
+    return null;
+  }
+
+  async applyPatch(ops: MemoryPatchOp[]): Promise<void> {
+    const parsed = parseMemoryPatchOps(ops);
+    if (parsed.length === 0) {
+      return;
+    }
+    await this.serializeWrite(() => this.applyPatchLocked(parsed));
+  }
+
+  private async applyPatchLocked(ops: readonly MemoryPatchOp[]): Promise<void> {
+    const scopes = new Set<MemoryScope>(this.readScopes);
+    for (const op of ops) {
+      if (op.op === "put") {
+        scopes.add(op.unit.scope);
+      }
+    }
+    const states = new Map<MemoryScope, MemoryScopeState>();
+    for (const scope of scopes) {
+      states.set(scope, await this.readState(scope));
+    }
+
+    const seqByEvent = new Map<string, number>();
+    const verified = new Map<string, CanonicalEvent>();
+    for (const op of ops) {
+      if (op.op !== "put") {
+        continue;
+      }
+      if (op.unit.sources.length === 0) {
+        throw new ValidationError(
+          `unit ${op.unit.id}.sources`,
+          "must contain at least one evidence event",
+        );
+      }
+      for (const source of op.unit.sources) {
+        await this.verifySource(op.unit.scope, source.event_id, source.stated_at, source.quote, seqByEvent, verified);
+      }
+    }
+
+    const batchIds = new Set<string>();
+    for (const op of ops) {
+      const id = op.op === "put" ? op.unit.id : op.id;
+      if (batchIds.has(id)) {
+        throw new ValidationError(
+          `ops.${id}`,
+          "the same unit id appears more than once in this patch",
+        );
+      }
+      batchIds.add(id);
+    }
+
+    const puts = ops.filter(
+      (op): op is Extract<MemoryPatchOp, { op: "put" }> => op.op === "put",
+    );
+    const retires = ops.filter(
+      (op): op is Extract<MemoryPatchOp, { op: "retire" }> =>
+        op.op === "retire",
+    );
+
+    for (const op of puts) {
+      this.validatePut(op.unit, states, ops, batchIds);
+    }
+
+    const retireTargets = new Map<string, MemoryScope>();
+    for (const op of retires) {
+      let owner: MemoryScope | null = null;
+      for (const [scope, state] of states) {
+        if (findStoredUnit(state, op.id) !== null) {
+          if (owner !== null) {
+            throw new ValidationError(
+              `retire.${op.id}`,
+              "the unit id exists in more than one scope",
+            );
+          }
+          owner = scope;
+        }
+      }
+      if (owner === null) {
+        throw new ValidationError(
+          `retire.${op.id}`,
+          "the unit does not exist in a readable scope",
+        );
+      }
+      const state = states.get(owner)!;
+      if (isRetired(state, op.id)) {
+        throw new ValidationError(
+          `retire.${op.id}`,
+          "the unit is already retired",
+        );
+      }
+      retireTargets.set(op.id, owner);
+    }
+
+    for (const op of puts) {
+      const state = states.get(op.unit.scope)!;
+      const latest = latestSource(op.unit.sources, seqByEvent);
+      const record: StoredMemoryUnit = {
+        unit: op.unit,
+        unit_time: latest.stated_at,
+        seq: latest.seq,
+        created_at: this.now(),
+        superseded_by: null,
+      };
+      state.units.push(record);
+      for (const supersededId of op.unit.supersedes) {
+        const target = findStoredUnit(state, supersededId);
+        if (target === null) {
+          throw new ValidationError(
+            `unit ${op.unit.id}.supersedes`,
+            `unit ${supersededId} does not exist in ${op.unit.scope}`,
+          );
+        }
+        if (target.superseded_by === null) {
+          target.superseded_by = op.unit.id;
+        }
+      }
+    }
+
+    for (const op of retires) {
+      const scope = retireTargets.get(op.id)!;
+      const state = states.get(scope)!;
+      const index = state.units.findIndex((record) => record.unit.id === op.id);
+      if (index < 0) {
+        throw new ValidationError(
+          `retire.${op.id}`,
+          "the unit is not active",
+        );
+      }
+      state.units.splice(index, 1);
+      const tombstone: MemoryTombstone = {
+        id: op.id,
+        reason: op.reason,
+        retired_at: this.now(),
+      };
+      state.tombstones.push(tombstone);
+    }
+
+    const appliedAt = this.now();
+    const touched = new Set<MemoryScope>();
+    for (const op of ops) {
+      touched.add(op.op === "put" ? op.unit.scope : retireTargets.get(op.id)!);
+    }
+    for (const scope of touched) {
+      const state = states.get(scope)!;
+      state.revision += 1;
+      state.updated_at = appliedAt;
+      state.history.push({ applied_at: appliedAt, ops: [...ops] });
+    }
+
+    // Scopes are written in a stable order. A batch spanning scopes is not
+    // atomic across blobs; batches are normally one scope, and validation
+    // happens before any write so a rejected patch changes nothing.
+    for (const scope of [...touched].sort()) {
+      const state = states.get(scope)!;
+      const bytes = Buffer.from(JSON.stringify(state), "utf8");
+      await this.options.blobs.putBlob(
+        stateBlobKey(this.prefix, scope),
+        bytes,
+        "application/json",
+      );
+    }
+  }
+
+  private validatePut(
+    unit: MemoryUnit,
+    states: ReadonlyMap<MemoryScope, MemoryScopeState>,
+    ops: readonly MemoryPatchOp[],
+    batchIds: ReadonlySet<string>,
+  ): void {
+    const state = states.get(unit.scope);
+    if (state === undefined) {
+      throw new ValidationError("unit.scope", "unknown scope");
+    }
+    for (const [scope, candidate] of states) {
+      if (
+        findStoredUnit(candidate, unit.id) !== null ||
+        isRetired(candidate, unit.id)
+      ) {
+        throw new ValidationError(
+          `unit.${unit.id}`,
+          `the unit id already exists in ${scope}`,
+        );
+      }
+    }
+
+    const supersedes = new Set<string>();
+    for (const targetId of unit.supersedes) {
+      if (targetId === unit.id) {
+        throw new ValidationError(
+          `unit.${unit.id}.supersedes`,
+          "a unit cannot supersede itself",
+        );
+      }
+      if (supersedes.has(targetId)) {
+        throw new ValidationError(
+          `unit.${unit.id}.supersedes`,
+          `duplicate target ${targetId}`,
+        );
+      }
+      supersedes.add(targetId);
+      if (batchIds.has(targetId) && targetId !== unit.id) {
+        throw new ValidationError(
+          `unit.${unit.id}.supersedes`,
+          `target ${targetId} is created by the same patch`,
+        );
+      }
+      if (findStoredUnit(state, targetId) === null) {
+        if (isRetired(state, targetId)) {
+          throw new ValidationError(
+            `unit.${unit.id}.supersedes`,
+            `target ${targetId} is retired`,
+          );
+        }
+        throw new ValidationError(
+          `unit.${unit.id}.supersedes`,
+          `target ${targetId} does not exist in ${unit.scope}`,
+        );
+      }
+    }
+
+    this.assertAcyclic(unit, state, states, ops);
+  }
+
+  /**
+   * Existing state plus the new unit's edges. The same-scope existence check
+   * above means every edge points at a known unit, so a cycle can only come
+   * from an older state or a batch that links units to each other.
+   */
+  private assertAcyclic(
+    unit: MemoryUnit,
+    state: MemoryScopeState,
+    states: ReadonlyMap<MemoryScope, MemoryScopeState>,
+    ops: readonly MemoryPatchOp[],
+  ): void {
+    const edges = new Map<string, string[]>();
+    for (const record of state.units) {
+      edges.set(record.unit.id, [...record.unit.supersedes]);
+    }
+    for (const op of ops) {
+      if (op.op !== "put" || op.unit.scope !== unit.scope) {
+        continue;
+      }
+      edges.set(op.unit.id, [...op.unit.supersedes]);
+    }
+    edges.set(unit.id, [...unit.supersedes]);
+    for (const [id, targets] of edges) {
+      for (const target of targets) {
+        if (!edges.has(target)) {
+          const owner = [...states.values()].find(
+            (candidate) => findStoredUnit(candidate, target) !== null,
+          );
+          if (owner === undefined) {
+            throw new ValidationError(
+              `unit.${id}.supersedes`,
+              `target ${target} does not exist`,
+            );
+          }
+          continue;
+        }
+      }
+    }
+
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+    const visit = (id: string): void => {
+      if (visited.has(id)) {
+        return;
+      }
+      if (visiting.has(id)) {
+        throw new ValidationError(
+          "supersedes",
+          `cycle detected at unit ${id}`,
+        );
+      }
+      visiting.add(id);
+      for (const target of edges.get(id) ?? []) {
+        if (edges.has(target)) {
+          visit(target);
+        }
+      }
+      visiting.delete(id);
+      visited.add(id);
+    };
+    for (const id of edges.keys()) {
+      visit(id);
+    }
+  }
+
+  private async verifySource(
+    scope: MemoryScope,
+    eventId: string,
+    statedAt: string,
+    quote: string,
+    seqByEvent: Map<string, number>,
+    verified: Map<string, CanonicalEvent>,
+  ): Promise<void> {
+    let event = verified.get(eventId);
+    if (event === undefined) {
+      event = (await this.options.reader.getEvent(eventId)) ?? undefined;
+      if (event === undefined) {
+        throw new MemoryEvidenceError(
+          eventId,
+          `Evidence event ${eventId} does not exist`,
+        );
+      }
+      verified.set(eventId, event);
+      seqByEvent.set(eventId, event.seq ?? 0);
+    }
+    if (event.ts !== statedAt) {
+      throw new MemoryEvidenceError(
+        eventId,
+        `Evidence ${eventId} stated_at ${statedAt} does not match ${event.ts}`,
+      );
+    }
+    if (!extractEventText(event).includes(quote)) {
+      throw new MemoryEvidenceError(
+        eventId,
+        `Evidence quote is not present in event ${eventId}`,
+      );
+    }
+    const projectId = projectIdOfScope(scope);
+    if (projectId !== null && event.meta.project_id !== projectId) {
+      throw new MemoryEvidenceError(
+        eventId,
+        `Evidence ${eventId} belongs to project ${String(event.meta.project_id)}, not ${projectId}`,
+      );
+    }
+  }
+
+  private async readState(scope: MemoryScope): Promise<MemoryScopeState> {
+    const key = stateBlobKey(this.prefix, scope);
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.options.blobs.getBlob(key);
+    } catch (error) {
+      if (error instanceof HubClientError && error.status === 404) {
+        return emptyScopeState(scope, this.now());
+      }
+      throw error;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(Buffer.from(bytes).toString("utf8")) as unknown;
+    } catch (error) {
+      throw new Error(`Memory state blob ${key} is not valid JSON`, {
+        cause: error,
+      });
+    }
+    return parseScopeState(parsed, scope);
+  }
+
+  private serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.writeTail.then(operation, operation);
+    this.writeTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+}
