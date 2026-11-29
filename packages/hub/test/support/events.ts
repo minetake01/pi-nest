@@ -1,0 +1,61 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createCanonicalEvent,
+  type Actor,
+  type CanonicalEvent,
+  type EventKind,
+  type HostOs,
+} from "@pi-nest/shared";
+
+export function timestamp(index = 0): string {
+  return new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+}
+
+export interface MakeEventOptions {
+  session_id?: string;
+  parent_session_id?: string | null;
+  actor?: Actor;
+  kind?: EventKind;
+  payload?: unknown;
+  project_id?: string | null;
+  node_id?: string;
+  host_os?: HostOs;
+  ts?: string;
+  event_id?: string;
+  git_head?: string | null;
+}
+
+export function makeEvent(
+  options: MakeEventOptions = {},
+): CanonicalEvent {
+  return createCanonicalEvent({
+    session_id: options.session_id ?? "session-1",
+    parent_session_id: options.parent_session_id ?? null,
+    actor: options.actor ?? "user",
+    kind: options.kind ?? "prompt",
+    payload: options.payload ?? { text: "hello" },
+    meta: {
+      node_id: options.node_id ?? "node-1",
+      host_os: options.host_os ?? "linux",
+      project_id: options.project_id ?? null,
+      git_head: options.git_head ?? null,
+    },
+    ...(options.ts === undefined ? {} : { ts: options.ts }),
+    ...(options.event_id === undefined
+      ? {}
+      : { event_id: options.event_id }),
+  });
+}
+
+export async function withTempDir<T>(
+  operation: (directory: string) => Promise<T>,
+): Promise<T> {
+  const directory = await mkdtemp(join(tmpdir(), "pi-nest-hub-"));
+  try {
+    return await operation(directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}

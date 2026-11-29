@@ -1,0 +1,690 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import {
+  type CanonicalEvent,
+  type EventReadQuery,
+  type EventSearchQuery,
+  type Project,
+  type SessionStatus,
+  type SessionSummary,
+  ValidationError,
+  newUuidv7,
+  normalizeGitRemoteUrl,
+  nowRfc3339,
+  parseCanonicalEvent,
+} from "@pi-nest/shared";
+import {
+  CursorEventNotFoundError,
+  CursorRegressionError,
+  DuplicateEventError,
+  InvalidCursorError,
+  ProjectAliasConflictError,
+  ProjectNotFoundError,
+} from "../errors.js";
+import type {
+  CreateProjectRecord,
+  HubDatabase,
+  SessionListQuery,
+} from "./interfaces.js";
+
+const DEFAULT_READ_LIMIT = 500;
+const MAX_READ_LIMIT = 5000;
+const DEFAULT_SEARCH_LIMIT = 50;
+const MAX_SEARCH_LIMIT = 500;
+const DEFAULT_SESSION_LIMIT = 100;
+const MAX_SESSION_LIMIT = 1000;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS canonical_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  session_id TEXT NOT NULL,
+  parent_session_id TEXT,
+  ts TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  host_os TEXT NOT NULL,
+  project_id TEXT,
+  git_head TEXT
+);
+
+CREATE INDEX IF NOT EXISTS canonical_events_session_seq
+  ON canonical_events(session_id, seq);
+CREATE INDEX IF NOT EXISTS canonical_events_project_seq
+  ON canonical_events(project_id, seq);
+CREATE INDEX IF NOT EXISTS canonical_events_kind_seq
+  ON canonical_events(kind, seq);
+
+CREATE TRIGGER IF NOT EXISTS canonical_events_no_update
+BEFORE UPDATE ON canonical_events
+BEGIN
+  SELECT RAISE(ABORT, 'canonical_events is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS canonical_events_no_delete
+BEFORE DELETE ON canonical_events
+BEGIN
+  SELECT RAISE(ABORT, 'canonical_events is append-only: DELETE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS canonical_events_no_replace
+BEFORE INSERT ON canonical_events
+WHEN EXISTS (
+  SELECT 1 FROM canonical_events WHERE event_id = NEW.event_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'canonical_events is append-only: duplicate event_id');
+END;
+
+CREATE TABLE IF NOT EXISTS projects (
+  project_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_aliases (
+  alias TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS project_aliases_project_id
+  ON project_aliases(project_id);
+
+CREATE TABLE IF NOT EXISTS cursors (
+  name TEXT PRIMARY KEY,
+  last_processed_event_id TEXT NOT NULL
+    REFERENCES canonical_events(event_id),
+  updated_at TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS cursors_monotonic
+BEFORE UPDATE OF last_processed_event_id ON cursors
+WHEN (
+  SELECT seq FROM canonical_events
+  WHERE event_id = NEW.last_processed_event_id
+) < (
+  SELECT seq FROM canonical_events
+  WHERE event_id = OLD.last_processed_event_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'cursor must advance monotonically');
+END;
+`;
+
+function asString(value: unknown, column: string): string {
+  if (typeof value !== "string") {
+    throw new Error(`SQLite column ${column} is not a string`);
+  }
+  return value;
+}
+
+function asNumber(value: unknown, column: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new Error(`SQLite column ${column} is not an integer`);
+  }
+  return value;
+}
+
+function asNullableString(
+  value: unknown,
+  column: string,
+): string | null {
+  if (value === null) {
+    return null;
+  }
+  return asString(value, column);
+}
+
+function isConstraintError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message.includes("constraint") ||
+      error.message.includes("append-only"))
+  );
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
+
+function readLimit(value: number | undefined, fallback: number, max: number): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
+    throw new ValidationError("limit", `must be an integer between 1 and ${max}`);
+  }
+  return value;
+}
+
+/**
+ * SQLite-backed canonical store. The Hub process is the only writer, so the
+ * synchronous DatabaseSync API is sufficient; the public interface stays async
+ * so a Postgres adapter is a drop-in replacement.
+ */
+export class SqliteHubDatabase implements HubDatabase {
+  private readonly db: DatabaseSync;
+  private initialized = false;
+
+  constructor(path: string) {
+    if (path.length === 0) {
+      throw new Error("SQLite path must not be empty");
+    }
+    if (path !== ":memory:" && !path.startsWith("file:")) {
+      mkdirSync(dirname(path), { recursive: true });
+    }
+
+    this.db = new DatabaseSync(path, {
+      enableForeignKeyConstraints: true,
+      timeout: 5000,
+    });
+
+    if (path !== ":memory:") {
+      this.db.exec("PRAGMA journal_mode = WAL");
+    }
+  }
+
+  async initialize(): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+    this.db.exec(SCHEMA);
+    this.initialized = true;
+  }
+
+  async close(): Promise<void> {
+    if (this.db.isOpen) {
+      this.db.close();
+    }
+  }
+
+  async appendEvent(rawEvent: CanonicalEvent): Promise<void> {
+    const event = parseCanonicalEvent(rawEvent);
+    const payloadJson = JSON.stringify(event.payload);
+
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO canonical_events (
+             event_id, session_id, parent_session_id, ts, actor, kind,
+             payload_json, node_id, host_os, project_id, git_head
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          event.event_id,
+          event.session_id,
+          event.parent_session_id,
+          event.ts,
+          event.actor,
+          event.kind,
+          payloadJson,
+          event.meta.node_id,
+          event.meta.host_os,
+          event.meta.project_id,
+          event.meta.git_head,
+        );
+    } catch (error) {
+      if (isConstraintError(error)) {
+        throw new DuplicateEventError(event.event_id);
+      }
+      throw error;
+    }
+  }
+
+  async getEvent(eventId: string): Promise<CanonicalEvent | null> {
+    const row = this.db
+      .prepare(
+        `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
+                payload_json, node_id, host_os, project_id, git_head
+         FROM canonical_events WHERE event_id = ?`,
+      )
+      .get(eventId);
+    return row === undefined ? null : this.toEvent(row);
+  }
+
+  async readEvents(query: EventReadQuery): Promise<CanonicalEvent[]> {
+    const conditions: string[] = [];
+    const parameters: SQLInputValue[] = [];
+
+    if (query.session_id !== undefined) {
+      if (typeof query.session_id !== "string" || query.session_id.length === 0) {
+        throw new ValidationError("session_id", "must be a non-empty string");
+      }
+      conditions.push("session_id = ?");
+      parameters.push(query.session_id);
+    }
+    if (query.project_id !== undefined) {
+      if (typeof query.project_id !== "string" || query.project_id.length === 0) {
+        throw new ValidationError("project_id", "must be a non-empty string");
+      }
+      conditions.push("project_id = ?");
+      parameters.push(query.project_id);
+    }
+
+    if (query.after_event_id !== undefined) {
+      if (query.session_id === undefined) {
+        throw new ValidationError(
+          "after_event_id",
+          "requires session_id so the cursor is unambiguous",
+        );
+      }
+      const cursor = this.db
+        .prepare(
+          `SELECT session_id, seq FROM canonical_events WHERE event_id = ?`,
+        )
+        .get(query.after_event_id);
+      if (cursor === undefined) {
+        throw new InvalidCursorError(
+          query.session_id,
+          query.after_event_id,
+          "cursor event does not exist",
+        );
+      }
+      const cursorSession = asString(cursor["session_id"], "session_id");
+      if (cursorSession !== query.session_id) {
+        throw new InvalidCursorError(
+          query.session_id,
+          query.after_event_id,
+          "cursor event belongs to another session",
+        );
+      }
+      conditions.push("seq > ?");
+      parameters.push(asNumber(cursor["seq"], "seq"));
+    }
+
+    const limit = readLimit(query.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT);
+    const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
+    const rows = this.db
+      .prepare(
+        `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
+                payload_json, node_id, host_os, project_id, git_head
+         FROM canonical_events
+         ${where}
+         ORDER BY seq ASC
+         LIMIT ?`,
+      )
+      .all(...parameters, limit);
+
+    return rows.map((row) => this.toEvent(row));
+  }
+
+  async searchEvents(query: EventSearchQuery): Promise<CanonicalEvent[]> {
+    if (typeof query.query !== "string" || query.query.trim().length === 0) {
+      throw new ValidationError("query", "must not be blank");
+    }
+
+    const conditions: string[] = ["payload_json LIKE ? ESCAPE '\\'"];
+    const parameters: SQLInputValue[] = [`%${escapeLike(query.query)}%`];
+
+    if (query.session_id !== undefined) {
+      conditions.push("session_id = ?");
+      parameters.push(query.session_id);
+    }
+    if (query.project_id !== undefined) {
+      conditions.push("project_id = ?");
+      parameters.push(query.project_id);
+    }
+
+    const limit = readLimit(
+      query.limit,
+      DEFAULT_SEARCH_LIMIT,
+      MAX_SEARCH_LIMIT,
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
+                payload_json, node_id, host_os, project_id, git_head
+         FROM canonical_events
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY seq DESC
+         LIMIT ?`,
+      )
+      .all(...parameters, limit);
+
+    return rows.map((row) => this.toEvent(row));
+  }
+
+  async listSessions(query: SessionListQuery = {}): Promise<SessionSummary[]> {
+    const rows = this.db
+      .prepare(
+        `WITH latest AS (
+           SELECT session_id, MAX(seq) AS seq
+           FROM canonical_events
+           GROUP BY session_id
+         )
+         SELECT e.session_id, e.parent_session_id, e.node_id, e.kind, e.ts,
+                (
+                  SELECT p.project_id
+                  FROM canonical_events p
+                  WHERE p.session_id = e.session_id AND p.project_id IS NOT NULL
+                  ORDER BY p.seq DESC
+                  LIMIT 1
+                ) AS project_id
+         FROM canonical_events e
+         JOIN latest l ON l.seq = e.seq
+         ORDER BY e.seq DESC`,
+      )
+      .all();
+
+    const summaries: SessionSummary[] = rows.map((row) => {
+      const kind = asString(row["kind"], "kind");
+      const needsHuman = kind === "needs_human";
+      const status: SessionStatus = needsHuman ? "needs_human" : "idle";
+      return {
+        session_id: asString(row["session_id"], "session_id"),
+        parent_session_id: asNullableString(
+          row["parent_session_id"],
+          "parent_session_id",
+        ),
+        project_id: asNullableString(row["project_id"], "project_id"),
+        node_id: asString(row["node_id"], "node_id"),
+        status,
+        needs_human: needsHuman,
+        updated_at: asString(row["ts"], "ts"),
+      };
+    });
+
+    const filtered = summaries.filter((summary) => {
+      if (query.project_id !== undefined) {
+        if (summary.project_id !== query.project_id) {
+          return false;
+        }
+      }
+      if (query.status !== undefined && summary.status !== query.status) {
+        return false;
+      }
+      if (
+        query.needs_human !== undefined &&
+        summary.needs_human !== query.needs_human
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const limit = readLimit(
+      query.limit,
+      DEFAULT_SESSION_LIMIT,
+      MAX_SESSION_LIMIT,
+    );
+    return filtered.slice(0, limit);
+  }
+
+  async createProject(input: CreateProjectRecord): Promise<Project> {
+    const name = input.name.trim();
+    if (name.length === 0) {
+      throw new ValidationError("name", "must not be empty");
+    }
+    const aliases = normalizeAliases(input.aliases ?? []);
+    const project: Project = {
+      project_id: newUuidv7(),
+      name,
+      aliases,
+      created_at: nowRfc3339(),
+    };
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          "INSERT INTO projects (project_id, name, created_at) VALUES (?, ?, ?)",
+        )
+        .run(project.project_id, project.name, project.created_at);
+
+      const insertAlias = this.db.prepare(
+        "INSERT INTO project_aliases (alias, project_id) VALUES (?, ?)",
+      );
+      for (const alias of aliases) {
+        try {
+          insertAlias.run(alias, project.project_id);
+        } catch (error) {
+          if (isConstraintError(error)) {
+            const existing = this.db
+              .prepare("SELECT project_id FROM project_aliases WHERE alias = ?")
+              .get(alias);
+            throw new ProjectAliasConflictError(
+              alias,
+              existing === undefined
+                ? "unknown"
+                : asString(existing["project_id"], "project_id"),
+            );
+          }
+          throw error;
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return project;
+  }
+
+  async getProject(projectId: string): Promise<Project | null> {
+    const row = this.db
+      .prepare(
+        "SELECT project_id, name, created_at FROM projects WHERE project_id = ?",
+      )
+      .get(projectId);
+    return row === undefined ? null : this.toProject(row);
+  }
+
+  async findProjectByAlias(alias: string): Promise<Project | null> {
+    const normalized = normalizeGitRemoteUrl(alias);
+    const row = this.db
+      .prepare(
+        `SELECT p.project_id, p.name, p.created_at
+         FROM project_aliases a
+         JOIN projects p ON p.project_id = a.project_id
+         WHERE a.alias = ?`,
+      )
+      .get(normalized);
+    return row === undefined ? null : this.toProject(row);
+  }
+
+  async addProjectAlias(projectId: string, alias: string): Promise<Project> {
+    const normalized = normalizeGitRemoteUrl(alias);
+    const existingProject = await this.getProject(projectId);
+    if (existingProject === null) {
+      throw new ProjectNotFoundError(projectId);
+    }
+
+    const existingAlias = this.db
+      .prepare("SELECT project_id FROM project_aliases WHERE alias = ?")
+      .get(normalized);
+    if (existingAlias !== undefined) {
+      const owner = asString(existingAlias["project_id"], "project_id");
+      if (owner !== projectId) {
+        throw new ProjectAliasConflictError(normalized, owner);
+      }
+      return existingProject;
+    }
+
+    this.db
+      .prepare("INSERT INTO project_aliases (alias, project_id) VALUES (?, ?)")
+      .run(normalized, projectId);
+
+    const project = await this.getProject(projectId);
+    if (project === null) {
+      throw new ProjectNotFoundError(projectId);
+    }
+    return project;
+  }
+
+  async listProjects(): Promise<Project[]> {
+    const rows = this.db
+      .prepare(
+        "SELECT project_id, name, created_at FROM projects ORDER BY created_at ASC, project_id ASC",
+      )
+      .all();
+    return rows.map((row) => this.toProject(row));
+  }
+
+  async getCursor(name: string): Promise<string | null> {
+    validateCursorName(name);
+    const row = this.db
+      .prepare("SELECT last_processed_event_id FROM cursors WHERE name = ?")
+      .get(name);
+    return row === undefined
+      ? null
+      : asString(row["last_processed_event_id"], "last_processed_event_id");
+  }
+
+  async setCursor(
+    name: string,
+    lastProcessedEventId: string,
+  ): Promise<void> {
+    validateCursorName(name);
+    if (lastProcessedEventId.length === 0) {
+      throw new ValidationError(
+        "last_processed_event_id",
+        "must not be empty",
+      );
+    }
+
+    const event = this.db
+      .prepare("SELECT seq FROM canonical_events WHERE event_id = ?")
+      .get(lastProcessedEventId);
+    if (event === undefined) {
+      throw new CursorEventNotFoundError(lastProcessedEventId);
+    }
+
+    const current = this.db
+      .prepare(
+        "SELECT last_processed_event_id FROM cursors WHERE name = ?",
+      )
+      .get(name);
+    const currentEventId =
+      current === undefined
+        ? null
+        : asString(
+            current["last_processed_event_id"],
+            "last_processed_event_id",
+          );
+
+    if (currentEventId === null) {
+      this.db
+        .prepare(
+          `INSERT INTO cursors (name, last_processed_event_id, updated_at)
+           VALUES (?, ?, ?)`,
+        )
+        .run(name, lastProcessedEventId, nowRfc3339());
+      return;
+    }
+
+    if (currentEventId === lastProcessedEventId) {
+      return;
+    }
+
+    const currentEvent = this.db
+      .prepare("SELECT seq FROM canonical_events WHERE event_id = ?")
+      .get(currentEventId);
+    if (currentEvent === undefined) {
+      throw new CursorEventNotFoundError(currentEventId);
+    }
+    if (
+      asNumber(event["seq"], "seq") <
+      asNumber(currentEvent["seq"], "seq")
+    ) {
+      throw new CursorRegressionError(
+        name,
+        currentEventId,
+        lastProcessedEventId,
+      );
+    }
+
+    try {
+      this.db
+        .prepare(
+          `UPDATE cursors
+           SET last_processed_event_id = ?, updated_at = ?
+           WHERE name = ?`,
+        )
+        .run(lastProcessedEventId, nowRfc3339(), name);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.includes("cursor must advance")
+      ) {
+        throw new CursorRegressionError(
+          name,
+          currentEventId,
+          lastProcessedEventId,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private toEvent(row: Record<string, unknown>): CanonicalEvent {
+    const payloadJson = asString(row["payload_json"], "payload_json");
+    let payload: unknown;
+    try {
+      payload = JSON.parse(payloadJson) as unknown;
+    } catch (error) {
+      throw new Error(
+        `Canonical event ${String(row["event_id"])} has invalid payload JSON`,
+        { cause: error },
+      );
+    }
+
+    return parseCanonicalEvent({
+      event_id: asString(row["event_id"], "event_id"),
+      session_id: asString(row["session_id"], "session_id"),
+      parent_session_id: asNullableString(
+        row["parent_session_id"],
+        "parent_session_id",
+      ),
+      ts: asString(row["ts"], "ts"),
+      actor: asString(row["actor"], "actor"),
+      kind: asString(row["kind"], "kind"),
+      payload,
+      meta: {
+        node_id: asString(row["node_id"], "node_id"),
+        host_os: asString(row["host_os"], "host_os"),
+        project_id: asNullableString(row["project_id"], "project_id"),
+        git_head: asNullableString(row["git_head"], "git_head"),
+      },
+    });
+  }
+
+  private toProject(row: Record<string, unknown>): Project {
+    const projectId = asString(row["project_id"], "project_id");
+    const aliases = this.db
+      .prepare(
+        "SELECT alias FROM project_aliases WHERE project_id = ? ORDER BY alias ASC",
+      )
+      .all(projectId)
+      .map((aliasRow) => asString(aliasRow["alias"], "alias"));
+
+    return {
+      project_id: projectId,
+      name: asString(row["name"], "name"),
+      aliases,
+      created_at: asString(row["created_at"], "created_at"),
+    };
+  }
+}
+
+function normalizeAliases(aliases: readonly string[]): string[] {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const alias of aliases) {
+    const value = normalizeGitRemoteUrl(alias);
+    if (!seen.has(value)) {
+      seen.add(value);
+      normalized.push(value);
+    }
+  }
+  return normalized.sort();
+}
+
+function validateCursorName(name: string): void {
+  if (typeof name !== "string" || name.trim().length === 0) {
+    throw new ValidationError("cursor name", "must not be blank");
+  }
+}
