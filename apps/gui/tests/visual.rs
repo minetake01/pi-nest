@@ -182,6 +182,16 @@ fn scenes_have_the_expected_structure_and_text() {
         elements(&long).len()
     );
 
+    // The scene the design draws: its own content, with the run folded and the
+    // compaction marked, so the drawing and the window can be held together.
+    let design = run_scene(&dir, "design");
+    assert!(has(&design, "ほか 10 件のツール呼び出し"));
+    assert!(has(&design, "guard: git.push"));
+    assert!(has(&design, "compaction · 214k → 18k tok"));
+    assert!(has(&design, "GUI 改善のための現状分析"));
+    assert!(has(&design, "要対応"));
+    assert!(has(&design, "TofuCraft_Odyssey_MP"));
+
     let empty = run_scene(&dir, "empty");
     assert!(has(&empty, "セッションがありません"));
     assert!(has(&empty, "新規セッション"));
