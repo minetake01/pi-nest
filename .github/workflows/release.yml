@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -50,7 +50,7 @@ jobs:
           $name = "pinest-gui-${{ github.ref_name }}-windows-x64"
           Compress-Archive -Path target/release/pinest-gui.exe -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline SHA256SUMS.txt
+          "$hash  $name.zip`n" | Set-Content -Encoding ascii -NoNewline SHA256SUMS.txt
       - name: Publish release
         shell: pwsh
         env:
