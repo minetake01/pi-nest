@@ -90,6 +90,23 @@ export class PiNodeRuntime {
       baseUrl: config.hubUrl,
       token: config.token,
     });
+    // The credential binding is authoritative. Resolve it before any component
+    // captures `config.nodeId`, so registration, claims, and every recorded
+    // event use the same identity.
+    const credential = await client.getNodeIdentity();
+    if (credential === null) {
+      log(
+        "[pi-node] Hub does not expose node identity; using the configured node id",
+      );
+    } else if (
+      credential.node_id !== null &&
+      credential.node_id !== config.nodeId
+    ) {
+      log(
+        `[pi-node] credential is bound to ${credential.node_id}; using it instead of ${config.nodeId}`,
+      );
+      config.nodeId = credential.node_id;
+    }
     const memoryForSession = (projectId: string | null): MemoryProvider =>
       options.memory ??
       new BlobMemoryProvider({
@@ -221,8 +238,8 @@ export class PiNodeRuntime {
     if (this.started) {
       throw new Error("Pi node is already started");
     }
-    await this.transport.start();
     try {
+      await this.transport.start();
       try {
         await this.activateRevision(null);
       } catch (error) {

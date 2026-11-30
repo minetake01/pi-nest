@@ -1,11 +1,12 @@
 import { WebSocket, type RawData } from "ws";
 import {
   ACP_EXTENSION_METHODS,
-  parseJsonRpcMessage,
   isJsonRpcNotification,
   isJsonRpcRequest,
   jsonRpcNotification,
   jsonRpcRequest,
+  parseJsonRpcMessage,
+  parseNodeRegisterResult,
   type AnyMessage,
   type AnyNotification,
   type AnyRequest,
@@ -143,13 +144,20 @@ export class NodeTransport {
     this.epoch = this.options.nextEpoch();
     const projects = await this.options.getProjects();
     const sessions = await this.options.getSessions();
-    await this.request(ACP_EXTENSION_METHODS.nodesRegister, {
-      node_id: this.options.nodeId,
-      host_os: this.options.hostOs,
-      epoch: this.epoch,
-      projects,
-      sessions,
-    });
+    const registered = parseNodeRegisterResult(
+      await this.request(ACP_EXTENSION_METHODS.nodesRegister, {
+        node_id: this.options.nodeId,
+        host_os: this.options.hostOs,
+        epoch: this.epoch,
+        projects,
+        sessions,
+      }),
+    );
+    if (registered.node_id !== this.options.nodeId) {
+      throw new Error(
+        `Hub registered node ${registered.node_id} but the transport expected ${this.options.nodeId}`,
+      );
+    }
     this.options.onRegistered?.(this.epoch);
     this.reconnectDelayMs = 1000;
 

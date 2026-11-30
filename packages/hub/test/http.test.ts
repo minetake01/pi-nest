@@ -36,6 +36,51 @@ describe("HTTP transport", () => {
     expect(valid.status).toBe(200);
   });
 
+  it("reports the node identity bound to the credential", async () => {
+    const boundHub = await startTestHub({
+      tokens: [
+        {
+          token: "bound-node",
+          subject: "bound",
+          scopes: ["hub:node"],
+          node_id: "win-main",
+        },
+        {
+          token: "free-node",
+          subject: "free",
+          scopes: ["hub:node"],
+        },
+        {
+          token: "ui",
+          subject: "ui",
+          scopes: ["hub:ui"],
+        },
+      ],
+    });
+    try {
+      const bound = await httpJson(
+        boundHub.baseUrl,
+        "/api/nodes/identity",
+        { token: "bound-node" },
+      );
+      expect(bound).toEqual({ status: 200, body: { node_id: "win-main" } });
+
+      const free = await httpJson(boundHub.baseUrl, "/api/nodes/identity", {
+        token: "free-node",
+      });
+      expect(free).toEqual({ status: 200, body: { node_id: null } });
+
+      const forbidden = await httpJson(
+        boundHub.baseUrl,
+        "/api/nodes/identity",
+        { token: "ui" },
+      );
+      expect(forbidden.status).toBe(403);
+    } finally {
+      await boundHub.close();
+    }
+  });
+
   it("appends and reads canonical events without exposing mutation routes", async () => {
     const event = makeEvent({ payload: { text: "through http" } });
     const created = await httpJson(testHub.baseUrl, "/api/events", {
