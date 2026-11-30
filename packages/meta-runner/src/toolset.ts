@@ -25,7 +25,10 @@ export class MetaToolset {
   readonly memory: MemoryProvider;
   readonly scopes: readonly MemoryScope[];
   private readonly harness: HarnessWorkspace | null;
-  private readonly patches: MemoryPatchResult[] = [];
+  private readonly patches: Array<{
+    patch: MemoryPatch;
+    result: MemoryPatchResult;
+  }> = [];
   private report: HarnessReport | null = null;
 
   constructor(options: MetaToolsetOptions) {
@@ -37,7 +40,7 @@ export class MetaToolset {
 
   async applyMemoryPatch(patch: MemoryPatch): Promise<MemoryPatchResult> {
     const result = await this.memory.applyPatch(patch);
-    this.patches.push(result);
+    this.patches.push({ patch, result });
     return result;
   }
 
@@ -73,7 +76,11 @@ export class MetaToolset {
     return this.report;
   }
 
-  get appliedPatches(): readonly MemoryPatchResult[] {
+  /** Patches this run applied, with the ops, for the run record. */
+  get appliedPatches(): ReadonlyArray<{
+    patch: MemoryPatch;
+    result: MemoryPatchResult;
+  }> {
     return [...this.patches];
   }
 
@@ -88,3 +95,4 @@ export class MetaToolset {
     return this.harness;
   }
 }
+

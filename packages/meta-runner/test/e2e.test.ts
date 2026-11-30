@@ -365,10 +365,12 @@ describe("Phase 4 end-to-end", () => {
       unitId: "unit-tabs",
       content: "Use tabs in this project.",
     });
+    const finalLogs: string[] = [];
     const finalRunner = new MetaRunner({
       config: metaConfig,
       hub,
       agent: finalAgent,
+      logger: (message) => finalLogs.push(message),
     });
     const replay = await finalRunner.runOnce();
     expect(replay.processed).toBe(events.length);
@@ -377,5 +379,29 @@ describe("Phase 4 end-to-end", () => {
       last_processed_event_id: events.at(-1)!.event_id,
     });
     expect(await memory.getById("unit-tabs")).not.toBeNull();
+
+    const runRecords = await testHub.hub.readEvents({
+      session_id: "meta/runner",
+      kinds: ["meta_run"],
+    });
+    expect(finalLogs.filter((line) => line.includes("meta run"))).toEqual([]);
+    expect(replay.run_id).toBe(runId);
+    const runPayloads = runRecords.map(
+      (event) => event.payload as { run_id: string },
+    );
+    expect(runPayloads.map((payload) => payload.run_id)).toEqual([runId]);
+    expect(runPayloads[0]).toMatchObject({
+      status: "completed",
+      from_seq: 1,
+      harness: "none",
+      test: "skipped",
+    });
+    expect(
+      (runPayloads[0] as unknown as { memory_put_ids: string[] }).memory_put_ids,
+    ).toEqual(["unit-tabs"]);
   }, 60_000);
 });
+
+
+
+

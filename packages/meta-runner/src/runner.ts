@@ -7,14 +7,19 @@ import {
   type SessionHostConfig,
 } from "@pi-nest/pi-node/host";
 import {
+  createCanonicalEvent,
+  nowRfc3339,
   type CanonicalEvent,
   type HubClient,
+  type MemoryPatch,
+  type MemoryPatchResult,
   type MemoryProvider,
   type MemoryScope,
+  type MetaRunPayload,
   type Project,
 } from "@pi-nest/shared";
 import { summarizeEvent } from "@pi-nest/hub-sync";
-import { HarnessWorkspace } from "./harness.js";
+import { HarnessWorkspace, type HarnessReport } from "./harness.js";
 import { MetaToolset } from "./toolset.js";
 import { createMetaToolsExtension, META_TOOL_NAMES } from "./tools.js";
 import type {
@@ -23,6 +28,9 @@ import type {
   MetaRunnerConfig,
   MetaRunResult,
 } from "./types.js";
+
+/** The pseudo-session that holds the runner's own history. */
+const META_RUN_SESSION = "meta/runner";
 
 class StaticProjectResolver implements ProjectResolverLike {
   async resolve(): Promise<{
@@ -202,6 +210,7 @@ export class MetaRunner {
       };
     }
 
+    const startedAt = nowRfc3339();
     const first = events[0]!;
     const last = events[events.length - 1]!;
     const runId = `meta-${first.seq ?? 0}-${last.seq ?? 0}`;
@@ -232,12 +241,94 @@ export class MetaRunner {
       last.event_id,
       cursor?.last_processed_event_id ?? null,
     );
+    await this.recordRun({
+      runId,
+      first,
+      last,
+      eventCount: events.length,
+      startedAt,
+      patches: toolset.appliedPatches,
+      report: harnessReport,
+    });
     return {
       run_id: runId,
       processed: events.length,
       cursor: updated,
       harness: harnessReport,
     };
+  }
+
+  /**
+   * Record what the run did. `hub:meta` may append only this kind, and a run
+   * record is never valid evidence for a memory unit, so keeping its own history
+   * here cannot turn the runner into a source of truth about the user.
+   */
+  private async recordRun(input: {
+    runId: string;
+    first: CanonicalEvent;
+    last: CanonicalEvent;
+    eventCount: number;
+    startedAt: string;
+    patches: ReadonlyArray<{
+      patch: MemoryPatch;
+      result: MemoryPatchResult;
+    }>;
+    report: HarnessReport | null;
+  }): Promise<void> {
+    const now = nowRfc3339();
+    // The record describes what the run asserted, not only what changed: a
+    // replay that no-ops an identical patch still claimed those units.
+    const patches = input.patches;
+    const payload: MetaRunPayload = {
+      run_id: input.runId,
+      status: "completed",
+      from_seq: input.first.seq ?? 0,
+      to_seq: input.last.seq ?? 0,
+      event_count: input.eventCount,
+      started_at: input.startedAt,
+      finished_at: now,
+      memory_put_ids: patches.flatMap((entry) =>
+        entry.patch.ops.flatMap((op) => (op.op === "put" ? [op.unit.id] : [])),
+      ),
+      memory_retired_ids: patches.flatMap((entry) =>
+        entry.patch.ops.flatMap((op) => (op.op === "retire" ? [op.id] : [])),
+      ),
+      harness: input.report === null ? "none" : "branch",
+      ...(input.report === null
+        ? {}
+        : { branch: input.report.branch, commit: input.report.commit }),
+      test:
+        input.report === null || input.report.tests.timed_out
+          ? "skipped"
+          : input.report.tests.exit_code === 0
+            ? "passed"
+            : "failed",
+      shadow: input.report === null ? "skipped" : input.report.shadow.status,
+    };
+    const event = createCanonicalEvent({
+      session_id: META_RUN_SESSION,
+      actor: "system",
+      kind: "meta_run",
+      payload,
+      meta: {
+        node_id: "meta-runner",
+        host_os: hostOs(),
+        project_id: null,
+        git_head: null,
+      },
+      ts: now,
+    });
+    try {
+      await this.hub.appendEvent(event);
+    } catch (error) {
+      // The run's work is done and the cursor has moved. Losing its record must
+      // not replay the whole batch, so it is reported and left behind.
+      this.logger(
+        `failed to record meta run ${input.runId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private memoryFor(projects: readonly Project[]): MemoryProvider {
@@ -257,3 +348,5 @@ export class MetaRunner {
     ];
   }
 }
+
+

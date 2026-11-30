@@ -157,6 +157,54 @@ function setup(options: { projectId?: string | null } = {}): {
 }
 
 describe("BlobMemoryProvider evidence verification", () => {
+  it("refuses a meta run record as evidence", async () => {
+    const { reader, provider } = setup();
+    const record = reader.add({
+      ...createCanonicalEvent({
+        event_id: "meta-event-1",
+        session_id: "meta/runner",
+        actor: "system",
+        kind: "meta_run",
+        payload: {
+          run_id: "meta-1-4",
+          status: "completed",
+          from_seq: 1,
+          to_seq: 4,
+          event_count: 4,
+          started_at: "2026-01-01T00:00:00.000Z",
+          finished_at: "2026-01-01T00:00:02.000Z",
+          memory_put_ids: [],
+          memory_retired_ids: [],
+          harness: "none",
+          test: "skipped",
+          shadow: "skipped",
+        },
+        ts: "2026-01-01T00:00:02.000Z",
+        meta: {
+          node_id: "meta-runner",
+          host_os: "linux",
+          project_id: null,
+          git_head: null,
+          generation: 1,
+        },
+      }),
+      seq: 99,
+    });
+
+    await expect(
+      provider.applyPatch(
+        patch([
+          {
+            op: "put",
+            unit: unit("unit-meta", "global", "The runner decided this.", [
+              evidence(record, "meta-1-4"),
+            ]),
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/meta run record/);
+  });
+
   it("stores a unit whose source exists, matches stated_at, and contains the quote", async () => {
     const { reader, provider } = setup();
     const source = reader.add(
@@ -773,3 +821,4 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
     await expect(provider.getGlobalCore()).rejects.toThrow(/corrupt/);
   });
 });
+

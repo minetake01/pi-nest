@@ -482,6 +482,12 @@ export class BlobMemoryProvider implements MemoryProvider {
         `Evidence ${eventId} stated_at ${statedAt} does not match ${event.ts}`,
       );
     }
+    if (event.kind === "meta_run") {
+      throw new MemoryEvidenceError(
+        eventId,
+        `Evidence ${eventId} is a meta run record, not a human statement`,
+      );
+    }
     if (!extractEventText(event).includes(quote)) {
       throw new MemoryEvidenceError(
         eventId,

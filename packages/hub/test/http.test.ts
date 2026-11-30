@@ -216,6 +216,35 @@ describe("HTTP transport", () => {
         })
       ).status,
     ).toBe(403);
+    const runRecord = makeEvent({
+      ts: "2026-01-01T00:00:02.000Z",
+      session_id: "meta/runner",
+      actor: "system",
+      kind: "meta_run",
+      payload: {
+        run_id: "meta-1-4",
+        status: "completed",
+        from_seq: 1,
+        to_seq: 4,
+        event_count: 4,
+        started_at: "2026-01-01T00:00:00.000Z",
+        finished_at: "2026-01-01T00:00:02.000Z",
+        memory_put_ids: [],
+        memory_retired_ids: [],
+        harness: "none",
+        test: "skipped",
+        shadow: "skipped",
+      },
+    });
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/events", {
+          method: "POST",
+          token: "meta",
+          body: runRecord,
+        })
+      ).status,
+    ).toBe(201);
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/events?after_seq=0", {

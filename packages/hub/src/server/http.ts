@@ -302,8 +302,25 @@ async function route(
 
   if (url.pathname === "/api/events") {
     if (method === "POST") {
-      requireAnyScope(principal, ["hub:write", "hub:node"]);
+      // `hub:meta` may only record a meta run. The canonical log stays
+      // append-only for everyone, but a meta token must not be able to write a
+      // conversation entry it never had.
+      const isMetaPrincipal =
+        principal.scopes.includes("hub:meta") &&
+        !principal.scopes.includes("hub:write") &&
+        !principal.scopes.includes("hub:node");
+      requireAnyScope(principal, ["hub:write", "hub:node", "hub:meta"]);
       const body = await readJsonBody(request);
+      if (isMetaPrincipal) {
+        const kind = (body as { kind?: unknown }).kind;
+        if (kind !== "meta_run") {
+          throw new HttpError(
+            403,
+            "insufficient_scope",
+            "A hub:meta credential may only append meta_run events",
+          );
+        }
+      }
       const epochHeader = request.headers["x-pinest-node-epoch"];
       const rawEpoch = Array.isArray(epochHeader)
         ? epochHeader[0]
