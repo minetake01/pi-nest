@@ -1435,6 +1435,21 @@ fn design(state: &mut AppState) {
         "README.md",
         false,
     ));
+    // Ten more calls, so the run is long enough to fold the way the drawing
+    // folds one ("ほか 12 件のツール呼び出し · 1m04s").
+    for index in 0..10 {
+        events.push(tool_result_event(
+            session,
+            &format!("d-extra{index}"),
+            "d-a1",
+            node_id,
+            &stamp(10),
+            &format!("call-x{index}"),
+            "read",
+            "src/lib.rs",
+            false,
+        ));
+    }
     events.push(tool_result_event(
         session,
         "d-t3",
@@ -1461,6 +1476,31 @@ fn design(state: &mut AppState) {
             "tool_call_id": "call-3",
             "command": "git push origin main"
         }),
+        node_id,
+        Some("p-pinest"),
+    ));
+    // A compaction boundary, as the drawing marks one.
+    events.push(event(
+        "d-compaction",
+        session,
+        &stamp(8),
+        "system",
+        "entry",
+        entry_payload(
+            "d-compaction",
+            None,
+            &stamp(8),
+            json!({
+                "type": "compaction",
+                "id": "d-compaction",
+                "timestamp": stamp(8),
+                "summary": "214k → 18k tok",
+                "tokensBefore": 214_000,
+                "tokensAfter": 18_000
+            }),
+            "214k → 18k tok",
+            Vec::new(),
+        ),
         node_id,
         Some("p-pinest"),
     ));

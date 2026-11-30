@@ -637,7 +637,7 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
         return row()
             .key(item.id.clone())
             .w_full()
-            .h(size::BOUNDARY)
+            .h(16.0)
             .my(space::S5)
             .gap(space::S3)
             .center_y()

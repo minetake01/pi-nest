@@ -300,10 +300,17 @@ impl SessionData {
             let run = end - index;
             let key = Self::fold_key(&self.items[index].id);
             if run >= fold_from && !self.expanded_tools.contains(&key) {
-                rows.push(SessionRow::Fold {
-                    first: index,
-                    count: run,
-                });
+                // Keep what the turn started with and where it ended up; fold
+                // what lies between, the way the design draws "ほか 12 件".
+                rows.push(SessionRow::Item(index));
+                rows.push(SessionRow::Item(index + 1));
+                if run > 3 {
+                    rows.push(SessionRow::Fold {
+                        first: index + 2,
+                        count: run - 3,
+                    });
+                }
+                rows.push(SessionRow::Item(end - 1));
             } else {
                 rows.extend((index..end).map(SessionRow::Item));
             }
