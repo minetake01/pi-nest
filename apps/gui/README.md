@@ -37,28 +37,40 @@ node directly.
 Precedence:
 
 1. CLI: `--hub-url`, `--ws-url`, `--token`, `--session`, `--show-silent`,
-   `--no-connect`
+   `--no-connect`, `--minimized`, `--no-local-node`, `--node-token`,
+   `--node-id`, `--repo-root`, `--node-bin`
 2. Environment: `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_UI_TOKEN`,
-   `PI_NEST_SHOW_SILENT`, `PI_NEST_NO_CONNECT`
+   `PI_NEST_SHOW_SILENT`, `PI_NEST_NO_CONNECT`, `PI_NEST_NO_LOCAL_NODE`,
+   `PI_NEST_NODE_TOKEN`, `PI_NEST_HUB_TOKEN` (node token fallback),
+   `PI_NEST_NODE_ID`, `PI_NEST_REPO_ROOT`, `PI_NEST_NODE_BIN`,
+   `PI_NEST_NODE_STATE_DIR`, `PI_NEST_LOG_DIR`
 3. `~/.pi-nest/runtime-env.json` (`hubUrl` / `hub_url` / `PI_NEST_HUB_URL`,
-   `tokens.ui`, `ws_url`, `token`, `session_id`). If no URL is present, a
-   numeric `port` becomes `http://127.0.0.1:<port>`:
+   `tokens.ui`, `tokens.node`, `ws_url`, `token`, `session_id`, `nodeId`,
+   `observerMode`, `observerModel`, `nodeStateDir`, `repoRoot`, `nodeBin`).
+   If no URL is present, a numeric `port` becomes
+   `http://127.0.0.1:<port>`:
 
    ```json
    {
      "port": 8080,
      "hubUrl": "http://127.0.0.1:8080",
-     "tokens": { "ui": "<hub:ui token>" }
+     "tokens": {
+       "ui": "<hub:ui token>",
+       "node": "<hub:node token>"
+     },
+     "observerMode": "shadow"
    }
    ```
 4. Saved settings: `%APPDATA%\PiNest\gui-config.json` for the URL/session, and
    the token in the OS credential store (`rune::Credentials`, service
    `dev.pinest.gui`).
 
-The saved token is never written to the JSON file. In headless runs Rune's
+The saved UI token is never written to the JSON file. In headless runs Rune's
 credential store is in-memory, so snapshots cannot expose it.
 
-The Hub token must have the `hub:ui` scope. The WS handshake uses
+The Hub UI token must have the `hub:ui` scope; the local node token
+(`tokens.node` / `PI_NEST_NODE_TOKEN` / `PI_NEST_HUB_TOKEN`) is kept separate
+and is never substituted with the UI token. The WS handshake uses
 `Authorization: Bearer <token>`; there is no query-string token.
 
 ## Requirements
@@ -90,6 +102,64 @@ cargo run
 
 Or use the settings screen and let it store the token in Windows Credential
 Manager.
+
+## Desktop lifecycle, tray and the local node
+
+A normal launch claims the single-instance pipe `dev.pinest.gui` before opening
+a window. That prevents two GUIs from starting two nodes with the same state
+directory. A second launch (including one with `--minimized`) brings the first
+window forward.
+
+The window uses Rune's `keep_running()` and `release_gpu_when_closed()`:
+closing it hides the window and releases the GPU while the Hub connection and
+local node keep running. The tray menu is `開く / ローカル pi-node 状態 /
+ローカル pi-node を再起動 / 完全終了`; left click reopens the window.
+
+If the tray cannot be created, the window stays visible and close really quits;
+`--minimized` also falls back to a visible window. This is deliberate: a
+keep-running process without a tray would be unreachable.
+
+A normal launch starts `node <repo>/packages/pi-node/dist/main.js` unless
+`--no-local-node` / `PI_NEST_NO_LOCAL_NODE` is set. The GUI:
+
+- Maps the UI and node tokens separately.
+- Uses `PI_NEST_NODE_ID` → runtime-env `nodeId` / `node_id` →
+  `gui-<sanitized hostname>`.
+- Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_HUB_TOKEN`,
+  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, and runtime-env
+  `observerMode` / `observerModel` as `PI_NEST_NODE_OBSERVER_MODE` /
+  `PI_NEST_NODE_OBSERVER_MODEL`. Other `PI_NEST_NODE_*` variables are inherited.
+- Starts the child with `CREATE_NO_WINDOW` and immediately assigns it to a
+  Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the job
+  cannot be created or assigned, the child is killed and the local node does not
+  start.
+- Restarts a crashed child with 1, 2, 4, 8, 16, 30 second backoff. Five
+  consecutive immediate failures stop automatic restart; the sidebar / tray
+  action can retry.
+- Writes stdout/stderr to `~/.pi-nest/logs/pi-node.log` (override the directory
+  with `PI_NEST_LOG_DIR`), rotating at 5 MiB.
+
+The child's working directory and script are resolved from `--repo-root` /
+`PI_NEST_REPO_ROOT` / runtime-env `repoRoot`, falling back to the repository
+this binary was built in. A packaged GUI outside the repo must pass
+`--repo-root`; the node script is never built automatically.
+
+`on_quit` stops the supervisor, terminates the Job Object tree, stops the
+network workers, drops the tray and only then releases the single-instance
+pipe. The supervisor's Job handle also guarantees child cleanup if the GUI is
+killed from Task Manager.
+
+## Headless verification mode
+
+`--snap`, `--tree`, `--script`, `--video`, `--list-scenes`, `--scene` and
+`--no-connect` are verification runs: no single-instance pipe, no tray and no
+local `pi-node`. `--minimized` is ignored there so a verification window stays
+visible. `--scene` / `--no-connect` also skip the Hub connection;
+`--realtime --session` may still connect for the live smoke test.
+
+The normal release build uses `windows_subsystem = "windows"` and has no
+console. The release `visual-testing` build keeps the console so Rune's
+`--list-scenes` output and warnings remain visible.
 
 ## Headless scenes and visual checks
 
@@ -147,8 +217,10 @@ cargo test
 `tests/visual.rs` runs the real binary for every scene. Set
 `PINEST_SKIP_VISUAL=1` only on a machine without a D3D12/WARP adapter. Unit
 tests cover event parsing, tool-result merging, title derivation, live overlay
-replacement, Proxy steer merging, offloaded-entry resolution, and endpoint
-normalization.
+replacement, Proxy steer merging, offloaded-entry resolution, endpoint
+normalization, runtime-env token/node mapping, run-mode guards, node backoff
+and the tray menu. `tests/local_node_guard.rs` runs a headless scene with a
+temporary node log and asserts the local supervisor never creates it.
 
 ## Known limits (frozen Hub contract)
 
@@ -166,3 +238,10 @@ normalization.
 - `_hub/sessions.list` is limited to 1000 sessions and has no pagination.
 - `SessionSummary.title` is normally null; the sidebar derives a title from the
   first user entry (or the cwd basename / session id).
+- The local node stop path is intentionally forceful (`TerminateJobObject`).
+  `pi-node`'s SIGINT/SIGTERM handlers are not delivered by that call, so a GUI
+  quit may not record a final `session_end`; the Job Object guarantee is the
+  priority. A graceful IPC shutdown would need a `packages/pi-node` change.
+- The tray is Rune's `Tray` (Windows `Shell_NotifyIcon`). If the shell refuses
+  the icon, the GUI keeps the normal window and disables keep-running rather
+  than leaving an invisible process.

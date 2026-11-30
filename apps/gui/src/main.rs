@@ -1,14 +1,24 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "visual-testing")),
+    windows_subsystem = "windows"
+)]
+
 mod app;
 mod config;
+mod desktop;
 mod fixtures;
+mod local_node;
 mod model;
 mod net;
 mod protocol;
+mod run_mode;
 mod view;
 
 use std::time::Duration;
 
 use rune::{App, AppSpec, ColorScheme, WindowOptions};
+
+const INSTANCE_ID: &str = "dev.pinest.gui";
 
 fn fonts() -> &'static [&'static [u8]] {
     let mut fonts: Vec<&'static [u8]> = rune_theme_opencode::FONTS.to_vec();
@@ -59,10 +69,28 @@ fn scene_long(state: &mut app::AppState) {
 }
 
 fn main() {
+    let mode = run_mode::RunMode::detect();
+
+    // These run before any window, tray or child process exists. Naming the
+    // scheme first keeps a later `--hub-url http://...` from being mistaken for
+    // a URL launch instead of a plain reopen.
+    if mode.single_instance() {
+        rune::url_schemes(["pinest"]);
+        if !rune::single_instance(INSTANCE_ID) {
+            return;
+        }
+    }
+
     rune::text::set_language(Some("ja"));
     rune::labels::set_locale("ja");
 
-    let mut spec = AppSpec::new("PiNest", (1280.0, 820.0), app::AppState::new, view::view);
+    let startup = config::load_startup();
+    let mut spec = AppSpec::new(
+        "PiNest",
+        (1280.0, 820.0),
+        || unreachable!("App::init supplies the real state"),
+        view::view,
+    );
     spec.min_size = Some((980.0, 640.0));
     spec.fonts = fonts();
     spec.families = ("Inter, Noto Sans JP", "IBM Plex Mono, Noto Sans JP");
@@ -88,10 +116,40 @@ fn main() {
             ..Default::default()
         });
     let handle = app.handle();
+
+    let (tray, tray_error) = if mode.tray() {
+        match desktop::create(handle.clone()) {
+            Ok(tray) => (Some(tray), None),
+            Err(error) => {
+                eprintln!("pinest-gui: tray unavailable: {error}");
+                (
+                    None,
+                    Some(format!(
+                        "トレイを作成できませんでした。ウィンドウを閉じると終了します: {error}"
+                    )),
+                )
+            }
+        }
+    } else {
+        (None, None)
+    };
+    let tray_available = tray.is_some();
+
+    let state_handle = handle.clone();
     let ready = handle.clone();
+    let mut app =
+        app.init(move || app::AppState::new(startup, mode, state_handle, tray, tray_error));
+    if tray_available {
+        app = app.keep_running().release_gpu_when_closed();
+        if mode.start_minimized() {
+            app = app.windowless();
+        }
+    }
     app.on_ready(move |_| {
         ready.update(|state, tx| state.on_ready(tx));
     })
+    .on_reopen(app::AppState::on_reopen)
+    .on_close(app::AppState::on_close)
     .settle_ready(Duration::from_secs(20), |state| state.is_settled())
     .on_quit(app::AppState::on_quit)
     .run();

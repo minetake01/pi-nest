@@ -21,6 +21,14 @@ tungstenite = { version = "0.30", features = ["native-tls", "url"] }
 ureq = { version = "3.5", default-features = false, features = ["native-tls"] }
 url = "2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [features]
 # Rune only parses --snap/--tree/--script/... in release builds when this is on.
 visual-testing = ["rune/tooling"]

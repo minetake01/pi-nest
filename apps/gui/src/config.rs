@@ -19,6 +19,13 @@ pub struct StartupConfig {
     pub hub_url: Option<String>,
     pub ws_url: Option<String>,
     pub token: Option<String>,
+    pub node_token: Option<String>,
+    pub node_id: Option<String>,
+    pub node_state_dir: Option<String>,
+    pub observer_mode: Option<String>,
+    pub observer_model: Option<String>,
+    pub repo_root: Option<String>,
+    pub node_bin: Option<String>,
     pub session_id: Option<String>,
     pub show_silent: bool,
     pub no_connect: bool,
@@ -75,6 +82,31 @@ pub fn load_startup() -> StartupConfig {
         hub_url: hub_url.or_else(|| Some(DEFAULT_HUB_URL.to_owned())),
         ws_url,
         token,
+        node_token: cli
+            .node_token
+            .clone()
+            .or_else(|| env_string("PI_NEST_NODE_TOKEN"))
+            .or_else(|| env_string("PI_NEST_HUB_TOKEN"))
+            .or_else(|| runtime_node_token(&runtime)),
+        node_id: cli
+            .node_id
+            .clone()
+            .or_else(|| env_string("PI_NEST_NODE_ID"))
+            .or_else(|| runtime_string(&runtime, &["nodeId", "node_id"])),
+        node_state_dir: env_string("PI_NEST_NODE_STATE_DIR")
+            .or_else(|| runtime_string(&runtime, &["nodeStateDir", "node_state_dir"])),
+        observer_mode: runtime_string(&runtime, &["observerMode", "observer_mode"]),
+        observer_model: runtime_string(&runtime, &["observerModel", "observer_model"]),
+        repo_root: cli
+            .repo_root
+            .clone()
+            .or_else(|| env_string("PI_NEST_REPO_ROOT"))
+            .or_else(|| runtime_string(&runtime, &["repoRoot", "repo_root"])),
+        node_bin: cli
+            .node_bin
+            .clone()
+            .or_else(|| env_string("PI_NEST_NODE_BIN"))
+            .or_else(|| runtime_string(&runtime, &["nodeBin", "node_bin"])),
         session_id: cli
             .session_id
             .clone()
@@ -93,6 +125,10 @@ struct CliArgs {
     hub_url: Option<String>,
     ws_url: Option<String>,
     token: Option<String>,
+    node_token: Option<String>,
+    node_id: Option<String>,
+    repo_root: Option<String>,
+    node_bin: Option<String>,
     session_id: Option<String>,
     show_silent: bool,
     no_connect: bool,
@@ -112,6 +148,10 @@ fn cli_args() -> CliArgs {
             "--hub-url" => args.hub_url = next().map(str::to_owned),
             "--ws-url" => args.ws_url = next().map(str::to_owned),
             "--token" => args.token = next().map(str::to_owned),
+            "--node-token" => args.node_token = next().map(str::to_owned),
+            "--node-id" => args.node_id = next().map(str::to_owned),
+            "--repo-root" => args.repo_root = next().map(str::to_owned),
+            "--node-bin" => args.node_bin = next().map(str::to_owned),
             "--session" => args.session_id = next().map(str::to_owned),
             "--show-silent" | "--proxy-debug" => args.show_silent = true,
             "--no-connect" => args.no_connect = true,
@@ -193,6 +233,28 @@ fn runtime_ui_token(value: &Value) -> Option<String> {
             .get("tokens")
             .and_then(Value::as_object)
             .and_then(|tokens| tokens.get("ui"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn runtime_node_token(value: &Value) -> Option<String> {
+    runtime_string(
+        value,
+        &[
+            "nodeToken",
+            "node_token",
+            "PI_NEST_NODE_TOKEN",
+            "PI_NEST_HUB_TOKEN",
+        ],
+    )
+    .or_else(|| {
+        value
+            .get("tokens")
+            .and_then(Value::as_object)
+            .and_then(|tokens| tokens.get("node"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|token| !token.is_empty())
@@ -357,6 +419,36 @@ mod tests {
             runtime_hub_url(&runtime).as_deref(),
             Some("http://127.0.0.1:8080")
         );
+    }
+
+    #[test]
+    fn runtime_env_keeps_node_and_ui_tokens_separate() {
+        let runtime = json!({
+            "tokens": { "ui": "ui-token", "node": "node-token" },
+            "nodeId": "gui-test",
+            "observerMode": "active",
+            "observerModel": "provider/model"
+        });
+        assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("ui-token"));
+        assert_eq!(runtime_node_token(&runtime).as_deref(), Some("node-token"));
+        assert_eq!(
+            runtime_string(&runtime, &["nodeId", "node_id"]).as_deref(),
+            Some("gui-test")
+        );
+        assert_eq!(
+            runtime_string(&runtime, &["observerMode", "observer_mode"]).as_deref(),
+            Some("active")
+        );
+        assert_eq!(
+            runtime_string(&runtime, &["observerModel", "observer_model"]).as_deref(),
+            Some("provider/model")
+        );
+    }
+
+    #[test]
+    fn runtime_node_token_never_falls_back_to_ui() {
+        let runtime = json!({ "tokens": { "ui": "ui-token" } });
+        assert_eq!(runtime_node_token(&runtime), None);
     }
 
     #[test]

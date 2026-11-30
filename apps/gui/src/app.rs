@@ -7,16 +7,18 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use rune::{TextEdit, Tx};
+use rune::{AppHandle, TextEdit, Tray, Tx, Waker};
 use serde_json::{Value, json};
 
 use crate::config::{self, HubEndpoints, StartupConfig};
+use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
     CanonicalEvent, NeedsHumanInfo, NodeSummary, Project, SessionData, SessionSummary, short_id,
     truncate,
 };
 use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
+use crate::run_mode::RunMode;
 
 const PAGE_SIZE: usize = 500;
 const SESSION_POLL: f64 = 3.0;
@@ -94,6 +96,14 @@ pub struct EvidenceDetail {
 }
 
 pub struct AppState {
+    pub mode: RunMode,
+    host: AppHandle<AppState>,
+    pub tray: Option<Tray>,
+    pub local_node: Option<LocalNodeHandle>,
+    pub local_node_status: LocalNodeStatus,
+    waker: Option<Waker>,
+    started: bool,
+    tray_signature: String,
     pub startup: StartupConfig,
     pub endpoints: Option<HubEndpoints>,
     pub connection: Connection,
@@ -138,8 +148,13 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new() -> AppState {
-        let startup = config::load_startup();
+    pub fn new(
+        startup: StartupConfig,
+        mode: RunMode,
+        host: AppHandle<AppState>,
+        tray: Option<Tray>,
+        tray_error: Option<String>,
+    ) -> AppState {
         let hub_url = startup
             .hub_url
             .clone()
@@ -147,7 +162,22 @@ impl AppState {
         let endpoints = config::endpoints(&hub_url, startup.ws_url.as_deref()).ok();
         let token = startup.token.clone().unwrap_or_default();
         let show_settings = token.trim().is_empty();
+        let local_node_status = if mode.verification {
+            LocalNodeStatus::Disabled("検証モード".to_owned())
+        } else if mode.no_local_node {
+            LocalNodeStatus::Disabled("--no-local-node".to_owned())
+        } else {
+            LocalNodeStatus::Waiting("起動待ち".to_owned())
+        };
         AppState {
+            mode,
+            host,
+            tray,
+            local_node: None,
+            local_node_status,
+            waker: None,
+            started: false,
+            tray_signature: String::new(),
             hub_url_input: TextEdit::new(hub_url),
             token_input: TextEdit::new(token.clone()).secure(),
             token_warning: startup.token_store_warning.clone(),
@@ -179,7 +209,7 @@ impl AppState {
             new_session: None,
             evidence: None,
             toast: None,
-            last_error: None,
+            last_error: tray_error,
             now: 0.0,
             next_sessions_poll: 0.0,
             next_nodes_poll: 0.0,
@@ -192,8 +222,28 @@ impl AppState {
         }
     }
 
-    pub fn setup(&mut self, waker: rune::Waker) {
-        self.net.set_waker(waker);
+    pub fn setup(&mut self, waker: Waker) {
+        self.net.set_waker(waker.clone());
+        self.waker = Some(waker);
+        if self.mode.verification {
+            self.refresh_tray();
+            return;
+        }
+        self.ensure_started();
+    }
+
+    /// Window creation runs once per native window, and `windowless` runs it
+    /// not at all. Services therefore start here, once, not in `on_ready`.
+    fn ensure_started(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        self.start_local_node();
+        if !self.fixture && !self.startup.no_connect {
+            self.connect_now();
+        }
+        self.refresh_tray();
     }
 
     pub fn on_ready(&mut self, tx: &mut Tx) {
@@ -202,23 +252,28 @@ impl AppState {
             tx.request_poll();
             return;
         }
-        if self.token.trim().is_empty() {
-            self.show_settings = true;
-            self.connection = Connection::Disconnected;
-            tx.request_poll();
-            return;
+        // Headless `--realtime` runs reach this hook for the Hub connection
+        // only; the tray and local node remain disabled by the run mode.
+        if !self.started {
+            self.ensure_started();
         }
-        self.start_connection(tx);
+        tx.request_poll();
     }
 
     fn start_connection(&mut self, tx: &mut Tx) {
+        if self.connect_now() {
+            tx.wake_after(Duration::from_millis(250));
+        }
+    }
+
+    fn connect_now(&mut self) -> bool {
         let hub_url = self.hub_url_input.text.trim().to_owned();
         let endpoints = match config::endpoints(&hub_url, self.startup.ws_url.as_deref()) {
             Ok(endpoints) => endpoints,
             Err(error) => {
                 self.connect_error = Some(error);
                 self.show_settings = true;
-                return;
+                return false;
             }
         };
         let token = if self.token_input.text.trim().is_empty() {
@@ -229,7 +284,8 @@ impl AppState {
         if token.trim().is_empty() {
             self.connect_error = Some("A Hub UI token is required.".to_owned());
             self.show_settings = true;
-            return;
+            self.connection = Connection::Disconnected;
+            return false;
         }
         self.endpoints = Some(endpoints.clone());
         self.token = token.clone();
@@ -252,7 +308,71 @@ impl AppState {
             }
         }
         self.net.start(endpoints.ws_url, token);
-        tx.wake_after(Duration::from_millis(250));
+        true
+    }
+
+    fn start_local_node(&mut self) {
+        if !self.mode.local_node() {
+            self.local_node_status = if self.mode.verification {
+                LocalNodeStatus::Disabled("検証モード".to_owned())
+            } else {
+                LocalNodeStatus::Disabled("--no-local-node".to_owned())
+            };
+            self.refresh_tray();
+            return;
+        }
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.local_node_status = LocalNodeStatus::Waiting("Hub URL が不正".to_owned());
+            self.refresh_tray();
+            return;
+        };
+        let Some(waker) = self.waker.clone() else {
+            self.local_node_status = LocalNodeStatus::Waiting("Waker 未設定".to_owned());
+            self.refresh_tray();
+            return;
+        };
+        match NodeConfig::build(&self.startup, &endpoints) {
+            Ok(config) => {
+                self.local_node = Some(LocalNodeHandle::start(config, waker));
+                self.local_node_status = LocalNodeStatus::Starting;
+            }
+            Err(error) => {
+                self.local_node_status = LocalNodeStatus::Waiting(error);
+            }
+        }
+        self.refresh_tray();
+    }
+
+    pub fn restart_local_node(&mut self) {
+        if !self.mode.local_node() {
+            return;
+        }
+        if let Some(node) = &self.local_node {
+            node.restart();
+            self.local_node_status = LocalNodeStatus::Starting;
+            self.refresh_tray();
+            return;
+        }
+        self.start_local_node();
+    }
+
+    fn rebuild_local_node(&mut self) {
+        if let Some(node) = self.local_node.take() {
+            node.stop();
+        }
+        self.start_local_node();
+    }
+
+    fn refresh_tray(&mut self) {
+        let signature = self.local_node_status.summary();
+        if signature == self.tray_signature {
+            return;
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_menu(crate::desktop::menu(&self.local_node_status));
+            tray.set_tooltip(crate::desktop::tooltip(&self.local_node_status));
+        }
+        self.tray_signature = signature;
     }
 
     pub fn connect_from_settings(&mut self, tx: &mut Tx) {
@@ -269,6 +389,7 @@ impl AppState {
         config::save_settings(&hub_url, self.selected.as_deref());
         self.token = token;
         self.start_connection(tx);
+        self.rebuild_local_node();
     }
 
     pub fn forget_saved_token(&mut self) {
@@ -303,6 +424,18 @@ impl AppState {
 
         for event in self.net.drain() {
             changed |= self.handle_net_event(event, tx);
+        }
+        let local_events = self
+            .local_node
+            .as_ref()
+            .map(LocalNodeHandle::drain)
+            .unwrap_or_default();
+        if !local_events.is_empty() {
+            for event in local_events {
+                self.local_node_status = event.status;
+            }
+            self.refresh_tray();
+            changed = true;
         }
 
         self.expire_requests();
@@ -1814,10 +1947,32 @@ impl AppState {
         }
     }
 
+    pub fn on_reopen(&mut self, _has_visible: bool, _tx: &mut Tx) -> bool {
+        self.host.open();
+        true
+    }
+
+    pub fn on_close(&mut self, tx: &mut Tx) {
+        // A tray-less keep-running app would become invisible. The builder only
+        // uses keep_running when the tray exists; this is the final guard for a
+        // tray that disappears or failed after construction.
+        if self.tray.is_none() {
+            tx.quit();
+        }
+    }
+
     pub fn on_quit(&mut self, _tx: &mut Tx) {
+        // A crash is covered by KILL_ON_JOB_CLOSE; this is the cooperative path.
+        if let Some(node) = self.local_node.take() {
+            node.stop();
+        }
         // Do not join a worker that may be inside a blocking DNS/connect call;
         // the process is exiting and Drop asks it to stop.
         self.net.stop();
+        self.tray = None;
+        if self.mode.single_instance() {
+            rune::release_instance();
+        }
     }
 }
 

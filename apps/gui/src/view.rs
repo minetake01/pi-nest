@@ -314,6 +314,9 @@ fn settings_view(state: &AppState, k: &Kit) -> El {
     if let Some(warning) = &state.token_warning {
         card = card.child(text(warning).font(k.ty.small).color(k.c.warning.fg));
     }
+    if let Some(error) = &state.last_error {
+        card = card.child(text(error).font(k.ty.small).color(k.c.danger.fg));
+    }
     card = card
         .child(
             row()
@@ -481,6 +484,12 @@ fn sidebar(state: &AppState, k: &Kit) -> El {
                 .collect(),
         ),
     ];
+    if state.mode.desktop() {
+        sections.push(SidebarHeaderBlock::plain(
+            "Local node",
+            vec![local_node_row(state, k)],
+        ));
+    }
     sections.push(SidebarHeaderBlock::plain(
         "Observer",
         vec![
@@ -524,6 +533,48 @@ fn sidebar(state: &AppState, k: &Kit) -> El {
         sidebar = sidebar.section(built);
     }
     sidebar.build(k)
+}
+
+fn local_node_row(state: &AppState, k: &Kit) -> El {
+    let status = &state.local_node_status;
+    let color = match status {
+        crate::local_node::LocalNodeStatus::Running { .. } => k.c.success.fg,
+        crate::local_node::LocalNodeStatus::Starting => k.c.text_accent,
+        crate::local_node::LocalNodeStatus::Backoff { .. }
+        | crate::local_node::LocalNodeStatus::Waiting(_) => k.c.warning.fg,
+        crate::local_node::LocalNodeStatus::Failed(_) => k.c.danger.fg,
+        crate::local_node::LocalNodeStatus::Disabled(_)
+        | crate::local_node::LocalNodeStatus::Stopping => k.c.text_faint,
+    };
+    let dot = el().size(7.0, 7.0).radius(3.5).fill(color);
+    let restart = status.can_restart();
+    let summary = truncate(&status.summary(), 44);
+    let mut row = row()
+        .key("local-node")
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .child(dot)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(1.0)
+                .child(text("pi-node").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text(summary).font(k.ty.small).color(k.c.text_faint)),
+        );
+    if restart {
+        row = row.child(
+            Button::new("再起動")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppState| s.restart_local_node())
+                .build(k)
+                .key("local-node-restart"),
+        );
+    }
+    row
 }
 
 struct SidebarHeaderBlock {
@@ -1524,6 +1575,15 @@ fn status_bar(state: &AppState, k: &Kit) -> El {
             text(connection_text(state))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
+        )
+        .child(
+            text(if state.mode.desktop() {
+                format!("node {}", state.local_node_status.summary())
+            } else {
+                String::new()
+            })
+            .font(k.ty.small)
+            .color(k.c.text_faint),
         )
         .child(spacer())
         .child(

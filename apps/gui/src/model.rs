@@ -568,8 +568,7 @@ impl SessionData {
             }
         };
 
-        if payload.entry.is_some() {
-            let entry = payload.entry.as_ref().expect("checked above");
+        if let Some(entry) = payload.entry.as_ref() {
             self.render_entry(event, &payload, entry);
             return;
         }
@@ -2050,7 +2049,7 @@ mod tests {
     fn a_blob_must_match_its_recorded_digest() {
         let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(blob_digest_matches(b"abc", sha256));
-        assert!(blob_digest_matches(b"abc", &sha256.to_uppercase()) == false);
+        assert!(!blob_digest_matches(b"abc", &sha256.to_uppercase()));
         assert!(!blob_digest_matches(b"abd", sha256));
         assert!(!blob_digest_matches(b"abc", ""));
     }
