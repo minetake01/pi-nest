@@ -5,10 +5,11 @@
 //! separate `entry` whose message role is `toolResult`. The GUI therefore never
 //! waits for `kind: "thinking"` or `kind: "tool_call"` events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -331,6 +332,28 @@ pub struct SessionData {
     pub pending_prompt: Option<u64>,
     pub pending_steer: Option<u64>,
     pub cancelling: bool,
+    /// `entry` events whose payload was offloaded to a blob, keyed by event id.
+    offloaded: HashMap<String, OffloadedEntry>,
+}
+
+/// A recorded `entry` whose canonical `SessionEntry` lives in a blob.
+///
+/// The recorder always stores the extracted text next to the digest, so the
+/// transcript can show the utterance immediately and the fetched entry then
+/// replaces it in place.
+#[derive(Clone, Debug)]
+pub struct OffloadedEntry {
+    pub event: CanonicalEvent,
+    pub key: String,
+    pub sha256: String,
+    requested: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct BlobRequest {
+    pub event_id: String,
+    pub key: String,
+    pub sha256: String,
 }
 
 impl SessionData {
@@ -363,6 +386,7 @@ impl SessionData {
             pending_prompt: None,
             pending_steer: None,
             cancelling: false,
+            offloaded: HashMap::new(),
         }
     }
 
@@ -544,45 +568,116 @@ impl SessionData {
             }
         };
 
-        if payload.entry.is_none() {
-            let text = if payload.text.trim().is_empty() {
-                format!(
-                    "Large entry offloaded to a blob ({} bytes)",
-                    payload.blob.as_ref().map_or(0, |b| b.size)
-                )
-            } else {
-                payload.text.clone()
-            };
-            let kind = if event.kind == "steer" && event.actor == "proxy" {
-                ItemKind::Proxy {
-                    info: ProxyInfo {
-                        event_id: event.event_id.clone(),
-                        mode: "active".to_owned(),
-                        decision: "steer".to_owned(),
-                        stage: 2,
-                        content: Some(text),
-                        evidence: payload.evidence.clone(),
-                        injected: true,
-                        ..Default::default()
-                    },
-                }
-            } else if event.actor == "user" {
-                ItemKind::User {
-                    text,
-                    steer: event.kind == "steer",
-                    pending: false,
-                }
-            } else {
-                ItemKind::AssistantText {
-                    text,
-                    streaming: false,
-                }
-            };
-            self.push(event, "blob", kind);
+        if payload.entry.is_some() {
+            let entry = payload.entry.as_ref().expect("checked above");
+            self.render_entry(event, &payload, entry);
             return;
         }
 
-        let entry = payload.entry.as_ref().expect("checked above");
+        let text = if payload.text.trim().is_empty() {
+            format!(
+                "Large entry offloaded to a blob ({} bytes)",
+                payload.blob.as_ref().map_or(0, |b| b.size)
+            )
+        } else {
+            payload.text.clone()
+        };
+        let kind = if event.kind == "steer" && event.actor == "proxy" {
+            ItemKind::Proxy {
+                info: ProxyInfo {
+                    event_id: event.event_id.clone(),
+                    mode: "active".to_owned(),
+                    decision: "steer".to_owned(),
+                    stage: 2,
+                    content: Some(text),
+                    evidence: payload.evidence.clone(),
+                    injected: true,
+                    ..Default::default()
+                },
+            }
+        } else if event.actor == "user" {
+            ItemKind::User {
+                text,
+                steer: event.kind == "steer",
+                pending: false,
+            }
+        } else {
+            ItemKind::AssistantText {
+                text,
+                streaming: false,
+            }
+        };
+        self.push(event, "blob", kind);
+        let Some(blob) = payload.blob else {
+            return;
+        };
+        self.offloaded.insert(
+            event.event_id.clone(),
+            OffloadedEntry {
+                event: event.clone(),
+                key: blob.key,
+                sha256: blob.sha256,
+                requested: false,
+            },
+        );
+    }
+
+    /// Returns the next blob that still needs a fetch and marks it in flight.
+    pub fn next_blob_request(&mut self) -> Option<BlobRequest> {
+        let (event_id, entry) = self
+            .offloaded
+            .iter_mut()
+            .find(|(_, entry)| !entry.requested)?;
+        entry.requested = true;
+        Some(BlobRequest {
+            event_id: event_id.clone(),
+            key: entry.key.clone(),
+            sha256: entry.sha256.clone(),
+        })
+    }
+
+    pub fn has_offloaded(&self) -> bool {
+        !self.offloaded.is_empty()
+    }
+
+    pub fn clear_offloaded(&mut self) {
+        self.offloaded.clear();
+    }
+
+    /// Drops a blob that will not be rendered (fetch failure or a reload).
+    pub fn drop_blob(&mut self, event_id: &str) -> bool {
+        self.offloaded.remove(event_id).is_some()
+    }
+
+    /// Renders the canonical entry that the placeholder was standing in for.
+    /// Returns false when the event is no longer pending (a reload raced the
+    /// fetch), which is the only case where the content is discarded.
+    pub fn resolve_blob(&mut self, event_id: &str, entry: &Value) -> bool {
+        let Some(offloaded) = self.offloaded.remove(event_id) else {
+            return false;
+        };
+        let Ok(payload) = serde_json::from_value::<EntryPayload>(offloaded.event.payload.clone())
+        else {
+            return false;
+        };
+        let placeholder = format!("{event_id}:blob");
+        let replace_at = self.items.iter().position(|item| item.id == placeholder);
+        if let Some(index) = replace_at {
+            self.items.remove(index);
+        }
+        let start = self.items.len();
+        self.render_entry(&offloaded.event, &payload, entry);
+        if let Some(index) = replace_at {
+            let rendered: Vec<TimelineItem> = self.items.drain(start..).collect();
+            for (offset, item) in rendered.into_iter().enumerate() {
+                self.items.insert(index + offset, item);
+            }
+            self.structure_version = self.structure_version.wrapping_add(1);
+        }
+        true
+    }
+
+    fn render_entry(&mut self, event: &CanonicalEvent, payload: &EntryPayload, entry: &Value) {
         let entry_type = entry
             .get("type")
             .and_then(Value::as_str)
@@ -1388,6 +1483,23 @@ impl SessionData {
     }
 }
 
+/// The recorder hashes the exact bytes it stores. A blob that no longer
+/// matches its digest is not the entry the session recorded, so it must never
+/// be rendered.
+pub fn blob_digest_matches(bytes: &[u8], expected: &str) -> bool {
+    use std::fmt::Write;
+
+    if expected.len() != 64 {
+        return false;
+    }
+    let digest = Sha256::digest(bytes);
+    let mut actual = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(actual, "{byte:02x}");
+    }
+    actual == expected
+}
+
 pub fn parse_evidence(value: Option<&Value>) -> Vec<SteeringEvidence> {
     value
         .and_then(Value::as_array)
@@ -1789,5 +1901,157 @@ mod tests {
             ItemKind::Proxy { info } => assert!(info.injected),
             other => panic!("unexpected item: {other:?}"),
         }
+    }
+
+    fn offloaded_event(event_id: &str, text: &str, actor: &str, kind: &str) -> CanonicalEvent {
+        CanonicalEvent {
+            event_id: event_id.to_owned(),
+            session_id: "s1".to_owned(),
+            parent_session_id: None,
+            ts: "2026-01-01T00:00:00.000Z".to_owned(),
+            actor: actor.to_owned(),
+            kind: kind.to_owned(),
+            payload: json!({
+                "entry": null,
+                "blob": {
+                    "key": format!("events/s1/{event_id}.json"),
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    "size": 4096,
+                    "content_type": "application/json"
+                },
+                "text": text,
+                "entry_id": "e1",
+                "entry_type": "message",
+                "timestamp": "2026-01-01T00:00:00.000Z"
+            }),
+            meta: EventMeta {
+                node_id: "n1".to_owned(),
+                host_os: "windows".to_owned(),
+                project_id: None,
+                git_head: None,
+                generation: 1,
+            },
+            seq: None,
+        }
+    }
+
+    #[test]
+    fn an_offloaded_entry_keeps_its_place_when_the_blob_arrives() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        data.apply_event(
+            &offloaded_event("ev-offloaded", "巨大な指示", "user", "entry"),
+            false,
+        );
+        assert_eq!(data.items.len(), 1);
+        match &data.items[0].kind {
+            ItemKind::User { text, .. } => assert_eq!(text, "巨大な指示"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+
+        let request = data.next_blob_request().expect("the blob is pending");
+        assert_eq!(request.key, "events/s1/ev-offloaded.json");
+        assert_eq!(
+            request.sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(
+            data.next_blob_request().is_none(),
+            "a pending blob is requested only once"
+        );
+
+        data.apply_event(
+            &event(
+                "entry",
+                json!({
+                    "entry": {
+                        "type": "message",
+                        "id": "e2",
+                        "parentId": "e1",
+                        "timestamp": "2026-01-01T00:00:01.000Z",
+                        "message": { "role": "user", "content": "次の指示" }
+                    },
+                    "entry_id": "e2",
+                    "entry_type": "message",
+                    "timestamp": "2026-01-01T00:00:01.000Z"
+                }),
+                "user",
+            ),
+            false,
+        );
+        assert_eq!(data.items.len(), 2);
+
+        let entry = json!({
+            "type": "message",
+            "id": "e1",
+            "parentId": null,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    { "type": "text", "text": "本文" },
+                    { "type": "toolCall", "id": "call-1", "name": "read", "arguments": { "path": "a.ts" } }
+                ],
+                "stopReason": "toolUse"
+            }
+        });
+        assert!(data.resolve_blob("ev-offloaded", &entry));
+        assert!(!data.has_offloaded());
+        assert_eq!(data.items.len(), 3);
+        assert!(matches!(data.items[0].kind, ItemKind::AssistantText { .. }));
+        assert!(matches!(data.items[1].kind, ItemKind::Tool { .. }));
+        match &data.items[2].kind {
+            ItemKind::User { text, .. } => assert_eq!(text, "次の指示"),
+            other => panic!("unexpected item: {other:?}"),
+        }
+        assert!(!data.resolve_blob("ev-offloaded", &entry));
+    }
+
+    #[test]
+    fn an_offloaded_proxy_steer_merges_with_its_decision() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        data.apply_event(
+            &event(
+                "proxy_decision",
+                json!({
+                    "mode": "active",
+                    "stage": 2,
+                    "decision": "steer",
+                    "hook": "turn_end",
+                    "content": "方針を確認してください",
+                    "evidence": [],
+                    "unit_ids": []
+                }),
+                "proxy",
+            ),
+            true,
+        );
+        data.apply_event(
+            &offloaded_event("ev-offloaded", "方針を確認してください", "proxy", "steer"),
+            true,
+        );
+        assert_eq!(data.items.len(), 2);
+
+        let entry = json!({
+            "type": "message",
+            "id": "e1",
+            "parentId": null,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": { "role": "user", "content": "方針を確認してください" }
+        });
+        assert!(data.resolve_blob("ev-offloaded", &entry));
+        assert_eq!(data.items.len(), 1);
+        match &data.items[0].kind {
+            ItemKind::Proxy { info } => assert!(info.injected),
+            other => panic!("unexpected item: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_blob_must_match_its_recorded_digest() {
+        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(blob_digest_matches(b"abc", sha256));
+        assert!(blob_digest_matches(b"abc", &sha256.to_uppercase()) == false);
+        assert!(!blob_digest_matches(b"abd", sha256));
+        assert!(!blob_digest_matches(b"abc", ""));
     }
 }

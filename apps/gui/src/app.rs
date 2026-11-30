@@ -61,8 +61,16 @@ struct PendingEntry {
 }
 
 enum HttpPending {
-    HistoryPage { session_id: String, generation: u64 },
+    HistoryPage {
+        session_id: String,
+        generation: u64,
+    },
     Projects,
+    Blob {
+        session_id: String,
+        event_id: String,
+        sha256: String,
+    },
 }
 
 struct HttpPendingEntry {
@@ -336,7 +344,7 @@ impl AppState {
         };
         self.data
             .get(selected)
-            .is_some_and(|data| data.loaded && !data.loading)
+            .is_some_and(|data| data.loaded && !data.loading && !data.has_offloaded())
     }
 
     fn handle_net_event(&mut self, event: NetEvent, tx: &mut Tx) -> bool {
@@ -720,6 +728,7 @@ impl AppState {
         if event.kind == "session_end" {
             self.next_sessions_poll = self.now;
         }
+        self.request_blobs(&session_id);
         if self.selected.as_deref() == Some(session_id.as_str()) {
             self.sync_title(tx);
         }
@@ -838,6 +847,7 @@ impl AppState {
         data.loading = true;
         data.error = None;
         data.live.clear();
+        data.clear_offloaded();
         data.load_generation = data.load_generation.wrapping_add(1);
         let generation = data.load_generation;
         self.request_history_page(session_id, generation, None, &endpoints);
@@ -887,6 +897,61 @@ impl AppState {
                 data.loading = false;
                 data.error = Some(error);
             }
+        }
+    }
+
+    /// Fetches the canonical entries whose payload was offloaded to a blob.
+    /// The placeholder item is replaced in place, so transcript order does not
+    /// depend on when the fetch completes.
+    fn request_blobs(&mut self, session_id: &str) {
+        let Some(endpoints) = self.endpoints.clone() else {
+            return;
+        };
+        if self.token.trim().is_empty() {
+            return;
+        }
+        loop {
+            let Some(request) = self
+                .data
+                .get_mut(session_id)
+                .and_then(SessionData::next_blob_request)
+            else {
+                return;
+            };
+            let id = self.next_id;
+            self.next_id = self.next_id.wrapping_add(1);
+            // The Hub matches one path segment and decodes it, so the slashes
+            // in `events/<session>/<sha256>.json` must be percent-encoded.
+            let encoded: String = percent_encoding::utf8_percent_encode(
+                &request.key,
+                percent_encoding::NON_ALPHANUMERIC,
+            )
+            .to_string();
+            self.pending_http.insert(
+                id,
+                HttpPendingEntry {
+                    kind: HttpPending::Blob {
+                        session_id: session_id.to_owned(),
+                        event_id: request.event_id.clone(),
+                        sha256: request.sha256.clone(),
+                    },
+                    sent: Instant::now(),
+                    timeout: Duration::from_secs(120),
+                },
+            );
+            let url = endpoints.http(&format!("/api/blobs/{encoded}"));
+            if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
+                self.pending_http.remove(&id);
+                self.fail_blob(session_id, &request.event_id, error);
+            }
+        }
+    }
+
+    fn fail_blob(&mut self, session_id: &str, event_id: &str, error: String) {
+        if let Some(data) = self.data.get_mut(session_id)
+            && data.drop_blob(event_id)
+        {
+            data.error = Some(format!("Offloaded entry could not be loaded: {error}"));
         }
     }
 
@@ -1074,6 +1139,13 @@ impl AppState {
                     self.projects_inflight = false;
                     self.last_error = Some("projects request timed out".to_owned());
                 }
+                HttpPending::Blob {
+                    session_id,
+                    event_id,
+                    ..
+                } => {
+                    self.fail_blob(&session_id, &event_id, "timed out".to_owned());
+                }
             }
         }
     }
@@ -1146,6 +1218,38 @@ impl AppState {
             return true;
         }
         match pending {
+            HttpPending::Blob {
+                session_id,
+                event_id,
+                sha256,
+            } => {
+                let fetched = match (status, body) {
+                    (200, Ok(bytes)) if crate::model::blob_digest_matches(&bytes, &sha256) => {
+                        serde_json::from_slice::<Value>(&bytes)
+                            .map_err(|error| format!("blob is not a session entry: {error}"))
+                    }
+                    (200, Ok(_)) => {
+                        Err("stored bytes do not match the recorded SHA-256".to_owned())
+                    }
+                    (200, Err(error)) => Err(error),
+                    (status, _) => Err(format!("HTTP {status}")),
+                };
+                let entry = match fetched {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        self.fail_blob(&session_id, &event_id, error);
+                        return true;
+                    }
+                };
+                let Some(data) = self.data.get_mut(&session_id) else {
+                    return false;
+                };
+                let rendered = data.resolve_blob(&event_id, &entry);
+                if rendered && self.selected.as_deref() == Some(session_id.as_str()) {
+                    self.sync_title(tx);
+                }
+                rendered
+            }
             HttpPending::Projects => {
                 self.projects_inflight = false;
                 match body.and_then(|body| {
@@ -1221,6 +1325,7 @@ impl AppState {
                     data.loaded = true;
                     data.loading = false;
                     let cursor = data.last_event_id.clone();
+                    self.request_blobs(&session_id);
                     self.ensure_subscribed(&session_id, cursor);
                     if self.selected.as_deref() == Some(session_id.as_str()) {
                         self.sync_title(tx);

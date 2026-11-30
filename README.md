@@ -38,12 +38,15 @@ packages/
     observer/             # Scale 2（2段構え判定、proxy_decision、needs_human、steer）
     guard/                # tool_call 前の release 操作ガード（fail-closed）
   meta-runner/            # Scale 3（クリーンプロファイル、cursor、Harness Git）
+apps/
+  gui/                    # Rust / Rune のネイティブ UI（ACP / HTTP のみ、README は apps/gui）
 ```
 
 依存は単方向です。`shared` は型と純粋関数、`hub` は保存・中継、`pi-node` は
 実行ノード、`meta-runner` は独立ホストです。`meta-runner` は
 `@pi-nest/pi-node/host` のセッションホストだけを共有し、`pi-node` の
 `harness.ts`（observer を含む既定 composition）は読み込みません。
+`apps/gui` は Hub の HTTP / WebSocket だけを使い、DB にも node にも触れません。
 
 ## Canonical Event Store
 
@@ -447,6 +450,8 @@ fake agent でオーケストレーションを検証します。
 | PUT/GET | `/api/blobs/:key` | Blob の保存 / 取得 |
 
 `kind` と `actor` は繰り返し、またはカンマ区切りで複数指定できます。
+`/api/blobs/:key` の `:key` は 1 パスセグメントとして URL エンコードします
+（`events/<session>/<sha256>.json` のようにスラッシュを含むため）。
 
 ### Cursor API
 

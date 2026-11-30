@@ -24,6 +24,13 @@ node directly.
   "silent ログ" switch (or `--show-silent`) is on.
 - `needs_human` options insert text into the composer; they never send on their
   own.
+- `entry` events whose payload the node offloaded to a blob are fetched from
+  `GET /api/blobs/<percent-encoded key>`. The recorded `payload.text` is shown
+  while the fetch is in flight, then the canonical entry replaces it in place,
+  so thinking, tool arguments and tool results survive the 256 KiB threshold.
+  Each blob is verified against the recorded `sha256`; a mismatch or a failed
+  fetch removes the placeholder and shows a session error with 再読込 rather
+  than rendering unverified bytes.
 
 ## Connection sources
 
@@ -110,7 +117,9 @@ across machines.
 ## Live Hub smoke test
 
 `--realtime` makes headless runs run `on_ready` after the first frame.
-`App::settle_ready` waits for the selected session's history to load:
+`App::settle_ready` waits for the selected session's history to load. Pass
+`--at N` together with `--settle`: without it a headless run stays on the first
+frame, never polls again, and settle times out with an empty window.
 
 ```powershell
 $env:PI_NEST_HUB_URL = "http://127.0.0.1:8080"
@@ -122,7 +131,9 @@ cargo run -- --snap out/live.png --tree out/live.json `
 
 The client first pages `GET /api/events?session_id=...`, then calls
 `_hub/sessions.subscribe` with the last `event_id`, then polls
-`_hub/sessions.list` every 3 seconds. Canonical `_hub/event`s are the
+`_hub/sessions.list` every 3 seconds. Offloaded entries are fetched after the
+last history page and for every live `_hub/event`, one blob per HTTP GET on the
+single HTTP worker. Canonical `_hub/event`s are the
 transcript; `session/update` is a transient streaming overlay. Live events do
 not carry `seq`, so arrival order is authoritative and `ts` is never used to
 sort.
@@ -136,7 +147,8 @@ cargo test
 `tests/visual.rs` runs the real binary for every scene. Set
 `PINEST_SKIP_VISUAL=1` only on a machine without a D3D12/WARP adapter. Unit
 tests cover event parsing, tool-result merging, title derivation, live overlay
-replacement, Proxy steer merging, and endpoint normalization.
+replacement, Proxy steer merging, offloaded-entry resolution, and endpoint
+normalization.
 
 ## Known limits (frozen Hub contract)
 
@@ -148,9 +160,8 @@ replacement, Proxy steer merging, and endpoint normalization.
   subscriber. `session/resume` is used lazily when a prompt fails with
   `session_not_found` / `node_offline`, or from the header's 再開 action, and
   never while a turn is active.
-- Offloaded entry blobs (over the node's 256 KiB threshold) currently show the
-  recorded `payload.text` fallback; tool arguments/outputs that were offloaded
-  are not fetched yet.
+- Offloaded entry blobs are fetched one HTTP GET per entry after a session's
+  last history page, so a long session still reads the whole history first.
 - Images/attachments are not part of the v1 composer.
 - `_hub/sessions.list` is limited to 1000 sessions and has no pagination.
 - `SessionSummary.title` is normally null; the sidebar derives a title from the
