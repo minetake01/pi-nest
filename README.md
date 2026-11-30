@@ -11,9 +11,9 @@ Piベース自作コーディングエージェントハーネスのモノレポ
 
 ## 要件
 
-- Node.js 24（`v24.22.1` で検証）
+- Node.js 26（`v26.13.1` で検証）
 - pnpm 11（`11.25.0` で検証）
-- TypeScript strict / ESM / NodeNext
+- TypeScript 7 strict / ESM / NodeNext
 - Git（`meta-runner` の Harness ブランチ操作と `pi-node` のプロジェクト解決）
 
 ## コマンド

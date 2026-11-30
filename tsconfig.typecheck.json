@@ -7,17 +7,16 @@
     "declarationMap": false,
     "sourceMap": false,
     "rootDir": ".",
-    "baseUrl": ".",
     "paths": {
-      "@pi-nest/shared": ["packages/shared/src/index.ts"],
-      "@pi-nest/hub": ["packages/hub/src/index.ts"],
-      "@pi-nest/hub-sync": ["packages/plugins/hub-sync/src/index.ts"],
-      "@pi-nest/memory": ["packages/plugins/memory/src/index.ts"],
-      "@pi-nest/observer": ["packages/plugins/observer/src/index.ts"],
-      "@pi-nest/guard": ["packages/plugins/guard/src/index.ts"],
-      "@pi-nest/pi-node": ["packages/pi-node/src/index.ts"],
-      "@pi-nest/pi-node/host": ["packages/pi-node/src/host.ts"],
-      "@pi-nest/meta-runner": ["packages/meta-runner/src/index.ts"]
+      "@pi-nest/shared": ["./packages/shared/src/index.ts"],
+      "@pi-nest/hub": ["./packages/hub/src/index.ts"],
+      "@pi-nest/hub-sync": ["./packages/plugins/hub-sync/src/index.ts"],
+      "@pi-nest/memory": ["./packages/plugins/memory/src/index.ts"],
+      "@pi-nest/observer": ["./packages/plugins/observer/src/index.ts"],
+      "@pi-nest/guard": ["./packages/plugins/guard/src/index.ts"],
+      "@pi-nest/pi-node": ["./packages/pi-node/src/index.ts"],
+      "@pi-nest/pi-node/host": ["./packages/pi-node/src/host.ts"],
+      "@pi-nest/meta-runner": ["./packages/meta-runner/src/index.ts"]
     }
   },
   "include": [
