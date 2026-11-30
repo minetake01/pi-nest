@@ -18,7 +18,7 @@
     "meta": "node packages/meta-runner/dist/main.js"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
