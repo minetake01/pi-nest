@@ -211,7 +211,9 @@ pub struct AppState {
     pub node_filter: Option<String>,
     pub draft: TextEdit,
     pub composer_error: Option<String>,
-    pub pane: rune_kit::PaneState,
+    /// The sidebar's width; its right edge is a grip.
+    pub sidebar_width: f32,
+    sidebar_drag_base: f32,
     /// Which screen and which tab inside it.
     pub screen: Screen,
     pub session_tab: SessionTab,
@@ -313,7 +315,8 @@ impl AppState {
             node_filter: None,
             draft: TextEdit::new(""),
             composer_error: None,
-            pane: rune_kit::PaneState::new(crate::tokens::measure::SIDEBAR),
+            sidebar_width: crate::tokens::measure::SIDEBAR,
+            sidebar_drag_base: crate::tokens::measure::SIDEBAR,
             screen: Screen::Session,
             session_tab: SessionTab::Chat,
             ops_tab: OpsTab::Overview,
@@ -2135,6 +2138,28 @@ impl AppState {
     pub fn reset_chat_width(&mut self) {
         self.chat_width = crate::tokens::measure::CHAT;
         self.chat_drag_base = self.chat_width;
+    }
+
+    /// The sidebar's grip works like the chat rails: the drag is measured from
+    /// the width at the press.
+    pub fn begin_sidebar_resize(&mut self) {
+        self.sidebar_drag_base = self.sidebar_width;
+    }
+
+    pub fn set_sidebar_width(&mut self, width: f32) {
+        self.sidebar_width = width.round().clamp(
+            crate::tokens::measure::SIDEBAR_MIN,
+            crate::tokens::measure::SIDEBAR_MAX,
+        );
+    }
+
+    pub fn sidebar_drag_base(&self) -> f32 {
+        self.sidebar_drag_base
+    }
+
+    pub fn reset_sidebar_width(&mut self) {
+        self.sidebar_width = crate::tokens::measure::SIDEBAR;
+        self.sidebar_drag_base = self.sidebar_width;
     }
 
     /// The transcript as rows, folding long runs of identical tool calls.

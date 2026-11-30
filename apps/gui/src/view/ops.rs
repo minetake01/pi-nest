@@ -48,6 +48,7 @@ fn header(state: &AppState, k: &Kit) -> El {
         .to_owned();
     row()
         .key("ops-head")
+        .window_drag()
         .w_full()
         .h(size::HEAD)
         .px(space::S5)

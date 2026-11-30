@@ -262,7 +262,9 @@ cargo test --test visual               # every scene renders and says what it mu
 ```
 
 `scripts/verify-layout.ps1` renders `design`, `trajectory` and `ops` and compares
-22 landmark sizes with the design's numbers (within 1 pt). The `design` scene
+24 landmarks' positions and sizes with the drawings' (within 1 pt). The window
+draws no band above the content — the header is where it is dragged — so the
+drawings' coordinates are the window's. The `design` scene
 reproduces the drawing's own content — two nodes, four sections, the folded run,
 the compaction boundary, the drawn transcript — so a screenshot of it can be
 held beside the drawing.
@@ -272,8 +274,7 @@ renders as edge maps (design red, app green, agreement yellow) and reports, per
 30 pt band, the vertical shift that would align them. That is how the tab strip,
 the palette, the font order and the title bar were found to differ. What it
 cannot remove: the browser's text rasterization differs from Rune's by a pixel
-here and there, and the app's content starts 48 pt lower because the drawings
-have no window chrome.
+here and there.
 
 ## Known limits (frozen Hub contract)
 

@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Collapsible, Kit, Markdown, TextArea};
+use rune_kit::{Button, ButtonVariant, Collapsible, Kit, Markdown, MarkdownStyle, TextArea};
 
 use crate::app::AppState;
 use crate::model::{
@@ -221,7 +221,6 @@ fn render_item(state: &AppState, index: usize) -> El {
                 .max_w(measure::CHAT * 0.78)
                 .py(space::S3)
                 .px(space::S4)
-                .mb(space::S5)
                 .gap(space::S1)
                 .radius(radius::R2)
                 .fill(if *steer { k.c.warning.bg } else { k.c.layer_03 })
@@ -229,27 +228,37 @@ fn render_item(state: &AppState, index: usize) -> El {
                     [0.0, 0.0, 0.0, if *steer { 2.0 } else { 0.0 }],
                     k.c.warning.fg,
                 )
-                .child(if *pending {
-                    text("送信中…").font(k.ty.small).color(k.c.text_faint)
-                } else {
-                    el().w(0.0).h(0.0)
-                })
+                .children(pending.then(|| text("送信中…").font(k.ty.small).color(k.c.text_faint)))
                 .child(
                     text(body)
-                        .font(k.ty.body)
+                        .font(k.ty.ui.lh(size::KV_LINE))
                         .color(k.c.text_base)
                         .wrap_anywhere(),
                 );
             bubble = bubble.key(format!("{key}:bubble"));
-            row().key(key).w_full().justify_end().child(bubble)
+            // `.u { margin-bottom: 16px }`; virtual rows are measured by their
+            // own box, so the gap is padding.
+            row()
+                .key(key)
+                .w_full()
+                .pb(space::S5)
+                .justify_end()
+                .child(bubble)
         }
         ItemKind::AssistantText {
             text: body,
             streaming,
-        } => col().key(key).w_full().mb(space::S5).child(
+        } => col().key(key).w_full().pb(space::S3).child(
+            // The drawing's `.a p`: the body's 13/20 type, 8 between
+            // paragraphs, and the tool lines follow right under it.
             Markdown::new(body.as_str())
                 .streaming(*streaming)
                 .selectable(true)
+                .style(
+                    MarkdownStyle::from_kit(k)
+                        .body_font(k.ty.ui.lh(size::KV_LINE))
+                        .paragraph_margin(0.0, space::S3),
+                )
                 .build(k),
         ),
         ItemKind::Thinking {
@@ -405,31 +414,42 @@ fn tool_line(
     }));
     // The guard's reason sits under the line it stopped, as a red rail.
     if let Some(guard) = &guard {
+        // The drawing's `.gb`: 12/20 body ink on the guard fill, a 2pt red
+        // rail, 4×8 padding, 2 above and 8 below, 12 in; the action in mono.
+        let action = guard
+            .action
+            .clone()
+            .unwrap_or_else(|| guard.tool_name.clone());
+        let line = |value: String, font: rune::TextStyle| {
+            text(value)
+                .font(font.lh(size::KV_LINE))
+                .color(k.c.text_base)
+        };
+        let rail = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .radius(radius::R1)
+            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.danger.fg)
+            .fill(color::guard_fill())
+            .py(space::S2)
+            .px(space::S3)
+            .child(line("guard: ".to_owned(), k.ty.text_xsmall))
+            .child(line(action, k.ty.mono))
+            .child(
+                line(
+                    format!(" は{}（{}）", guard.detail, guard.mode),
+                    k.ty.text_xsmall,
+                )
+                .grow(1.0)
+                .wrap_anywhere(),
+            );
         block = block.child(
             row()
                 .w_full()
-                .mb(space::S3)
-                .ml(space::S4)
-                .radius(radius::R1)
-                .border_sides([0.0, 0.0, 0.0, 2.0], k.c.danger.fg)
-                .fill(color::guard_fill())
-                .py(space::S2)
-                .px(space::S3)
-                .child(
-                    text(format!(
-                        "guard: {} は{}（{}）",
-                        guard
-                            .action
-                            .clone()
-                            .unwrap_or_else(|| guard.tool_name.clone()),
-                        guard.detail,
-                        guard.mode
-                    ))
-                    .font(k.ty.small)
-                    .color(color::failure_text())
-                    .grow(1.0)
-                    .wrap_anywhere(),
-                ),
+                .pt(space::S1)
+                .pb(space::S3)
+                .pl(space::S4)
+                .child(rail),
         );
     }
     if open {
@@ -674,18 +694,24 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
         } else {
             format!("branch summary · {body}")
         };
-        // Virtual rows are measured by their own box, so the drawing's
-        // `margin: 24px 0` is padding here.
-        return col().key(item.id.clone()).w_full().py(space::S5).child(
-            row()
-                .w_full()
-                .h(size::COMP_RULE)
-                .gap(space::S3)
-                .center_y()
-                .child(dashed_rule(k))
-                .child(text(label).font(k.ty.small).color(k.c.text_faint))
-                .child(dashed_rule(k)),
-        );
+        // The drawing's `.comp { margin: 16px 0 }` on a 20pt line. Virtual
+        // rows are measured by their own box, so the margins are padding; the
+        // one above collapses with the 8 the row before already leaves.
+        return col()
+            .key(item.id.clone())
+            .w_full()
+            .pt(space::S5 - space::S3)
+            .pb(space::S5)
+            .child(
+                row()
+                    .w_full()
+                    .h(size::KV_LINE)
+                    .gap(space::S3)
+                    .center_y()
+                    .child(dashed_rule(k))
+                    .child(text(label).font(k.ty.small).color(k.c.text_faint))
+                    .child(dashed_rule(k)),
+            );
     }
     row()
         .key(item.id.clone())
@@ -749,9 +775,10 @@ fn composer(state: &AppState, k: &Kit) -> El {
     let mut box_ = col()
         .key("composer")
         .w(measure::CHAT)
-        .py(space::S3)
-        .px(space::S4)
-        .gap(space::S3)
+        // ox-sizing: border-box with a 1pt border: the padding sits inside it.
+        .py(space::S3 + size::HAIRLINE)
+        .px(space::S4 + size::HAIRLINE)
+        .gap(0.0)
         .radius(radius::R2)
         .fill(k.c.layer_01)
         .border(size::HAIRLINE, k.c.border_base)
@@ -766,11 +793,14 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .read_only(closed)
                 .on_submit(|s: &mut AppState, tx| s.send_current(tx))
                 .build(k)
-                .key("composer-input"),
+                .key("composer-input")
+                // The drawing's .ph is a 40pt field above the bar.
+                .min_h(40.0),
         )
         .child(
             row()
                 .w_full()
+                .h(26.0)
                 .gap(space::S3)
                 .center_y()
                 .child(rune::icon(&icons::PLUS, 10.0).color(k.c.text_faint))
@@ -797,9 +827,13 @@ fn under(state: &AppState, k: &Kit) -> El {
     row()
         .key("chat-under")
         .w_full()
-        .h(size::SEC)
+        // .under: one 20pt line (the body's), 4 above and 8 below, items 12 apart.
+        .h(size::KV_LINE)
+        .mt(space::S2)
+        .mb(space::S3)
+        .center_y()
         .justify_center()
-        .gap(space::S5)
+        .gap(space::S4)
         .child(
             text(format!("{turns} ターン · {} ステップ", stats.steps))
                 .font(k.ty.small)

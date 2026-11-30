@@ -102,6 +102,10 @@ pub fn body(state: &AppState, k: &Kit) -> El {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
+                    // The drawing's `.split { margin-top: 8px }`.
+                    .mt(space::S3)
+                    // The border is outside the content, as order-top is.
+                    .pt(size::HAIRLINE)
                     .border_sides([size::HAIRLINE, 0.0, 0.0, 0.0], k.c.border_base)
                     .child(list)
                     .child(inspector(state, data, &rows, k)),
@@ -281,7 +285,8 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
     let mut wrap = col()
         .key("traj-lanes")
         .w_full()
-        .py(space::S2)
+        // `.lane-wrap` pads 4 inside a 1pt border the box does not include.
+        .py(space::S2 + size::HAIRLINE)
         .radius(radius::R1)
         .border(size::HAIRLINE, k.c.border_base)
         .fill(k.c.bg_base);

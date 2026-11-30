@@ -33,10 +33,11 @@ pub fn sidebar(state: &AppState, k: &Kit) -> El {
         .header_padding(0.0, 0.0)
         .header_gap(0.0)
         .row_gap(0.0)
-        .header(header)
-        .footer(footer(state, k));
+        .header(header);
 
-    sidebar
+    // The footer sits on the sidebar's bottom edge, as the drawing's `.sfoot`;
+    // the kit's footer slot pads it, so it is attached here instead.
+    let list = sidebar
         .virtual_rows(
             state.inbox.len(),
             |s: &AppState, index| match s.inbox.get(index) {
@@ -53,11 +54,22 @@ pub fn sidebar(state: &AppState, k: &Kit) -> El {
             |s: &AppState, index| build_row(s, index),
         )
         .build(k)
+        .grow(1.0)
+        .min_h(0.0);
+    col()
+        .key("sidebar-pane")
+        .w(state.sidebar_width)
+        .h_full()
+        .min_h(0.0)
+        .fill(k.c.bg_deep)
+        .child(list)
+        .child(footer(state, k))
 }
 
 fn brand(_state: &AppState, k: &Kit) -> El {
     row()
         .key("sidebar-brand")
+        .window_drag()
         .w_full()
         .h(size::BRAND)
         .px(space::S4)

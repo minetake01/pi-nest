@@ -68,9 +68,6 @@ pub mod size {
     pub const FOLD: f32 = 24.0;
     /// A compaction or branch boundary row in the trajectory.
     pub const BOUNDARY: f32 = 24.0;
-    /// The compaction rule in the chat: its text line, with the section rhythm
-    /// (16 above and below) carrying the rest of the gap.
-    pub const COMP_RULE: f32 = 16.0;
     /// A badge, and the small one on the 運用 row.
     pub const BADGE: f32 = 18.0;
     pub const BADGE_SM: f32 = 16.0;
@@ -79,6 +76,8 @@ pub mod size {
 /// The widths the screens keep fixed.
 pub mod measure {
     pub const SIDEBAR: f32 = 272.0;
+    pub const SIDEBAR_MIN: f32 = 200.0;
+    pub const SIDEBAR_MAX: f32 = 480.0;
     pub const CHAT: f32 = 760.0;
     pub const CHAT_MIN: f32 = 520.0;
     pub const CHAT_MAX: f32 = 980.0;

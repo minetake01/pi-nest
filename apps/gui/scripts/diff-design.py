@@ -8,8 +8,8 @@ then finds, per horizontal band, the vertical shift that would make the app's
 edges line up with the design's. A band that only aligns after a shift is an
 element whose position is wrong, and the shift is the error.
 
-The app draws the window's title bar above the content; the drawings have no
-chrome, so the app is shifted up by CHROME before the comparison (48 points).
+The window draws nothing above the content, so the two line up as they are;
+CHROME (an optional fourth argument) shifts the app up for a render that does.
 
 Usage:
     python diff-design.py <design.png> <app.png> <out-dir> [chrome]
@@ -22,7 +22,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-CHROME = 48
+CHROME = 0
 BAND = 30
 SHIFT_RANGE = 12
 

@@ -13,12 +13,12 @@ mod ops;
 pub mod trajectory;
 mod widgets;
 
-use rune::{Cx, El, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Kit, SplitView};
+use rune::{Cursor, Cx, El, Phase, col, el, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Connection, SessionTab};
 use crate::model::{NeedsHumanInfo, short_id, truncate};
-use crate::tokens::{size, space};
+use crate::tokens::{measure, size, space};
 
 use widgets::{banner_row, evidence_chips, status_chip};
 
@@ -133,17 +133,47 @@ fn shell(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             })
     };
 
-    SplitView::new(main)
-        .sidebar(
-            &state.pane,
-            |s: &mut AppState| &mut s.pane,
-            inbox::sidebar(state, k),
+    // The drawing is two columns and nothing above them: the sidebar, its 1pt
+    // rule, and the main pane, from the window's top edge down. The rule is
+    // also the sidebar's grip.
+    // `.side` is 272 wide with its 1pt rule inside, so the rule is the
+    // sidebar's own right border and the main pane starts at 272.
+    row()
+        .key("shell")
+        .w_full()
+        .h_full()
+        .fill(k.c.page)
+        .child(
+            inbox::sidebar(state, k)
+                .border_sides([0.0, size::HAIRLINE, 0.0, 0.0], k.c.border_base)
+                .child(sidebar_grip()),
         )
-        // The drawing has no card around the content: it meets the sidebar
-        // at a hairline and runs to the window's edges.
-        .flat_main(true)
-        .frame_inset(0.0)
-        .build(k)
+        .child(main.grow(1.0).min_w(0.0))
+}
+
+/// A 6pt hit area over the sidebar's right rule: dragging it sets the width,
+/// a double press restores the drawing's 272.
+fn sidebar_grip() -> El {
+    el().key("sidebar-grip")
+        .role("separator")
+        .label("サイドバーの幅")
+        .pin(None, Some(0.0), Some(-(measure::GRIP / 2.0)), Some(0.0))
+        .w(measure::GRIP)
+        .child(
+            el().w_full()
+                .h_full()
+                .hit()
+                .cursor(Cursor::ResizeEw)
+                .on_drag(|s: &mut AppState, drag, _tx| match drag.phase {
+                    Phase::Down => s.begin_sidebar_resize(),
+                    Phase::Move => {
+                        let base = s.sidebar_drag_base();
+                        s.set_sidebar_width(base + drag.dx);
+                    }
+                    Phase::Up => {}
+                })
+                .on_double_press(|s: &mut AppState| s.reset_sidebar_width()),
+        )
 }
 
 pub fn connection_text(state: &AppState) -> String {
@@ -218,6 +248,8 @@ fn main_header(state: &AppState, k: &Kit) -> El {
     // project and node it belongs to, then the actions at the far right.
     row()
         .key("main-header")
+        // With no title bar above, the header is where the window is held.
+        .window_drag()
         .w_full()
         .h(size::HEAD)
         .px(space::S5)

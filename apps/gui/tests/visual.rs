@@ -186,7 +186,8 @@ fn scenes_have_the_expected_structure_and_text() {
     // compaction marked, so the drawing and the window can be held together.
     let design = run_scene(&dir, "design");
     assert!(has(&design, "ほか 12 件のツール呼び出し · 1m04s"));
-    assert!(has(&design, "guard: git.push"));
+    assert!(has(&design, "git.push"));
+    assert!(has(&design, "は人間のレビュー前に実行できません（active）"));
     assert!(has(&design, "compaction · 214k → 18k tok"));
     assert!(has(&design, "GUI 改善のための現状分析"));
     assert!(has(&design, "要対応"));
