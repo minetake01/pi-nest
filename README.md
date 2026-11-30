@@ -1,5 +1,9 @@
 # PiNest
 
+[![CI](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml)
+[![GUI](https://github.com/minetake01/pi-nest/actions/workflows/gui.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/gui.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Piベース自作コーディングエージェントハーネスのモノレポです。Phase 4 まで完了し、
 `packages/meta-runner` による Scale 3（俯瞰 Pi）の非同期実行、カーソル CAS に
 よる直列処理、冪等 Memory パッチ、Harness Git Repo の専用ブランチ改修と
@@ -24,6 +28,27 @@ pnpm meta        # ビルド済み meta-runner を起動
 ```
 
 `pi-node` は `node packages/pi-node/dist/main.js` で起動します。
+
+## CI / CD
+
+| ワークフロー | トリガー | 内容 |
+|---|---|---|
+| `ci.yml` | `main` への push、すべての PR | Ubuntu / Windows の両方で `pnpm install --frozen-lockfile`、`typecheck`、`build`、`test` |
+| `gui.yml` | `apps/gui/**` の変更 | Windows で `cargo fmt --check`、`clippy -D warnings`、`cargo test`（全シーンのヘッドレス描画を含む） |
+| `release.yml` | `v*` タグの push | TypeScript の検証が通ってから `pinest-gui.exe` をリリースビルドし、zip と SHA256SUMS を GitHub Release に添付 |
+
+テストは兄弟パッケージを `node_modules` 経由（`dist`）で import するため、CI では
+`build` の後に実行します。GUI は Windows 専用なので Windows ランナーだけで動かし、
+GPU のないランナーでは Rune が WARP にフォールバックします。
+
+リリースは次の手順です。
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+同じタグで再実行すると、ビルドし直した exe を `--clobber` で差し替えます。
 
 ## 構成
 
@@ -595,3 +620,7 @@ fake agent でオーケストレーションを検証します。
   `user_bash`、lifecycle script、資格情報を使う経路は対象外です。
 - Memory state v1 からの移行は実装していません。開発中のため、既存の
   `memory/v1/scopes/*/state.json` は削除して再構築してください。
+
+## ライセンス
+
+MIT。詳細は [LICENSE](LICENSE) を参照してください。

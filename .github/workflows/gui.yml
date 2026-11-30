@@ -1,0 +1,43 @@
+name: GUI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/gui/**"
+      - ".github/workflows/gui.yml"
+  pull_request:
+    paths:
+      - "apps/gui/**"
+      - ".github/workflows/gui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: windows / x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/gui
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/gui -> target
+      # rustup installs the toolchain and the rustfmt / clippy components
+      # declared in apps/gui/rust-toolchain.toml.
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      # tests/visual.rs renders every scene through the real binary; the
+      # Windows runner has no hardware D3D12 adapter, so Rune uses WARP.
+      - run: cargo test
