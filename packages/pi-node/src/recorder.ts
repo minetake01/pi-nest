@@ -13,6 +13,7 @@ import {
   type HostOs,
   type HubEventWriter,
   type HubBlobStore,
+  type GuardDecisionPayload,
   type ProxyDecisionPayload,
   type ProxyNeedsHumanPayload,
   type SessionEndPayload,
@@ -92,6 +93,7 @@ export class EventRecorder {
   private fatalError: Error | null = null;
   private readonly pendingSteers: PendingSteer[] = [];
   private readonly recordedEntryIds = new Set<string>();
+  private lastEventId: string | null = null;
 
   constructor(options: EventRecorderOptions) {
     this.options = options;
@@ -333,6 +335,28 @@ export class EventRecorder {
     );
   }
 
+  /**
+   * A guard judgment shares the same tail, so the record of a block is durable
+   * before the tool result carrying the refusal reaches the model.
+   */
+  async appendGuardDecision(
+    payload: GuardDecisionPayload,
+  ): Promise<CanonicalEvent> {
+    return this.enqueueWithResult(() =>
+      this.appendEvent({
+        actor: "guard",
+        kind: "guard_decision",
+        payload,
+        ts: nowRfc3339(),
+      }),
+    );
+  }
+
+  /** The newest event this recorder made durable, used to anchor judgments. */
+  lastRecordedEventId(): string | null {
+    return this.lastEventId;
+  }
+
   private async enqueueEvent(input: {
     actor: Actor;
     kind: EventKind;
@@ -391,6 +415,7 @@ export class EventRecorder {
       ts: input.ts,
     });
     await this.retry(() => this.options.writer.appendEvent(event));
+    this.lastEventId = event.event_id;
     return event;
   }
 
@@ -414,3 +439,5 @@ export class EventRecorder {
     throw lastError;
   }
 }
+
+

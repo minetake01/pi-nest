@@ -6,6 +6,7 @@ import {
   HubHttpClient,
   type MemoryProvider,
   type ProxyNotifier,
+  type SessionPluginContext,
 } from "@pi-nest/shared";
 import { BlobMemoryProvider } from "@pi-nest/memory";
 import type { ObserverJudge } from "@pi-nest/observer";
@@ -153,19 +154,22 @@ export class PiNodeRuntime {
       allow: config.guardAllow,
       ...(logger === undefined ? {} : { logger }),
     };
-    const guarded = (factory: ExtensionFactory): ExtensionFactory =>
-      withGuardExtension(factory, guardOptions);
+    const guarded = (
+      factory: ExtensionFactory,
+      context: SessionPluginContext,
+    ): ExtensionFactory =>
+      withGuardExtension(factory, { ...guardOptions, sink: context.guard });
     const guardedFactoryFor = (
       factoryFor: HarnessFactoryForContext,
     ): HarnessFactoryForContext => {
-      return (context) => guarded(factoryFor(context));
+      return (context) => guarded(factoryFor(context), context);
     };
     const factoryLoader = async (
       revision: string | null,
     ): Promise<HarnessFactoryForContext> => {
       if (options.pluginFactory !== undefined) {
         const factory = options.pluginFactory;
-        return () => guarded(factory);
+        return (context) => guarded(factory, context);
       }
       if (config.harnessDir !== null) {
         return guardedFactoryFor(
@@ -283,3 +287,5 @@ export class PiNodeRuntime {
     return readGitInfo(cwd);
   }
 }
+
+

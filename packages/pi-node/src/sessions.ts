@@ -303,6 +303,11 @@ export class SessionRuntime {
           throw new Error("proxy events are unavailable during the startup probe");
         },
       },
+      guard: {
+        async appendGuardDecision(): Promise<never> {
+          throw new Error("guard events are unavailable during the startup probe");
+        },
+      },
       steer: {
         async steer(): Promise<never> {
           throw new Error("steering is unavailable during the startup probe");
@@ -635,6 +640,10 @@ export class SessionRuntime {
           recorder.appendProxyDecision(payload),
         appendNeedsHuman: (payload) => recorder.appendNeedsHuman(payload),
       },
+      guard: {
+        appendGuardDecision: (payload) =>
+          recorder.appendGuardDecision(payload),
+      },
       steer: {
         steer: (content, evidence) =>
           this.steer(input.sessionId, "proxy", content, evidence),
@@ -729,3 +738,4 @@ export class SessionRuntime {
 }
 
 export { extractContent, stopReasonFor };
+

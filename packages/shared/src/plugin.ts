@@ -4,6 +4,7 @@ import type {
 } from "./acp.js";
 import type { CanonicalEvent } from "./events.js";
 import type { SteeringEvidence } from "./evidence.js";
+import type { GuardDecisionPayload } from "./guard.js";
 import type { HubReader } from "./hub-client.js";
 import type { MemoryProvider, MemoryScope } from "./memory.js";
 import type {
@@ -31,6 +32,15 @@ export interface ProxySteerSink {
 }
 
 /**
+ * The only write surface the guard receives. It shares the recorder tail with
+ * entries and proxy decisions, so a block is durable before the tool result that
+ * carries the refusal reaches the model.
+ */
+export interface GuardDecisionSink {
+  appendGuardDecision(payload: GuardDecisionPayload): Promise<CanonicalEvent>;
+}
+
+/**
  * Best-effort live notifications. The canonical event is the source of truth;
  * a notification is only sent after that event is durable.
  */
@@ -53,6 +63,7 @@ export interface SessionPluginContext {
   reader: HubReader;
   memory: MemoryProvider;
   proxy: ProxyEventSink;
+  guard: GuardDecisionSink;
   steer: ProxySteerSink;
   notify: ProxyNotifier;
   logger?: (message: string) => void;
@@ -69,3 +80,4 @@ export function memoryScopesForProject(
     ? ["global"]
     : ["global", `project:${projectId}`];
 }
+
