@@ -44,10 +44,13 @@ export const ACP_EXTENSION_METHODS = {
   nodesList: "_hub/nodes.list",
   nodesRegister: "_hub/nodes.register",
   nodesHeartbeat: "_hub/nodes.heartbeat",
+  nodesStatus: "_hub/nodes.status",
   sessionsList: "_hub/sessions.list",
   sessionsCreate: "_hub/sessions.create",
   sessionsClaim: "_hub/sessions.claim",
   sessionsSubscribe: "_hub/sessions.subscribe",
+  sessionsOwnership: "_hub/sessions.ownership",
+  nodesChanged: "_hub/nodes.changed",
   sessionSteering: "_session/steering",
   proxyEvent: "_proxy/event",
   proxyNeedsHuman: "_proxy/needs_human",
@@ -58,10 +61,12 @@ export const ACP_EXTENSION_REQUESTS = [
   ACP_EXTENSION_METHODS.nodesList,
   ACP_EXTENSION_METHODS.nodesRegister,
   ACP_EXTENSION_METHODS.nodesHeartbeat,
+  ACP_EXTENSION_METHODS.nodesStatus,
   ACP_EXTENSION_METHODS.sessionsList,
   ACP_EXTENSION_METHODS.sessionsCreate,
   ACP_EXTENSION_METHODS.sessionsClaim,
   ACP_EXTENSION_METHODS.sessionsSubscribe,
+  ACP_EXTENSION_METHODS.sessionsOwnership,
   ACP_EXTENSION_METHODS.sessionSteering,
 ] as const;
 
@@ -69,6 +74,7 @@ export const ACP_EXTENSION_NOTIFICATIONS = [
   ACP_EXTENSION_METHODS.proxyEvent,
   ACP_EXTENSION_METHODS.proxyNeedsHuman,
   ACP_EXTENSION_METHODS.sessionEvent,
+  ACP_EXTENSION_METHODS.nodesChanged,
 ] as const;
 
 export interface NodeProject {
@@ -82,6 +88,26 @@ export interface NodeSessionRegistration {
   generation?: number;
 }
 
+/** What the node's startup probe proved, or why it refused to start. */
+export interface NodeProbeReport {
+  ok: boolean;
+  tools: string[];
+  hooks: string[];
+  memory_available: boolean;
+  guard_blocked: boolean | null;
+  checked_at: string;
+  error?: string;
+}
+
+/** The runtime policy a node is currently running with. */
+export interface NodeRuntimeConfig {
+  observer_mode: "shadow" | "active";
+  observer_model: string | null;
+  guard_mode: "active" | "shadow";
+  guard_allow: string[];
+  blob_threshold_bytes: number;
+}
+
 export interface NodeRegisterParams {
   node_id: string;
   host_os: HostOs;
@@ -92,6 +118,10 @@ export interface NodeRegisterParams {
   epoch?: number;
   projects: NodeProject[];
   sessions?: NodeSessionRegistration[];
+  /** Harness revision the node loaded, so a client can tell which policy runs. */
+  revision?: string | null;
+  probe?: NodeProbeReport | null;
+  config?: NodeRuntimeConfig | null;
 }
 
 export interface NodeRegisterResult {
@@ -105,6 +135,13 @@ export interface HubNodeSummary {
   host_os: HostOs;
   online: boolean;
   projects: NodeProject[];
+  epoch: number;
+  registered_at: string;
+  last_seen_at: string;
+  revision: string | null;
+  probe: NodeProbeReport | null;
+  config: NodeRuntimeConfig | null;
+  sessions: string[];
 }
 
 export type NodesListParams = Record<string, never>;
@@ -122,6 +159,30 @@ export interface SessionsListParams {
 
 export interface SessionsListResult {
   sessions: SessionSummary[];
+}
+
+export interface SessionsOwnershipParams {
+  session_id: string;
+}
+
+/**
+ * Who may write a session right now. `generation` is the fencing token: a node
+ * or UI holding an older one is rejected by the Hub.
+ */
+export interface SessionOwnership {
+  session_id: string;
+  node_id: string;
+  host_os: HostOs;
+  generation: number;
+  active: boolean;
+  released_at: string | null;
+  /** The UI client holding the turn, when one does. */
+  writer: { client_id: string; acquired_at: string } | null;
+  node_online: boolean;
+}
+
+export interface SessionsOwnershipResult {
+  ownership: SessionOwnership | null;
 }
 
 export interface SessionsCreateParams {
@@ -255,12 +316,22 @@ export function parseNodeRegisterParams(
   });
 
   const sessions = record["sessions"];
+  const revision = expectOptionalString(record["revision"], `${path}.revision`);
+  const probe = parseProbeReport(record["probe"], `${path}.probe`);
+  const config = parseRuntimeConfig(record["config"], `${path}.config`);
+  const status = {
+    ...(revision === undefined ? {} : { revision }),
+    ...(probe === null ? {} : { probe }),
+    ...(config === null ? {} : { config }),
+  };
+
   if (sessions === undefined) {
     return {
       node_id: expectString(record["node_id"], `${path}.node_id`),
       host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
       epoch: epoch ?? 0,
       projects,
+      ...status,
     };
   }
 
@@ -272,6 +343,7 @@ export function parseNodeRegisterParams(
     sessions: expectArray(sessions, `${path}.sessions`).map((session, index) =>
       parseNodeSessionRegistration(session, `${path}.sessions[${index}]`),
     ),
+    ...status,
   };
 }
 
@@ -367,6 +439,98 @@ export function parseSessionClaimResult(
   };
 }
 
+function parseProbeReport(
+  value: unknown,
+  path: string,
+): NodeProbeReport | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const record = expectRecord(value, path);
+  const error = expectOptionalString(record["error"], `${path}.error`);
+  return {
+    ok: expectBoolean(record["ok"], `${path}.ok`),
+    tools: expectStringArray(record["tools"], `${path}.tools`),
+    hooks: expectStringArray(record["hooks"], `${path}.hooks`),
+    memory_available: expectBoolean(
+      record["memory_available"],
+      `${path}.memory_available`,
+    ),
+    guard_blocked:
+      record["guard_blocked"] === null || record["guard_blocked"] === undefined
+        ? null
+        : expectBoolean(record["guard_blocked"], `${path}.guard_blocked`),
+    checked_at: expectString(record["checked_at"], `${path}.checked_at`),
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+function parseRuntimeConfig(
+  value: unknown,
+  path: string,
+): NodeRuntimeConfig | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const record = expectRecord(value, path);
+  return {
+    observer_mode: expectEnum(record["observer_mode"], `${path}.observer_mode`, [
+      "shadow",
+      "active",
+    ]),
+    observer_model: expectNullableString(
+      record["observer_model"],
+      `${path}.observer_model`,
+    ),
+    guard_mode: expectEnum(record["guard_mode"], `${path}.guard_mode`, [
+      "active",
+      "shadow",
+    ]),
+    guard_allow: expectStringArray(record["guard_allow"], `${path}.guard_allow`),
+    blob_threshold_bytes: expectInteger(
+      record["blob_threshold_bytes"],
+      `${path}.blob_threshold_bytes`,
+      { min: 0 },
+    ),
+  };
+}
+
+export function parseSessionsOwnershipParams(
+  value: unknown,
+  path = "params",
+): SessionsOwnershipParams {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+  };
+}
+
+export interface NodeStatusParams {
+  node_id: string;
+  epoch: number;
+  revision: string | null;
+  probe: NodeProbeReport | null;
+  config: NodeRuntimeConfig | null;
+}
+
+export function parseNodeStatusParams(
+  value: unknown,
+  path = "params",
+): NodeStatusParams {
+  const record = expectRecord(value, path);
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    epoch: expectInteger(record["epoch"], `${path}.epoch`, { min: 0 }),
+    revision: expectNullableString(record["revision"], `${path}.revision`),
+    probe: parseProbeReport(record["probe"], `${path}.probe`),
+    config: parseRuntimeConfig(record["config"], `${path}.config`),
+  };
+}
+
+export interface NodesChangedNotification {
+  nodes: HubNodeSummary[];
+}
+
 export function parseHubNodeSummary(
   value: unknown,
   path = "node",
@@ -380,6 +544,16 @@ export function parseHubNodeSummary(
       (project, index) =>
         parseNodeProject(project, `${path}.projects[${index}]`),
     ),
+    epoch: expectInteger(record["epoch"], `${path}.epoch`, { min: 0 }),
+    registered_at: expectString(
+      record["registered_at"],
+      `${path}.registered_at`,
+    ),
+    last_seen_at: expectString(record["last_seen_at"], `${path}.last_seen_at`),
+    revision: expectNullableString(record["revision"], `${path}.revision`),
+    probe: parseProbeReport(record["probe"], `${path}.probe`),
+    config: parseRuntimeConfig(record["config"], `${path}.config`),
+    sessions: expectStringArray(record["sessions"], `${path}.sessions`),
   };
 }
 
@@ -669,3 +843,9 @@ export function parseProxyNeedsHumanNotification(
       : { options: expectStringArray(options, `${path}.options`) }),
   };
 }
+
+
+
+
+
+

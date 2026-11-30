@@ -12,6 +12,8 @@ import {
   type AnyRequest,
   type JsonRpcId,
   type NodeProject,
+  type NodeProbeReport,
+  type NodeRuntimeConfig,
   type NodeSessionRegistration,
   type SessionClaimResult,
 } from "@pi-nest/shared";
@@ -103,12 +105,33 @@ export class NodeTransport {
     })) as SessionClaimResult;
   }
 
+  /**
+   * Publish the policy this node actually runs: the harness revision, what the
+   * startup probe proved, and the runtime configuration. Called after the probe
+   * because the probe is what makes those answers true.
+   */
+  async reportStatus(status: {
+    revision: string | null;
+    probe: NodeProbeReport | null;
+    config: NodeRuntimeConfig | null;
+  }): Promise<void> {
+    if (this.ws === null || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    await this.request(ACP_EXTENSION_METHODS.nodesStatus, {
+      node_id: this.options.nodeId,
+      epoch: this.epoch,
+      revision: status.revision,
+      probe: status.probe,
+      config: status.config,
+    });
+  }
+
   send(message: AnyMessage): void {
     if (this.ws === null || this.ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    this.ws.send(JSON.stringify(message));
-  }
+    this.ws.send(JSON.stringify(message));  }
 
   /**
    * Best-effort live notification. The canonical event is the source of truth;

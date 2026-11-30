@@ -10,10 +10,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   newUuidv7,
+  nowRfc3339,
   type HubBlobStore,
   type HubEventWriter,
   type HubReader,
   type MemoryProvider,
+  type NodeProbeReport,
   type NodeSessionRegistration,
   type ProxyNotifier,
   type SessionEndReason,
@@ -284,7 +286,8 @@ export class SessionRuntime {
   async probe(
     cwd: string,
     expectations: ProbeExpectations = {},
-  ): Promise<void> {
+  ): Promise<NodeProbeReport> {
+    const checkedAt = nowRfc3339();
     const memory = this.deps.memoryForSession(null);
     const probeId = newUuidv7();
     const context: SessionPluginContext = {
@@ -383,6 +386,15 @@ export class SessionRuntime {
       if (expectations.expectGuardBlock === true) {
         await assertGuardBlocksProbe(session);
       }
+      return {
+        ok: true,
+        tools: [...names].sort(),
+        hooks: [...handlers].sort(),
+        memory_available: true,
+        guard_blocked:
+          expectations.expectGuardBlock === true ? true : null,
+        checked_at: checkedAt,
+      };
     } finally {
       session.dispose();
     }
@@ -740,5 +752,6 @@ export class SessionRuntime {
 }
 
 export { extractContent, stopReasonFor };
+
 
 

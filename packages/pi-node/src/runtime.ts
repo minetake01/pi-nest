@@ -5,6 +5,7 @@ import {
   ACP_EXTENSION_METHODS,
   HubHttpClient,
   type MemoryProvider,
+  type NodeProbeReport,
   type ProxyNotifier,
   type SessionPluginContext,
 } from "@pi-nest/shared";
@@ -48,6 +49,8 @@ export class PiNodeRuntime {
   private readonly transport: NodeTransport;
   private readonly bridge: AcpBridge;
   private readonly revisions: RevisionStore | null;
+  private activeRevision: string | null = null;
+  private probeReport: NodeProbeReport | null = null;
   private readonly factoryLoader: (
     revision: string | null,
   ) => Promise<HarnessFactoryForContext>;
@@ -257,6 +260,7 @@ export class PiNodeRuntime {
       if (this.revisions !== null) {
         await this.revisions.markHealthy(this.revisions.active);
       }
+      await this.reportStatus();
       this.started = true;
     } catch (error) {
       await this.transport.stop().catch(() => undefined);
@@ -267,8 +271,25 @@ export class PiNodeRuntime {
   private async activateRevision(revision: string | null): Promise<void> {
     const factory = await this.factoryLoader(revision);
     this.sessions.setPluginFactoryFor(factory);
-    await this.sessions.probe(this.config.stateDir, {
+    const probe = await this.sessions.probe(this.config.stateDir, {
       expectGuardBlock: this.config.guardMode === "active",
+    });
+    this.activeRevision = revision ?? null;
+    this.probeReport = probe;
+  }
+
+  /** Tell the Hub which revision, probe result and policy this node runs. */
+  private async reportStatus(): Promise<void> {
+    await this.transport.reportStatus({
+      revision: this.activeRevision,
+      probe: this.probeReport,
+      config: {
+        observer_mode: this.config.observerMode,
+        observer_model: this.config.observerModel,
+        guard_mode: this.config.guardMode,
+        guard_allow: [...this.config.guardAllow],
+        blob_threshold_bytes: this.config.blobThresholdBytes,
+      },
     });
   }
 
@@ -287,5 +308,6 @@ export class PiNodeRuntime {
     return readGitInfo(cwd);
   }
 }
+
 
 

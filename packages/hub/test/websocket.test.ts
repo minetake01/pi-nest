@@ -258,4 +258,111 @@ describe("WebSocket transport", () => {
       await node.close();
     }
   });
+
+  it("publishes the revision, probe and policy the node reports", async () => {
+    const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+          node_id: "node-a",
+          host_os: "linux",
+          epoch: 3,
+          projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+
+      node.send(
+        jsonRpcRequest(2, ACP_EXTENSION_METHODS.nodesStatus, {
+          node_id: "node-a",
+          epoch: 3,
+          revision: "rev-7",
+          probe: {
+            ok: true,
+            tools: ["memory_get"],
+            hooks: ["session_start"],
+            memory_available: true,
+            guard_blocked: true,
+            checked_at: timestamp(0),
+          },
+          config: {
+            observer_mode: "shadow",
+            observer_model: "opencode-go/deepseek-v4.1-flash",
+            guard_mode: "active",
+            guard_allow: [],
+            blob_threshold_bytes: 262144,
+          },
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(2)));
+
+      ui.send(jsonRpcRequest(10, ACP_EXTENSION_METHODS.nodesList));
+      const result = resultOf(await ui.next(isResponseWithId(10))) as {
+        nodes: Array<Record<string, unknown>>;
+      };
+      expect(result.nodes[0]).toMatchObject({
+        node_id: "node-a",
+        epoch: 3,
+        revision: "rev-7",
+        probe: expect.objectContaining({ ok: true, guard_blocked: true }),
+        config: expect.objectContaining({ observer_mode: "shadow" }),
+      });
+    } finally {
+      await ui.close();
+      await node.close();
+    }
+  });
+
+  it("reports the owner, generation and writer of a session", async () => {
+    const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+          node_id: "node-a",
+          host_os: "linux",
+          epoch: 1,
+          projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+
+      ui.send(
+        jsonRpcRequest(10, ACP_EXTENSION_METHODS.sessionsCreate, {
+          node_id: "node-a",
+          local_path: "/work",
+        }),
+      );
+      const newSession = await node.next(isNodeRequest("session/new"));
+      if (!("id" in newSession)) {
+        throw new Error("session/new must be a request");
+      }
+      node.send(
+        jsonRpcResultResponse(newSession.id, { sessionId: "session-owned" }),
+      );
+      const created = resultOf(await ui.next(isResponseWithId(10))) as {
+        session_id: string;
+      };
+
+      ui.send(
+        jsonRpcRequest(11, ACP_EXTENSION_METHODS.sessionsOwnership, {
+          session_id: created.session_id,
+        }),
+      );
+      expect(resultOf(await ui.next(isResponseWithId(11)))).toMatchObject({
+        ownership: {
+          session_id: created.session_id,
+          node_id: "node-a",
+          generation: 1,
+          active: true,
+          node_online: true,
+          writer: null,
+        },
+      });
+    } finally {
+      await ui.close();
+      await node.close();
+    }
+  });
 });

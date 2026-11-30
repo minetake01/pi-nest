@@ -3,8 +3,10 @@ import {
   nowRfc3339,
   type HostOs,
   type HubNodeSummary,
+  type NodeProbeReport,
   type NodeProject,
   type NodeRegisterParams,
+  type NodeRuntimeConfig,
 } from "@pi-nest/shared";
 import {
   NodeAlreadyRegisteredError,
@@ -39,6 +41,9 @@ interface NodeState {
   sessions: Map<string, SessionState>;
   registered_at: string;
   last_seen_at: string;
+  revision: string | null;
+  probe: NodeProbeReport | null;
+  config: NodeRuntimeConfig | null;
 }
 
 /**
@@ -109,6 +114,9 @@ export class NodeRegistry {
       sessions: new Map(),
       registered_at: registeredAt,
       last_seen_at: registeredAt,
+      revision: params.revision ?? null,
+      probe: params.probe ?? null,
+      config: params.config ?? null,
     };
 
     this.nodes.set(params.node_id, state);
@@ -130,6 +138,30 @@ export class NodeRegistry {
     state.online = false;
     state.last_seen_at = nowRfc3339();
     return [...state.sessions.keys()];
+  }
+
+  /**
+   * A node reports the policy it actually runs after its startup probe. The
+   * registry keeps the newest report so a client can tell which revision and
+   * configuration are live without asking the node.
+   */
+  updateStatus(
+    nodeId: string,
+    epoch: number,
+    status: {
+      revision: string | null;
+      probe: NodeProbeReport | null;
+      config: NodeRuntimeConfig | null;
+    },
+  ): boolean {
+    const state = this.nodes.get(nodeId);
+    if (state === undefined || state.epoch !== epoch) {
+      return false;
+    }
+    state.revision = status.revision;
+    state.probe = status.probe;
+    state.config = status.config;
+    return true;
   }
 
   heartbeat(nodeId: string, epoch: number): boolean {
@@ -177,12 +209,30 @@ export class NodeRegistry {
   }
 
   list(): HubNodeSummary[] {
-    return [...this.nodes.values()].map((state) => ({
-      node_id: state.node_id,
-      host_os: state.host_os,
-      online: state.online,
-      projects: state.projects.map((project) => ({ ...project })),
-    }));
+    return [...this.nodes.values()].map((state) => toSummary(state));
+  }
+
+  /** The ownership row for a session, or null when no node ever bound it. */
+  ownershipOf(sessionId: string): {
+    node_id: string;
+    host_os: HostOs;
+    generation: number;
+    online: boolean;
+    last_seen_at: string;
+  } | null {
+    const owner = this.sessionOwners.get(sessionId);
+    if (owner === undefined) {
+      return null;
+    }
+    const state = this.nodes.get(owner);
+    const generation = state?.sessions.get(sessionId)?.generation ?? 1;
+    return {
+      node_id: owner,
+      host_os: state?.host_os ?? "linux",
+      generation,
+      online: state?.online ?? false,
+      last_seen_at: state?.last_seen_at ?? "",
+    };
   }
 
   rememberProject(
@@ -309,6 +359,22 @@ export class NodeRegistry {
   }
 }
 
+function toSummary(state: NodeState): HubNodeSummary {
+  return {
+    node_id: state.node_id,
+    host_os: state.host_os,
+    online: state.online,
+    projects: state.projects.map((project) => ({ ...project })),
+    epoch: state.epoch,
+    registered_at: state.registered_at,
+    last_seen_at: state.last_seen_at,
+    revision: state.revision,
+    probe: state.probe,
+    config: state.config,
+    sessions: [...state.sessions.keys()],
+  };
+}
+
 function toView(state: NodeState): RegisteredNode {
   return {
     nodeId: state.node_id,
@@ -321,3 +387,4 @@ function toView(state: NodeState): RegisteredNode {
     lastSeenAt: state.last_seen_at,
   };
 }
+

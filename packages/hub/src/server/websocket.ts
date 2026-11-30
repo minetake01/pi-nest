@@ -23,6 +23,7 @@ import {
   parseJsonRpcMessage,
   parseNodeHeartbeatParams,
   parseNodeRegisterParams,
+  parseNodeStatusParams,
   parseNodesListParams,
   parseProxyEventNotification,
   parseProxyNeedsHumanNotification,
@@ -30,6 +31,7 @@ import {
   parseSessionSteeringParams,
   parseSessionsCreateParams,
   parseSessionsListParams,
+  parseSessionsOwnershipParams,
   parseSessionsSubscribeParams,
   type AnyNotification,
   type AnyRequest,
@@ -37,6 +39,8 @@ import {
   type CanonicalEvent,
   type JsonRpcErrorObject,
   type JsonRpcId,
+  type NodeStatusParams,
+  type SessionOwnership,
 } from "@pi-nest/shared";
 import {
   AuthenticationError,
@@ -483,6 +487,10 @@ export class WebSocketRelay {
         "Node must register before issuing requests",
       );
     }
+    if (request.method === ACP_EXTENSION_METHODS.nodesStatus) {
+      this.handleNodeStatus(client, request, parseNodeStatusParams(request.params));
+      return;
+    }
     const sessionId = sessionIdOf(request.params);
     if (sessionId === null) {
       throw new JsonRpcCallError(
@@ -561,10 +569,52 @@ export class WebSocketRelay {
       }),
     );
     this.logger.info(`Node ${params.node_id} registered (epoch ${params.epoch})`);
+    this.broadcastNodesChanged();
   }
 
-  private handleHeartbeat(client: ClientState, request: AnyRequest): void {
-    const params = parseNodeHeartbeatParams(request.params);
+  private handleNodeStatus(
+    client: ClientState,
+    request: AnyRequest,
+    params: NodeStatusParams,
+  ): void {
+    if (client.role !== "node" || client.nodeId !== params.node_id) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidRequest,
+        "Only the registered node connection may report its status",
+      );
+    }
+    if (
+      client.principal.nodeId !== undefined &&
+      client.principal.nodeId !== params.node_id
+    ) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.forbidden,
+        `This credential is bound to node ${client.principal.nodeId}`,
+      );
+    }
+    if (client.epoch !== params.epoch) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.nodeOffline,
+        `Node ${params.node_id} epoch ${params.epoch} is not the active connection`,
+      );
+    }
+    if (
+      !this.hub.nodes.updateStatus(params.node_id, params.epoch, {
+        revision: params.revision,
+        probe: params.probe,
+        config: params.config,
+      })
+    ) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.nodeOffline,
+        `Node ${params.node_id} is not registered at epoch ${params.epoch}`,
+      );
+    }
+    this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
+    this.broadcastNodesChanged();
+  }
+
+  private handleHeartbeat(client: ClientState, request: AnyRequest): void {    const params = parseNodeHeartbeatParams(request.params);
     if (
       client.principal.nodeId !== undefined &&
       client.principal.nodeId !== params.node_id
@@ -640,6 +690,17 @@ export class WebSocketRelay {
           client,
           jsonRpcResultResponse(request.id, {
             nodes: this.hub.nodes.list(),
+          }),
+        );
+        return;
+      }
+      case ACP_EXTENSION_METHODS.sessionsOwnership: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
+        const params = parseSessionsOwnershipParams(request.params);
+        this.send(
+          client,
+          jsonRpcResultResponse(request.id, {
+            ownership: await this.sessionOwnership(params.session_id),
           }),
         );
         return;
@@ -1457,6 +1518,49 @@ export class WebSocketRelay {
     }
   }
 
+  /**
+   * Node inventory is polled by a UI today, but a node that comes online, drops
+   * or replaces its connection changes ownership of live sessions. Pushing the
+   * inventory keeps a watching client from showing a stale owner for seconds.
+   */
+  private broadcastNodesChanged(): void {
+    const message = {
+      jsonrpc: "2.0",
+      method: ACP_EXTENSION_METHODS.nodesChanged,
+      params: { nodes: this.hub.nodes.list() },
+    } as unknown as AnyNotification;
+    for (const client of this.clients) {
+      if (client.role !== "ui") {
+        continue;
+      }
+      this.send(client, message);
+    }
+  }
+
+  private async sessionOwnership(
+    sessionId: string,
+  ): Promise<SessionOwnership | null> {
+    const owner = await this.hub.database.getSessionOwner(sessionId);
+    if (owner === null) {
+      return null;
+    }
+    const registry = this.hub.nodes.ownershipOf(sessionId);
+    const writer = this.hub.locks.get(sessionId);
+    return {
+      session_id: sessionId,
+      node_id: owner.node_id,
+      host_os: owner.host_os,
+      generation: owner.generation,
+      active: owner.active,
+      released_at: owner.released_at,
+      writer:
+        writer === null
+          ? null
+          : { client_id: writer.owner_id, acquired_at: writer.acquired_at },
+      node_online: registry?.online ?? false,
+    };
+  }
+
   private dropSubscription(client: ClientState, sessionId: string): void {
     const unsubscribe = client.subscriptions.get(sessionId);
     if (unsubscribe === undefined) {
@@ -1494,6 +1598,7 @@ export class WebSocketRelay {
       if (this.nodeConnections.get(nodeId) === client) {
         this.nodeConnections.delete(nodeId);
         this.hub.nodes.markOffline(nodeId, client.epoch);
+        this.broadcastNodesChanged();
       }
 
       for (const [id, pending] of this.pendingNodeRequests) {
@@ -1622,3 +1727,5 @@ function initializeResult(): Record<string, unknown> {
     },
   };
 }
+
+
