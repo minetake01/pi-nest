@@ -498,6 +498,7 @@ describe("HTTP transport", () => {
         harness: "none",
         test: "skipped",
         shadow: "skipped",
+        promotion: "none",
       },
     });
     expect(

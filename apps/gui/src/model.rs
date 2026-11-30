@@ -307,6 +307,9 @@ pub struct MetaRun {
     pub test: String,
     #[serde(default)]
     pub shadow: String,
+    /// `none`, `pending` (waits for a human) or `rejected`.
+    #[serde(default)]
+    pub promotion: String,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]

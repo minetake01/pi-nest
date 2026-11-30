@@ -27,6 +27,15 @@ export const META_SHADOW_OUTCOMES = [
 ] as const;
 export type MetaShadowOutcome = (typeof META_SHADOW_OUTCOMES)[number];
 
+/**
+ * Where a harness branch stands on its way to the base branch. A run without
+ * a branch has nothing to promote (`none`); a branch whose tests and Shadow
+ * comparison passed waits for a human (`pending`); one that did not is
+ * `rejected`. Promotion itself is a human act outside the runner.
+ */
+export const META_PROMOTION_STATES = ["none", "pending", "rejected"] as const;
+export type MetaPromotionState = (typeof META_PROMOTION_STATES)[number];
+
 export const META_RUN_STATUSES = ["completed", "failed"] as const;
 export type MetaRunStatus = (typeof META_RUN_STATUSES)[number];
 
@@ -47,6 +56,7 @@ export interface MetaRunPayload {
   commit?: string;
   test: MetaTestOutcome;
   shadow: MetaShadowOutcome;
+  promotion: MetaPromotionState;
   /** Model messages the run added, so the trajectory can show the meta turn. */
   model?: string;
   error?: string;
@@ -105,6 +115,11 @@ export function parseMetaRunPayload(
     ),
     test: expectEnum(record["test"], `${path}.test`, META_TEST_OUTCOMES),
     shadow: expectEnum(record["shadow"], `${path}.shadow`, META_SHADOW_OUTCOMES),
+    promotion: expectEnum(
+      record["promotion"],
+      `${path}.promotion`,
+      META_PROMOTION_STATES,
+    ),
     ...(branch === undefined ? {} : { branch }),
     ...(commit === undefined ? {} : { commit }),
     ...(model === undefined ? {} : { model }),

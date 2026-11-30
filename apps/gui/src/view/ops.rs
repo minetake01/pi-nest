@@ -246,21 +246,7 @@ fn nodes_section(state: &AppState, k: &Kit) -> El {
         )],
         k,
     ));
-    section = section.child(row_header(
-        &[
-            ("", 14.0),
-            ("ノード", 84.0),
-            ("OS", 58.0),
-            ("revision", 80.0),
-            ("probe", 58.0),
-            ("observer", 132.0),
-            ("guard", 88.0),
-            ("実行中", 44.0),
-            ("応答", 48.0),
-            ("epoch", 34.0),
-        ],
-        k,
-    ));
+    section = section.child(row_header(NODE_COLUMNS, k));
     if state.nodes.is_empty() {
         return section.child(empty_row("ノードが登録されていません", 12, k));
     }
@@ -289,9 +275,13 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
                 .unwrap_or(false)
         })
         .count();
-    let mut observer_cell = row().w(132.0).gap(space::S2).center_y();
+    let mut observer_cell = row().gap(space::S2).center_y();
     if let Some(config) = config {
-        observer_cell = observer_cell.child(muted(config.observer_mode.clone(), k));
+        observer_cell = observer_cell.child(
+            text(config.observer_mode.clone())
+                .font(k.ty.small)
+                .color(k.c.text_base),
+        );
         if observer_failed > 0 {
             observer_cell = observer_cell.child(badge("失敗率 100%", Tone::Warn, k));
         }
@@ -305,41 +295,37 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
             )
         })
         .unwrap_or_else(|| "—".to_owned());
+    // The drawing's ink per column: names and numbers in the body ink, the
+    // OS and the epoch quieter.
     table_row(
+        NODE_COLUMNS,
         vec![
-            row().w(14.0).center().child(dot(if node.online {
+            dot(if node.online {
                 k.c.success.fg
             } else {
                 k.c.text_faint
-            })),
-            cell(truncate(&node.node_id, 12), 84.0, k.c.text_base, k),
-            cell(truncate(&node.host_os, 8), 58.0, k.c.text_muted, k),
-            mono_cell(
-                node.revision.as_deref().unwrap_or("—"),
-                110.0,
-                k.c.text_muted,
-                k,
-            ),
-            row().w(58.0).center_y().child(match probe {
+            }),
+            cell(node.node_id.clone(), k.c.text_base, k),
+            cell(node.host_os.clone(), k.c.text_muted, k),
+            mono_cell(node.revision.as_deref().unwrap_or("—"), k.c.text_base, k),
+            match probe {
                 Some(probe) if probe.ok => badge("合格", Tone::Ok, k),
                 Some(_) => badge("失敗", Tone::Error, k),
                 None => muted("—".to_owned(), k),
-            }),
+            },
             observer_cell,
-            cell(guard, 88.0, k.c.text_muted, k),
+            cell(guard, k.c.text_base, k),
             cell(
                 state_running_sessions(state, node).to_string(),
-                44.0,
-                k.c.text_muted,
+                k.c.text_base,
                 k,
             ),
             cell(
                 relative_time(&node.last_seen_at, state.now),
-                80.0,
-                k.c.text_faint,
+                k.c.text_base,
                 k,
             ),
-            cell(node.epoch.to_string(), 34.0, k.c.text_faint, k),
+            cell(node.epoch.to_string(), k.c.text_muted, k),
         ],
         selected,
         move |s: &mut AppState, tx| s.select_ops_node(id.clone(), tx),
@@ -498,20 +484,7 @@ fn meta_section(state: &AppState, k: &Kit) -> El {
     if let Some(error) = &state.meta_error {
         return section.child(empty_row(error, 12, k));
     }
-    section = section.child(row_header(
-        &[
-            ("実行", 118.0),
-            ("範囲", 92.0),
-            ("開始", 40.0),
-            ("所要", 52.0),
-            ("patch", 66.0),
-            ("harness", 96.0),
-            ("テスト", 40.0),
-            ("Shadow", 48.0),
-            ("結果", 76.0),
-        ],
-        k,
-    ));
+    section = section.child(row_header(META_COLUMNS, k));
     if state.meta_runs.is_empty() {
         return section.child(empty_row("まだ実行記録がありません", 12, k));
     }
@@ -530,61 +503,107 @@ fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
     let duration = crate::view::widgets::seconds_between(&run.started_at, &run.finished_at)
         .map(short_duration)
         .unwrap_or_else(|| "—".to_owned());
-    let patches = format!(
-        "{} +{}",
-        if run.memory_put_ids.is_empty() {
-            "—".to_owned()
-        } else {
-            run.memory_put_ids.len().to_string()
-        },
-        run.memory_retired_ids.len()
-    );
-    let status_badge = if run.status == "ok" {
-        badge("ok", Tone::Ok, k)
-    } else if run.status == "skipped" {
-        badge("skip", Tone::Plain, k)
-    } else {
-        badge(
-            &run.error
+    let failed = run.status == "failed";
+    let dash = || muted("—".to_owned(), k);
+    // "project +2 · 置換 1": what the run asserted, by scope kind, then what
+    // it retired. A failed run asserted nothing.
+    let patch = meta_patch_text(run);
+    let harness = match &run.branch {
+        Some(branch) => mono_cell(branch, k.c.text_muted, k),
+        None if failed => dash(),
+        None => muted("変更なし".to_owned(), k),
+    };
+    let test = match run.test.as_str() {
+        "passed" => badge("合格", Tone::Ok, k),
+        "failed" => badge("不合格", Tone::Error, k),
+        _ => dash(),
+    };
+    let shadow = match run.shadow.as_str() {
+        "error" => badge("エラー", Tone::Error, k),
+        "skipped" => dash(),
+        other => cell(shadow_text(other), k.c.text_base, k),
+    };
+    let last = if failed {
+        cell(
+            run.error
                 .as_deref()
-                .map(|error| format!("中断 · {}", truncate(error, 14)))
+                .map(|error| format!("中断 · {}", truncate(error, 20)))
                 .unwrap_or_else(|| "中断".to_owned()),
-            Tone::Error,
+            color::failure_text(),
             k,
         )
-    };
-    let harness = match (&run.branch, &run.commit) {
-        (Some(branch), _) => branch.clone(),
-        _ => run.harness.clone(),
+    } else {
+        run_state_badge(run, k).unwrap_or_else(dash)
     };
     table_row(
+        META_COLUMNS,
         vec![
-            mono_cell(&truncate(&run.run_id, 14), 118.0, k.c.text_base, k),
-            cell(
-                format!("{} 件 {}→{}", run.event_count, run.from_seq, run.to_seq),
-                120.0,
-                k.c.text_faint,
-                k,
-            ),
+            mono_cell(&run.run_id, k.c.text_base, k),
+            cell(format!("{} 件", run.event_count), k.c.text_muted, k),
             cell(
                 crate::view::widgets::local_time(&run.started_at),
-                40.0,
-                k.c.text_faint,
+                k.c.text_muted,
                 k,
             ),
-            cell(duration, 52.0, k.c.text_base, k),
-            cell(patches, 66.0, k.c.text_muted, k),
-            cell(truncate(&harness, 12), 96.0, k.c.text_muted, k),
-            row()
-                .w(40.0)
-                .center_y()
-                .child(muted(truncate(&run.test, 4), k)),
-            cell(truncate(&run.shadow, 6), 48.0, k.c.text_muted, k),
-            row().w(76.0).center_y().child(status_badge),
+            cell(duration, k.c.text_base, k),
+            if patch.is_empty() {
+                dash()
+            } else {
+                cell(patch, k.c.text_base, k)
+            },
+            harness,
+            test,
+            shadow,
+            last,
         ],
         selected,
         move |s: &mut AppState, tx| s.select_ops_run(id.clone(), tx),
     )
+}
+
+/// The record's outcome words, as the screen says them.
+fn test_text(test: &str) -> &'static str {
+    match test {
+        "passed" => "合格",
+        "failed" => "不合格",
+        _ => "—",
+    }
+}
+
+fn shadow_text(shadow: &str) -> &'static str {
+    match shadow {
+        "identical" => "差分なし",
+        "different" => "差分あり",
+        "error" => "エラー",
+        _ => "—",
+    }
+}
+
+/// Where a run stands: 中断 when it failed, its promotion when it made a
+/// branch, nothing for a run that touched only Memory.
+fn run_state_badge(run: &MetaRun, k: &Kit) -> Option<El> {
+    if run.status == "failed" {
+        return Some(badge("中断", Tone::Error, k));
+    }
+    match run.promotion.as_str() {
+        "pending" => Some(badge("確認待ち", Tone::Warn, k)),
+        "rejected" => Some(badge("却下", Tone::Error, k)),
+        _ => None,
+    }
+}
+
+/// The Memory patch column: `+2 · 置換 1`. The drawing prefixes the scope
+/// (`project +2`), but a `meta_run` record keeps unit ids only, not their
+/// scopes, so the column says what the record holds.
+fn meta_patch_text(run: &MetaRun) -> String {
+    let mut parts = Vec::new();
+    if !run.memory_put_ids.is_empty() {
+        parts.push(format!("+{}", run.memory_put_ids.len()));
+    }
+    if !run.memory_retired_ids.is_empty() {
+        parts.push(format!("置換 {}", run.memory_retired_ids.len()));
+    }
+    parts.join(" · ")
 }
 
 fn memory_table(state: &AppState, k: &Kit) -> El {
@@ -633,16 +652,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
     if let Some(error) = &state.memory_error {
         return section.child(empty_row(error, 12, k));
     }
-    section = section.child(row_header(
-        &[
-            ("スコープ", 76.0),
-            ("ユニット", 188.0),
-            ("内容", 236.0),
-            ("根拠", 34.0),
-            ("更新", 46.0),
-        ],
-        k,
-    ));
+    section = section.child(row_header(MEMORY_COLUMNS, k));
     if state.memory.is_empty() {
         return section.child(empty_row("Memory はまだ空です", 12, k));
     }
@@ -650,34 +660,28 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
     for scope in &state.memory {
         for unit in scope.units.iter().take(4) {
             shown += 1;
+            let unit_id = unit.id.clone();
             section = section.child(
-                row()
-                    .key(format!("memory-unit-{}", unit.id))
-                    .w_full()
-                    .h(size::ROW)
-                    .gap(space::S3)
-                    .center_y()
-                    .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
-                    .child(cell(truncate(&scope.scope, 10), 76.0, k.c.text_faint, k))
-                    .child(mono_cell(&truncate(&unit.id, 26), 188.0, k.c.text_muted, k))
-                    .child(cell(
-                        truncate(&unit.content.replace('\n', " "), 60),
-                        360.0,
-                        k.c.text_base,
-                        k,
-                    ))
-                    .child(cell(
-                        unit.evidence_count.to_string(),
-                        34.0,
-                        k.c.text_muted,
-                        k,
-                    ))
-                    .child(cell(
-                        crate::view::widgets::local_time(&unit.unit_time),
-                        70.0,
-                        k.c.text_faint,
-                        k,
-                    )),
+                table_row(
+                    MEMORY_COLUMNS,
+                    vec![
+                        cell(scope_label(state, &scope.scope), k.c.text_muted, k),
+                        mono_cell(&unit.id, k.c.text_base, k),
+                        cell(unit.content.replace('\n', " "), k.c.text_base, k),
+                        cell(unit.evidence_count.to_string(), k.c.text_base, k),
+                        cell(
+                            crate::view::widgets::local_time(&unit.unit_time),
+                            k.c.text_muted,
+                            k,
+                        ),
+                    ],
+                    false,
+                    move |s: &mut AppState, tx| {
+                        let _ = &unit_id;
+                        s.set_ops_tab(OpsTab::Memory, tx)
+                    },
+                )
+                .key(format!("memory-unit-{}", unit.id)),
             );
         }
     }
@@ -689,6 +693,16 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         ));
     }
     section
+}
+
+/// `project:<id>` as the drawing writes it: the project's name.
+fn scope_label(state: &AppState, scope: &str) -> String {
+    match scope.strip_prefix("project:") {
+        Some(id) => state
+            .project_name(Some(id))
+            .unwrap_or_else(|| crate::model::short_id(id)),
+        None => scope.to_owned(),
+    }
 }
 
 fn memory_units_table(state: &AppState, k: &Kit) -> El {
@@ -732,7 +746,7 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
                     .px(space::S3)
                     .gap(space::S3)
                     .center_y()
-                    .child(mono_cell(&truncate(&unit.id, 34), 260.0, k.c.text_base, k))
+                    .child(mono_cell(&truncate(&unit.id, 34), k.c.text_base, k).w(260.0))
                     .child(
                         text(truncate(&unit.content, 90))
                             .font(k.ty.small)
@@ -768,12 +782,7 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
                 .px(space::S3)
                 .gap(space::S3)
                 .center_y()
-                .child(mono_cell(
-                    &truncate(&tombstone.id, 34),
-                    260.0,
-                    k.c.text_faint,
-                    k,
-                ))
+                .child(mono_cell(&truncate(&tombstone.id, 34), k.c.text_faint, k).w(260.0))
                 .child(
                     text(truncate(&tombstone.reason, 60))
                         .font(k.ty.small)
@@ -799,41 +808,89 @@ fn empty_row(message: &str, pad: i32, k: &Kit) -> El {
         .child(text(message).font(k.ty.small).color(k.c.text_faint))
 }
 
+/// A table's columns as the drawing's browser lays them out at 1440: each
+/// width is the whole `th`/`td` box, 8pt padding on both sides included, and
+/// the last column takes what is left. One list feeds the header and every
+/// row, so a column cannot drift from its title.
+const NODE_COLUMNS: &[(&str, f32)] = &[
+    ("", 23.0),
+    ("ノード", 69.0),
+    ("OS", 66.0),
+    ("harness revision", 99.0),
+    ("起動時 probe", 82.0),
+    ("observer", 139.0),
+    ("guard", 102.0),
+    ("実行中", 49.0),
+    ("最終応答", 60.0),
+    ("epoch", 0.0),
+];
+const META_COLUMNS: &[(&str, f32)] = &[
+    ("実行", 119.0),
+    ("範囲", 53.0),
+    ("開始", 48.0),
+    ("所要", 62.0),
+    ("Memory patch", 122.0),
+    ("harness", 112.0),
+    ("テスト", 52.0),
+    ("Shadow", 67.0),
+    ("昇格", 0.0),
+];
+const MEMORY_COLUMNS: &[(&str, f32)] = &[
+    ("スコープ", 60.0),
+    ("ユニット", 228.0),
+    ("内容", 362.0),
+    ("根拠", 38.0),
+    ("更新", 0.0),
+];
+
+/// One table cell box: the column's width (or the rest, for the last), the
+/// drawing's 8pt side padding, content clipped to it.
+fn column_box(width: f32, content: El) -> El {
+    let cell = row().px(space::S3).center_y().min_w(0.0).child(content);
+    if width > 0.0 {
+        cell.w(width)
+    } else {
+        cell.grow(1.0)
+    }
+}
+
 fn row_header(columns: &[(&str, f32)], k: &Kit) -> El {
     let mut line = row()
         .w_full()
-        .h(size::FOLD)
-        .px(space::S3)
-        .gap(space::S3)
+        .h(size::TH)
         .center_y()
         .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base);
     for (title, width) in columns {
-        line = line.child(
-            text(*title)
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .w(*width),
-        );
+        // A title sets its column in the drawing's table layout, so it is
+        // never cut; a sub-point rounding difference spills into the padding.
+        line = line.child(column_box(
+            *width,
+            text(*title).font(k.ty.small).color(k.c.text_faint),
+        ));
     }
     line
 }
 
 fn table_row(
+    columns: &[(&str, f32)],
     cells: Vec<El>,
     selected: bool,
     on_press: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
 ) -> El {
+    assert_eq!(
+        columns.len(),
+        cells.len(),
+        "a table row must fill exactly its table's columns"
+    );
     let mut line = row()
         .w_full()
         .h(size::ROW)
-        .px(space::S3)
-        .gap(space::S3)
         .center_y()
         .fill(if selected { k_selected() } else { k_none() })
         .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k_line())
         .on_press_tx(on_press);
-    for cell_el in cells {
-        line = line.child(cell_el);
+    for ((_, width), cell_el) in columns.iter().zip(cells) {
+        line = line.child(column_box(*width, cell_el));
     }
     line
 }
@@ -850,16 +907,12 @@ fn k_line() -> rune::Color {
     rune::color::hex("#222222").expect("row line")
 }
 
-fn cell(value: impl Into<String>, width: f32, ink: rune::Color, k: &Kit) -> El {
-    text(value.into())
-        .font(k.ty.small)
-        .color(ink)
-        .w(width)
-        .truncate()
+fn cell(value: impl Into<String>, ink: rune::Color, k: &Kit) -> El {
+    text(value.into()).font(k.ty.small).color(ink).truncate()
 }
 
-fn mono_cell(value: &str, width: f32, ink: rune::Color, k: &Kit) -> El {
-    text(value).font(k.ty.mono).color(ink).w(width).truncate()
+fn mono_cell(value: &str, ink: rune::Color, k: &Kit) -> El {
+    text(value).font(k.ty.mono).color(ink).truncate()
 }
 
 fn inspector(state: &AppState, k: &Kit) -> El {
@@ -1106,11 +1159,11 @@ fn meta_detail(run: &MetaRun, k: &Kit) -> El {
             .font(k.ty.mono)
             .color(k.c.text_base),
     );
-    head = head.child(if run.status == "ok" {
-        badge("ok", Tone::Ok, k)
-    } else {
-        badge("中断", Tone::Error, k)
-    });
+    // The drawing heads the detail with where the run stands: its promotion
+    // when it made a branch, 中断 when it failed, nothing to say otherwise.
+    if let Some(state_badge) = run_state_badge(run, k) {
+        head = head.child(state_badge);
+    }
     let mut body = col().w_full().gap(space::S1).child(head.mt(0.0));
     body = body
         .child(kv(
@@ -1178,8 +1231,20 @@ fn meta_detail(run: &MetaRun, k: &Kit) -> El {
             true,
             k,
         ))
-        .child(kv("テスト", &run.test, measure::KV_KEY_OPS, false, k))
-        .child(kv("Shadow", &run.shadow, measure::KV_KEY_OPS, false, k));
+        .child(kv(
+            "テスト",
+            test_text(&run.test),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ))
+        .child(kv(
+            "Shadow",
+            shadow_text(&run.shadow),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ));
     if let Some(error) = &run.error {
         body = body.child(detail_head("結果", None, k)).child(quote(
             error,

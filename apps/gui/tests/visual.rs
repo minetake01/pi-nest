@@ -221,10 +221,13 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&ops, "実行中のセッション"));
     assert!(has(&ops, "実行中のセッション"));
 
+    // The drawing's meta view: the overview with the branched run picked.
     let meta = run_scene(&dir, "ops-meta");
     assert!(has(&meta, "meta/global"));
-    assert!(has(&meta, "カーソル"));
-    assert!(has(&meta, "直近の範囲"));
+    assert!(has(&meta, "確認待ち"));
+    assert!(has(&meta, "中断 · timeout"));
+    assert!(has(&meta, "meta/835-1079"));
+    assert!(has(&meta, "差分あり"));
 
     let memory = run_scene(&dir, "ops-memory");
     assert!(has(&memory, "global-engineering-principles"));

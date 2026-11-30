@@ -352,6 +352,7 @@ export class MetaRunner {
             ? "passed"
             : "failed",
       shadow: input.report === null ? "skipped" : input.report.shadow.status,
+      promotion: input.report === null ? "none" : input.report.promotion,
     };
     const event = createCanonicalEvent({
       session_id: META_RUN_SESSION,
@@ -404,6 +405,7 @@ export class MetaRunner {
       harness: "none",
       test: "skipped",
       shadow: "skipped",
+      promotion: "none",
       error: input.error,
     };
     const event = createCanonicalEvent({

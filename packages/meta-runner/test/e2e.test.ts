@@ -395,6 +395,7 @@ describe("Phase 4 end-to-end", () => {
       from_seq: 1,
       harness: "none",
       test: "skipped",
+      promotion: "none",
     });
     expect(
       (runPayloads[0] as unknown as { memory_put_ids: string[] }).memory_put_ids,

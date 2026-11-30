@@ -36,6 +36,8 @@ pub mod size {
     pub const DOT: f32 = 7.0;
     /// A session row in the inbox.
     pub const ROW: f32 = 28.0;
+    /// A table header row (`th`).
+    pub const TH: f32 = 24.0;
     /// One line of a key/value grid: the body's 20pt line height.
     pub const KV_LINE: f32 = 20.0;
     /// The indented row under a project.

@@ -31,6 +31,10 @@ use widgets::{banner_row, evidence_chips, status_chip};
 pub fn kit() -> Kit {
     let mut built = rune_theme_opencode::kit(true).clone();
     let hex = |value: &str| rune::color::hex(value).expect("design colour");
+    // The drawings set 11pt text with no letter spacing; the kit's 0.05 makes
+    // every label a few points wider than the column the drawing gives it.
+    built.ty.small.tracking = 0.0;
+    built.ty.small_medium.tracking = 0.0;
     let p = &mut built.c;
     p.page = hex("#141414");
     p.bg_base = hex("#141414");

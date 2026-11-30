@@ -54,9 +54,10 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
         "ops-meta" => {
             mixed(state);
             ops(state);
-            state.ops_tab = crate::app::OpsTab::Meta;
+            // The drawing: the overview with the branched run picked.
+            state.ops_tab = crate::app::OpsTab::Overview;
             state.ops_selected = Some(crate::app::OpsSelection::MetaRun(
-                "meta-1088-1124".to_owned(),
+                "meta-835-1079".to_owned(),
             ));
         }
         "inbox-many" => inbox_many(state),
@@ -1071,26 +1072,53 @@ fn ops(state: &mut AppState) {
             applied_patches: 9,
         },
     ];
-    state.meta_runs = vec![crate::model::MetaRun {
-        event_id: "meta-run-1".to_owned(),
-        ts: T4.to_owned(),
-        run_id: "meta-1088-1124".to_owned(),
-        status: "ok".to_owned(),
-        from_seq: 1088,
-        to_seq: 1124,
-        event_count: 45,
-        started_at: T0.to_owned(),
-        finished_at: T3.to_owned(),
-        memory_put_ids: vec!["project+2".to_owned()],
-        memory_retired_ids: Vec::new(),
-        harness: "branch".to_owned(),
-        branch: Some("meta/1088-1124".to_owned()),
-        commit: Some("4f3c2a1d9e".to_owned()),
-        test: "ok".to_owned(),
-        shadow: "clean".to_owned(),
-        model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
-        error: None,
-    }];
+    // The drawing's four runs, newest first, in the record's own vocabulary
+    // (`completed`/`failed`, `passed`, `different`, `pending`).
+    let run = |run_id: &str, count: u64, from: u64, to: u64, minutes: i64, seconds: i64| {
+        let started = chrono::DateTime::parse_from_rfc3339(T0)
+            .expect("fixture time")
+            .with_timezone(&chrono::Utc)
+            - chrono::Duration::minutes(minutes);
+        let finished = started + chrono::Duration::seconds(seconds);
+        crate::model::MetaRun {
+            event_id: format!("ev-{run_id}"),
+            ts: finished.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            run_id: run_id.to_owned(),
+            status: "completed".to_owned(),
+            from_seq: from,
+            to_seq: to,
+            event_count: count,
+            started_at: started.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            finished_at: finished.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            memory_put_ids: Vec::new(),
+            memory_retired_ids: Vec::new(),
+            harness: "none".to_owned(),
+            branch: None,
+            commit: None,
+            test: "skipped".to_owned(),
+            shadow: "skipped".to_owned(),
+            promotion: "none".to_owned(),
+            model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
+            error: None,
+        }
+    };
+    let mut newest = run("meta-1080-1124", 45, 1080, 1124, 0, 292);
+    newest.memory_put_ids = vec!["unit-a".to_owned(), "unit-b".to_owned()];
+    let mut branched = run("meta-835-1079", 245, 835, 1079, 5, 310);
+    branched.memory_put_ids = vec!["unit-c".to_owned(), "unit-d".to_owned()];
+    branched.memory_retired_ids = vec!["unit-old".to_owned()];
+    branched.harness = "branch".to_owned();
+    branched.branch = Some("meta/835-1079".to_owned());
+    branched.commit = Some("7c1e0a2".to_owned());
+    branched.test = "passed".to_owned();
+    branched.shadow = "different".to_owned();
+    branched.promotion = "pending".to_owned();
+    let mut small = run("meta-537-592", 56, 537, 592, 21, 101);
+    small.memory_put_ids = vec!["unit-e".to_owned()];
+    let mut failed = run("meta-362-536", 175, 362, 536, 25, 600);
+    failed.status = "failed".to_owned();
+    failed.error = Some("timeout".to_owned());
+    state.meta_runs = vec![newest, branched, small, failed];
     state.meta_cursor = crate::model::MetaCursor::At(1124);
     if let Some(node) = state.nodes.first_mut() {
         node.sessions = vec!["s-conv".to_owned()];

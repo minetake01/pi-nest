@@ -69,6 +69,7 @@ describe("meta_run payload", () => {
     commit: "7c1e0a2",
     test: "passed",
     shadow: "different",
+    promotion: "none",
   } as const;
 
   it("accepts a completed run", () => {
