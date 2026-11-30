@@ -972,7 +972,8 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
     let Some(row_entry) = rows.get(index) else {
         return el().h(0.0);
     };
-    let k = rune_theme_opencode::kit(true);
+    let k = crate::view::kit();
+    let k = &k;
     match *row_entry {
         TrajRow::Turn(turn) => {
             let summary = turns.get(turn as usize).cloned().unwrap_or_default();
@@ -1115,7 +1116,8 @@ fn step_row(state: &AppState, index: usize) -> El {
     let Some(item) = data.render_item(index) else {
         return el().h(0.0);
     };
-    let k = rune_theme_opencode::kit(true);
+    let k = crate::view::kit();
+    let k = &k;
     let key = item.id.clone();
     let selected = state.traj_selected.as_deref() == Some(item.id.as_str());
     let select = {

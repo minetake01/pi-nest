@@ -326,3 +326,28 @@ pub fn status_chip(status: &str, needs_human: bool, k: &Kit) -> El {
         }
     }
 }
+
+/// A tab strip's tab, as the design draws it: plain text, the selected one dark
+/// with a 2pt accent rule under it, sitting on the strip's own hairline.
+pub fn tab(
+    label: &str,
+    on: bool,
+    key: &str,
+    on_press: impl Fn(&mut crate::app::AppState, &mut rune::Tx) + 'static,
+    k: &Kit,
+) -> El {
+    col()
+        .key(key.to_owned())
+        .role("tab")
+        .label(label.to_owned())
+        .h(size::TABS)
+        .justify_end()
+        .on_press_tx(on_press)
+        .child(
+            text(label)
+                .font(k.ty.small)
+                .color(if on { k.c.text_base } else { k.c.text_muted })
+                .pb(space::S2)
+                .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], k.c.text_accent),
+        )
+}

@@ -166,7 +166,8 @@ fn render_row(state: &AppState, rows: &[SessionRow], index: usize) -> El {
 }
 
 fn fold_line(state: &AppState, first: usize, count: usize) -> El {
-    let k = rune_theme_opencode::kit(true);
+    let k = crate::view::kit();
+    let k = &k;
     let Some(data) = state.selected_data() else {
         return el().h(0.0);
     };
@@ -204,7 +205,8 @@ fn render_item(state: &AppState, index: usize) -> El {
     let Some(item) = data.render_item(index) else {
         return el();
     };
-    let k = rune_theme_opencode::kit(true);
+    let k = crate::view::kit();
+    let k = &k;
     let key = item.id.clone();
     match &item.kind {
         ItemKind::User {

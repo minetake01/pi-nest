@@ -201,7 +201,7 @@ fn filters(state: &AppState, k: &Kit) -> El {
 }
 
 fn build_row(state: &AppState, index: usize) -> El {
-    let k = rune_theme_opencode::kit(true);
+    let k = crate::view::kit();
     let k = &k;
     let Some(entry) = state.inbox.get(index) else {
         return el_h(0.0);
@@ -271,7 +271,7 @@ fn el_h(height: f32) -> El {
 }
 
 fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bool) -> El {
-    let k = rune_theme_opencode::kit(true);
+    let k = crate::view::kit();
     let k = &k;
     let selected = state.screen == Screen::Session
         && state.selected.as_deref() == Some(session.session_id.as_str());

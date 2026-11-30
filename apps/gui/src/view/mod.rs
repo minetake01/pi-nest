@@ -14,7 +14,7 @@ pub mod trajectory;
 mod widgets;
 
 use rune::{Cx, El, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, SplitView};
+use rune_kit::{Button, ButtonVariant, Kit, SplitView};
 
 use crate::app::{AppState, Connection, SessionTab};
 use crate::model::{NeedsHumanInfo, short_id, truncate};
@@ -22,8 +22,64 @@ use crate::tokens::{size, space};
 
 use widgets::{banner_row, evidence_chips, status_chip};
 
+/// The theme kit, wearing the design's palette.
+///
+/// The drawings and the window carry the same tokens: #141414 page, #1b1b1b and
+/// #232323 layers, #2c2c2c rules, #e6e6e6 / #a3a3a3 / #6f6f6f ink, #4c8dff
+/// accent, #e5a03a warning, #e5534b error, #4fbf6a ok, #222a38 selection. The
+/// theme's near-misses read as a different design under a pixel comparison.
+pub fn kit() -> Kit {
+    let mut built = rune_theme_opencode::kit(true).clone();
+    let hex = |value: &str| rune::color::hex(value).expect("design colour");
+    let p = &mut built.c;
+    p.page = hex("#141414");
+    p.bg_base = hex("#141414");
+    p.bg_deep = hex("#101010");
+    p.layer_01 = hex("#1b1b1b");
+    p.layer_02 = hex("#1b1b1b");
+    p.layer_03 = hex("#232323");
+    p.layer_04 = hex("#2a2a2a");
+    p.surface_base = hex("#1b1b1b");
+    p.border_base = hex("#2c2c2c");
+    p.border_muted = hex("#262626");
+    p.border_strong = hex("#3a3a3a");
+    p.border_focus = hex("#4c8dff");
+    p.text_base = hex("#e6e6e6");
+    p.text_muted = hex("#a3a3a3");
+    p.text_faint = hex("#6f6f6f");
+    p.text_accent = hex("#4c8dff");
+    p.text_contrast = hex("#ffffff");
+    p.icon_base = hex("#e6e6e6");
+    p.icon_muted = hex("#a3a3a3");
+    p.icon_faint = hex("#6f6f6f");
+    p.icon_weaker = hex("#6f6f6f");
+    p.hover = hex("#232323");
+    p.pressed = hex("#222a38");
+    p.bg_accent = hex("#4c8dff");
+    p.success = rune_kit::StateColors {
+        bg: hex("#183222"),
+        fg: hex("#4fbf6a"),
+        border: hex("#2b6b3f"),
+        icon: hex("#4fbf6a"),
+    };
+    p.warning = rune_kit::StateColors {
+        bg: hex("#211c12"),
+        fg: hex("#e5a03a"),
+        border: hex("#4d3a17"),
+        icon: hex("#e5a03a"),
+    };
+    p.danger = rune_kit::StateColors {
+        bg: hex("#211616"),
+        fg: hex("#e5534b"),
+        border: hex("#5a2622"),
+        icon: hex("#e5534b"),
+    };
+    built
+}
+
 pub fn view(state: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let k = rune_theme_opencode::kit(true);
+    let kit = kit();
+    let k = &kit;
     let mut layer: Vec<El> = Vec::new();
     let body = if state.show_settings {
         dialogs::settings_view(state, k)
@@ -162,65 +218,64 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         );
     }
 
-    col()
+    // The design's title bar is one line: the title, the state badge, which
+    // project and node it belongs to, then the actions at the far right.
+    row()
         .key("main-header")
         .w_full()
         .h(size::HEAD)
         .px(space::S5)
-        .gap(2.0)
-        .justify_center()
+        .gap(space::S3)
+        .center_y()
         .fill(k.c.bg_base)
-        .border(size::HAIRLINE, k.c.border_base)
         .child(
-            row()
-                .w_full()
-                .gap(space::S4)
-                .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(1.0)
-                        .child(
-                            text(title)
-                                .font(k.ty.body_medium)
-                                .color(k.c.text_base)
-                                .truncate(),
-                        )
-                        .child(text(subtitle).font(k.ty.small).color(k.c.text_faint)),
-                )
-                .child(actions),
+            text(title)
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .shrink()
+                .truncate(),
         )
+        .child(match status_source {
+            Some(summary) => status_chip(&summary.status, summary.needs_human, k),
+            None => rune::el().w(0.0).h(0.0),
+        })
+        .child(
+            text(subtitle)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .shrink()
+                .truncate(),
+        )
+        .child(spacer())
+        .child(actions)
 }
-
 fn tab_strip(state: &AppState, k: &Kit) -> El {
     let selected = match state.session_tab {
-        SessionTab::Chat => 0,
-        SessionTab::Trajectory => 1,
+        SessionTab::Chat => "chat",
+        SessionTab::Trajectory => "trajectory",
     };
     row()
         .key("session-tabs")
         .w_full()
         .h(size::TABS)
-        .px(space::S3)
-        .gap(space::S3)
-        .center_y()
+        .px(space::S5)
+        .gap(space::S5)
         .fill(k.c.bg_base)
-        .border(size::HAIRLINE, k.c.border_base)
-        .child(
-            SegmentedControl::new(&["チャット", "軌跡"], Some(selected))
-                .as_tabs()
-                .on_pick(|s: &mut AppState, index, tx| {
-                    let tab = if index == 0 {
-                        SessionTab::Chat
-                    } else {
-                        SessionTab::Trajectory
-                    };
-                    s.set_session_tab(tab, tx);
-                })
-                .build(k)
-                .key("session-tab-strip"),
-        )
+        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
+        .child(widgets::tab(
+            "チャット",
+            selected == "chat",
+            "tab-chat",
+            |s: &mut AppState, tx| s.set_session_tab(SessionTab::Chat, tx),
+            k,
+        ))
+        .child(widgets::tab(
+            "軌跡",
+            selected == "trajectory",
+            "tab-trajectory",
+            |s: &mut AppState, tx| s.set_session_tab(SessionTab::Trajectory, tx),
+            k,
+        ))
         .child(spacer())
         .child(
             text(match state.selected_data() {
@@ -233,7 +288,6 @@ fn tab_strip(state: &AppState, k: &Kit) -> El {
             .color(k.c.text_faint),
         )
 }
-
 fn connection_banner(state: &AppState, k: &Kit) -> El {
     match &state.connection {
         Connection::Ready | Connection::Disconnected => rune::el().h(0.0),

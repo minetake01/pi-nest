@@ -126,7 +126,7 @@ fn main() {
     );
     spec.min_size = Some((980.0, 640.0));
     spec.fonts = fonts();
-    spec.families = ("Inter, Noto Sans JP", "IBM Plex Mono, Noto Sans JP");
+    spec.families = ("Noto Sans JP, Inter", "IBM Plex Mono, Noto Sans JP");
     spec.scenes = &[
         ("empty", scene_empty),
         ("settings", scene_settings),
