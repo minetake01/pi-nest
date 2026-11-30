@@ -32,12 +32,21 @@ const OPS_POLL: f64 = 30.0;
 /// whole list must exist while only the visible rows are built.
 #[derive(Clone, Debug)]
 pub enum InboxRow {
-    /// A section's header, with its row count.
-    Section { title: &'static str, count: usize },
-    /// A project's name inside 最近, with its row count.
-    Project { name: String, count: usize },
-    /// A session, by index into `AppState::sessions`.
-    Session(usize),
+    /// A section's header, with its count where the design shows one.
+    Section {
+        title: &'static str,
+        count: Option<usize>,
+    },
+    /// A project inside 最近. A collapsed project shows its count instead of
+    /// its sessions.
+    Project {
+        name: String,
+        count: usize,
+        collapsed: bool,
+    },
+    /// A session by index into `AppState::sessions`; `sub` rows sit under a
+    /// project and are indented.
+    Session { index: usize, sub: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +79,14 @@ pub enum OpsTab {
     Nodes,
     Meta,
     Memory,
+}
+
+/// What the ops inspector shows: the node a table row selected, or the meta run
+/// whose record the detail pane holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpsSelection {
+    Node(String),
+    MetaRun(String),
 }
 
 /// What the trajectory shows. The default is everything: a lens that hides
@@ -206,6 +223,12 @@ pub struct AppState {
     chat_drag_base: f32,
     pub inbox_query: TextEdit,
     pub show_silent: bool,
+    /// Projects folded shut in 最近, and turns folded shut in the trajectory.
+    pub collapsed_projects: std::collections::HashSet<String>,
+    pub collapsed_turns: std::collections::HashSet<u32>,
+    pub traj_query: TextEdit,
+    /// What the ops inspector shows.
+    pub ops_selected: Option<OpsSelection>,
     pub new_session: Option<NewSessionDialog>,
     pub evidence: Option<EvidenceDetail>,
     pub last_error: Option<String>,
@@ -289,16 +312,20 @@ impl AppState {
             node_filter: None,
             draft: TextEdit::new(""),
             composer_error: None,
-            pane: rune_kit::PaneState::new(308.0),
+            pane: rune_kit::PaneState::new(crate::tokens::measure::SIDEBAR),
             screen: Screen::Session,
             session_tab: SessionTab::Chat,
             ops_tab: OpsTab::Overview,
             lens: Lens::All,
             traj_selected: None,
-            chat_width: crate::tokens::measure::CHAT_DEFAULT,
-            chat_drag_base: crate::tokens::measure::CHAT_DEFAULT,
+            chat_width: crate::tokens::measure::CHAT,
+            chat_drag_base: crate::tokens::measure::CHAT,
             inbox_query: TextEdit::new(""),
             show_silent: startup.show_silent,
+            collapsed_projects: std::collections::HashSet::new(),
+            collapsed_turns: std::collections::HashSet::new(),
+            traj_query: TextEdit::new(""),
+            ops_selected: None,
             new_session: None,
             evidence: None,
             last_error: tray_error,
@@ -2013,7 +2040,13 @@ impl AppState {
     }
 
     pub fn select_ops_node(&mut self, node_id: String, tx: &mut Tx) {
-        self.ops_node = Some(node_id);
+        self.ops_node = Some(node_id.clone());
+        self.ops_selected = Some(OpsSelection::Node(node_id));
+        tx.request_poll();
+    }
+
+    pub fn select_ops_run(&mut self, run_id: String, tx: &mut Tx) {
+        self.ops_selected = Some(OpsSelection::MetaRun(run_id));
         tx.request_poll();
     }
 
@@ -2055,7 +2088,7 @@ impl AppState {
     }
 
     pub fn reset_chat_width(&mut self) {
-        self.chat_width = crate::tokens::measure::CHAT_DEFAULT;
+        self.chat_width = crate::tokens::measure::CHAT;
         self.chat_drag_base = self.chat_width;
     }
 
@@ -2105,8 +2138,10 @@ impl AppState {
         self.inbox_dirty = true;
     }
 
-    /// Inbox order is the order the person's attention moves in: what waits for
-    /// them, what runs now, then everything else by its project.
+    /// Inbox order is the order the person's attention moves in: what waits,
+    /// what runs now, then everything else by its project. A section's count is
+    /// shown only where the design shows one (最近 has none), and a collapsed
+    /// project shows how many sessions it hides.
     fn rebuild_inbox(&mut self) {
         self.inbox_dirty = false;
         let query = self.inbox_query.text.trim().to_lowercase();
@@ -2147,20 +2182,26 @@ impl AppState {
         by_recent(&mut waiting);
         by_recent(&mut running);
 
-        let mut rows = Vec::with_capacity(recent.len() + 8);
+        let mut rows = Vec::with_capacity(recent.len() + 12);
         if !waiting.is_empty() {
             rows.push(InboxRow::Section {
                 title: "要対応",
-                count: waiting.len(),
+                count: Some(waiting.len()),
             });
-            rows.extend(waiting.iter().copied().map(InboxRow::Session));
+            rows.extend(waiting.iter().map(|index| InboxRow::Session {
+                index: *index,
+                sub: false,
+            }));
         }
         if !running.is_empty() {
             rows.push(InboxRow::Section {
                 title: "実行中",
-                count: running.len(),
+                count: Some(running.len()),
             });
-            rows.extend(running.iter().copied().map(InboxRow::Session));
+            rows.extend(running.iter().map(|index| InboxRow::Session {
+                index: *index,
+                sub: false,
+            }));
         }
 
         // 最近 groups by project, newest group first, so a workspace reads as one
@@ -2178,22 +2219,54 @@ impl AppState {
             }
         }
         if !groups.is_empty() {
-            let count = groups.iter().map(|(_, members)| members.len()).sum();
             rows.push(InboxRow::Section {
                 title: "最近",
-                count,
+                count: None,
             });
             for (name, members) in groups {
+                let collapsed = self.collapsed_projects.contains(&name);
                 rows.push(InboxRow::Project {
-                    name,
+                    name: name.clone(),
                     count: members.len(),
+                    collapsed,
                 });
-                rows.extend(members.into_iter().map(InboxRow::Session));
+                if collapsed {
+                    continue;
+                }
+                rows.extend(
+                    members
+                        .into_iter()
+                        .map(|index| InboxRow::Session { index, sub: true }),
+                );
             }
         }
         self.inbox = rows;
     }
 
+    pub fn toggle_project(&mut self, name: String, tx: &mut Tx) {
+        if !self.collapsed_projects.remove(&name) {
+            self.collapsed_projects.insert(name);
+        }
+        self.inbox_dirty = true;
+        tx.request_poll();
+    }
+
+    pub fn toggle_turn(&mut self, turn: u32, tx: &mut Tx) {
+        if !self.collapsed_turns.remove(&turn) {
+            self.collapsed_turns.insert(turn);
+        }
+        tx.request_poll();
+    }
+
+    pub fn is_turn_collapsed(&self, turn: u32) -> bool {
+        self.collapsed_turns.contains(&turn)
+    }
+
+    pub fn set_traj_query(&mut self, _tx: &mut Tx) {}
+
+    pub fn traj_query(&self) -> &str {
+        self.traj_query.text.trim()
+    }
     pub fn needs_human_count(&self) -> usize {
         self.sessions
             .iter()
@@ -2360,7 +2433,7 @@ impl AppState {
             .inbox
             .iter()
             .find_map(|row| match row {
-                InboxRow::Session(index) => self.sessions.get(*index),
+                InboxRow::Session { index, .. } => self.sessions.get(*index),
                 _ => None,
             })
             .map(|session| session.session_id.clone());

@@ -1,27 +1,23 @@
-//! The trajectory screen: the same session, laid out by turn and by judgement.
+//! The trajectory, as the design draws it: a health line, a lens row, a time
+//! ribbon of five lanes, then the record by turn with an inspector beside it.
 //!
 //! The chat answers "what was said". This answers "what happened, and who
-//! decided it": each turn starts with its question and its numbers, every step
-//! is one line, and the verdicts about a step sit under that step — the guard
-//! that stopped it, the observer that judged it. A lens narrows the view, and
-//! the default lens hides nothing, because a judgement that disappears from
-//! review is worse than one that is noisy.
-//!
-//! The inspector on the right shows one row in full, including the same facts
-//! the record holds: which event, which hook, which model, how long.
+//! decided it": a turn header carries its question, duration, tool count and
+//! tokens; every step is one 26-point row; a verdict sits indented under the
+//! step it judged. When every judgment fails for the same reason, that is one
+//! problem and it is said once, above the list, with a way to the ops screen
+//! that measures it.
 
 use std::rc::Rc;
 
-use rune::{El, ScrollSpec, col, el, row, spacer, text};
-use rune_kit::{Kit, SegmentedControl, Switch};
+use rune::{Color, El, ScrollSpec, col, el, row, spacer, text};
+use rune_kit::{Kit, TextInput};
 
 use crate::app::{AppState, Lens};
-use crate::model::{
-    GuardInfo, ItemKind, ProxyInfo, SessionData, ToolStatus, tool_summary, truncate,
-};
-use crate::tokens::{measure, size, space};
+use crate::model::{GuardInfo, ItemKind, ProxyInfo, SessionData, tool_summary, truncate};
+use crate::tokens::{color, measure, radius, size, space};
 use crate::view::widgets::{
-    event_label, evidence_chips, kv, kv_mono, local_time, pane_title, short_duration,
+    Tone, badge, chip, clock, evidence_chips, kv, kv_el, quote, short_duration, stamp,
 };
 
 const FOLD_FROM: usize = 6;
@@ -35,6 +31,8 @@ pub enum TrajRow {
     Item(usize),
     /// A run of plain tool calls.
     Fold { first: usize, count: usize },
+    /// A compaction or branch boundary.
+    Boundary(usize),
     /// The lens kept nothing.
     Empty,
 }
@@ -57,13 +55,12 @@ pub fn body(state: &AppState, k: &Kit) -> El {
                 .color(k.c.text_muted),
         );
     };
-    let rows = Rc::new(build_rows(data, state.lens));
+    let rows = Rc::new(build_rows(data, state));
     let turns = Rc::new(build_turns(data));
-    let version = data.structure_version ^ lens_index(state.lens) as u64;
+    let version = data.structure_version ^ (state.lens as u64);
     let key_rows = rows.clone();
     let build_rows_ = rows.clone();
     let build_turns = turns.clone();
-
     let list = col()
         .key("traj-list")
         .w_full()
@@ -77,7 +74,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     rows.len(),
-                    size::ROW_CONTENT,
+                    size::E,
                     move |state: &AppState, index| state.traj_key(&key_rows, index).into(),
                     move |state: &AppState, index| {
                         render_row(state, &build_rows_, &build_turns, index)
@@ -85,145 +82,479 @@ pub fn body(state: &AppState, k: &Kit) -> El {
                 )
                 .virtual_rows_version(version),
         );
-
+    let mut split = col().w_full().grow(1.0).min_h(0.0);
+    if let Some(alert) = systematic_alert(state, data, k) {
+        split = split.child(alert);
+    }
     col()
         .key("trajectory")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(state, data, k))
+        .child(health(state, data, k))
+        .child(lens_row(state, data, k))
+        .child(lanes(state, data, k))
         .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(list)
-                .child(inspector(state, data, &rows, k)),
+            split.child(
+                row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .border_sides([size::HAIRLINE, 0.0, 0.0, 0.0], k.c.border_base)
+                    .child(list)
+                    .child(inspector(state, data, &rows, k)),
+            ),
         )
 }
 
-fn header(state: &AppState, data: &SessionData, k: &Kit) -> El {
+/// The health line: what the session did, in the numbers the record holds.
+fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
     let stats = data.stats();
-    let mut facts = vec![
-        format!("{} ターン", stats.usage.turns.max(data.turn as u64)),
-        format!("{} ツール（エラー {}）", stats.steps, stats.tool_errors),
-        format!("observer 判定 {}", stats.observer_judgments),
-    ];
-    if stats.observer_failures > 0 {
-        facts.push(format!("失敗 {}", stats.observer_failures));
-    }
-    if stats.steers > 0 {
-        facts.push(format!("介入 {}", stats.steers));
-    }
-    if stats.guard_blocks > 0 {
-        facts.push(format!("guard 停止 {}", stats.guard_blocks));
-    }
-    if stats.compactions > 0 {
-        facts.push(format!("compaction {}", stats.compactions));
-    }
-    if stats.generation > 0 {
-        facts.push(format!("gen {}", stats.generation));
-    }
-
-    col()
-        .key("traj-header")
+    let turns = stats.usage.turns.max(data.turn as u64);
+    let mut line = row()
+        .key("traj-health")
         .w_full()
-        .gap(space::SM)
-        .pb(space::SM)
-        .border(size::HAIRLINE, k.c.border_base)
+        .h(size::HEALTH)
+        .px(space::S5)
+        .gap(space::S3)
+        .center_y()
+        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
+        .child(fact(&format!("{turns} ターン"), k))
+        .child(sep(k))
+        .child(fact(&format!("{} ツール", stats.steps), k))
         .child(
-            row()
-                .w_full()
-                .gap(space::SM)
-                .center_y()
-                .child(
-                    text(facts.join(" · "))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    text(format!(
-                        "{} · {} · {}",
-                        stats.usage.short_tokens(),
-                        stats.usage.cost(),
-                        duration_label(&data.summary.updated_at)
-                    ))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-                ),
+            text(format!("（エラー {}）", stats.tool_errors))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
         )
-        .child(
-            row()
-                .w_full()
-                .gap(space::SM)
-                .center_y()
-                .child(
-                    SegmentedControl::new(
-                        &[Lens::Abnormal, Lens::Intervene, Lens::Context, Lens::All]
-                            .map(|lens| lens.title()),
-                        Some(lens_index(state.lens)),
-                    )
-                    .fit()
-                    .on_pick(|s: &mut AppState, index, tx| {
-                        let lens = match index {
-                            0 => Lens::Abnormal,
-                            1 => Lens::Intervene,
-                            2 => Lens::Context,
-                            _ => Lens::All,
-                        };
-                        s.set_lens(lens, tx);
-                    })
-                    .build(k)
-                    .key("traj-lens"),
-                )
-                .child(spacer())
-                .child(
-                    Switch::new(state.show_silent)
-                        .label("静観の判定も表示")
-                        .on_toggle_tx(|s: &mut AppState, tx| {
-                            let next = !s.show_silent;
-                            s.set_show_silent(next, tx);
-                        })
-                        .build(k)
-                        .key("traj-silent"),
-                ),
-        )
-}
-
-fn duration_label(ts: &str) -> String {
-    local_time(ts)
-}
-
-fn lens_index(lens: Lens) -> usize {
-    match lens {
-        Lens::Abnormal => 0,
-        Lens::Intervene => 1,
-        Lens::Context => 2,
-        Lens::All => 3,
+        .child(sep(k))
+        .child(fact(
+            &format!("observer 判定 {}", stats.observer_judgments),
+            k,
+        ));
+    if stats.observer_failures > 0 {
+        let label = if systematic(state, data).is_some() {
+            "失敗率 100% · 同一原因".to_owned()
+        } else {
+            format!("失敗 {}", stats.observer_failures)
+        };
+        line = line.child(badge(&label, Tone::Warn, k));
     }
+    line = line
+        .child(sep(k))
+        .child(fact(&format!("steer {}", stats.steers), k))
+        .child(sep(k))
+        .child(fact("guard", k));
+    if stats.guard_blocks > 0 {
+        line = line.child(badge(
+            &format!("停止 {}", stats.guard_blocks),
+            Tone::Error,
+            k,
+        ));
+    }
+    line = line
+        .child(sep(k))
+        .child(fact(&format!("compaction {}", stats.compactions), k))
+        .child(sep(k))
+        .child(fact(&format!("gen {}", stats.generation), k))
+        .child(spacer())
+        .child(
+            text(format!(
+                "{} tok · {} · {}",
+                stats.usage.short_tokens(),
+                stats.usage.cost(),
+                relative_span(data)
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted),
+        );
+    line
+}
+
+fn relative_span(data: &SessionData) -> String {
+    let first = data.items.first().map(|item| item.ts.clone());
+    let last = data.items.last().map(|item| item.ts.clone());
+    match (first, last) {
+        (Some(first), Some(last)) => crate::view::widgets::seconds_between(&first, &last)
+            .map(short_duration)
+            .unwrap_or_else(|| "—".to_owned()),
+        _ => "—".to_owned(),
+    }
+}
+
+fn fact(text_: &str, k: &Kit) -> El {
+    text(text_).font(k.ty.small).color(k.c.text_muted)
+}
+
+fn sep(k: &Kit) -> El {
+    text("·").font(k.ty.small).color(k.c.text_faint)
+}
+
+/// The lens row: how many rows each lens would keep, and what to do with the
+/// individual silent judgments.
+fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
+    let mut line = row()
+        .key("traj-lens")
+        .w_full()
+        .h(size::HEALTH)
+        .px(space::S5)
+        .gap(space::S2)
+        .center_y();
+    for lens in [Lens::Abnormal, Lens::Intervene, Lens::Context, Lens::All] {
+        let count = lens_count(data, lens);
+        let on = state.lens == lens;
+        let label = format!("{} {}", lens.title(), count);
+        let chip_el = chip(label, on, true, k, &format!("lens:{}", lens.title()))
+            .on_press_tx(move |s: &mut AppState, tx| s.set_lens(lens, tx));
+        line = line.child(chip_el);
+    }
+    line.child(spacer())
+        .child(
+            rune_kit::Switch::new(state.show_silent)
+                .label("個々の silent 判定を表示")
+                .on_toggle_tx(|s: &mut AppState, tx| {
+                    let next = !s.show_silent;
+                    s.set_show_silent(next, tx);
+                })
+                .build(k)
+                .key("traj-silent"),
+        )
+        .child(
+            TextInput::new(&state.traj_query)
+                .placeholder("軌跡を検索")
+                .width(Some(measure::TRAJ_SEARCH))
+                .on_edit(|s: &mut AppState| &mut s.traj_query)
+                .on_submit(|s: &mut AppState, tx| s.set_traj_query(tx))
+                .build(k)
+                .key("traj-search"),
+        )
+}
+
+fn lens_count(data: &SessionData, lens: Lens) -> usize {
+    data.items
+        .iter()
+        .filter(|item| visible(&item.kind, lens))
+        .count()
+}
+
+/// The time ribbon: one 16-point lane per actor, with a segment where it was
+/// busy and a tick where it spoke.
+fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
+    let _ = state;
+    let span = lane_span(data);
+    let mut wrap = col()
+        .key("traj-lanes")
+        .w_full()
+        .mx(space::S5)
+        .py(space::S2)
+        .radius(radius::R1)
+        .border(size::HAIRLINE, k.c.border_base)
+        .fill(k.c.bg_base);
+    wrap = wrap.child(lane(
+        "人間",
+        ticks(data, |kind| matches!(kind, ItemKind::User { .. })),
+        span,
+        k.c.text_base,
+        false,
+        k,
+    ));
+    wrap = wrap.child(lane(
+        "エージェント",
+        turn_spans(data),
+        span,
+        color::lane_agent(),
+        true,
+        k,
+    ));
+    let observer_failed = systematic(state, data).is_some();
+    wrap = wrap.child(lane(
+        "observer",
+        turn_spans_by(data, |kind| matches!(kind, ItemKind::Proxy { .. })),
+        span,
+        if observer_failed {
+            color::lane_observer_failed()
+        } else {
+            color::lane_observer()
+        },
+        true,
+        k,
+    ));
+    wrap = wrap.child(lane(
+        "guard",
+        ticks(data, |kind| matches!(kind, ItemKind::Guard { .. })),
+        span,
+        k.c.danger.fg,
+        false,
+        k,
+    ));
+    wrap = wrap.child(lane(
+        "ハーネス",
+        ticks(data, |kind| matches!(kind, ItemKind::System { .. })),
+        span,
+        k.c.warning.fg,
+        false,
+        k,
+    ));
+    wrap.child(axis(data, span, k))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: f32,
+    len: f32,
+}
+
+fn lane_span(data: &SessionData) -> (i64, i64) {
+    let first = data
+        .items
+        .first()
+        .and_then(|item| parse_ts(&item.ts))
+        .map(|time| time.timestamp())
+        .unwrap_or(0);
+    let last = data
+        .items
+        .last()
+        .and_then(|item| parse_ts(&item.ts))
+        .map(|time| time.timestamp())
+        .unwrap_or(first + 1);
+    (first, (last - first).max(1))
+}
+
+fn parse_ts(ts: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
+}
+
+fn offset(ts: &str, span: (i64, i64)) -> Option<f32> {
+    let time = parse_ts(ts)?;
+    Some((((time.timestamp() - span.0) as f32) / span.1 as f32).clamp(0.0, 1.0))
+}
+
+fn ticks(data: &SessionData, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
+    let span = lane_span(data);
+    data.items
+        .iter()
+        .filter(|item| pick(&item.kind))
+        .filter_map(|item| offset(&item.ts, span))
+        .map(|start| Span { start, len: 0.004 })
+        .collect()
+}
+
+/// A turn is a span: from its first recorded row to its last.
+fn turn_spans(data: &SessionData) -> Vec<Span> {
+    turn_spans_by(data, |_| true)
+}
+
+fn turn_spans_by(data: &SessionData, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
+    let span = lane_span(data);
+    let mut out: Vec<Span> = Vec::new();
+    let mut turn = u32::MAX;
+    let mut start: Option<f32> = None;
+    let mut end: Option<f32> = None;
+    for item in &data.items {
+        if !pick(&item.kind) {
+            continue;
+        }
+        if item.turn != turn {
+            if let (Some(start), Some(end)) = (start, end) {
+                out.push(Span {
+                    start,
+                    len: (end - start).max(0.004),
+                });
+            }
+            turn = item.turn;
+            start = offset(&item.ts, span);
+            end = start;
+            continue;
+        }
+        end = offset(&item.ts, span).or(end);
+    }
+    if let (Some(start), Some(end)) = (start, end) {
+        out.push(Span {
+            start,
+            len: (end - start).max(0.004),
+        });
+    }
+    out
+}
+
+fn lane(
+    label: &str,
+    spans: Vec<Span>,
+    _span: (i64, i64),
+    tint: Color,
+    dashed: bool,
+    k: &Kit,
+) -> El {
+    let mut track = row().key("track").grow(1.0).h(10.0).gap(0.0).pr(space::S3);
+    let mut cursor = 0.0f32;
+    for segment in spans {
+        if segment.start > cursor {
+            track = track.child(el().w_frac(segment.start - cursor).h(1.0));
+        }
+        let mut seg = el()
+            .w_frac(segment.len.max(0.004))
+            .h(6.0)
+            .mt(2.0)
+            .radius(1.0)
+            .fill(tint);
+        if dashed {
+            seg = seg.border_dash(2.0, 3.0);
+        }
+        track = track.child(seg);
+        cursor = segment.start + segment.len.max(0.004);
+    }
+    if cursor < 1.0 {
+        track = track.child(el().w_frac(1.0 - cursor).h(1.0));
+    }
+    row()
+        .key(format!("lane:{label}"))
+        .w_full()
+        .h(size::LANE)
+        .center_y()
+        .child(
+            text(label)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w(measure::LANE_LABEL)
+                .pl(space::S3),
+        )
+        .child(track)
+}
+
+fn axis(data: &SessionData, span: (i64, i64), k: &Kit) -> El {
+    let labels = 5;
+    let mut line = row()
+        .key("traj-axis")
+        .w_full()
+        .h(size::AXIS)
+        .child(el().w(measure::LANE_LABEL));
+    for index in 0..labels {
+        let fraction = index as f32 / (labels - 1) as f32;
+        let seconds = span.0 as f32 + span.1 as f32 * fraction;
+        let label = chrono::DateTime::from_timestamp(seconds as i64, 0)
+            .map(|time| {
+                time.with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "—".to_owned());
+        let mut cell = row()
+            .w_frac(1.0 / labels as f32)
+            .child(text(label).font(k.ty.small).color(k.c.text_faint));
+        if index == labels - 1 {
+            cell = cell.justify_end();
+        }
+        line = line.child(cell);
+    }
+    let _ = data;
+    line
+}
+/// A judge that fails the same way for every judgment is one problem, not many:
+/// it is said once, above the list, with a way to the screen that measures it.
+fn systematic(_state: &AppState, data: &SessionData) -> Option<String> {
+    let mut failures = 0;
+    let mut judgments = 0;
+    let mut reason: Option<String> = None;
+    for item in &data.items {
+        if let ItemKind::Proxy { info } = &item.kind {
+            judgments += 1;
+            if let Some(error) = &info.error {
+                failures += 1;
+                if reason.is_none() {
+                    reason = Some(error.clone());
+                }
+            }
+        }
+    }
+    if failures > 0 && failures == judgments {
+        reason
+    } else {
+        None
+    }
+}
+
+fn systematic_alert(state: &AppState, data: &SessionData, k: &Kit) -> Option<El> {
+    let _ = state;
+    let reason = systematic(state, data)?;
+    let node = data
+        .ownership
+        .as_ref()
+        .map(ow_node)
+        .unwrap_or_else(|| "このノード".to_owned());
+    Some(
+        row()
+            .key("traj-systematic")
+            .w_full()
+            .min_h(size::HEAD - 14.0)
+            .px(space::S5)
+            .gap(space::S3)
+            .center_y()
+            .fill(k.c.warning.bg)
+            .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.warning.border)
+            .child(badge("observer", Tone::Warn, k))
+            .child(
+                text("このセッションの判定はすべて同じ原因で失敗しています")
+                    .font(k.ty.small)
+                    .color(k.c.warning.fg),
+            )
+            .child(
+                text(reason)
+                    .font(k.ty.mono)
+                    .color(k.c.text_faint)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(
+                text(format!("{node} の失敗率を運用で見る →"))
+                    .font(k.ty.small)
+                    .color(k.c.text_accent)
+                    .on_press_tx(|s: &mut AppState, tx| s.open_ops(crate::app::OpsTab::Nodes, tx)),
+            ),
+    )
+}
+
+fn ow_node(ownership: &crate::model::SessionOwnership) -> String {
+    ownership.node_id.clone()
 }
 
 fn inspector(state: &AppState, data: &SessionData, rows: &[TrajRow], k: &Kit) -> El {
-    let mut body = col().w_full().gap(space::SM).padding(space::MD);
-    body = body.child(pane_title("選択中の行", k));
     let selected = state
         .traj_selected
         .as_deref()
         .and_then(|key| find_row(data, rows, key));
+    let mut body = col().w_full().gap(space::S1).padding(space::S4);
     match selected {
-        Some(TrajRow::Item(index)) => body = body.children(item_detail(state, data, index, k)),
+        Some(TrajRow::Item(index)) => body = body.children(detail(state, data, index, k)),
         Some(TrajRow::Turn(turn)) => {
             let summary = build_turns(data)
                 .into_iter()
                 .find(|summary| summary.turn == turn)
                 .unwrap_or_default();
             body = body
-                .child(kv("ターン", &turn.to_string(), k))
-                .child(kv("所要", &short_duration(summary.duration), k))
-                .child(kv("ツール", &summary.steps.to_string(), k))
-                .child(kv("トークン", &summary.tokens.to_string(), k))
+                .child(heading(&format!("ターン {turn}"), None, k))
+                .child(kv(
+                    "所要",
+                    &short_duration(summary.duration),
+                    measure::KV_KEY,
+                    false,
+                    k,
+                ))
+                .child(kv(
+                    "ツール",
+                    &summary.steps.to_string(),
+                    measure::KV_KEY,
+                    false,
+                    k,
+                ))
+                .child(kv(
+                    "トークン",
+                    &summary.tokens.to_string(),
+                    measure::KV_KEY,
+                    false,
+                    k,
+                ))
                 .child(
                     text(summary.question)
                         .font(k.ty.body)
@@ -232,25 +563,383 @@ fn inspector(state: &AppState, data: &SessionData, rows: &[TrajRow], k: &Kit) ->
                 );
         }
         Some(TrajRow::Fold { count, .. }) => {
-            body = body.child(kv("まとめた行", &count.to_string(), k));
+            body = body.child(kv(
+                "まとめた行",
+                &count.to_string(),
+                measure::KV_KEY,
+                false,
+                k,
+            ));
+        }
+        Some(TrajRow::Boundary(index)) => {
+            body = body.children(detail(state, data, index, k));
         }
         Some(TrajRow::Empty) | None => {
             body = body.child(
-                text("左の行を選ぶと、その行の記録をここに出します。")
+                text("行を選ぶと、その記録をここに出します。")
                     .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .w_full(),
+                    .color(k.c.text_faint),
             );
         }
     }
     col()
-        .key("traj-inspector")
-        .w(measure::DETAIL_DEFAULT)
+        .key("traj-detail")
+        .w(measure::TRAJ_DETAIL)
         .min_h(0.0)
-        .border(size::HAIRLINE, k.c.border_base)
+        .border_sides([0.0, 0.0, 0.0, size::HAIRLINE], k.c.border_base)
         .fill(k.c.bg_base)
         .scroll(ScrollSpec::default())
         .child(body)
+}
+
+fn heading(title: &str, badge_el: Option<El>, k: &Kit) -> El {
+    let mut line = row()
+        .w_full()
+        .mb(space::S3)
+        .mt(space::S4)
+        .gap(space::S3)
+        .center_y()
+        .child(text(title).font(k.ty.small_medium).color(k.c.text_base));
+    if let Some(badge_el) = badge_el {
+        line = line.child(badge_el);
+    }
+    line
+}
+
+fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El> {
+    let Some(item) = data.render_item(index) else {
+        return vec![el().h(0.0)];
+    };
+    let mut out = Vec::new();
+    match &item.kind {
+        ItemKind::Guard { info } => out.extend(guard_detail(state, data, info, &item, k)),
+        ItemKind::Proxy { info } => out.extend(observer_detail(state, data, info, &item, k)),
+        ItemKind::Tool {
+            name,
+            args,
+            status,
+            output,
+            is_error,
+            ..
+        } => {
+            out.push(heading(
+                name,
+                Some(badge(status.label(), Tone::Plain, k)),
+                k,
+            ));
+            out.push(kv(
+                "要約",
+                &tool_summary(name, args),
+                measure::KV_KEY,
+                false,
+                k,
+            ));
+            out.push(kv("時刻", &stamp(&item.ts), measure::KV_KEY, true, k));
+            if let Some(event_id) = &item.event_id {
+                out.push(kv(
+                    "イベント",
+                    &crate::view::widgets::event_label(event_id),
+                    measure::KV_KEY,
+                    true,
+                    k,
+                ));
+            }
+            if *is_error && !output.is_empty() {
+                out.push(quote(
+                    &truncate(output, 600),
+                    None,
+                    k.c.danger.fg,
+                    color::guard_fill(),
+                    k,
+                ));
+            }
+        }
+        ItemKind::User {
+            text: body, steer, ..
+        } => {
+            out.push(heading(if *steer { "介入" } else { "人間" }, None, k));
+            out.push(quote(body, None, color::observer(), k.c.layer_02, k));
+        }
+        ItemKind::AssistantText { text: body, .. } => {
+            out.push(heading("エージェント", None, k));
+            out.push(quote(
+                &truncate(body, 600),
+                None,
+                k.c.text_faint,
+                k.c.layer_02,
+                k,
+            ));
+        }
+        ItemKind::System { kind, text: body } => {
+            out.push(heading(kind, None, k));
+            out.push(text(body).font(k.ty.small).color(k.c.text_muted).w_full());
+        }
+        ItemKind::NeedsHuman { info } => {
+            out.push(heading(
+                "needs_human",
+                Some(badge(&info.mode, Tone::Warn, k)),
+                k,
+            ));
+            out.push(quote(
+                &info.summary,
+                None,
+                k.c.warning.fg,
+                k.c.warning.bg,
+                k,
+            ));
+        }
+        ItemKind::Thinking { text: body, .. } => {
+            out.push(heading("思考", None, k));
+            out.push(
+                text(truncate(body, 600))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w_full(),
+            );
+        }
+        ItemKind::Error { text: body } => {
+            out.push(heading("Error", None, k));
+            out.push(quote(body, None, k.c.danger.fg, color::guard_fill(), k));
+        }
+    }
+    out
+}
+
+fn guard_detail(
+    state: &AppState,
+    data: &SessionData,
+    info: &GuardInfo,
+    item: &crate::model::TimelineItem,
+    k: &Kit,
+) -> Vec<El> {
+    let summary = if info.action.is_some() {
+        info.command
+            .clone()
+            .unwrap_or_else(|| info.tool_name.clone())
+    } else {
+        info.tool_name.clone()
+    };
+    let mut out = vec![heading(
+        &truncate(&summary, 48),
+        Some(badge(
+            if info.outcome == "block" {
+                "guard 停止"
+            } else {
+                "guard 警告"
+            },
+            Tone::Error,
+            k,
+        )),
+        k,
+    )];
+    let mut kv_col = col().w_full().gap(space::S1);
+    kv_col = kv_col
+        .child(kv(
+            "action",
+            info.action.as_deref().unwrap_or("—"),
+            measure::KV_KEY,
+            true,
+            k,
+        ))
+        .child(kv("mode", &info.mode, measure::KV_KEY, false, k))
+        .child(kv(
+            "対象",
+            info.tool_call_id.as_deref().unwrap_or("—"),
+            measure::KV_KEY,
+            true,
+            k,
+        ))
+        .child(kv(
+            "ノード",
+            &data
+                .ownership
+                .as_ref()
+                .map(ow_node)
+                .unwrap_or_else(|| "—".to_owned()),
+            measure::KV_KEY,
+            false,
+            k,
+        ))
+        .child(kv("時刻", &stamp(&item.ts), measure::KV_KEY, true, k))
+        .child(kv(
+            "イベント",
+            &crate::view::widgets::event_label(&info.event_id),
+            measure::KV_KEY,
+            true,
+            k,
+        ));
+    out.push(kv_col);
+    out.push(heading("エージェントへの返答", None, k));
+    out.push(quote(
+        &info.detail,
+        None,
+        k.c.danger.fg,
+        color::guard_fill(),
+        k,
+    ));
+    if let Some(next) = next_step_after(state, data, &item.id) {
+        out.push(
+            text(format!("→ 次のステップ: {next}"))
+                .font(k.ty.small)
+                .color(k.c.text_accent)
+                .w_full()
+                .mb(space::S4),
+        );
+    }
+    out.push(heading("同じステップへの observer 判定", None, k));
+    let target_event = data
+        .items
+        .iter()
+        .find(|candidate| match &candidate.kind {
+            ItemKind::Tool { tool_call_id, .. } => {
+                Some(tool_call_id.as_str()) == info.tool_call_id.as_deref()
+            }
+            _ => false,
+        })
+        .and_then(|candidate| candidate.event_id.clone());
+    let judgments: Vec<&ProxyInfo> = data
+        .items
+        .iter()
+        .filter_map(|candidate| match &candidate.kind {
+            ItemKind::Proxy { info } => Some(info),
+            _ => None,
+        })
+        .filter(|judgment| {
+            judgment.target_event_id.as_deref() == target_event.as_deref()
+                || judgment.target_event_id.as_deref() == item.event_id.as_deref()
+        })
+        .collect();
+    if judgments.is_empty() {
+        out.push(
+            text("このステップへの判定はありません")
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+    } else {
+        for judgment in judgments {
+            let verdict = if judgment.error.is_some() {
+                "失敗（silent 扱い）".to_owned()
+            } else {
+                judgment.decision.clone()
+            };
+            out.push(kv("結果", &verdict, measure::KV_KEY, false, k));
+            out.push(kv(
+                "所要",
+                &judgment
+                    .duration_ms
+                    .map(|ms| format!("{:.1}s", ms as f64 / 1000.0))
+                    .unwrap_or_else(|| "—".to_owned()),
+                measure::KV_KEY,
+                false,
+                k,
+            ));
+        }
+    }
+    out
+}
+
+fn next_step_after(state: &AppState, data: &SessionData, item_id: &str) -> Option<String> {
+    let _ = state;
+    let index = data.items.iter().position(|item| item.id == item_id)?;
+    data.items
+        .iter()
+        .skip(index + 1)
+        .find_map(|item| match &item.kind {
+            ItemKind::Tool { name, args, .. } => {
+                Some(format!("{name} {}", tool_summary(name, args)))
+            }
+            ItemKind::AssistantText { text, .. } => Some(truncate(text, 60)),
+            _ => None,
+        })
+}
+
+fn observer_detail(
+    _state: &AppState,
+    _data: &SessionData,
+    info: &ProxyInfo,
+    item: &crate::model::TimelineItem,
+    k: &Kit,
+) -> Vec<El> {
+    let verdict = if info.error.is_some() {
+        "失敗".to_owned()
+    } else {
+        info.decision.clone()
+    };
+    let mut out = vec![heading(
+        "observer 判定",
+        Some(badge(
+            &verdict,
+            if info.error.is_some() {
+                Tone::Error
+            } else {
+                Tone::Observer
+            },
+            k,
+        )),
+        k,
+    )];
+    let mut kv_col = col().w_full().gap(space::S1);
+    kv_col = kv_col
+        .child(kv(
+            "stage",
+            &format!("{} · {}", info.stage, info.hook.as_deref().unwrap_or("—")),
+            measure::KV_KEY,
+            false,
+            k,
+        ))
+        .child(kv("mode", &info.mode, measure::KV_KEY, false, k))
+        .child(kv("時刻", &stamp(&item.ts), measure::KV_KEY, true, k));
+    if let Some(duration) = info.duration_ms {
+        kv_col = kv_col.child(kv(
+            "所要",
+            &format!("{:.1}s", duration as f64 / 1000.0),
+            measure::KV_KEY,
+            false,
+            k,
+        ));
+    }
+    if let Some(target) = &info.target_event_id {
+        kv_col = kv_col.child(kv(
+            "対象",
+            &crate::view::widgets::event_label(target),
+            measure::KV_KEY,
+            true,
+            k,
+        ));
+    }
+    out.push(kv_col);
+    if let Some(error) = &info.error {
+        out.push(quote(error, None, k.c.warning.fg, k.c.warning.bg, k));
+    }
+    if let Some(summary) = &info.summary {
+        out.push(quote(
+            summary,
+            None,
+            color::observer(),
+            color::observer_fill(),
+            k,
+        ));
+    }
+    if let Some(suppressed) = &info.suppressed {
+        out.push(kv("抑制", suppressed, measure::KV_KEY, false, k));
+    }
+    if let Some(reason) = &info.reason {
+        out.push(text(reason).font(k.ty.small).color(k.c.text_muted).w_full());
+    }
+    if !info.unit_ids.is_empty() {
+        out.push(kv_el(
+            "Memory",
+            text(info.unit_ids.join(", "))
+                .font(k.ty.small)
+                .color(k.c.text_base),
+            measure::KV_KEY,
+            k,
+        ));
+    }
+    if !info.evidence.is_empty() {
+        out.push(evidence_chips(&info.evidence, k, &item.id));
+    }
+    out
 }
 
 fn find_row(data: &SessionData, rows: &[TrajRow], key: &str) -> Option<TrajRow> {
@@ -269,144 +958,13 @@ pub fn row_key(data: &SessionData, row: TrajRow) -> String {
             .get(first)
             .map(|item| format!("fold:{}", item.id))
             .unwrap_or_else(|| format!("fold:{first}")),
+        TrajRow::Boundary(index) => data
+            .items
+            .get(index)
+            .map(|item| format!("{}:boundary", item.id))
+            .unwrap_or_else(|| format!("boundary:{index}")),
         TrajRow::Empty => "empty".to_owned(),
     }
-}
-
-fn item_detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El> {
-    let Some(item) = data.render_item(index) else {
-        return vec![el().h(0.0)];
-    };
-    let mut out: Vec<El> = Vec::new();
-    if let Some(event_id) = &item.event_id {
-        out.push(kv_mono("イベント", &event_label(event_id), k));
-    }
-    out.push(kv("時刻", &local_time(&item.ts), k));
-    out.push(kv("ターン", &item.turn.to_string(), k));
-    match &item.kind {
-        ItemKind::Tool {
-            name,
-            args,
-            status,
-            output,
-            is_error,
-            ..
-        } => {
-            out.push(kv("ツール", name, k));
-            out.push(kv("要約", &tool_summary(name, args), k));
-            out.push(kv("状態", status.label(), k));
-            if *is_error {
-                out.push(
-                    text(truncate(output, 2_000))
-                        .font(k.ty.mono)
-                        .color(k.c.danger.fg)
-                        .w_full()
-                        .selectable(true),
-                );
-            }
-        }
-        ItemKind::Proxy { info } => out.extend(observer_detail(info, k)),
-        ItemKind::Guard { info } => out.extend(guard_detail(info, k)),
-        ItemKind::User {
-            text: body, steer, ..
-        } => {
-            out.push(kv("種別", if *steer { "介入" } else { "発話" }, k));
-            out.push(
-                text(body)
-                    .font(k.ty.body)
-                    .color(k.c.text_base)
-                    .w_full()
-                    .selectable(true),
-            );
-        }
-        ItemKind::AssistantText { text: body, .. } => {
-            out.push(kv("種別", "応答", k));
-            out.push(
-                text(truncate(body, 2_000))
-                    .font(k.ty.body)
-                    .color(k.c.text_base)
-                    .w_full()
-                    .selectable(true),
-            );
-        }
-        ItemKind::System { kind, text: body } => {
-            out.push(kv("種別", kind, k));
-            out.push(text(body).font(k.ty.small).color(k.c.text_muted).w_full());
-        }
-        ItemKind::NeedsHuman { info } => {
-            out.push(kv("種別", "needs_human", k));
-            out.push(
-                text(&info.summary)
-                    .font(k.ty.body)
-                    .color(k.c.text_base)
-                    .w_full(),
-            );
-        }
-        ItemKind::Thinking { text: body, .. } => {
-            out.push(
-                text(truncate(body, 2_000))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .w_full(),
-            );
-        }
-        ItemKind::Error { text: body } => {
-            out.push(text(body).font(k.ty.small).color(k.c.danger.fg).w_full());
-        }
-    }
-    let _ = state;
-    out
-}
-
-fn observer_detail(info: &ProxyInfo, k: &Kit) -> Vec<El> {
-    let mut out = vec![
-        kv("判定", &info.decision, k),
-        kv("hook", info.hook.as_deref().unwrap_or("—"), k),
-        kv("stage", &info.stage.to_string(), k),
-        kv("mode", &info.mode, k),
-    ];
-    if let Some(duration) = info.duration_ms {
-        out.push(kv("所要", &format!("{duration} ms"), k));
-    }
-    if let Some(target) = &info.target_event_id {
-        out.push(kv_mono("対象", &event_label(target), k));
-    }
-    if let Some(error) = &info.error {
-        out.push(text(error).font(k.ty.small).color(k.c.warning.fg).w_full());
-    }
-    if let Some(summary) = &info.summary {
-        out.push(text(summary).font(k.ty.body).color(k.c.text_base).w_full());
-    }
-    if let Some(reason) = &info.reason {
-        out.push(text(reason).font(k.ty.small).color(k.c.text_muted).w_full());
-    }
-    if !info.unit_ids.is_empty() {
-        out.push(kv("Memory", &info.unit_ids.join(", "), k));
-    }
-    if !info.evidence.is_empty() {
-        out.push(evidence_chips(&info.evidence, k, "traj-inspector"));
-    }
-    out
-}
-
-fn guard_detail(info: &GuardInfo, k: &Kit) -> Vec<El> {
-    let mut out = vec![
-        kv_mono("イベント", &event_label(&info.event_id), k),
-        kv("結果", &info.outcome, k),
-        kv("action", info.action.as_deref().unwrap_or("—"), k),
-        kv("ツール", &info.tool_name, k),
-        kv("呼び出し", info.tool_call_id.as_deref().unwrap_or("—"), k),
-    ];
-    if let Some(command) = &info.command {
-        out.push(kv("コマンド", command, k));
-    }
-    out.push(
-        text(&info.detail)
-            .font(k.ty.small)
-            .color(k.c.text_base)
-            .w_full(),
-    );
-    out
 }
 
 fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: usize) -> El {
@@ -417,43 +975,124 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
     match *row_entry {
         TrajRow::Turn(turn) => {
             let summary = turns.get(turn as usize).cloned().unwrap_or_default();
+            let collapsed = state.is_turn_collapsed(turn);
             row()
                 .key(format!("turn:{turn}"))
                 .w_full()
-                .pt(space::SM)
-                .pb(space::XS)
-                .gap(space::SM)
+                .h(size::TURN)
+                .px(space::S5)
+                .gap(space::S3)
                 .center_y()
+                .fill(k.c.layer_01)
+                .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
+                .hover_fill(k.c.hover)
+                .on_press_tx(move |s: &mut AppState, tx| s.toggle_turn(turn, tx))
                 .child(
-                    text(if turn == 0 {
-                        "セッション開始".to_owned()
+                    text(if collapsed {
+                        format!("> ターン {turn}")
                     } else {
-                        format!("ターン {turn}")
+                        format!("v ターン {turn}")
                     })
-                    .font(k.ty.small_medium)
+                    .font(k.ty.small)
                     .color(k.c.text_base),
                 )
                 .child(
-                    text(truncate(&summary.question, 70))
+                    text(truncate(&summary.question, 60))
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(
-                    text(format!(
-                        "{} · {} ツール · {} tok",
-                        short_duration(summary.duration),
-                        summary.steps,
-                        summary.tokens
-                    ))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
+                    text(short_duration(summary.duration))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(format!("{} ツール", summary.steps))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(format!("{} tok", summary.tokens))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
                 )
         }
+        TrajRow::Fold { first, count } => {
+            let k = &k;
+            let Some(data) = state.selected_data() else {
+                return el().h(0.0);
+            };
+            let Some(item) = data.items.get(first) else {
+                return el().h(0.0);
+            };
+            let names = data
+                .items
+                .iter()
+                .skip(first)
+                .take(count)
+                .filter_map(|item| match &item.kind {
+                    ItemKind::Tool { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mut counts: Vec<(String, usize)> = Vec::new();
+            for name in names {
+                match counts.iter_mut().find(|(existing, _)| *existing == name) {
+                    Some((_, seen)) => *seen += 1,
+                    None => counts.push((name, 1)),
+                }
+            }
+            let summary = counts
+                .iter()
+                .map(|(name, seen)| format!("{name} {seen}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let first_id = item.id.clone();
+            row()
+                .key(format!("fold:{first_id}"))
+                .w_full()
+                .h(size::FOLD)
+                .pl(measure::WHO)
+                .gap(space::S2)
+                .center_y()
+                .child(text(">").font(k.ty.small).color(k.c.text_faint))
+                .child(
+                    text(format!("平凡な {count} ステップ（{summary}）"))
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                )
+                .on_press(move |s: &mut AppState| s.toggle_fold(first_id.clone()))
+        }
+        TrajRow::Boundary(index) => {
+            let k = &k;
+            let Some(data) = state.selected_data() else {
+                return el().h(0.0);
+            };
+            let Some(item) = data.render_item(index) else {
+                return el().h(0.0);
+            };
+            let body = match &item.kind {
+                ItemKind::System { text: body, .. } => body.clone(),
+                _ => String::new(),
+            };
+            row()
+                .key(crate::view::trajectory::row_key(data, *row_entry))
+                .w_full()
+                .h(size::BOUNDARY)
+                .pl(measure::WHO)
+                .gap(space::S3)
+                .center_y()
+                .child(
+                    text(format!("compaction · {body} · 要約"))
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                )
+                .child(el().grow(1.0).h(1.0).fill(k.c.border_base))
+        }
         TrajRow::Item(item_index) => step_row(state, item_index),
-        TrajRow::Fold { first, count } => fold_row(state, first, count),
-        TrajRow::Empty => col().key("traj-empty").w_full().padding(space::LG).child(
+        TrajRow::Empty => col().key("traj-empty").w_full().padding(space::S5).child(
             text("このレンズに当てはまる行はありません。")
                 .font(k.ty.small)
                 .color(k.c.text_faint),
@@ -475,357 +1114,180 @@ fn step_row(state: &AppState, index: usize) -> El {
         let key = key.clone();
         move |s: &mut AppState, tx: &mut rune::Tx| s.select_traj_row(key.clone(), tx)
     };
-    match &item.kind {
+    let (who, who_tint, body, body_tint, right, bad, child) = match &item.kind {
         ItemKind::Tool {
             name,
             args,
             status,
             is_error,
             ..
-        } => {
-            let ink = if *is_error {
-                k.c.danger.fg
+        } => (
+            "ツール".to_owned(),
+            k.c.text_faint,
+            format!("{name}  {}", tool_summary(name, args)),
+            if *is_error {
+                color::failure_text()
             } else {
-                k.c.text_muted
+                k.c.text_base
+            },
+            match status {
+                crate::model::ToolStatus::Running => "実行中".to_owned(),
+                _ => clock(&item.ts),
+            },
+            *is_error,
+            false,
+        ),
+        ItemKind::Proxy { info } => {
+            let failed = info.error.is_some();
+            let text_ = if failed {
+                format!(
+                    "判定失敗 · stage {} {} · {}",
+                    info.stage,
+                    info.error.clone().unwrap_or_default(),
+                    truncate(&info.summary.clone().unwrap_or_default(), 60)
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    decision_word(&info.decision),
+                    truncate(&info.summary.clone().unwrap_or_default(), 60)
+                )
             };
-            row()
-                .key(key)
-                .w_full()
-                .h(size::ROW_CONTENT)
-                .gap(space::SM)
-                .center_y()
-                .pl(space::GUTTER)
-                .fill(if selected { k.c.pressed } else { k.c.page })
-                .hover_fill(k.c.hover)
-                .on_press_tx(select)
-                .child(
-                    text("ツール")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .w(52.0),
-                )
-                .child(text(name).font(k.ty.small_medium).color(k.c.text_base))
-                .child(
-                    text(tool_summary(name, args))
-                        .font(k.ty.small)
-                        .color(ink)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    text(match status {
-                        ToolStatus::Running => "実行中",
-                        ToolStatus::Failed => "失敗",
-                        _ => "",
-                    })
-                    .font(k.ty.small)
-                    .color(ink),
-                )
-                .child(
-                    text(local_time(&item.ts))
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                )
+            (
+                "observer".to_owned(),
+                if failed {
+                    color::failure_ink()
+                } else {
+                    color::observer()
+                },
+                text_,
+                if failed {
+                    k.c.warning.fg
+                } else {
+                    k.c.text_muted
+                },
+                info.mode.clone(),
+                failed,
+                true,
+            )
         }
-        ItemKind::Proxy { info } => verdict_line(info, &item, selected, k, select),
-        ItemKind::Guard { info } => guard_line(info, &item, selected, k, select),
+        ItemKind::Guard { info } => (
+            "guard".to_owned(),
+            k.c.danger.fg,
+            format!(
+                "{} · {} · {}",
+                if info.outcome == "block" {
+                    "停止"
+                } else {
+                    "警告"
+                },
+                info.action
+                    .clone()
+                    .unwrap_or_else(|| info.tool_name.clone()),
+                info.detail
+            ),
+            color::failure_text(),
+            info.mode.clone(),
+            true,
+            true,
+        ),
+        ItemKind::System {
+            kind: _,
+            text: body,
+        } => (
+            "ハーネス".to_owned(),
+            k.c.text_faint,
+            truncate(body, 120),
+            k.c.text_muted,
+            clock(&item.ts),
+            false,
+            false,
+        ),
         ItemKind::User {
             text: body, steer, ..
-        } => row()
-            .key(key)
-            .w_full()
-            .min_h(size::ROW_CONTENT)
-            .gap(space::SM)
-            .center_y()
-            .pl(space::GUTTER)
-            .fill(if selected { k.c.pressed } else { k.c.page })
-            .hover_fill(k.c.hover)
-            .on_press_tx(select)
-            .child(
-                text(if *steer { "介入" } else { "人間" })
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .w(52.0),
-            )
-            .child(
-                text(truncate(body, 120))
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .child(
-                text(local_time(&item.ts))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
-        ItemKind::AssistantText { text: body, .. } => row()
-            .key(key)
-            .w_full()
-            .min_h(size::ROW_CONTENT)
-            .gap(space::SM)
-            .center_y()
-            .pl(space::GUTTER)
-            .fill(if selected { k.c.pressed } else { k.c.page })
-            .hover_fill(k.c.hover)
-            .on_press_tx(select)
-            .child(
-                text("エージェント")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .w(52.0),
-            )
-            .child(
-                text(truncate(body, 140))
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .child(
-                text(local_time(&item.ts))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
-        ItemKind::System { kind, text: body } => row()
-            .key(key)
-            .w_full()
-            .min_h(size::ROW_CONTENT)
-            .gap(space::SM)
-            .center_y()
-            .pl(space::GUTTER)
-            .hover_fill(k.c.hover)
-            .on_press_tx(select)
-            .child(
-                text(if kind == "compaction" {
-                    "文脈"
-                } else {
-                    "ハーネス"
-                })
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .w(52.0),
-            )
-            .child(
-                text(truncate(body, 140))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .grow(1.0)
-                    .truncate(),
-            ),
-        ItemKind::NeedsHuman { info } => row()
-            .key(key)
-            .w_full()
-            .min_h(size::ROW_CONTENT)
-            .gap(space::SM)
-            .center_y()
-            .pl(space::GUTTER)
-            .hover_fill(k.c.hover)
-            .on_press_tx(select)
-            .child(
-                text("要対応")
-                    .font(k.ty.small)
-                    .color(k.c.warning.fg)
-                    .w(52.0),
-            )
-            .child(
-                text(truncate(&info.summary, 140))
-                    .font(k.ty.small)
-                    .color(k.c.warning.fg)
-                    .grow(1.0)
-                    .truncate(),
-            ),
-        ItemKind::Thinking { .. } => row()
-            .key(key)
-            .w_full()
-            .h(size::ROW_CONTENT)
-            .pl(space::GUTTER)
-            .gap(space::SM)
-            .center_y()
-            .hover_fill(k.c.hover)
-            .on_press_tx(select)
-            .child(text("思考").font(k.ty.small).color(k.c.text_faint).w(52.0)),
-        ItemKind::Error { text: body } => row()
-            .key(key)
-            .w_full()
-            .min_h(size::ROW_CONTENT)
-            .gap(space::SM)
-            .center_y()
-            .pl(space::GUTTER)
-            .hover_fill(k.c.hover)
-            .on_press_tx(select)
-            .child(text("エラー").font(k.ty.small).color(k.c.danger.fg).w(52.0))
-            .child(
-                text(truncate(body, 140))
-                    .font(k.ty.small)
-                    .color(k.c.danger.fg)
-                    .grow(1.0)
-                    .truncate(),
-            ),
-    }
-}
-
-fn verdict_line(
-    info: &ProxyInfo,
-    item: &crate::model::TimelineItem,
-    selected: bool,
-    k: &Kit,
-    select: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
-) -> El {
-    let failed = info.error.is_some();
-    let ink = if failed || info.decision == "needs_human" {
-        k.c.warning.fg
-    } else {
-        k.c.text_muted
+        } => (
+            if *steer { "介入" } else { "人間" }.to_owned(),
+            k.c.text_faint,
+            truncate(body, 120),
+            k.c.text_base,
+            clock(&item.ts),
+            false,
+            false,
+        ),
+        ItemKind::AssistantText { text: body, .. } => (
+            "エージェント".to_owned(),
+            k.c.text_faint,
+            truncate(body, 140),
+            k.c.text_base,
+            clock(&item.ts),
+            false,
+            false,
+        ),
+        ItemKind::NeedsHuman { info } => (
+            "要対応".to_owned(),
+            k.c.warning.fg,
+            truncate(&info.summary, 140),
+            k.c.warning.fg,
+            clock(&item.ts),
+            true,
+            false,
+        ),
+        ItemKind::Thinking { .. } => (
+            "思考".to_owned(),
+            k.c.text_faint,
+            String::new(),
+            k.c.text_muted,
+            clock(&item.ts),
+            false,
+            false,
+        ),
+        ItemKind::Error { text: body } => (
+            "エラー".to_owned(),
+            k.c.danger.fg,
+            truncate(body, 140),
+            color::failure_text(),
+            clock(&item.ts),
+            true,
+            false,
+        ),
     };
-    let label = if failed {
-        "判定失敗"
-    } else {
-        match info.decision.as_str() {
-            "needs_human" => "人間に確認",
-            "steer" => "介入",
-            "silent" => "静観",
-            _ => "判定",
-        }
-    };
-    let body = info
-        .error
-        .clone()
-        .or_else(|| info.summary.clone())
-        .or_else(|| info.reason.clone())
-        .unwrap_or_default();
     row()
-        .key(item.id.clone())
+        .key(key)
         .w_full()
-        .h(size::ROW_CONTENT)
-        .gap(space::SM)
+        .h(size::E)
+        .pl(if child { measure::WHO } else { space::S5 })
+        .pr(space::S5)
+        .gap(space::S3)
         .center_y()
-        .pl(space::GUTTER + space::GUTTER)
         .fill(if selected { k.c.pressed } else { k.c.page })
         .hover_fill(k.c.hover)
         .on_press_tx(select)
+        .child(text(who).font(k.ty.small).color(who_tint).w(measure::WHO))
         .child(
-            text("observer")
+            text(body)
                 .font(k.ty.small)
-                .color(k.c.text_faint)
-                .w(52.0),
-        )
-        .child(text(label).font(k.ty.small).color(ink))
-        .child(
-            text(truncate(&body, 110))
-                .font(k.ty.small)
-                .color(ink)
+                .color(body_tint)
                 .grow(1.0)
                 .truncate(),
         )
-        .child(
-            text(
-                info.duration_ms
-                    .map(|ms| format!("{ms} ms"))
-                    .unwrap_or_default(),
-            )
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-        )
+        .child(text(right).font(k.ty.small).color(if bad {
+            color::failure_text()
+        } else {
+            k.c.text_faint
+        }))
 }
 
-fn guard_line(
-    info: &GuardInfo,
-    item: &crate::model::TimelineItem,
-    selected: bool,
-    k: &Kit,
-    select: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
-) -> El {
-    let blocked = info.outcome == "block";
-    let ink = if blocked {
-        k.c.danger.fg
-    } else {
-        k.c.warning.fg
-    };
-    row()
-        .key(item.id.clone())
-        .w_full()
-        .h(size::ROW_CONTENT)
-        .gap(space::SM)
-        .center_y()
-        .pl(space::GUTTER + space::GUTTER)
-        .fill(if selected { k.c.pressed } else { k.c.page })
-        .hover_fill(k.c.hover)
-        .on_press_tx(select)
-        .child(text("guard").font(k.ty.small).color(k.c.text_faint).w(52.0))
-        .child(
-            text(if blocked { "停止" } else { "警告" })
-                .font(k.ty.small_medium)
-                .color(ink),
-        )
-        .child(
-            text(truncate(&info.detail, 110))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(
-            text(info.mode.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-}
-
-fn fold_row(state: &AppState, first: usize, count: usize) -> El {
-    let k = rune_theme_opencode::kit(true);
-    let Some(data) = state.selected_data() else {
-        return el().h(0.0);
-    };
-    let Some(item) = data.items.get(first) else {
-        return el().h(0.0);
-    };
-    let names = data
-        .items
-        .iter()
-        .skip(first)
-        .take(count)
-        .filter_map(|item| match &item.kind {
-            ItemKind::Tool { name, .. } => Some(name.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for name in names {
-        match counts.iter_mut().find(|(existing, _)| *existing == name) {
-            Some((_, seen)) => *seen += 1,
-            None => counts.push((name, 1)),
-        }
+fn decision_word(decision: &str) -> String {
+    match decision {
+        "silent" => "静観".to_owned(),
+        "steer" => "介入".to_owned(),
+        "needs_human" => "人間に確認".to_owned(),
+        other => other.to_owned(),
     }
-    let summary = counts
-        .iter()
-        .map(|(name, seen)| format!("{name} {seen}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let first_id = item.id.clone();
-    row()
-        .key(format!("fold:{first_id}"))
-        .w_full()
-        .h(size::ROW_CONTENT)
-        .gap(space::SM)
-        .center_y()
-        .pl(space::GUTTER)
-        .hover_fill(k.c.hover)
-        .on_press(move |s: &mut AppState| s.toggle_fold(first_id.clone()))
-        .child(text("平凡").font(k.ty.small).color(k.c.text_faint).w(52.0))
-        .child(
-            text(format!("{count} ステップ（{summary}）"))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(text("展開").font(k.ty.small).color(k.c.text_faint))
 }
 
-/// Which rows a lens keeps. The prompt row is never one of them: it is the
-/// turn's header, so hiding or repeating it would only cost a line.
 fn visible(item: &ItemKind, lens: Lens) -> bool {
+    // A prompt is the turn's header, not a row under it; a steer is a row.
     if matches!(item, ItemKind::User { steer: false, .. }) {
         return false;
     }
@@ -849,7 +1311,6 @@ fn visible(item: &ItemKind, lens: Lens) -> bool {
             ItemKind::System { kind, .. } => {
                 kind == "compaction" || kind == "branch_summary" || kind == "memory_core"
             }
-            ItemKind::User { .. } => true,
             ItemKind::AssistantText { .. } => true,
             ItemKind::Thinking { .. } => true,
             _ => false,
@@ -857,9 +1318,11 @@ fn visible(item: &ItemKind, lens: Lens) -> bool {
     }
 }
 
-/// The trajectory rows: every turn opens with its header, then its steps in
-/// order. A verdict event follows the step it judged, so it reads under it.
-fn build_rows(data: &SessionData, lens: Lens) -> Vec<TrajRow> {
+/// The trajectory rows: every turn opens with its header, then its steps. A
+/// verdict follows the step it judged, so it reads under it; a compaction is a
+/// boundary, not a row with a who-column.
+fn build_rows(data: &SessionData, state: &AppState) -> Vec<TrajRow> {
+    let query = state.traj_query();
     let mut per_turn: Vec<(u32, Vec<TrajRow>)> = Vec::new();
     for row in data.rows(FOLD_FROM) {
         let turn = match row {
@@ -872,29 +1335,34 @@ fn build_rows(data: &SessionData, lens: Lens) -> Vec<TrajRow> {
             },
         };
         let keep = match row {
-            crate::model::SessionRow::Fold { .. } => lens == Lens::All || lens == Lens::Context,
-            crate::model::SessionRow::Item(index) => data
-                .render_item(index)
-                .is_some_and(|item| visible(&item.kind, lens)),
+            crate::model::SessionRow::Fold { .. } => {
+                state.lens == Lens::All || state.lens == Lens::Context
+            }
+            crate::model::SessionRow::Item(index) => data.render_item(index).is_some_and(|item| {
+                visible(&item.kind, state.lens) && matches_query(data, index, query)
+            }),
         };
         if !keep {
             continue;
         }
+        let entry = match row {
+            crate::model::SessionRow::Fold { first, count } => TrajRow::Fold { first, count },
+            crate::model::SessionRow::Item(index) => {
+                if matches!(
+                    data.render_item(index).map(|item| item.kind),
+                    Some(ItemKind::System { ref kind, .. })
+                        if kind == "compaction" || kind == "branch_summary"
+                ) {
+                    TrajRow::Boundary(index)
+                } else {
+                    TrajRow::Item(index)
+                }
+            }
+        };
         if let Some((_, items)) = per_turn.iter_mut().find(|(known, _)| *known == turn) {
-            items.push(match row {
-                crate::model::SessionRow::Fold { first, count } => TrajRow::Fold { first, count },
-                crate::model::SessionRow::Item(index) => TrajRow::Item(index),
-            });
+            items.push(entry);
         } else {
-            per_turn.push((
-                turn,
-                vec![match row {
-                    crate::model::SessionRow::Fold { first, count } => {
-                        TrajRow::Fold { first, count }
-                    }
-                    crate::model::SessionRow::Item(index) => TrajRow::Item(index),
-                }],
-            ));
+            per_turn.push((turn, vec![entry]));
         }
     }
     // Every turn that exists gets its header: even a turn whose only record is
@@ -911,19 +1379,50 @@ fn build_rows(data: &SessionData, lens: Lens) -> Vec<TrajRow> {
             Some(index) => per_turn.remove(index).1,
             None => Vec::new(),
         };
-        if items.is_empty() && lens != Lens::All {
+        if items.is_empty() && state.lens != Lens::All && query.is_empty() {
             continue;
         }
         rows.push(TrajRow::Turn(turn));
+        if state.is_turn_collapsed(turn) {
+            continue;
+        }
         rows.extend(items);
     }
-    if lens != Lens::All && !rows.iter().any(|row| !matches!(row, TrajRow::Turn(_))) {
+    if rows.is_empty()
+        || (state.lens != Lens::All && !rows.iter().any(|row| !matches!(row, TrajRow::Turn(_))))
+    {
         rows.push(TrajRow::Empty);
     }
     rows
 }
-/// One summary per turn, indexed by the turn number itself, so turn 0 (what
-/// happened before the first prompt) has a row like every other turn.
+
+fn matches_query(data: &SessionData, index: usize, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let needle = query.to_lowercase();
+    let Some(item) = data.render_item(index) else {
+        return false;
+    };
+    let hay = match &item.kind {
+        ItemKind::Tool { name, args, .. } => format!("{name} {}", tool_summary(name, args)),
+        ItemKind::Proxy { info } => format!(
+            "{} {}",
+            info.decision,
+            info.summary.clone().unwrap_or_default()
+        ),
+        ItemKind::Guard { info } => format!("{} {}", info.tool_name, info.detail),
+        ItemKind::User { text, .. } => text.clone(),
+        ItemKind::AssistantText { text, .. } => text.clone(),
+        ItemKind::System { text, .. } => text.clone(),
+        ItemKind::NeedsHuman { info } => info.summary.clone(),
+        ItemKind::Thinking { text, .. } => text.clone(),
+        ItemKind::Error { text } => text.clone(),
+    };
+    hay.to_lowercase().contains(&needle)
+}
+
+/// One summary per turn, indexed by the turn number.
 fn build_turns(data: &SessionData) -> Vec<TurnSummary> {
     let mut turns: Vec<TurnSummary> = Vec::new();
     for item in &data.items {
@@ -947,6 +1446,7 @@ fn build_turns(data: &SessionData) -> Vec<TurnSummary> {
         if matches!(item.kind, ItemKind::Tool { .. }) {
             turns[index].steps += 1;
         }
+        // The turn lasts until its last recorded row.
         if let Some(seconds) =
             crate::view::widgets::seconds_between(&turns[index].started_at, &item.ts)
         {

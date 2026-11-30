@@ -1,42 +1,81 @@
-//! The sidebar: the inbox, in the order attention moves.
+//! The sidebar, as the design draws it: brand, search, 運用, node filters, then
+//! the inbox — 要対応, 実行中, 最近 by project.
 //!
-//! Rows are 24pt single lines so a window keeps about twenty-eight of them; the
-//! list is virtualised, so a thousand sessions cost the same as thirty. The
-//! sections say what kind of attention a session wants — 要対応, 実行中, 最近 —
-//! and 最近 groups itself by project, because that is how work is remembered.
+//! Rows are 28 points and every one is a single line, which is what lets an
+//! 820-point window hold about twenty-five sessions. The list is virtualised,
+//! so a thousand sessions cost the same as thirty. A project in 最近 folds shut
+//! and then shows how many sessions it hides.
 
 use rune::{El, col, el, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Kit, Sidebar, SidebarHeader, SidebarRow, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, Sidebar, TextInput};
 
 use crate::app::{AppState, InboxRow, OpsTab, Screen};
 use crate::model::truncate;
-use crate::tokens::{size, space};
-use crate::view::widgets::{dot, local_time, relative_time};
+use crate::tokens::{radius, size, space};
+use crate::view::widgets::{Tone, badge_small, chip, dot, relative_time, section, spinner};
 
 pub fn sidebar(state: &AppState, k: &Kit) -> El {
     let header = col()
-        .key("sidebar-header-block")
+        .key("sidebar-header")
         .w_full()
-        .gap(space::SM)
-        .child(
-            row()
-                .w_full()
-                .gap(space::SM)
-                .center_y()
-                .child(
-                    text("PiNest")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base)
-                        .grow(1.0),
-                )
-                .child(
-                    Button::new("+ 新規")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut AppState| s.open_new_session())
-                        .build(k)
-                        .key("new-session"),
-                ),
+        .gap(0.0)
+        .child(brand(state, k))
+        .child(search(state, k))
+        .child(nav_ops(state, k))
+        .child(filters(state, k));
+
+    let sidebar = Sidebar::new()
+        .row_height(size::ROW)
+        .header(header)
+        .footer(footer(state, k));
+
+    sidebar
+        .virtual_rows(
+            state.inbox.len(),
+            |s: &AppState, index| match s.inbox.get(index) {
+                Some(InboxRow::Section { title, .. }) => format!("sec:{title}").into(),
+                Some(InboxRow::Project { name, .. }) => format!("proj:{name}").into(),
+                Some(InboxRow::Session { index: session, .. }) => s
+                    .sessions
+                    .get(*session)
+                    .map(|session| format!("s:{}", session.session_id))
+                    .unwrap_or_else(|| format!("s:missing:{index}"))
+                    .into(),
+                None => format!("row:{index}").into(),
+            },
+            |s: &AppState, index| build_row(s, index),
         )
+        .build(k)
+}
+
+fn brand(_state: &AppState, k: &Kit) -> El {
+    row()
+        .key("sidebar-brand")
+        .w_full()
+        .h(size::BRAND)
+        .px(space::S4)
+        .center_y()
+        .child(
+            text("PiNest")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .grow(1.0),
+        )
+        .child(
+            Button::new("＋ 新規")
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut AppState| s.open_new_session())
+                .build(k)
+                .key("new-session"),
+        )
+}
+
+fn search(state: &AppState, k: &Kit) -> El {
+    row()
+        .key("sidebar-search")
+        .w_full()
+        .px(space::S4)
+        .pb(space::S3)
         .child(
             TextInput::new(&state.inbox_query)
                 .placeholder("セッションを検索")
@@ -45,51 +84,34 @@ pub fn sidebar(state: &AppState, k: &Kit) -> El {
                 .build(k)
                 .key("inbox-search"),
         )
-        .child(nav_ops(state, k))
-        .child(filters(state, k));
-
-    let sidebar = Sidebar::new()
-        .row_height(size::ROW_LIST)
-        .header(header)
-        .footer(footer(state, k));
-
-    let build = |s: &AppState, index: usize| build_row(s, index);
-    sidebar
-        .virtual_rows(
-            state.inbox.len(),
-            |s: &AppState, index| match s.inbox.get(index) {
-                Some(InboxRow::Section { title, .. }) => format!("sec:{title}").into(),
-                Some(InboxRow::Project { name, .. }) => format!("proj:{name}").into(),
-                Some(InboxRow::Session(session)) => s
-                    .sessions
-                    .get(*session)
-                    .map(|session| format!("s:{}", session.session_id))
-                    .unwrap_or_else(|| format!("s:missing:{index}"))
-                    .into(),
-                None => format!("row:{index}").into(),
-            },
-            build,
-        )
-        .build(k)
 }
 
 /// 運用 is a place, not a tab: nodes, meta runs and Memory belong to the Hub,
-/// not to the session in front of you. It sits above the inbox because it is
-/// about the whole installation.
+/// not to the session in front of you.
 fn nav_ops(state: &AppState, k: &Kit) -> El {
     let selected = state.screen == Screen::Ops;
     let waiting = state.needs_human_count();
     let mut line = row()
         .key("inbox-ops")
         .w_full()
-        .h(size::ROW_LIST + 2.0)
-        .px(space::SM)
-        .gap(space::SM)
+        .h(size::ROW)
+        .mb(space::S2)
+        .px(space::S4)
+        .gap(space::S3)
         .center_y()
-        .radius(k.radius.sm)
+        .radius(radius::R1)
         .fill(if selected { k.c.pressed } else { k.c.page })
         .hover_fill(k.c.hover)
         .on_press_tx(|s: &mut AppState, tx| s.open_ops(OpsTab::Overview, tx))
+        .child(
+            // The 運用 mark: a small square outline, drawn rather than typed,
+            // so it does not depend on a glyph the bundled fonts may not have.
+            row().w(14.0).center().child(
+                el().size(10.0, 10.0)
+                    .radius(2.0)
+                    .border(size::HAIRLINE, k.c.text_faint),
+            ),
+        )
         .child(
             text("運用")
                 .font(k.ty.ui)
@@ -101,40 +123,32 @@ fn nav_ops(state: &AppState, k: &Kit) -> El {
                 .grow(1.0),
         );
     if waiting > 0 {
-        line = line.child(
-            row()
-                .key("ops-waiting")
-                .h(17.0)
-                .px(space::XS + 1.0)
-                .center()
-                .radius(k.radius.xs)
-                .fill(k.c.warning.bg)
-                .child(
-                    text(waiting.to_string())
-                        .font(k.ty.small)
-                        .color(k.c.warning.fg),
-                ),
-        );
+        line = line.child(badge_small(&waiting.to_string(), Tone::Warn, k));
     }
     line
 }
 
 fn filters(state: &AppState, k: &Kit) -> El {
-    let mut chips = row().w_full().gap(space::XS).flex_wrap().pb(space::XS);
+    let mut chips = row()
+        .w_full()
+        .gap(space::S2)
+        .px(space::S4)
+        .pb(space::S3)
+        .flex_wrap();
     let total = state.node_session_count(None);
     let all_selected = state.node_filter.is_none();
-    chips = chips.child(chip(
+    let all = chip(
         format!("すべて {total}"),
         all_selected,
+        false,
         k,
-        {
-            move |s: &mut AppState, tx| {
-                s.set_node_filter(None, tx);
-                s.select_first_visible(tx);
-            }
-        },
         "filter-all",
-    ));
+    )
+    .on_press_tx(|s: &mut AppState, tx| {
+        s.set_node_filter(None, tx);
+        s.select_first_visible(tx);
+    });
+    chips = chips.child(all);
     let mut node_ids: Vec<String> = state
         .nodes
         .iter()
@@ -147,99 +161,93 @@ fn filters(state: &AppState, k: &Kit) -> El {
     }
     node_ids.sort();
     for node_id in node_ids {
-        let count = state.node_session_count(Some(&node_id));
         let selected = state.node_filter.as_deref() == Some(node_id.as_str());
-        let label = format!("{} {count}", truncate(&node_id, 12));
         let id = node_id.clone();
-        chips = chips.child(chip(
-            label,
-            selected,
-            k,
-            move |s: &mut AppState, tx| {
-                let next = if s.node_filter.as_deref() == Some(id.as_str()) {
-                    None
-                } else {
-                    Some(id.clone())
-                };
-                s.set_node_filter(next, tx);
-                s.select_first_visible(tx);
-            },
-            &format!("filter-{node_id}"),
-        ));
+        let label = truncate(&node_id, 14);
+        chips = chips.child(
+            chip(label, selected, false, k, &format!("filter-{node_id}")).on_press_tx(
+                move |s: &mut AppState, tx| {
+                    let next = if s.node_filter.as_deref() == Some(id.as_str()) {
+                        None
+                    } else {
+                        Some(id.clone())
+                    };
+                    s.set_node_filter(next, tx);
+                    s.select_first_visible(tx);
+                },
+            ),
+        );
     }
     chips
-}
-
-fn chip(
-    label: String,
-    selected: bool,
-    k: &Kit,
-    on_press: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
-    key: &str,
-) -> El {
-    row()
-        .key(key.to_owned())
-        .h(size::ROW_GROUP)
-        .px(space::SM)
-        .center_y()
-        .radius(k.radius.xs)
-        .fill(if selected { k.c.layer_03 } else { k.c.layer_01 })
-        .border(
-            size::HAIRLINE,
-            if selected {
-                k.c.border_focus
-            } else {
-                k.c.border_base
-            },
-        )
-        .child(text(label).font(k.ty.small).color(if selected {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }))
-        .on_press_tx(on_press)
 }
 
 fn build_row(state: &AppState, index: usize) -> El {
     let k = rune_theme_opencode::kit(true);
     let k = &k;
     let Some(entry) = state.inbox.get(index) else {
-        return el().h(0.0);
+        return el_h(0.0);
     };
     match entry {
-        InboxRow::Section { title, count } => SidebarHeader::new(*title)
-            .count(*count)
-            .build(k)
-            .key(format!("sec:{title}")),
-        InboxRow::Project { name, count } => row()
-            .key(format!("proj:{name}"))
-            .w_full()
-            .h(size::ROW_GROUP)
-            .px(space::SM + 2.0)
-            .gap(space::SM)
-            .center_y()
-            .child(
-                text(truncate(name, 22))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .child(
-                text(count.to_string())
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
-        InboxRow::Session(session_index) => {
-            let Some(session) = state.sessions.get(*session_index) else {
-                return el().h(0.0);
+        InboxRow::Section { title, count } => {
+            let tone = if *title == "要対応" {
+                Some(k.c.warning.fg)
+            } else {
+                None
             };
-            session_row(state, session, k)
+            section(title, *count, tone, k).key(format!("sec:{title}"))
+        }
+        InboxRow::Project {
+            name,
+            count,
+            collapsed,
+        } => {
+            let name_owned = name.clone();
+            let mut line = row()
+                .key(format!("proj:{name}"))
+                .w_full()
+                .h(size::FOLD)
+                .px(space::S5)
+                .gap(space::S2)
+                .center_y()
+                .hover_fill(k.c.hover)
+                .on_press_tx(move |s: &mut AppState, tx| s.toggle_project(name_owned.clone(), tx))
+                .child(
+                    text(if *collapsed { "▸" } else { "▾" })
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                )
+                .child(
+                    text(truncate(name, 24))
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .grow(1.0)
+                        .truncate(),
+                );
+            if *collapsed {
+                line = line.child(
+                    text(count.to_string())
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                );
+            }
+            line
+        }
+        InboxRow::Session { index, sub } => {
+            let Some(session) = state.sessions.get(*index) else {
+                return el_h(0.0);
+            };
+            session_row(state, session, *sub)
         }
     }
 }
 
-fn session_row(state: &AppState, session: &crate::model::SessionSummary, k: &Kit) -> El {
+fn el_h(height: f32) -> El {
+    rune::el().h(height)
+}
+
+fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bool) -> El {
+    let k = rune_theme_opencode::kit(true);
+    let k = &k;
     let selected = state.screen == Screen::Session
         && state.selected.as_deref() == Some(session.session_id.as_str());
     let (status, needs_human, running) = state
@@ -260,63 +268,84 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, k: &Kit
             )
         });
 
-    let lead = if needs_human || status == "needs_human" {
+    // The mark in the icon slot says what the row is: waiting, running, or neither.
+    let mark = if needs_human || status == "needs_human" {
         dot(k.c.warning.fg)
     } else if running {
-        rune_kit::Spinner::new()
-            .size(10.0)
-            .color(k.c.text_accent)
-            .build(k)
+        spinner(k)
     } else {
-        el().w(0.0).h(0.0)
+        rune::el().w(0.0).h(0.0)
     };
-    let meta = if needs_human || status == "needs_human" || running {
-        relative_time(&session.updated_at, state.now)
-    } else {
-        local_time(&session.updated_at)
-    };
-    // One line per row: the section already says why it waits, and a second
-    // line would halve how many sessions the window can show.
     let title = state.session_title(session);
     let session_id = session.session_id.clone();
-    let mut row_ = SidebarRow::new(truncate(&title, 42))
-        .height(size::ROW_LIST)
-        .detail(meta)
-        .selected(selected)
-        .on_select(move |s: &mut AppState, tx| s.select_session(session_id.clone(), tx));
-    if needs_human || running {
-        row_ = row_.avatar(lead);
-    }
-    row_.build(k).key(format!("s:{}", session.session_id))
+    let time = relative_time(&session.updated_at, state.now);
+    row()
+        .key(format!("s:{}", session.session_id))
+        .role("row")
+        .label(title.clone())
+        .description(format!(
+            "{}, {time}",
+            if sub { "project" } else { "session" }
+        ))
+        .w_full()
+        .h(size::ROW)
+        .pl(if sub { size::SUB_INDENT } else { space::S5 })
+        .pr(space::S5)
+        .gap(space::S3)
+        .center_y()
+        .fill(if selected { k.c.pressed } else { k.c.page })
+        .hover_fill(k.c.hover)
+        .on_press_tx(move |s: &mut AppState, tx| s.select_session(session_id.clone(), tx))
+        .child(row().w(14.0).center().child(mark))
+        .child(
+            text(truncate(&title, 44))
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(text(time).font(k.ty.small).color(k.c.text_faint))
 }
 
 fn footer(state: &AppState, k: &Kit) -> El {
-    row()
+    let online = |node_id: &str| state.node(node_id).map(|node| node.online).unwrap_or(false);
+    let mut line = row()
         .key("sidebar-footer")
         .w_full()
-        .gap(space::SM)
+        .h(size::FOOT)
+        .px(space::S4)
+        .gap(space::S3)
         .center_y()
-        .child(dot(match &state.connection {
-            crate::app::Connection::Ready => k.c.success.fg,
-            crate::app::Connection::Connecting | crate::app::Connection::Initializing => {
-                k.c.warning.fg
-            }
-            crate::app::Connection::Error(_) => k.c.danger.fg,
-            crate::app::Connection::Disconnected => k.c.text_faint,
+        .border_sides([size::HAIRLINE, 0.0, 0.0, 0.0], k.c.border_base)
+        .child(dot(if state.ws_ready() {
+            k.c.success.fg
+        } else {
+            k.c.warning.fg
         }))
         .child(
             text(crate::view::connection_text(state))
                 .font(k.ty.small)
-                .color(k.c.text_faint)
-                .grow(1.0)
-                .truncate(),
+                .color(k.c.text_muted),
         )
-        .child(spacer())
-        .child(
-            Button::new("設定")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut AppState| s.open_settings())
-                .build(k)
-                .key("settings"),
-        )
+        .child(text("·").font(k.ty.small).color(k.c.text_faint));
+    for node in state.nodes.iter().take(2) {
+        line = line
+            .child(dot(if online(&node.node_id) {
+                k.c.success.fg
+            } else {
+                k.c.text_faint
+            }))
+            .child(
+                text(crate::model::truncate(&node.node_id, 12))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+    }
+    line.child(spacer()).child(
+        Button::new("⚙")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut AppState| s.open_settings())
+            .build(k)
+            .key("settings"),
+    )
 }

@@ -1,11 +1,11 @@
-//! The chat screen: the conversation as a reading column, the composer, and one
-//! line of numbers under it.
+//! The chat, as the design draws it: a 760-point reading column, a drag rail
+//! 16 points outside each edge, one 26-point line per tool call, a folded run of
+//! identical calls, a red rail under a guard stop, a dashed compaction
+//! boundary, and one line of numbers under the composer.
 //!
-//! The column is a measure, not the window: text wider than about eighty
-//! characters is hard to read, so the column keeps a fixed width and the rails
-//! on either side of it are the handles that change it. A run of plain tool
-//! calls folds into one row, which is what keeps a turn about its decisions
-//! instead of its keystrokes.
+//! Nothing here invents a row: the transcript is the canonical event record, and
+//! what it cannot say (a duration, a guard's reason) is read from the events
+//! that carry it.
 
 use std::rc::Rc;
 
@@ -16,8 +16,8 @@ use crate::app::AppState;
 use crate::model::{
     ItemKind, NeedsHumanInfo, ProxyInfo, SessionRow, ToolStatus, tool_summary, truncate,
 };
-use crate::tokens::{measure, size, space};
-use crate::view::widgets::{event_label, evidence_chips, relative_time, short_duration};
+use crate::tokens::{color, measure, radius, size, space};
+use crate::view::widgets::{Tone, badge, evidence_chips, short_duration};
 
 /// How many identical tool calls in a row are worth reading one by one.
 pub const FOLD_FROM: usize = 6;
@@ -30,6 +30,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .child(transcript(state, k))
         .child(composer(state, k))
+        .child(under(state, k))
 }
 
 fn transcript(state: &AppState, k: &Kit) -> El {
@@ -45,7 +46,7 @@ fn transcript(state: &AppState, k: &Kit) -> El {
             .grow(1.0)
             .min_h(0.0)
             .center()
-            .gap(space::SM)
+            .gap(space::S3)
             .child(
                 text("まだメッセージはありません")
                     .font(k.ty.body)
@@ -72,8 +73,9 @@ fn transcript(state: &AppState, k: &Kit) -> El {
         .child(
             col()
                 .key("chat-column")
-                .w(state.chat_width)
+                .w(measure::CHAT)
                 .min_h(0.0)
+                .py(space::S5)
                 .scroll(ScrollSpec::stick_bottom())
                 .child(
                     col()
@@ -82,7 +84,7 @@ fn transcript(state: &AppState, k: &Kit) -> El {
                         .growth(rune::GrowthSpec::default())
                         .virtual_rows(
                             rows.len(),
-                            size::ROW_CONTENT * 2.0,
+                            size::E,
                             move |state: &AppState, index| state.row_key(&key_rows, index).into(),
                             move |state: &AppState, index| render_row(state, &build_rows, index),
                         )
@@ -92,28 +94,33 @@ fn transcript(state: &AppState, k: &Kit) -> El {
         .child(rail(state, k, 1.0))
 }
 
+/// The drag rail: 6 points wide, 16 points outside the column, with the 2×36
+/// bar the design draws only while the pointer is on it.
 fn rail(state: &AppState, k: &Kit, direction: f32) -> El {
     let _ = state;
-    el().key(if direction < 0.0 {
-        "rail-left"
-    } else {
-        "rail-right"
-    })
-    .w(size::RAIL)
-    .hit()
-    .cursor(Cursor::ResizeEw)
-    .on_drag(move |s: &mut AppState, drag, tx| match drag.phase {
-        Phase::Down => s.begin_chat_resize(),
-        Phase::Move => {
-            let base = s.chat_drag_base();
-            s.set_chat_width(base + direction * drag.dx, tx);
-        }
-        Phase::Up => {}
-    })
-    .on_double_press(|s: &mut AppState| {
-        s.reset_chat_width();
-    })
-    .hover_fill(k.c.hover)
+    let side = if direction < 0.0 { "left" } else { "right" };
+    col()
+        .key(format!("rail-{side}"))
+        .w(measure::GRIP + measure::GRIP_OFFSET * 2.0)
+        .center()
+        .hit()
+        .cursor(Cursor::ResizeEw)
+        .on_drag(move |s: &mut AppState, drag, tx| match drag.phase {
+            Phase::Down => s.begin_chat_resize(),
+            Phase::Move => {
+                let base = s.chat_drag_base();
+                s.set_chat_width(base + direction * drag.dx, tx);
+            }
+            Phase::Up => {}
+        })
+        .on_double_press(|s: &mut AppState| s.reset_chat_width())
+        .child(
+            col()
+                .w(measure::GRIP_BAR)
+                .h(measure::GRIP_BAR_LEN)
+                .radius(1.0)
+                .fill(k.c.text_faint),
+        )
 }
 
 fn centered(message: &str, k: &Kit) -> El {
@@ -137,7 +144,7 @@ fn empty_state(state: &AppState, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .center()
-        .gap(space::MD)
+        .gap(space::S4)
         .child(text(hint).font(k.ty.body).color(k.c.text_muted))
         .child(
             Button::new("新規セッション")
@@ -152,12 +159,12 @@ fn render_row(state: &AppState, rows: &[SessionRow], index: usize) -> El {
         return el().h(0.0);
     };
     match entry {
-        SessionRow::Fold { first, count } => fold_row(state, *first, *count),
+        SessionRow::Fold { first, count } => fold_line(state, *first, *count),
         SessionRow::Item(item_index) => render_item(state, *item_index),
     }
 }
 
-fn fold_row(state: &AppState, first: usize, count: usize) -> El {
+fn fold_line(state: &AppState, first: usize, count: usize) -> El {
     let k = rune_theme_opencode::kit(true);
     let Some(data) = state.selected_data() else {
         return el().h(0.0);
@@ -165,28 +172,6 @@ fn fold_row(state: &AppState, first: usize, count: usize) -> El {
     let Some(item) = data.items.get(first) else {
         return el().h(0.0);
     };
-    let names = data
-        .items
-        .iter()
-        .skip(first)
-        .take(count)
-        .filter_map(|item| match &item.kind {
-            ItemKind::Tool { name, .. } => Some(name.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for name in names {
-        match counts.iter_mut().find(|(existing, _)| *existing == name) {
-            Some((_, seen)) => *seen += 1,
-            None => counts.push((name, 1)),
-        }
-    }
-    let summary = counts
-        .iter()
-        .map(|(name, seen)| format!("{name} {seen}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
     let seconds = data
         .items
         .get(first + count)
@@ -196,24 +181,18 @@ fn fold_row(state: &AppState, first: usize, count: usize) -> El {
     row()
         .key(format!("fold:{first_id}"))
         .w_full()
-        .h(size::ROW_CONTENT)
-        .gap(space::SM)
+        .h(size::FOLD)
+        .gap(space::S2)
         .center_y()
-        .child(text("›").font(k.ty.small).color(k.c.text_faint))
+        .child(text(">").font(k.ty.small).color(k.c.text_faint))
         .child(
-            text(format!("ほか {count} 件のツール呼び出し · {summary}"))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .truncate(),
+            text(format!(
+                "ほか {count} 件のツール呼び出し · {}",
+                short_duration(seconds)
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
         )
-        .child(
-            text(short_duration(seconds))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .radius(k.radius.xs)
-        .hover_fill(k.c.hover)
         .on_press(move |s: &mut AppState| s.toggle_fold(first_id.clone()))
 }
 
@@ -233,58 +212,37 @@ fn render_item(state: &AppState, index: usize) -> El {
             pending,
         } => {
             let mut bubble = col()
-                .key(format!("{key}:bubble"))
-                .w_full()
-                .padding(space::MD)
-                .gap(space::XS)
-                .radius(k.radius.lg)
-                .fill(if *steer { k.c.warning.bg } else { k.c.layer_02 })
-                .border(
-                    if *steer { 1.0 } else { size::HAIRLINE },
-                    if *steer {
-                        k.c.warning.border
-                    } else {
-                        k.c.border_base
-                    },
+                .key(format!("{key}:card"))
+                .w_fit()
+                .max_w(measure::CHAT * 0.78)
+                .py(space::S3)
+                .px(space::S4)
+                .mb(space::S5)
+                .gap(space::S1)
+                .radius(radius::R2)
+                .fill(if *steer { k.c.warning.bg } else { k.c.layer_03 })
+                .border_sides(
+                    [0.0, 0.0, 0.0, if *steer { 2.0 } else { 0.0 }],
+                    k.c.warning.fg,
                 )
-                .child(
-                    row()
-                        .gap(space::SM)
-                        .center_y()
-                        .child(
-                            text(if *steer { "介入" } else { "あなた" })
-                                .font(k.ty.small_medium)
-                                .color(if *steer {
-                                    k.c.warning.fg
-                                } else {
-                                    k.c.text_muted
-                                }),
-                        )
-                        .child(if *pending {
-                            text("送信中…").font(k.ty.small).color(k.c.text_faint)
-                        } else {
-                            el().w(0.0).h(0.0)
-                        }),
-                )
+                .child(if *pending {
+                    text("送信中…").font(k.ty.small).color(k.c.text_faint)
+                } else {
+                    el().w(0.0).h(0.0)
+                })
                 .child(
                     text(body)
                         .font(k.ty.body)
                         .color(k.c.text_base)
-                        .w_full()
                         .wrap_anywhere(),
                 );
-            bubble = bubble.key(format!("{key}:card"));
-            row()
-                .key(key)
-                .w_full()
-                .pb(space::MD)
-                .justify_end()
-                .child(bubble)
+            bubble = bubble.key(format!("{key}:bubble"));
+            row().key(key).w_full().justify_end().child(bubble)
         }
         ItemKind::AssistantText {
             text: body,
             streaming,
-        } => col().key(key).w_full().pb(space::LG).child(
+        } => col().key(key).w_full().mb(space::S5).child(
             Markdown::new(body.as_str())
                 .streaming(*streaming)
                 .selectable(true)
@@ -300,60 +258,72 @@ fn render_item(state: &AppState, index: usize) -> El {
             } else {
                 format!("思考 · {} 文字", body.chars().count())
             };
-            Collapsible::new(title, open)
-                .ghost()
-                .arrow_always()
-                .on_toggle({
-                    let id = item.id.clone();
-                    move |s: &mut AppState| s.toggle_thinking(id.clone())
-                })
-                .child(
-                    text(body)
-                        .font(k.ty.body)
-                        .color(k.c.text_muted)
-                        .w_full()
-                        .wrap_anywhere(),
-                )
-                .build(k)
-                .key(item.id.clone())
+            col().key(key).w_full().mb(space::S3).child(
+                Collapsible::new(title, open)
+                    .ghost()
+                    .arrow_always()
+                    .on_toggle({
+                        let id = item.id.clone();
+                        move |s: &mut AppState| s.toggle_thinking(id.clone())
+                    })
+                    .child(
+                        text(body)
+                            .font(k.ty.body)
+                            .color(k.c.text_muted)
+                            .w_full()
+                            .wrap_anywhere(),
+                    )
+                    .build(k),
+            )
         }
         ItemKind::Tool {
-            tool_call_id: _,
+            tool_call_id,
             name,
             args,
             status,
             output,
             is_error,
-        } => tool_row(state, &item, name, args, *status, output, *is_error, k),
-        ItemKind::Proxy { info } => observer_row(state, info, &item, k),
-        ItemKind::Guard { info } => guard_row(info, &item, k),
+        } => tool_line(
+            state,
+            &item,
+            tool_call_id,
+            name,
+            args,
+            *status,
+            output,
+            *is_error,
+            k,
+        ),
+        ItemKind::Proxy { info } => observer_line(state, info, &item, k),
+        ItemKind::Guard { info } => guard_line(info, &item, k),
         ItemKind::NeedsHuman { info, .. } => needs_human_card(state, info, &item, k),
         ItemKind::System { kind, text: body } => system_row(kind, body, &item, k),
         ItemKind::Error { text: body } => col()
             .key(item.id.clone())
             .w_full()
-            .pb(space::MD)
-            .padding(space::MD)
-            .gap(space::XS)
-            .radius(k.radius.md)
-            .fill(k.c.danger.bg)
-            .border(size::HAIRLINE, k.c.danger.border)
-            .child(text("Error").font(k.ty.small_medium).color(k.c.danger.fg))
+            .mb(space::S3)
+            .padding(space::S3)
+            .gap(space::S1)
+            .radius(radius::R1)
+            .border_sides([0.0, 0.0, 0.0, 2.0], k.c.danger.fg)
+            .fill(color::guard_fill())
             .child(
                 text(body)
                     .font(k.ty.small)
-                    .color(k.c.text_base)
+                    .color(color::failure_text())
                     .w_full()
                     .wrap_anywhere(),
             ),
     }
 }
 
-/// A tool call as one line: what it was, what it was about, how it ended.
+/// A tool call as one 26-point line: what it was, what it was about, and — when
+/// it did not finish — how it ended.
 #[allow(clippy::too_many_arguments)]
-fn tool_row(
+fn tool_line(
     state: &AppState,
     item: &crate::model::TimelineItem,
+    tool_call_id: &str,
     name: &str,
     args: &serde_json::Value,
     status: ToolStatus,
@@ -362,89 +332,115 @@ fn tool_row(
     k: &Kit,
 ) -> El {
     let open = state.is_tool_open(&item.id);
-    let ink = if is_error {
-        k.c.danger.fg
-    } else {
-        k.c.text_muted
-    };
+    // The guard verdict about this call is what the badge on the line says.
+    let guard = state
+        .selected_data()
+        .and_then(|data| data.guard_for(tool_call_id, item.event_id.as_deref()));
     let summary = tool_summary(name, args);
     let key = item.id.clone();
     let mut line = row()
         .key(item.id.clone())
         .w_full()
-        .min_h(size::ROW_CONTENT)
-        .gap(space::SM)
+        .min_h(size::E)
+        .gap(space::S3)
         .center_y()
-        .child(text("›").font(k.ty.small).color(k.c.text_faint))
-        .child(text(name).font(k.ty.small_medium).color(if is_error {
-            k.c.danger.fg
+        .child(text(">").font(k.ty.small).color(k.c.text_faint))
+        .child(text(name).font(k.ty.mono).color(if is_error {
+            color::failure_text()
         } else {
             k.c.text_base
         }))
         .child(
-            text(if summary.is_empty() {
-                String::new()
-            } else {
-                summary
-            })
-            .font(k.ty.small)
-            .color(ink)
-            .grow(1.0)
-            .truncate(),
+            text(summary)
+                .font(k.ty.small)
+                .color(if is_error {
+                    color::failure_text()
+                } else {
+                    k.c.text_muted
+                })
+                .grow(1.0)
+                .truncate(),
         );
-    if status == ToolStatus::Running {
-        line = line.child(
-            rune_kit::Spinner::new()
-                .size(10.0)
-                .color(k.c.text_accent)
-                .build(k),
-        );
-    } else if is_error {
-        line = line.child(text("失敗").font(k.ty.small).color(k.c.danger.fg));
-    }
     line = line.child(
-        text(if open { "閉じる" } else { "詳細" })
+        text(crate::view::widgets::clock(&item.ts))
             .font(k.ty.small)
             .color(k.c.text_faint),
     );
-    let mut body = col().w_full().child(
-        line.radius(k.radius.xs)
-            .on_press({
-                let key = key.clone();
-                move |s: &mut AppState| s.toggle_tool(key.clone())
-            })
-            .hover_fill(k.c.hover),
-    );
+    if status == ToolStatus::Running {
+        line = line.child(crate::view::widgets::spinner(k));
+    }
+    if let Some(guard) = &guard {
+        line = line.child(badge("guard で停止", Tone::Error, k));
+        let _ = &guard.detail;
+    } else if is_error {
+        line = line.child(badge("失敗", Tone::Error, k));
+    }
+    let mut block = col().w_full().child(line.on_press({
+        let key = key.clone();
+        move |s: &mut AppState| s.toggle_tool(key.clone())
+    }));
+    // The guard's reason sits under the line it stopped, as a red rail.
+    if let Some(guard) = &guard {
+        block = block.child(
+            row()
+                .w_full()
+                .mb(space::S3)
+                .ml(space::S4)
+                .radius(radius::R1)
+                .border_sides([0.0, 0.0, 0.0, 2.0], k.c.danger.fg)
+                .fill(color::guard_fill())
+                .py(space::S2)
+                .px(space::S3)
+                .child(
+                    text(format!(
+                        "guard: {} は{}（{}）",
+                        guard
+                            .action
+                            .clone()
+                            .unwrap_or_else(|| guard.tool_name.clone()),
+                        guard.detail,
+                        guard.mode
+                    ))
+                    .font(k.ty.small)
+                    .color(color::failure_text())
+                    .grow(1.0)
+                    .wrap_anywhere(),
+                ),
+        );
+    }
     if open {
         let args_text = serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string());
-        body = body.child(
+        block = block.child(
             text(truncate(&args_text, 4000))
                 .font(k.ty.mono)
                 .color(k.c.text_muted)
                 .w_full()
                 .wrap_anywhere()
-                .pl(space::GUTTER),
+                .pl(space::S4)
+                .pb(space::S2),
         );
         if !output.is_empty() {
-            body = body.child(
+            block = block.child(
                 text(truncate(output, 16_000))
                     .font(k.ty.mono)
                     .color(if is_error {
-                        k.c.danger.fg
+                        color::failure_text()
                     } else {
                         k.c.text_base
                     })
                     .w_full()
                     .wrap_anywhere()
-                    .pl(space::GUTTER),
+                    .pl(space::S4)
+                    .pb(space::S2),
             );
         }
     }
-    body.pb(space::XS)
+    block
 }
 
-/// One observer judgment, hung under the step it judged.
-fn observer_row(
+/// One observer judgment. A failure is said where it happened; a silent one is
+/// hidden unless the person asked for it.
+fn observer_line(
     state: &AppState,
     info: &ProxyInfo,
     item: &crate::model::TimelineItem,
@@ -454,80 +450,64 @@ fn observer_row(
         return el().key(item.id.clone()).h(0.0);
     }
     let failed = info.error.is_some();
-    let ink = if failed || info.decision == "needs_human" {
+    let ink = if failed {
+        color::failure_text()
+    } else if info.decision == "needs_human" {
         k.c.warning.fg
     } else {
         k.c.text_muted
     };
-    let label = if failed {
-        "observer · 判定失敗"
-    } else {
-        match info.decision.as_str() {
-            "needs_human" => "observer · 人間に確認",
-            "steer" => "observer · 介入",
-            "silent" => "observer · 静観",
-            _ => "observer · 判定",
-        }
-    };
-    let body = if let Some(error) = &info.error {
-        error.clone()
-    } else if let Some(summary) = &info.summary {
-        summary.clone()
-    } else if let Some(reason) = &info.reason {
-        reason.clone()
-    } else {
-        String::new()
-    };
-    let mut line = row()
+    let body = info
+        .error
+        .clone()
+        .or_else(|| info.summary.clone())
+        .or_else(|| info.reason.clone())
+        .unwrap_or_default();
+    let mut block = col()
         .key(item.id.clone())
         .w_full()
-        .min_h(size::ROW_CONTENT)
-        .gap(space::SM)
-        .center_y()
-        .pl(space::GUTTER)
-        .child(text("∘").font(k.ty.small).color(k.c.text_faint))
-        .child(text(label).font(k.ty.small).color(ink))
+        .pl(space::S4)
+        .gap(space::S1)
+        .mb(space::S2)
         .child(
-            text(truncate(&body, 120))
-                .font(k.ty.small)
-                .color(if failed {
-                    k.c.warning.fg
+            row()
+                .w_full()
+                .min_h(size::E)
+                .gap(space::S3)
+                .center_y()
+                .child(text("observer").font(k.ty.small).color(if failed {
+                    color::failure_ink()
                 } else {
-                    k.c.text_muted
-                })
-                .grow(1.0)
-                .truncate(),
+                    color::observer()
+                }))
+                .child(
+                    text(truncate(&body, 140))
+                        .font(k.ty.small)
+                        .color(ink)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(info.mode.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                ),
         );
-    if let Some(model) = info.hook.as_ref() {
-        line = line.child(
-            text(truncate(model, 24))
+    if !info.evidence.is_empty() {
+        block = block.child(evidence_chips(&info.evidence, k, &item.id));
+    }
+    if !info.unit_ids.is_empty() {
+        block = block.child(
+            text(format!("Memory: {}", info.unit_ids.join(", ")))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         );
     }
-    let mut card = col().w_full().child(line);
-    if !info.evidence.is_empty() {
-        card = card.child(
-            col()
-                .w_full()
-                .pl(space::GUTTER + space::GUTTER)
-                .child(evidence_chips(&info.evidence, k, &item.id)),
-        );
-    }
-    if let Some(suppressed) = &info.suppressed {
-        card = card.child(
-            text(format!("抑制: {suppressed}"))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .pl(space::GUTTER + space::GUTTER),
-        );
+    if failed {
+        block = block.child(badge("判定失敗", Tone::ObserverFailed, k));
     }
     if !info.options.is_empty() {
-        let mut options = row()
-            .w_full()
-            .gap(space::XS)
-            .flex_wrap()
-            .pl(space::GUTTER + space::GUTTER);
+        let mut options = row().w_full().gap(space::S2).flex_wrap();
         for (index, option) in info.options.iter().enumerate() {
             let option = option.clone();
             options = options.child(
@@ -538,71 +518,37 @@ fn observer_row(
                     .key(format!("{}:proxy-option:{index}", item.id)),
             );
         }
-        card = card.child(options);
+        block = block.child(options);
     }
-    if !info.unit_ids.is_empty() {
-        card = card.child(
-            text(format!("Memory: {}", info.unit_ids.join(", ")))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .pl(space::GUTTER + space::GUTTER),
-        );
-    }
-    card
+    block
 }
 
-/// One guard verdict: what the gate stopped, and why.
-fn guard_row(info: &crate::model::GuardInfo, item: &crate::model::TimelineItem, k: &Kit) -> El {
+/// A guard verdict that did not stop a call (a warning, or a shadow block).
+fn guard_line(info: &crate::model::GuardInfo, item: &crate::model::TimelineItem, k: &Kit) -> El {
     let blocked = info.outcome == "block";
-    let ink = if blocked {
-        k.c.danger.fg
-    } else {
-        k.c.warning.fg
-    };
-    let label = if blocked {
-        "guard · 停止"
-    } else {
-        "guard · 警告"
-    };
-    col()
+    row()
         .key(item.id.clone())
         .w_full()
-        .pb(space::SM)
-        .pl(space::GUTTER)
-        .gap(space::XS)
+        .min_h(size::E)
+        .pl(space::S4)
+        .gap(space::S3)
+        .center_y()
+        .child(text("guard").font(k.ty.small).color(k.c.danger.fg))
         .child(
-            row()
-                .w_full()
-                .gap(space::SM)
-                .center_y()
-                .child(text(label).font(k.ty.small_medium).color(ink))
-                .child(
-                    text(if info.command.as_deref().is_none_or(str::is_empty) {
-                        info.tool_name.clone()
-                    } else {
-                        truncate(info.command.as_deref().unwrap_or_default(), 96)
-                    })
-                    .font(k.ty.mono)
-                    .color(k.c.text_muted)
-                    .grow(1.0)
-                    .truncate(),
-                )
-                .child(
-                    text(info.mode.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                ),
+            text(format!(
+                "{} · {}",
+                if blocked { "停止" } else { "警告" },
+                info.detail
+            ))
+            .font(k.ty.small)
+            .color(color::failure_text())
+            .grow(1.0)
+            .truncate(),
         )
         .child(
-            text(&info.detail)
+            text(info.mode.clone())
                 .font(k.ty.small)
-                .color(if blocked {
-                    k.c.danger.fg
-                } else {
-                    k.c.text_muted
-                })
-                .w_full()
-                .wrap_anywhere(),
+                .color(k.c.text_faint),
         )
 }
 
@@ -624,30 +570,22 @@ fn needs_human_card(
     let mut card = col()
         .key(item.id.clone())
         .w_full()
-        .padding(space::MD)
-        .gap(space::SM)
-        .radius(k.radius.md)
+        .padding(space::S3)
+        .mb(space::S3)
+        .gap(space::S2)
+        .radius(radius::R1)
         .fill(k.c.warning.bg)
-        .border(1.0, k.c.warning.border)
+        .border_sides([0.0, 0.0, 0.0, 2.0], k.c.warning.fg)
         .child(
             row()
                 .w_full()
-                .gap(space::SM)
+                .gap(space::S3)
                 .center_y()
-                .child(
-                    text("needs_human")
-                        .font(k.ty.small_medium)
-                        .color(k.c.warning.fg),
-                )
-                .child(
-                    text(format!("mode {}", info.mode))
-                        .font(k.ty.small)
-                        .color(k.c.warning.fg),
-                )
+                .child(badge("needs_human", Tone::Warn, k))
                 .child(
                     text(truncate(&info.summary, 90))
                         .font(k.ty.small)
-                        .color(k.c.warning.fg)
+                        .color(k.c.text_base)
                         .grow(1.0)
                         .truncate(),
                 ),
@@ -660,7 +598,7 @@ fn needs_human_card(
         );
     }
     if !info.options.is_empty() {
-        let mut options = row().w_full().gap(space::XS).flex_wrap();
+        let mut options = row().w_full().gap(space::S2).flex_wrap();
         for (index, option) in info.options.iter().enumerate() {
             let option = option.clone();
             options = options.child(
@@ -673,36 +611,33 @@ fn needs_human_card(
         }
         card = card.child(options);
     }
-    if !info.evidence.is_empty() {
-        card = card.child(evidence_chips(&info.evidence, k, &item.id));
-    }
     card
 }
 
+/// Compaction and branch boundaries are separators, not cards: the record marks
+/// a cut in the context, and the transcript shows the cut.
 fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit) -> El {
     if kind == "compaction" || kind == "branch_summary" {
+        let label = if kind == "compaction" {
+            format!("compaction · {body} · 要約を表示")
+        } else {
+            format!("branch summary · {body}")
+        };
         return row()
             .key(item.id.clone())
             .w_full()
-            .py(space::MD)
-            .gap(space::SM)
+            .h(size::BOUNDARY)
+            .my(space::S5)
+            .gap(space::S3)
             .center_y()
-            .child(el().grow(1.0).h(size::HAIRLINE).fill(k.c.border_base))
-            .child(
-                text(if kind == "compaction" {
-                    "compaction"
-                } else {
-                    "branch summary"
-                })
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-            )
-            .child(el().grow(1.0).h(size::HAIRLINE).fill(k.c.border_base));
+            .child(el().grow(1.0).h(1.0).fill(k.c.border_base))
+            .child(text(label).font(k.ty.small).color(k.c.text_faint))
+            .child(el().grow(1.0).h(1.0).fill(k.c.border_base));
     }
     row()
         .key(item.id.clone())
         .w_full()
-        .py(space::MD)
+        .min_h(size::E)
         .justify_center()
         .child(text(body).font(k.ty.small).color(k.c.text_faint).w_full())
 }
@@ -720,7 +655,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
             .on_press(|s: &mut AppState| s.cancel_turn())
             .build(k)
     } else {
-        Button::new("送信")
+        Button::new("↑")
             .variant(ButtonVariant::Submit)
             .disabled(!can_send || state.draft.text.trim().is_empty())
             .on_press_tx(|s: &mut AppState, tx| s.send_current(tx))
@@ -733,140 +668,89 @@ fn composer(state: &AppState, k: &Kit) -> El {
     } else {
         "指示を入力…"
     };
+    let model = data
+        .model
+        .clone()
+        .unwrap_or_else(|| "deepseek-v4.1-flash".to_owned());
 
     let mut box_ = col()
         .key("composer")
-        .w_full()
-        .px(space::LG)
-        .pb(space::SM)
-        .pt(space::SM)
-        .gap(space::XS)
+        .w(measure::CHAT)
+        .py(space::S3)
+        .px(space::S4)
+        .gap(space::S3)
+        .radius(radius::R2)
+        .fill(k.c.layer_01)
+        .border(size::HAIRLINE, k.c.border_base)
         .child(
-            row().w_full().justify_center().child(
-                col()
-                    .w(state.chat_width.min(measure::CHAT_MAX))
-                    .padding(space::MD)
-                    .gap(space::SM)
-                    .radius(k.radius.xl)
-                    .fill(k.c.layer_01)
-                    .border(1.0, k.c.border_base)
-                    .child(
-                        TextArea::new(&state.draft)
-                            .plain()
-                            .auto_grow(1, 8)
-                            .width(None)
-                            .label("Message")
-                            .placeholder(placeholder)
-                            .on_edit(|s: &mut AppState| &mut s.draft)
-                            .read_only(closed)
-                            .on_submit(|s: &mut AppState, tx| s.send_current(tx))
-                            .trailing(button)
-                            .build(k)
-                            .key("composer-input"),
-                    )
-                    .child(model_line(state, data, running, closed, k)),
-            ),
+            TextArea::new(&state.draft)
+                .plain()
+                .auto_grow(1, 8)
+                .width(None)
+                .label("Message")
+                .placeholder(placeholder)
+                .on_edit(|s: &mut AppState| &mut s.draft)
+                .read_only(closed)
+                .on_submit(|s: &mut AppState, tx| s.send_current(tx))
+                .build(k)
+                .key("composer-input"),
         )
-        .child(status_line(state, data, k));
-    if let Some(error) = &state.composer_error {
-        box_ = box_.child(
+        .child(
             row()
                 .w_full()
-                .justify_center()
-                .child(text(error).font(k.ty.small).color(k.c.danger.fg)),
+                .gap(space::S3)
+                .center_y()
+                .child(text("+").font(k.ty.small).color(k.c.text_faint))
+                .child(
+                    text(format!("{model} v"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+                .child(spacer())
+                .child(button),
         );
+    box_ = col().w_full().px(space::S5).child(box_);
+    if let Some(error) = &state.composer_error {
+        box_ = box_.child(text(error).font(k.ty.small).color(k.c.danger.fg));
     }
     box_
 }
 
-/// The model row under the input: what will answer, and what the last turn cost.
-fn model_line(
-    state: &AppState,
-    data: &crate::model::SessionData,
-    running: bool,
-    closed: bool,
-    k: &Kit,
-) -> El {
-    let model = data
-        .model
-        .clone()
-        .unwrap_or_else(|| "既定のモデル".to_owned());
-    row()
-        .w_full()
-        .gap(space::SM)
-        .center_y()
-        .child(
-            text(format!("+ {model}"))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .child(spacer())
-        .child(
-            text(if closed {
-                "読み取り専用"
-            } else if running {
-                "介入できる"
-            } else {
-                "入力待ち"
-            })
-            .font(k.ty.small)
-            .color(if running {
-                k.c.text_accent
-            } else {
-                k.c.text_faint
-            }),
-        )
-        .key(format!(
-            "model-line-{}",
-            state.selected.as_deref().unwrap_or("none")
-        ))
-}
-
-/// One line of numbers under the input. Everything here is read from the
-/// recorded events, so it agrees with what the trajectory and ops show.
-fn status_line(state: &AppState, data: &crate::model::SessionData, k: &Kit) -> El {
+/// One line of numbers under the composer, as the design draws it: turns and
+/// steps, tokens and cache, cost.
+fn under(state: &AppState, k: &Kit) -> El {
+    let Some(data) = state.selected_data() else {
+        return el().h(0.0);
+    };
     let stats = data.stats();
-    let mut parts: Vec<String> = Vec::new();
-    parts.push(format!(
-        "{} ターン",
-        stats.usage.turns.max(data.turn as u64)
-    ));
-    parts.push(format!("{} ステップ", stats.steps));
-    if stats.usage.total_tokens > 0 {
-        parts.push(format!("{} tok", stats.usage.short_tokens()));
-    }
-    if stats.usage.total_tokens > 0 {
-        parts.push(format!("キャッシュ {}%", stats.usage.cache_share()));
-        parts.push(stats.usage.cost());
-    }
-    if stats.observer_failures > 0 {
-        parts.push(format!("observer 失敗 {}", stats.observer_failures));
-    }
-    if stats.guard_blocks > 0 {
-        parts.push(format!("guard 停止 {}", stats.guard_blocks));
-    }
-    let last = data
-        .last_event_id
-        .as_deref()
-        .map(event_label)
-        .unwrap_or_else(|| "—".to_owned());
+    let turns = stats.usage.turns.max(data.turn as u64);
     row()
-        .key("chat-status-line")
+        .key("chat-under")
         .w_full()
-        .h(size::STATUS_LINE)
+        .h(size::SEC)
         .justify_center()
-        .gap(space::SM)
+        .gap(space::S5)
         .child(
-            text(parts.join(" · "))
+            text(format!("{turns} ターン · {} ステップ", stats.steps))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         )
-        .child(
+        .child(if stats.usage.total_tokens > 0 {
             text(format!(
-                "{last} · {}",
-                relative_time(&data.summary.updated_at, state.now)
+                "{} tok · キャッシュ {}%",
+                stats.usage.short_tokens(),
+                stats.usage.cache_share()
             ))
             .font(k.ty.small)
-            .color(k.c.text_faint),
-        )
+            .color(k.c.text_faint)
+        } else {
+            el().w(0.0).h(0.0)
+        })
+        .child(if stats.usage.total_tokens > 0 {
+            text(stats.usage.cost())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+        } else {
+            el().w(0.0).h(0.0)
+        })
 }

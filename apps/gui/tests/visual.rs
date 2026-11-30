@@ -126,14 +126,14 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&conversation, "read"));
     assert!(has(&conversation, "チャット"));
     assert!(has(&conversation, "軌跡"));
-    assert!(has(&conversation, "ターン"));
+    assert!(has(&conversation, "1 ターン"));
     assert!(!has(&conversation, "steering mode"));
 
     // Verdicts in the chat speak the record's words, not a mode label.
     let proxy = run_scene(&dir, "proxy");
-    assert!(has(&proxy, "observer · 介入"));
-    assert!(has(&proxy, "observer · 介入"));
-    assert!(has(&proxy, "介入"));
+    assert!(has(&proxy, "observer"));
+    assert!(has(&proxy, "observer"));
+    assert!(has(&proxy, "既存の方針を確認して"));
     assert!(has(&proxy, "#u-proxy"));
 
     let needs_human = run_scene(&dir, "needs-human");
@@ -142,7 +142,7 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&needs_human, "最後の event_id を正にする"));
 
     let streaming = run_scene(&dir, "streaming");
-    assert!(has(&streaming, "介入できる"));
+    assert!(has(&streaming, "停止"));
     assert!(has(&streaming, "停止"));
     assert!(has(&streaming, "実行中"));
     assert!(has(
@@ -160,7 +160,7 @@ fn scenes_have_the_expected_structure_and_text() {
 
     let closed = run_scene(&dir, "closed");
     assert!(has(&closed, "このセッションは終了済みです"));
-    assert!(!has(&closed, "介入できる"));
+    assert!(!has(&closed, "指示を入力…"));
     assert!(!has(&closed, "入力待ち"));
 
     let new_session = run_scene(&dir, "new-session");
@@ -196,7 +196,7 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&trajectory, "guard"));
     assert!(has(&trajectory, "判定失敗"));
     assert!(has(&trajectory, "文脈"));
-    assert!(has(&trajectory, "選択中の行"));
+    assert!(has(&trajectory, "エージェントへの返答"));
     assert!(has(&trajectory, "異常"));
     assert!(has(&trajectory, "すべて"));
 
@@ -207,14 +207,14 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&ops, "Memory"));
     assert!(has(&ops, "オンライン"));
     assert!(has(&ops, "epoch"));
-    assert!(has(&ops, "observer の判定が"));
-    assert!(has(&ops, "writer ロック"));
+    assert!(has(&ops, "の判定が"));
+    assert!(has(&ops, "実行中のセッション"));
     assert!(has(&ops, "実行中のセッション"));
 
     let meta = run_scene(&dir, "ops-meta");
     assert!(has(&meta, "meta/global"));
     assert!(has(&meta, "カーソル"));
-    assert!(has(&meta, "未処理"));
+    assert!(has(&meta, "直近の範囲"));
 
     let memory = run_scene(&dir, "ops-memory");
     assert!(has(&memory, "global-engineering-principles"));

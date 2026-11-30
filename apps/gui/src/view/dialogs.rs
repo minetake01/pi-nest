@@ -13,8 +13,8 @@ pub fn settings_view(state: &AppState, k: &Kit) -> El {
     let card = col()
         .key("settings-card")
         .w(620.0)
-        .padding(space::XL)
-        .gap(space::MD)
+        .padding(space::S6)
+        .gap(space::S4)
         .radius(k.radius.lg)
         .fill(k.c.surface_base)
         .border(1.0, k.c.border_base)
@@ -58,7 +58,7 @@ pub fn settings_view(state: &AppState, k: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(space::SM)
+                .gap(space::S3)
                 .justify_between()
                 .child(
                     Button::new("保存済みトークンを削除")
@@ -96,13 +96,13 @@ pub fn settings_view(state: &AppState, k: &Kit) -> El {
 }
 
 pub fn new_session(state: &AppState, dialog: &NewSessionDialog, k: &Kit, layer: &mut Vec<El>) {
-    let mut body = col().w_full().gap(space::MD);
+    let mut body = col().w_full().gap(space::S4);
     body = body.child(
         text("ノードを選択")
             .font(k.ty.small_medium)
             .color(k.c.text_muted),
     );
-    let mut node_rows = row().w_full().gap(space::SM).flex_wrap();
+    let mut node_rows = row().w_full().gap(space::S3).flex_wrap();
     for node in &state.nodes {
         let selected = dialog.node_id.as_deref() == Some(node.node_id.as_str());
         let label = format!(
@@ -150,7 +150,7 @@ pub fn new_session(state: &AppState, dialog: &NewSessionDialog, k: &Kit, layer: 
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         );
-        let mut project_rows = col().w_full().gap(space::XS);
+        let mut project_rows = col().w_full().gap(space::S2);
         for project in node
             .projects
             .iter()
@@ -166,9 +166,9 @@ pub fn new_session(state: &AppState, dialog: &NewSessionDialog, k: &Kit, layer: 
             let row_ = row()
                 .key(format!("new-project-{}", project.project_id))
                 .w_full()
-                .h(size::ROW_CONTENT + 8.0)
-                .px(space::MD)
-                .gap(space::SM)
+                .h(size::E + 8.0)
+                .px(space::S4)
+                .gap(space::S3)
                 .center_y()
                 .radius(k.radius.sm)
                 .fill(if selected { k.c.layer_03 } else { k.c.layer_01 })
@@ -198,7 +198,7 @@ pub fn new_session(state: &AppState, dialog: &NewSessionDialog, k: &Kit, layer: 
         }
         body = body.child(project_rows);
         body = body.child(
-            row().w_full().gap(space::SM).center_y().child(
+            row().w_full().gap(space::S3).center_y().child(
                 Switch::new(dialog.use_custom)
                     .label("カスタムパスを使う")
                     .on_toggle(|s: &mut AppState| {
@@ -233,7 +233,7 @@ pub fn new_session(state: &AppState, dialog: &NewSessionDialog, k: &Kit, layer: 
     body = body.child(
         row()
             .w_full()
-            .gap(space::SM)
+            .gap(space::S3)
             .justify_end()
             .child(
                 Button::new("キャンセル")
@@ -266,7 +266,7 @@ pub fn new_session(state: &AppState, dialog: &NewSessionDialog, k: &Kit, layer: 
 pub fn evidence(_state: &AppState, evidence: &EvidenceDetail, k: &Kit, layer: &mut Vec<El>) {
     let body = col()
         .w_full()
-        .gap(space::SM)
+        .gap(space::S3)
         .child(
             text(&evidence.event_id)
                 .font(k.ty.mono)

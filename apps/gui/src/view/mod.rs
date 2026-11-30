@@ -115,7 +115,7 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         subtitle = format!("{project} · {node}");
     }
 
-    let mut actions = row().gap(space::SM).center_y();
+    let mut actions = row().gap(space::S3).center_y();
     let status_source = data.map(|data| &data.summary).or(summary);
     if let Some(summary) = status_source {
         actions = actions.child(status_chip(&summary.status, summary.needs_human, k));
@@ -125,7 +125,7 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         && data.cwd.is_some()
     {
         actions = actions.child(
-            Button::new("再開")
+            Button::new("再開先 v")
                 .variant(ButtonVariant::Outline)
                 .disabled(data.running || data.summary.status == "active")
                 .on_press_tx(|s: &mut AppState, tx| s.resume_selected(tx))
@@ -155,8 +155,8 @@ fn main_header(state: &AppState, k: &Kit) -> El {
     col()
         .key("main-header")
         .w_full()
-        .h(size::HEADER)
-        .px(space::LG)
+        .h(size::HEAD)
+        .px(space::S5)
         .gap(2.0)
         .justify_center()
         .fill(k.c.bg_base)
@@ -164,7 +164,7 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(space::MD)
+                .gap(space::S4)
                 .center_y()
                 .child(
                     col()
@@ -192,8 +192,8 @@ fn tab_strip(state: &AppState, k: &Kit) -> El {
         .key("session-tabs")
         .w_full()
         .h(size::TABS)
-        .px(space::SM)
-        .gap(space::SM)
+        .px(space::S3)
+        .gap(space::S3)
         .center_y()
         .fill(k.c.bg_base)
         .border(size::HAIRLINE, k.c.border_base)
@@ -264,9 +264,9 @@ fn session_banner(state: &AppState, k: &Kit) -> El {
         return row()
             .w_full()
             .min_h(32.0)
-            .px(space::LG)
-            .py(space::SM)
-            .gap(space::SM)
+            .px(space::S5)
+            .py(space::S3)
+            .gap(space::S3)
             .center_y()
             .fill(k.c.danger.bg)
             .child(text(error).font(k.ty.small).color(k.c.danger.fg).w_full())
@@ -288,9 +288,9 @@ fn last_error_banner(state: &AppState, k: &Kit) -> El {
         .key("last-error")
         .w_full()
         .min_h(30.0)
-        .px(space::LG)
-        .py(space::XS)
-        .gap(space::SM)
+        .px(space::S5)
+        .py(space::S2)
+        .gap(space::S3)
         .center_y()
         .fill(k.c.danger.bg)
         .child(
@@ -310,15 +310,15 @@ fn last_error_banner(state: &AppState, k: &Kit) -> El {
 fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
     let mut body = col()
         .w_full()
-        .px(space::LG)
-        .py(space::MD)
-        .gap(space::XS)
+        .px(space::S5)
+        .py(space::S4)
+        .gap(space::S2)
         .fill(k.c.warning.bg)
         .border(1.0, k.c.warning.border)
         .child(
             row()
                 .w_full()
-                .gap(space::SM)
+                .gap(space::S3)
                 .center_y()
                 .child(
                     text("needs_human")
@@ -338,7 +338,7 @@ fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
                 .w_full(),
         );
     if !info.options.is_empty() {
-        let mut options = row().w_full().gap(space::SM).flex_wrap();
+        let mut options = row().w_full().gap(space::S3).flex_wrap();
         for (index, option) in info.options.iter().enumerate() {
             let option = option.clone();
             options = options.child(

@@ -55,6 +55,9 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             mixed(state);
             ops(state);
             state.ops_tab = crate::app::OpsTab::Meta;
+            state.ops_selected = Some(crate::app::OpsSelection::MetaRun(
+                "meta-1088-1124".to_owned(),
+            ));
         }
         "inbox-many" => inbox_many(state),
         _ => {}

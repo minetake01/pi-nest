@@ -1,90 +1,207 @@
-//! Small pieces every screen shares: status marks, chips, banners, time.
+//! Small pieces every screen shares: badges, chips, section labels, key/value
+//! grids, quotes, dots and the time arithmetic.
 //!
-//! They live here so a verdict looks the same in the transcript, in the
-//! trajectory and in the ops inspector, and so the impression "it is the same
-//! thing" is carried by the code as well as by the data.
+//! They live here so "it is the same thing" is true of the code too: the badge
+//! in the health line and the badge in a table cell are one function.
 
-use rune::{Color, El, row, spacer, text};
+use rune::{Color, El, col, row, text};
 use rune_kit::Kit;
 
 use crate::model::{SteeringEvidence, truncate};
-use crate::tokens::{size, space};
+use crate::tokens::{color, radius, size, space};
 
-/// A status dot, the smallest mark that says "this one is different".
-pub fn dot(tint: Color) -> El {
-    el_dot(tint)
+/// What a badge says about itself. The fill carries the meaning, the text the
+/// fact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Active,
+    Warn,
+    Error,
+    Ok,
+    Observer,
+    ObserverFailed,
 }
 
-fn el_dot(tint: Color) -> El {
-    rune::el()
-        .size(size::DOT, size::DOT)
-        .radius(size::DOT / 2.0)
-        .fill(tint)
-}
-
-/// The status chip a session carries in lists and headers.
-pub fn status_chip(status: &str, needs_human: bool, k: &Kit) -> El {
-    let (label, fill, ink, border) = if needs_human || status == "needs_human" {
-        ("要対応", k.c.warning.bg, k.c.warning.fg, k.c.warning.border)
-    } else {
-        match status {
-            "active" => ("実行中", k.c.bg_accent, k.c.text_contrast, k.c.bg_accent),
-            "closed" => ("終了", k.c.layer_01, k.c.text_faint, k.c.border_base),
-            _ => ("待機", k.c.layer_02, k.c.text_muted, k.c.border_base),
-        }
+pub fn badge(label: &str, tone: Tone, k: &Kit) -> El {
+    let (fill, ink) = match tone {
+        Tone::Plain => (k.c.layer_03, k.c.text_muted),
+        Tone::Active => (color::active_fill(), color::active_ink()),
+        Tone::Warn => (k.c.warning.bg, k.c.warning.fg),
+        Tone::Error => (color::failure_fill(), color::failure_ink()),
+        Tone::Ok => (k.c.success.bg, k.c.success.fg),
+        Tone::Observer => (color::observer_fill(), color::observer_ink()),
+        Tone::ObserverFailed => (color::failure_fill(), color::failure_ink()),
     };
-    rune::row()
-        .role("status")
+    row()
+        .role("badge")
         .label(label)
-        .h(17.0)
-        .px(space::XS + 1.0)
+        .h(size::BADGE)
+        .px(space::S3 - 2.0)
         .center()
-        .radius(k.radius.xs)
+        .radius(radius::R1)
         .fill(fill)
-        .border(size::HAIRLINE, border)
         .child(text(label).font(k.ty.small).color(ink))
 }
 
-/// A full-width strip that carries one message for the whole screen.
-pub fn banner_row(message: &str, fg: Color, bg: Color, k: &Kit) -> El {
+/// A small badge for the sidebar's 運用 row.
+pub fn badge_small(label: &str, tone: Tone, k: &Kit) -> El {
+    let (fill, ink) = match tone {
+        Tone::Warn => (k.c.warning.bg, k.c.warning.fg),
+        _ => (k.c.layer_03, k.c.text_muted),
+    };
+    row()
+        .h(size::BADGE_SM)
+        .px(space::S2)
+        .center()
+        .radius(radius::R1)
+        .fill(fill)
+        .child(text(label).font(k.ty.small).color(ink))
+}
+
+/// A filter chip: a pill, taller when it stands alone in a tool row.
+pub fn chip(label: String, on: bool, tall: bool, k: &Kit, key: &str) -> El {
+    let height = if tall { size::CHIP_TALL } else { size::CHIP };
+    let fill = if on {
+        rune::color::hex("#2a3550").expect("chip on")
+    } else {
+        k.c.layer_03
+    };
+    let ink = if on {
+        rune::color::hex("#cfe0ff").expect("chip on ink")
+    } else {
+        k.c.text_muted
+    };
+    row()
+        .key(key.to_owned())
+        .role("chip")
+        .label(label.clone())
+        .h(height)
+        .px(space::S3)
+        .center()
+        .radius(radius::PILL)
+        .fill(fill)
+        .child(text(label).font(k.ty.small).color(ink))
+}
+
+/// A section label: what it groups, and how many it groups.
+pub fn section(label: &str, count: Option<usize>, tone: Option<Color>, k: &Kit) -> El {
+    let mut row_ = row()
+        .role("section")
+        .label(label.to_owned())
+        .w_full()
+        .h(size::SEC)
+        .px(space::S5)
+        .gap(space::S2)
+        .center_y()
+        .child(
+            text(label)
+                .font(k.ty.small)
+                .color(tone.unwrap_or(k.c.text_faint)),
+        );
+    if let Some(count) = count {
+        row_ = row_.child(
+            text(count.to_string())
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    row_
+}
+
+/// One key/value pair. `key_width` is 88 in the trajectory and 96 in ops.
+pub fn kv(key: &str, value: &str, key_width: f32, mono: bool, k: &Kit) -> El {
     row()
         .w_full()
-        .min_h(28.0)
-        .px(space::GUTTER)
-        .py(space::XS)
-        .center_y()
-        .fill(bg)
-        .child(text(message).font(k.ty.small).color(fg).grow(1.0))
+        .gap(space::S3)
+        .child(
+            text(key)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w(key_width)
+                .shrink(),
+        )
+        .child(if mono {
+            text(value)
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate()
+        } else {
+            text(value)
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate()
+        })
 }
 
-/// The event id as the screens refer to it: short, monospaced, prefixed.
-pub fn event_label(event_id: &str) -> String {
-    format!("#{}", crate::model::short_id(event_id))
+/// A row whose value is made of more than one piece (a model and a timeout, a
+/// path and a name).
+pub fn kv_el(key: &str, value: El, key_width: f32, k: &Kit) -> El {
+    row()
+        .w_full()
+        .gap(space::S3)
+        .child(
+            text(key)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w(key_width)
+                .shrink(),
+        )
+        .child(value.grow(1.0))
 }
 
-/// Evidence chips: one pressable chip per quoted statement.
+/// A quoted statement with where it came from: evidence, or the reply an agent
+/// got. `tint` is the left rail's colour, which says who spoke.
+pub fn quote(body: &str, source: Option<&str>, tint: Color, fill: Color, k: &Kit) -> El {
+    let mut content = col()
+        .grow(1.0)
+        .gap(space::S1)
+        .pl(space::S3)
+        .pr(space::S3)
+        .py(space::S2)
+        .child(
+            text(body)
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .wrap_anywhere(),
+        );
+    if let Some(source) = source {
+        content = content.child(text(source).font(k.ty.small).color(k.c.text_accent));
+    }
+    row()
+        .w_full()
+        .mb(space::S2)
+        .radius(radius::R1)
+        .fill(fill)
+        .border_sides([0.0, 0.0, 0.0, 2.0], tint)
+        .child(content)
+}
+
+/// Evidence chips: one chip per quoted statement, each opening the event.
 pub fn evidence_chips(evidence: &[SteeringEvidence], k: &Kit, scope: &str) -> El {
-    let mut chips = row().w_full().gap(space::XS).flex_wrap();
+    let mut chips = row().w_full().gap(space::S2).flex_wrap();
     for (index, item) in evidence.iter().enumerate() {
         let event_id = item.event_id.clone();
         let quote = item.quote.clone();
         chips = chips.child(
             row()
                 .key(format!("{scope}:evidence:{index}"))
-                .h(size::ROW_CONTENT - 2.0)
-                .px(space::SM)
-                .gap(space::SM)
+                .h(size::CHIP)
+                .px(space::S3)
+                .gap(space::S2)
                 .center_y()
-                .radius(k.radius.xs)
-                .fill(k.c.layer_02)
-                .border(size::HAIRLINE, k.c.border_base)
+                .radius(radius::PILL)
+                .fill(k.c.layer_03)
                 .child(
                     text(event_label(&event_id))
                         .font(k.ty.mono)
                         .color(k.c.text_muted),
                 )
                 .child(
-                    text(truncate(&quote, 64))
+                    text(truncate(&quote, 56))
                         .font(k.ty.small)
                         .color(k.c.text_faint),
                 )
@@ -96,45 +213,25 @@ pub fn evidence_chips(evidence: &[SteeringEvidence], k: &Kit, scope: &str) -> El
     chips
 }
 
-/// A label/value pair for the inspector panes: label left, value right, one line.
-pub fn kv(label: &str, value: &str, k: &Kit) -> El {
-    row()
-        .w_full()
-        .gap(space::SM)
-        .center_y()
-        .child(text(label).font(k.ty.small).color(k.c.text_faint).w(96.0))
-        .child(
-            text(value)
-                .font(k.ty.small)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate(),
-        )
+/// A status dot.
+pub fn dot(tint: Color) -> El {
+    rune::el()
+        .size(size::DOT, size::DOT)
+        .radius(size::DOT / 2.0)
+        .fill(tint)
 }
 
-/// A key/value row whose value is monospace (ids, sequences, hashes).
-pub fn kv_mono(label: &str, value: &str, k: &Kit) -> El {
-    row()
-        .w_full()
-        .gap(space::SM)
-        .center_y()
-        .child(text(label).font(k.ty.small).color(k.c.text_faint).w(96.0))
-        .child(
-            text(value)
-                .font(k.ty.mono)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate(),
-        )
+/// A spinner for a session that is running now.
+pub fn spinner(k: &Kit) -> El {
+    rune_kit::Spinner::new()
+        .size(10.0)
+        .color(k.c.text_accent)
+        .build(k)
 }
 
-/// A section label inside a pane.
-pub fn pane_title(title: &str, k: &Kit) -> El {
-    row()
-        .w_full()
-        .pb(space::XS)
-        .child(text(title).font(k.ty.small_medium).color(k.c.text_muted))
-        .child(spacer())
+/// The event id as the screens refer to it: short, prefixed.
+pub fn event_label(event_id: &str) -> String {
+    format!("#{}", crate::model::short_id(event_id))
 }
 
 pub fn local_time(ts: &str) -> String {
@@ -151,18 +248,28 @@ pub fn local_time(ts: &str) -> String {
         })
 }
 
+pub fn clock(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "—".to_owned())
+}
+
 fn parse_ts(ts: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::parse_from_rfc3339(ts)
         .ok()
         .map(|time| time.with_timezone(&chrono::Utc))
 }
 
-/// Whole seconds between two RFC3339 timestamps.
+/// Seconds from `from` to `to`, or None when either is not a timestamp.
 pub fn seconds_between(from: &str, to: &str) -> Option<i64> {
     Some((parse_ts(to)? - parse_ts(from)?).num_seconds())
 }
 
-/// "8m12s" — a duration someone reads at a glance.
+/// "8m12s" — a duration read at a glance.
 pub fn short_duration(seconds: i64) -> String {
     let seconds = seconds.max(0);
     if seconds >= 3600 {
@@ -188,5 +295,34 @@ pub fn relative_time(ts: &str, now: f64) -> String {
         format!("{}時間", seconds / 3600)
     } else {
         format!("{}日", seconds / 86_400)
+    }
+}
+
+/// The `HH:MM:SS` an inspector shows for an event.
+pub fn stamp(ts: &str) -> String {
+    clock(ts)
+}
+/// A full-width strip that carries one message for the whole screen.
+pub fn banner_row(message: &str, fg: Color, bg: Color, k: &Kit) -> El {
+    row()
+        .w_full()
+        .min_h(size::SEC)
+        .px(space::S5)
+        .py(space::S2)
+        .center_y()
+        .fill(bg)
+        .child(text(message).font(k.ty.small).color(fg).grow(1.0))
+}
+
+/// A session's state as the badge the design draws for it.
+pub fn status_chip(status: &str, needs_human: bool, k: &Kit) -> El {
+    if needs_human || status == "needs_human" {
+        badge("要対応", Tone::Warn, k)
+    } else {
+        match status {
+            "active" => badge("実行中", Tone::Active, k),
+            "closed" => badge("終了", Tone::Plain, k),
+            _ => badge("待機", Tone::Plain, k),
+        }
     }
 }

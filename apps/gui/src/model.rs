@@ -314,6 +314,21 @@ impl SessionData {
         rows
     }
 
+    /// The guard verdict about one tool call, when the gate recorded one. A call
+    /// is identified by its call id; the event id is the fallback for records
+    /// written before the id was carried.
+    pub fn guard_for(&self, tool_call_id: &str, event_id: Option<&str>) -> Option<GuardInfo> {
+        self.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Guard { info }
+                if info.tool_call_id.as_deref() == Some(tool_call_id)
+                    || (event_id.is_some() && item.event_id.as_deref() == event_id) =>
+            {
+                Some(info.clone())
+            }
+            _ => None,
+        })
+    }
+
     pub fn fold_key(first_item_id: &str) -> String {
         format!("fold:{first_item_id}")
     }
