@@ -474,12 +474,16 @@ fn lane(
 }
 
 fn axis(data: &SessionData, span: (i64, i64), k: &Kit) -> El {
+    // The drawing's `.axis .tr`: the labels sit inside the track that follows
+    // the label column, at 0/25/50/75% left-aligned and the last flush right.
+    // Four quarter cells hold the first four; the last ends the track.
     let labels = 5;
-    let mut line = row()
-        .key("traj-axis")
-        .w_full()
-        .h(size::AXIS)
-        .child(el().w(measure::LANE_LABEL));
+    let mut track = row()
+        .key("traj-axis-track")
+        .grow(1.0)
+        .min_w(0.0)
+        .mr(space::S3);
+    let mut marks: Vec<El> = Vec::new();
     for index in 0..labels {
         let fraction = index as f32 / (labels - 1) as f32;
         let seconds = span.0 as f32 + span.1 as f32 * fraction;
@@ -490,16 +494,30 @@ fn axis(data: &SessionData, span: (i64, i64), k: &Kit) -> El {
                     .to_string()
             })
             .unwrap_or_else(|| "—".to_owned());
-        let mut cell = row()
-            .w_frac(1.0 / labels as f32)
-            .child(text(label).font(k.ty.small).color(k.c.text_faint));
-        if index == labels - 1 {
-            cell = cell.justify_end();
-        }
-        line = line.child(cell);
+        marks.push(text(label).font(k.ty.small).color(k.c.text_faint));
     }
+    // Quarters 1–3 hold one label each; the last quarter holds the 75% label
+    // at its start and the 100% label at its end.
+    let last = marks.pop().expect("five axis labels");
+    let fourth = marks.pop().expect("five axis labels");
+    for mark in marks {
+        track = track.child(row().w_frac(0.25).child(mark));
+    }
+    track = track.child(
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(fourth)
+            .child(spacer())
+            .child(last),
+    );
     let _ = data;
-    line
+    row()
+        .key("traj-axis")
+        .w_full()
+        .h(size::AXIS)
+        .child(el().w(measure::LANE_LABEL))
+        .child(track)
 }
 /// A judge that fails the same way for every judgment is one problem, not many:
 /// it is said once, above the list, with a way to the screen that measures it.
@@ -866,12 +884,24 @@ fn guard_detail(
                 .color(k.c.text_faint),
         );
     } else {
-        for judgment in judgments {
+        // Each judgment is headed by its stage, as the drawing's `stage 1 ·
+        // turn_end`, so two of them about one step stay two groups.
+        for (index, judgment) in judgments.into_iter().enumerate() {
             let verdict = if judgment.error.is_some() {
                 "失敗（silent 扱い）".to_owned()
             } else {
                 judgment.decision.clone()
             };
+            let stage = match &judgment.hook {
+                Some(hook) => format!("{} · {hook}", judgment.stage),
+                None => judgment.stage.to_string(),
+            };
+            let stage_line = kv("stage", &stage, measure::KV_KEY, false, k);
+            out.push(if index > 0 {
+                stage_line.mt(space::S3)
+            } else {
+                stage_line
+            });
             out.push(kv("結果", &verdict, measure::KV_KEY, false, k));
             out.push(kv(
                 "所要",

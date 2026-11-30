@@ -716,12 +716,23 @@ fn composer(state: &AppState, k: &Kit) -> El {
             .on_press(|s: &mut AppState| s.cancel_turn())
             .build(k)
     } else {
-        rune_kit::IconButton::new(&icons::ARROW_UP)
+        // The drawing's `.send`: a 26pt accent circle with a white arrow. It
+        // stays the same shape when there is nothing to send, only dimmer.
+        let enabled = can_send && !state.draft.text.trim().is_empty();
+        row()
+            .key("send")
+            .role("button")
             .label("送信")
-            .variant(rune_kit::IconButtonVariant::Submit)
-            .disabled(!can_send || state.draft.text.trim().is_empty())
+            .w(26.0)
+            .h(26.0)
+            .center()
+            .radius(13.0)
+            .fill(k.c.bg_accent)
+            .opacity(if enabled { 1.0 } else { 0.85 })
+            .hit()
+            .disabled(!enabled)
             .on_press_tx(|s: &mut AppState, tx| s.send_current(tx))
-            .build(k)
+            .child(rune::icon(&icons::ARROW_UP, 14.0).color(k.c.text_contrast))
     };
     let placeholder = if closed {
         "このセッションは終了済みです"

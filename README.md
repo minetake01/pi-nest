@@ -639,6 +639,10 @@ fake agent でオーケストレーションを検証します。
   `user_bash`、lifecycle script、資格情報を使う経路は対象外です。
 - Memory state v1 からの移行は実装していません。開発中のため、既存の
   `memory/v1/scopes/*/state.json` は削除して再構築してください。
+- `meta_run` の payload は `promotion`（`none` / `pending` / `rejected`）を必須に
+  しました。Hub は読み出し時にもイベントを検証するため、この変更より前に書かれた
+  `meta_run` を含む `hub.sqlite` では `GET /api/events?kind=meta_run` が失敗します。
+  移行は実装していません。開発中のため、既存の `hub.sqlite` は作り直してください。
 
 ## ライセンス
 
