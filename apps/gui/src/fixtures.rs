@@ -837,6 +837,15 @@ fn trajectory(state: &mut AppState) {
         T0,
         "リリース前に何を確認すべき？",
     ));
+    // Pi records the call (with its arguments) before its result.
+    events.push(assistant_event(
+        session,
+        "t1-call",
+        node_id,
+        T0,
+        json!([{ "type": "toolCall", "id": "call-guard", "name": "bash", "arguments": { "command": "git push origin main" } }]),
+        "toolUse",
+    ));
     events.push(event(
         "t1-tool",
         session,

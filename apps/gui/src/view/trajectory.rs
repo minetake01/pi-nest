@@ -775,6 +775,37 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
             out.push(quote(body, None, k.c.danger.fg, color::guard_fill(), k));
         }
     }
+    // The drawing's 生イベント: the record itself, for when the summary above
+    // is not enough to tell what happened.
+    if let Some(raw) = item
+        .event_id
+        .as_deref()
+        .and_then(|event_id| data.raw_event(event_id))
+    {
+        out.push(heading("生イベント", None, k));
+        out.push(
+            col()
+                .w_full()
+                .padding(space::S3)
+                .radius(radius::R1)
+                .border(size::HAIRLINE, k.c.border_base)
+                .fill(k.c.layer_01)
+                .child(
+                    text(raw.json.clone())
+                        // The drawing's `pre`: 11/16 mono.
+                        .font(
+                            rune::TextStyle {
+                                size: 11.0,
+                                ..k.ty.mono
+                            }
+                            .lh(16.0),
+                        )
+                        .color(k.c.text_muted)
+                        .w_full()
+                        .wrap_anywhere(),
+                ),
+        );
+    }
     out
 }
 
@@ -822,12 +853,13 @@ fn guard_detail(
             true,
             k,
         ))
+        // Where the decision was made, as recorded on its event — not who owns
+        // the session now, which may be another node after a resume.
         .child(kv(
             "ノード",
             &data
-                .ownership
-                .as_ref()
-                .map(ow_node)
+                .raw_event(&info.event_id)
+                .map(|raw| format!("{} · gen {}", raw.node_id, raw.generation))
                 .unwrap_or_else(|| "—".to_owned()),
             measure::KV_KEY,
             false,
@@ -860,16 +892,21 @@ fn guard_detail(
         );
     }
     out.push(heading("同じステップへの observer 判定", None, k));
-    let target_event = data
-        .items
-        .iter()
-        .find(|candidate| match &candidate.kind {
-            ItemKind::Tool { tool_call_id, .. } => {
-                Some(tool_call_id.as_str()) == info.tool_call_id.as_deref()
-            }
-            _ => false,
-        })
-        .and_then(|candidate| candidate.event_id.clone());
+    // A judgment names the event it looked at: the call's entry or, where the
+    // call and its result are two entries, the result's.
+    let mut targets: Vec<&str> = Vec::new();
+    if let Some(call) = data.items.iter().find(|candidate| match &candidate.kind {
+        ItemKind::Tool { tool_call_id, .. } => {
+            Some(tool_call_id.as_str()) == info.tool_call_id.as_deref()
+        }
+        _ => false,
+    }) {
+        targets.extend(call.event_id.as_deref());
+    }
+    if let Some(call_id) = info.tool_call_id.as_deref() {
+        targets.extend(data.tool_result_event(call_id));
+    }
+    targets.extend(item.event_id.as_deref());
     let judgments: Vec<&ProxyInfo> = data
         .items
         .iter()
@@ -878,8 +915,10 @@ fn guard_detail(
             _ => None,
         })
         .filter(|judgment| {
-            judgment.target_event_id.as_deref() == target_event.as_deref()
-                || judgment.target_event_id.as_deref() == item.event_id.as_deref()
+            judgment
+                .target_event_id
+                .as_deref()
+                .is_some_and(|target| targets.contains(&target))
         })
         .collect();
     if judgments.is_empty() {
@@ -1232,9 +1271,14 @@ fn step_row(state: &AppState, index: usize) -> El {
             } else {
                 k.c.text_base
             },
+            // The drawing's right column: how long the call took, after its
+            // exit when it failed; the clock only while nothing else is known.
             match status {
                 crate::model::ToolStatus::Running => "実行中".to_owned(),
-                _ => clock(&item.ts),
+                _ => match data.tool_duration(index) {
+                    Some(seconds) => crate::view::widgets::call_duration(seconds),
+                    None => clock(&item.ts),
+                },
             },
             *is_error,
             false,

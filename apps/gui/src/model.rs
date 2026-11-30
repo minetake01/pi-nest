@@ -862,8 +862,57 @@ pub struct SessionData {
     pub ownership: Option<SessionOwnership>,
     /// `entry` events whose payload was offloaded to a blob, keyed by event id.
     offloaded: HashMap<String, OffloadedEntry>,
-    /// When each tool call's result was recorded, by tool call id.
-    tool_finished: HashMap<String, String>,
+    /// Each tool call's result entry, by tool call id: when it was recorded and
+    /// which event it was (judgments about the step name that event).
+    tool_finished: HashMap<String, ToolResultRef>,
+    /// The inspector's view of each recorded event, by event id.
+    raw: HashMap<String, RawEvent>,
+}
+
+/// What the trajectory's inspector shows of the event behind a row: where it
+/// came from, and the record itself as the drawing's 生イベント block does,
+/// cut to a readable length. Kept per event instead of the whole event, so a
+/// long session does not hold every payload twice.
+#[derive(Clone, Debug)]
+pub struct RawEvent {
+    pub node_id: String,
+    pub generation: u64,
+    pub json: String,
+}
+
+impl RawEvent {
+    /// Beyond this many characters the block says it was cut.
+    const LIMIT: usize = 600;
+
+    fn of(event: &CanonicalEvent) -> RawEvent {
+        // In the drawing's order — what, who, the record, where — which a
+        // sorted map would lose.
+        let mut payload = event.payload.clone();
+        // The entry's own copy of the text repeats the payload's summary.
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove("text");
+        }
+        let indent = |json: String| json.replace('\n', "\n  ");
+        let pretty = format!(
+            "{{\n  \"kind\": {},\n  \"actor\": {},\n  \"payload\": {},\n  \"meta\": {}\n}}",
+            Value::from(event.kind.as_str()),
+            Value::from(event.actor.as_str()),
+            indent(serde_json::to_string_pretty(&payload).unwrap_or_default()),
+            serde_json::json!({ "node_id": event.meta.node_id, "generation": event.meta.generation }),
+        );
+        RawEvent {
+            node_id: event.meta.node_id.clone(),
+            generation: event.meta.generation,
+            json: truncate(&pretty, Self::LIMIT),
+        }
+    }
+}
+
+/// Where a tool call's result was recorded.
+#[derive(Clone, Debug)]
+struct ToolResultRef {
+    ts: String,
+    event_id: String,
 }
 
 /// A recorded `entry` whose canonical `SessionEntry` lives in a blob.
@@ -922,6 +971,7 @@ impl SessionData {
             ownership: None,
             offloaded: HashMap::new(),
             tool_finished: HashMap::new(),
+            raw: HashMap::new(),
         }
     }
 
@@ -1063,6 +1113,7 @@ impl SessionData {
             return;
         }
         self.last_event_id = Some(event.event_id.clone());
+        self.raw.insert(event.event_id.clone(), RawEvent::of(event));
         match event.kind.as_str() {
             "session_meta" => {
                 if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
@@ -1695,7 +1746,13 @@ impl SessionData {
             ItemKind::Tool { tool_call_id, .. } => tool_call_id != &id,
             _ => true,
         });
-        self.tool_finished.insert(id.clone(), event.ts.clone());
+        self.tool_finished.insert(
+            id.clone(),
+            ToolResultRef {
+                ts: event.ts.clone(),
+                event_id: event.event_id.clone(),
+            },
+        );
         self.upsert_tool(event, &id, &name, Value::Null, status, output, is_error);
     }
 
@@ -1707,6 +1764,19 @@ impl SessionData {
         let (started, finished) = self.tool_span(index)?;
         let seconds = (finished - started).num_milliseconds() as f64 / 1000.0;
         (seconds >= 0.0).then_some(seconds)
+    }
+
+    /// The inspector's view of a recorded event.
+    pub fn raw_event(&self, event_id: &str) -> Option<&RawEvent> {
+        self.raw.get(event_id)
+    }
+
+    /// The event that carried a tool call's result: what judgments about the
+    /// step name when the call and its result are two entries.
+    pub fn tool_result_event(&self, tool_call_id: &str) -> Option<&str> {
+        self.tool_finished
+            .get(tool_call_id)
+            .map(|result| result.event_id.as_str())
     }
 
     /// How long the calls `first..first + count` took together.
@@ -1729,7 +1799,7 @@ impl SessionData {
             ItemKind::Tool { tool_call_id, .. } => self
                 .tool_finished
                 .get(tool_call_id)
-                .and_then(|ts| parse(ts)),
+                .and_then(|result| parse(&result.ts)),
             _ => None,
         };
         let item = self.items.get(index)?;
