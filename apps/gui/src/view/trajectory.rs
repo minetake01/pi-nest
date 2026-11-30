@@ -125,7 +125,7 @@ fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
         .child(sep(k))
         .child(fact(&format!("{} ツール", stats.steps), k))
         .child(
-            text(format!("（エラー {}）", stats.tool_errors))
+            text(format!("(エラー {})", stats.tool_errors))
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         )
@@ -185,7 +185,8 @@ fn relative_span(data: &SessionData) -> String {
 }
 
 fn fact(text_: &str, k: &Kit) -> El {
-    text(text_).font(k.ty.small).color(k.c.text_muted)
+    // The drawing's .health is 12pt in the body ink: these are the numbers.
+    text(text_).font(k.ty.small).color(k.c.text_base)
 }
 
 fn sep(k: &Kit) -> El {
@@ -210,26 +211,59 @@ fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
             .on_press_tx(move |s: &mut AppState, tx| s.set_lens(lens, tx));
         line = line.child(chip_el);
     }
-    line.child(spacer())
+    // The drawing's `.lens .right`: a small checkbox line and a 200×22 search
+    // field with the lens inside it, 16pt apart.
+    let on = state.show_silent;
+    let check = row()
+        .key("traj-silent")
+        .role("checkbox")
+        .label("個々の silent 判定を表示")
+        .gap(space::S2)
+        .center_y()
+        .hit()
+        .on_press_tx(|s: &mut AppState, tx| {
+            let next = !s.show_silent;
+            s.set_show_silent(next, tx);
+        })
         .child(
-            rune_kit::Switch::new(state.show_silent)
-                .label("個々の silent 判定を表示")
-                .on_toggle_tx(|s: &mut AppState, tx| {
-                    let next = !s.show_silent;
-                    s.set_show_silent(next, tx);
-                })
-                .build(k)
-                .key("traj-silent"),
+            row()
+                .w(11.0)
+                .h(11.0)
+                .center()
+                .radius(2.0)
+                .border(size::HAIRLINE, k.c.text_muted)
+                .child(if on {
+                    el().w(5.0).h(5.0).radius(1.0).fill(k.c.text_base)
+                } else {
+                    el().w(0.0).h(0.0)
+                }),
         )
         .child(
+            text("個々の silent 判定を表示")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    let search = row()
+        .w(measure::TRAJ_SEARCH)
+        .h(22.0)
+        .px(space::S3)
+        .gap(space::S2)
+        .center_y()
+        .radius(radius::R1)
+        .border(size::HAIRLINE, k.c.border_base)
+        .child(rune::icon(&icons::SEARCH, 12.0).color(k.c.text_faint))
+        .child(
             TextInput::new(&state.traj_query)
+                .plain()
                 .placeholder("軌跡を検索")
-                .width(Some(measure::TRAJ_SEARCH))
                 .on_edit(|s: &mut AppState| &mut s.traj_query)
                 .on_submit(|s: &mut AppState, tx| s.set_traj_query(tx))
                 .build(k)
-                .key("traj-search"),
-        )
+                .key("traj-search")
+                .grow(1.0),
+        );
+    line.child(spacer())
+        .child(row().gap(space::S4).center_y().child(check).child(search))
 }
 
 fn lens_count(data: &SessionData, lens: Lens) -> usize {
@@ -264,7 +298,7 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
         turn_spans(data),
         span,
         color::lane_agent(),
-        true,
+        false,
         k,
     ));
     let observer_failed = systematic(state, data).is_some();
@@ -394,15 +428,30 @@ fn lane(
         if segment.start > cursor {
             track = track.child(el().w_frac(segment.start - cursor).h(1.0));
         }
-        let mut seg = el()
-            .w_frac(segment.len.max(0.004))
-            .h(6.0)
-            .mt(2.0)
-            .radius(1.0)
-            .fill(tint);
-        if dashed {
-            seg = seg.border_dash(2.0, 3.0);
-        }
+        let seg = if dashed {
+            // The drawing's observer lane: `repeating-linear-gradient(90deg,
+            // ink 0 2px, transparent 2px 5px)` — 2pt bars on a 5pt pitch,
+            // as many as the segment can hold, the rest clipped.
+            let mut bars = row()
+                .w_frac(segment.len.max(0.004))
+                .h(6.0)
+                .mt(2.0)
+                .gap(3.0)
+                .clip_rounded(0.0);
+            // Enough bars for the widest track the window allows; the clip
+            // trims the rest.
+            let count = ((segment.len * measure::LANE_TRACK_MAX) / 5.0).ceil() as usize + 1;
+            for _ in 0..count {
+                bars = bars.child(el().w(2.0).h(6.0).fill(tint));
+            }
+            bars
+        } else {
+            el().w_frac(segment.len.max(0.004))
+                .h(6.0)
+                .mt(2.0)
+                .radius(1.0)
+                .fill(tint)
+        };
         track = track.child(seg);
         cursor = segment.start + segment.len.max(0.004);
     }
@@ -1023,9 +1072,12 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
                         .color(k.c.text_muted),
                 )
                 .child(
-                    text(format!("{} tok", summary.tokens))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
+                    text(format!(
+                        "{} tok",
+                        crate::model::short_tokens(summary.tokens)
+                    ))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
                 )
                 .child(
                     text(summary.cost.clone())

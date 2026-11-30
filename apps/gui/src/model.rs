@@ -148,6 +148,17 @@ pub fn parse_ownership(result: &Value) -> Result<Option<SessionOwnership>, Strin
     }
 }
 
+/// `12.3M` style, for a line that has no room for seven digits.
+pub fn short_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.0}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
 /// Dollars with enough digits that a single turn is not `$0.00`: a turn
 /// usually costs a fraction of a cent.
 pub fn format_cost(usd: f64) -> String {
@@ -460,14 +471,7 @@ impl UsageTotals {
 
     /// `12.3M` style, for a line that has no room for seven digits.
     pub fn short_tokens(&self) -> String {
-        let tokens = self.total_tokens;
-        if tokens >= 1_000_000 {
-            format!("{:.1}M", tokens as f64 / 1_000_000.0)
-        } else if tokens >= 1_000 {
-            format!("{:.0}k", tokens as f64 / 1_000.0)
-        } else {
-            tokens.to_string()
-        }
+        short_tokens(self.total_tokens)
     }
 
     pub fn cost(&self) -> String {

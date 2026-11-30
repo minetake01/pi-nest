@@ -88,6 +88,9 @@ pub mod measure {
     pub const TRAJ_DETAIL: f32 = 380.0;
     pub const OPS_DETAIL: f32 = 400.0;
     pub const TRAJ_SEARCH: f32 = 200.0;
+    /// The widest a lane track gets (a 2560pt window less the sidebar, the
+    /// label column and the padding), which bounds the observer lane's bars.
+    pub const LANE_TRACK_MAX: f32 = 2200.0;
     /// The lane labels' column in the ribbon.
     pub const LANE_LABEL: f32 = 92.0;
     /// The "who" column of a trajectory row.
