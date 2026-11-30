@@ -58,6 +58,25 @@ export interface MemoryProvider {
 
 const PROJECT_SCOPE_PREFIX = "project:";
 
+export const MEMORY_STATE_PREFIX = "memory/v1";
+
+/**
+ * The memory plugin owns the state blob format, but readers other than the
+ * plugin (the Hub's ops routes) must resolve the same key without importing
+ * the plugin. Project ids are percent-encoded because they arrive from
+ * user-facing project scopes, not from a closed alphabet.
+ */
+export function memoryStateBlobKey(
+  scope: MemoryScope,
+  prefix: string = MEMORY_STATE_PREFIX,
+): string {
+  const scopeKey =
+    scope === "global"
+      ? "global"
+      : `projects/${encodeURIComponent(scope.slice(PROJECT_SCOPE_PREFIX.length))}`;
+  return `${prefix}/scopes/${scopeKey}/state.json`;
+}
+
 export function parseMemoryScope(
   value: unknown,
   path = "scope",

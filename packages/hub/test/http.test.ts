@@ -6,6 +6,92 @@ import {
   type TestHub,
 } from "./support/server.js";
 
+const STATE_UPDATED_AT = "2026-11-30T10:19:00.000Z";
+const UNIT_TIME = "2026-11-30T09:15:00.000Z";
+const UNIT_CREATED_AT = "2026-11-30T08:00:00.000Z";
+const RETIRED_AT = "2026-11-30T09:30:00.000Z";
+
+function stateKey(projectId?: string): string {
+  return projectId === undefined
+    ? "memory/v1/scopes/global/state.json"
+    : `memory/v1/scopes/projects/${encodeURIComponent(projectId)}/state.json`;
+}
+
+function memoryState(options: {
+  scope: string;
+  revision?: number;
+  units?: unknown[];
+  tombstones?: unknown[];
+  patches?: number;
+}): Record<string, unknown> {
+  return {
+    version: 2,
+    scope: options.scope,
+    revision: options.revision ?? 0,
+    updated_at: STATE_UPDATED_AT,
+    units: options.units ?? [],
+    tombstones: options.tombstones ?? [],
+    history: Array.from({ length: options.patches ?? 0 }, (_, index) => ({
+      patch_id: `patch-${index + 1}`,
+      applied_at: STATE_UPDATED_AT,
+      ops: [],
+    })),
+  };
+}
+
+function storedUnit(
+  id: string,
+  scope: string,
+  content: string,
+  evidenceCount: number,
+  supersededBy: string | null = null,
+): Record<string, unknown> {
+  return {
+    unit: {
+      id,
+      scope,
+      content,
+      sources: Array.from({ length: evidenceCount }, (_, index) => ({
+        event_id: `${id}-event-${index + 1}`,
+        stated_at: UNIT_TIME,
+        quote: `evidence ${index + 1}`,
+      })),
+      supersedes: [],
+    },
+    unit_time: UNIT_TIME,
+    seq: 1,
+    created_at: UNIT_CREATED_AT,
+    superseded_by: supersededBy,
+  };
+}
+
+function memoryUnitView(
+  id: string,
+  content: string,
+  evidenceCount: number,
+  supersededBy: string | null = null,
+): Record<string, unknown> {
+  return {
+    id,
+    content,
+    evidence_count: evidenceCount,
+    superseded_by: supersededBy,
+    created_at: UNIT_CREATED_AT,
+    unit_time: UNIT_TIME,
+  };
+}
+
+function emptyScopeView(scope: string): Record<string, unknown> {
+  return {
+    scope,
+    revision: 0,
+    updated_at: null,
+    units: [],
+    tombstones: [],
+    applied_patches: 0,
+  };
+}
+
 let testHub: TestHub;
 
 beforeEach(async () => {
@@ -173,6 +259,184 @@ describe("HTTP transport", () => {
           "https://github.com/foo/bar",
           "https://gitlab.com/team/other",
         ],
+      },
+    });
+  });
+
+  it("lists global and project memory state as a read-only projection", async () => {
+    const projects = [
+      await testHub.hub.createProject({ name: "Alpha" }),
+      await testHub.hub.createProject({ name: "Beta" }),
+    ];
+    const ordered = [...projects].sort((left, right) =>
+      left.project_id < right.project_id ? -1 : 1,
+    );
+
+    await testHub.hub.blobs.put(
+      stateKey(),
+      Buffer.from(
+        JSON.stringify(
+          memoryState({
+            scope: "global",
+            revision: 3,
+            units: [
+              storedUnit(
+                "unit-global",
+                "global",
+                "global policy",
+                2,
+                "unit-global-2",
+              ),
+              storedUnit("unit-global-2", "global", "updated policy", 1),
+            ],
+            tombstones: [
+              {
+                id: "unit-retired",
+                reason: "superseded",
+                retired_at: RETIRED_AT,
+              },
+            ],
+            patches: 2,
+          }),
+        ),
+        "utf8",
+      ),
+    );
+    for (const project of ordered) {
+      await testHub.hub.blobs.put(
+        stateKey(project.project_id),
+        Buffer.from(
+          JSON.stringify(
+            memoryState({
+              scope: `project:${project.project_id}`,
+              revision: 1,
+              units: [
+                storedUnit(
+                  `unit-${project.name}`,
+                  `project:${project.project_id}`,
+                  `${project.name} policy`,
+                  1,
+                ),
+              ],
+            }),
+          ),
+          "utf8",
+        ),
+      );
+    }
+
+    const response = await httpJson(testHub.baseUrl, "/api/memory");
+    expect(response).toEqual({
+      status: 200,
+      body: {
+        scopes: [
+          {
+            scope: "global",
+            revision: 3,
+            updated_at: STATE_UPDATED_AT,
+            units: [
+              memoryUnitView(
+                "unit-global",
+                "global policy",
+                2,
+                "unit-global-2",
+              ),
+              memoryUnitView("unit-global-2", "updated policy", 1),
+            ],
+            tombstones: [
+              {
+                id: "unit-retired",
+                reason: "superseded",
+                retired_at: RETIRED_AT,
+              },
+            ],
+            applied_patches: 2,
+          },
+          ...ordered.map((project) => ({
+            scope: `project:${project.project_id}`,
+            revision: 1,
+            updated_at: STATE_UPDATED_AT,
+            units: [
+              memoryUnitView(
+                `unit-${project.name}`,
+                `${project.name} policy`,
+                1,
+              ),
+            ],
+            tombstones: [],
+            applied_patches: 0,
+          })),
+        ],
+      },
+    });
+  });
+
+  it("reports empty memory scopes when the store has no state", async () => {
+    const project = await testHub.hub.createProject({ name: "Empty" });
+
+    const response = await httpJson(testHub.baseUrl, "/api/memory");
+    expect(response).toEqual({
+      status: 200,
+      body: {
+        scopes: [
+          emptyScopeView("global"),
+          emptyScopeView(`project:${project.project_id}`),
+        ],
+      },
+    });
+  });
+
+  it("requires a read scope to read memory state", async () => {
+    await testHub.close();
+    testHub = await startTestHub({
+      tokens: [
+        {
+          token: "writer",
+          subject: "writer",
+          scopes: ["hub:write"],
+        },
+      ],
+    });
+
+    const forbidden = await httpJson(testHub.baseUrl, "/api/memory", {
+      token: "writer",
+    });
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body).toMatchObject({ error: { code: "forbidden" } });
+
+    const unauthenticated = await httpJson(testHub.baseUrl, "/api/memory", {
+      token: null,
+    });
+    expect(unauthenticated.status).toBe(401);
+  });
+
+  it("fails loudly when a memory state blob is corrupt", async () => {
+    await testHub.hub.blobs.put(
+      stateKey(),
+      Buffer.from("{ not json", "utf8"),
+    );
+
+    const response = await httpJson(testHub.baseUrl, "/api/memory");
+    expect(response.status).toBe(500);
+    expect(response.body).toMatchObject({
+      error: {
+        code: "memory_state_corrupt",
+        message: expect.stringContaining(
+          "Memory state for global is not readable:",
+        ),
+      },
+    });
+  });
+
+  it("rejects non-GET methods on the memory route", async () => {
+    const response = await httpJson(testHub.baseUrl, "/api/memory", {
+      method: "POST",
+      body: {},
+    });
+    expect(response).toEqual({
+      status: 405,
+      body: {
+        error: { code: "method_not_allowed", message: "Method not allowed" },
       },
     });
   });

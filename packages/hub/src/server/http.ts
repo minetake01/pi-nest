@@ -3,12 +3,18 @@ import {
   InvalidGitRemoteUrlError,
   SESSION_STATUSES,
   ValidationError,
+  expectArray,
+  expectInteger,
   expectRecord,
   expectString,
+  isRfc3339Timestamp,
+  memoryStateBlobKey,
   parseActor,
   parseCreateProjectInput,
   parseEventKind,
+  parseMemoryUnit,
   type EventReadQuery,
+  type MemoryScope,
   type SessionStatus,
 } from "@pi-nest/shared";
 import {
@@ -269,6 +275,144 @@ function decodePathSegment(value: string, label: string): string {
   }
 }
 
+interface MemoryUnitView {
+  id: string;
+  content: string;
+  evidence_count: number;
+  superseded_by: string | null;
+  created_at: string;
+  unit_time: string;
+}
+
+interface MemoryTombstoneView {
+  id: string;
+  reason: string;
+  retired_at: string;
+}
+
+interface MemoryScopeView {
+  scope: MemoryScope;
+  revision: number;
+  updated_at: string | null;
+  units: MemoryUnitView[];
+  tombstones: MemoryTombstoneView[];
+  applied_patches: number;
+}
+
+function expectTimestamp(value: unknown, path: string): string {
+  const timestamp = expectString(value, path, { trim: false });
+  if (!isRfc3339Timestamp(timestamp)) {
+    throw new ValidationError(path, "must be an RFC3339 timestamp");
+  }
+  return timestamp;
+}
+
+function projectMemoryUnit(
+  value: unknown,
+  path: string,
+  scope: MemoryScope,
+): MemoryUnitView {
+  const record = expectRecord(value, path);
+  const unit = parseMemoryUnit(record["unit"], `${path}.unit`);
+  if (unit.scope !== scope) {
+    throw new ValidationError(
+      `${path}.unit.scope`,
+      `unit ${unit.id} belongs to ${unit.scope}`,
+    );
+  }
+  const supersededBy = record["superseded_by"];
+  if (supersededBy !== null && typeof supersededBy !== "string") {
+    throw new ValidationError(
+      `${path}.superseded_by`,
+      "expected a string or null",
+    );
+  }
+  return {
+    id: unit.id,
+    content: unit.content,
+    evidence_count: unit.sources.length,
+    superseded_by: supersededBy,
+    created_at: expectTimestamp(record["created_at"], `${path}.created_at`),
+    unit_time: expectTimestamp(record["unit_time"], `${path}.unit_time`),
+  };
+}
+
+function projectMemoryTombstone(
+  value: unknown,
+  path: string,
+): MemoryTombstoneView {
+  const record = expectRecord(value, path);
+  return {
+    id: expectString(record["id"], `${path}.id`),
+    reason: expectString(record["reason"], `${path}.reason`, { trim: false }),
+    retired_at: expectTimestamp(record["retired_at"], `${path}.retired_at`),
+  };
+}
+
+/**
+ * Validates only the fields this read-only projection exposes: a state written
+ * by a newer memory plugin version still renders as long as those fields are
+ * unchanged, so an upgrade cannot silently blank the ops screen.
+ */
+function projectMemoryScope(
+  scope: MemoryScope,
+  value: unknown,
+): MemoryScopeView {
+  const record = expectRecord(value, "state");
+  if (record["scope"] !== scope) {
+    throw new ValidationError(
+      "state.scope",
+      `state was written for ${String(record["scope"])}`,
+    );
+  }
+  return {
+    scope,
+    revision: expectInteger(record["revision"], "state.revision", { min: 0 }),
+    updated_at: expectTimestamp(record["updated_at"], "state.updated_at"),
+    units: expectArray(record["units"], "state.units").map((item, index) =>
+      projectMemoryUnit(item, `state.units[${index}]`, scope),
+    ),
+    tombstones: expectArray(record["tombstones"], "state.tombstones").map(
+      (item, index) => projectMemoryTombstone(item, `state.tombstones[${index}]`),
+    ),
+    applied_patches: expectArray(record["history"], "state.history").length,
+  };
+}
+
+async function readMemoryScope(
+  hub: Hub,
+  scope: MemoryScope,
+): Promise<MemoryScopeView> {
+  let data: Uint8Array;
+  try {
+    data = (await hub.blobs.get(memoryStateBlobKey(scope))).data;
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      return {
+        scope,
+        revision: 0,
+        updated_at: null,
+        units: [],
+        tombstones: [],
+        applied_patches: 0,
+      };
+    }
+    throw error;
+  }
+
+  try {
+    const state: unknown = JSON.parse(Buffer.from(data).toString("utf8"));
+    return projectMemoryScope(scope, state);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new HttpError(
+      500,
+      "memory_state_corrupt",
+      `Memory state for ${scope} is not readable: ${detail}`,
+    );
+  }
+}
+
 async function route(
   request: IncomingMessage,
   response: ServerResponse,
@@ -490,6 +634,25 @@ async function route(
     const alias = expectString(body["alias"], "body.alias");
     const project = await options.hub.addProjectAlias(projectId, alias);
     sendJson(response, 200, { project });
+    return;
+  }
+
+  if (url.pathname === "/api/memory") {
+    if (method !== "GET") {
+      methodNotAllowed(response, ["GET"]);
+      return;
+    }
+    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+    const projects = await options.hub.listProjects();
+    const projectIds = projects.map((project) => project.project_id).sort();
+    const scopes: MemoryScope[] = [
+      "global",
+      ...projectIds.map((projectId): MemoryScope => `project:${projectId}`),
+    ];
+    const summaries = await Promise.all(
+      scopes.map((scope) => readMemoryScope(options.hub, scope)),
+    );
+    sendJson(response, 200, { scopes: summaries });
     return;
   }
 

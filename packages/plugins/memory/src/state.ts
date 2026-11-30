@@ -1,6 +1,7 @@
 import {
   ValidationError,
   isRfc3339Timestamp,
+  memoryStateBlobKey,
   parseMemoryUnit,
   type MemoryEvidence,
   type MemoryPatchOp,
@@ -220,10 +221,11 @@ export function projectIdOfScope(scope: MemoryScope): string | null {
   return scope.startsWith("project:") ? scope.slice("project:".length) : null;
 }
 
+/**
+ * Provider call sites pass the configured prefix first; the shared contract
+ * takes the scope first because its default prefix is the only prefix readers
+ * use.
+ */
 export function stateBlobKey(prefix: string, scope: MemoryScope): string {
-  const scopeKey =
-    scope === "global"
-      ? "global"
-      : `projects/${encodeURIComponent(projectIdOfScope(scope) ?? "")}`;
-  return `${prefix}/scopes/${scopeKey}/state.json`;
+  return memoryStateBlobKey(scope, prefix);
 }
