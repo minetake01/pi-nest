@@ -10,6 +10,12 @@ import type { MetaToolset } from "./toolset.js";
 export interface MetaAgentInput {
   run_id: string;
   events: readonly CanonicalEvent[];
+  /**
+   * The runner's own `meta_run` records appended since the cursor: what the
+   * previous runs did (or why they failed). Context for this run, never part of
+   * its range and never Memory evidence.
+   */
+  prior_runs: readonly CanonicalEvent[];
   projects: readonly Project[];
   toolset: MetaToolset;
   prompt: string;

@@ -7,6 +7,7 @@ import { makeEvent } from "../../hub/test/support/events.js";
 import {
   MetaRunner,
   type MetaAgent,
+  type MetaAgentInput,
   type MetaRunnerConfig,
 } from "../src/index.js";
 import {
@@ -120,5 +121,59 @@ describe("a failed meta run", () => {
 
     await expect(runner.runOnce()).rejects.toThrow("model unavailable");
     expect(await failedRuns()).toHaveLength(1);
+  });
+});
+
+describe("the runner's own records", () => {
+  it("are the next run's context, not its range", async () => {
+    const { hub, config } = await setup();
+    const seen: MetaAgentInput[] = [];
+    let fail = true;
+    const agent: MetaAgent = {
+      async run(input): Promise<void> {
+        seen.push(input);
+        if (fail) {
+          throw new Error("model unavailable");
+        }
+      },
+    };
+    const runner = new MetaRunner({ config, hub, agent });
+    await expect(runner.runOnce()).rejects.toThrow("model unavailable");
+
+    fail = false;
+    const retry = await runner.runOnce();
+    expect(retry.run_id).toBe("meta-1-1");
+    expect(retry.processed).toBe(1);
+    const second = seen[1]!;
+    expect(second.events.map((event) => event.seq)).toEqual([1]);
+    expect(second.prior_runs.map((event) => event.payload)).toMatchObject([
+      { run_id: "meta-1-1", status: "failed", error: "model unavailable" },
+    ]);
+    expect(second.prompt).toContain('"status":"failed"');
+  });
+
+  it("move the cursor past them without a run when nothing else is new", async () => {
+    const { hub, config } = await setup();
+    const runner = new MetaRunner({
+      config,
+      hub,
+      agent: { run: async (): Promise<void> => undefined },
+    });
+    const first = await runner.runOnce();
+    expect(first.run_id).toBe("meta-1-1");
+
+    // The only event after the cursor is the record `first` appended.
+    const idle = await runner.runOnce();
+    expect(idle).toMatchObject({ run_id: "none", processed: 0 });
+    const records = await testHub!.hub.readEvents({
+      session_id: "meta/runner",
+    });
+    expect(idle.cursor?.last_processed_event_id).toBe(
+      records.at(-1)!.event_id,
+    );
+    expect(await failedRuns()).toHaveLength(1);
+
+    const quiet = await runner.runOnce();
+    expect(quiet).toMatchObject({ run_id: "none", processed: 0 });
   });
 });

@@ -63,6 +63,7 @@ const NOOP_WRITER = {
 function buildPrompt(
   runId: string,
   events: readonly CanonicalEvent[],
+  priorRuns: readonly CanonicalEvent[],
   projects: readonly Project[],
 ): string {
   const lines = [
@@ -83,6 +84,11 @@ function buildPrompt(
         name: project.name,
       })),
     )}`,
+    "",
+    "Previous runs (the runner's own records: context only, never a memory source):",
+    ...(priorRuns.length === 0
+      ? ["(none)"]
+      : priorRuns.map((event) => JSON.stringify(event.payload))),
     "",
     "Events:",
     ...events.map((event) => JSON.stringify(summarizeEvent(event))),
@@ -214,10 +220,14 @@ export class MetaRunner {
       };
     }
     // The runner's own records sit in the same log. They are not about the
-    // user, so they are never input: reading them back would make every run
-    // the cause of the next one, and a failure record would widen the replayed
-    // range and give the same failure a new run_id each time.
+    // user, so they are not part of the range: counting them would make every
+    // run the cause of the next one, and a failure record would widen the
+    // replayed range and give the same failure a new run_id each time. They are
+    // still handed over, apart, as what the previous runs did.
     const end = events[events.length - 1]!;
+    const priorRuns = events.filter(
+      (event) => event.session_id === META_RUN_SESSION,
+    );
     const work = events.filter((event) => event.session_id !== META_RUN_SESSION);
     if (work.length === 0) {
       return {
@@ -252,9 +262,10 @@ export class MetaRunner {
     const input: MetaAgentInput = {
       run_id: runId,
       events: work,
+      prior_runs: priorRuns,
       projects,
       toolset,
-      prompt: buildPrompt(runId, work, projects),
+      prompt: buildPrompt(runId, work, priorRuns, projects),
     };
     // A run that throws still happened: the cursor does not advance and the
     // batch will be replayed, but "this range failed, and why" is the one fact

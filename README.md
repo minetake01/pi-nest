@@ -388,16 +388,23 @@ profile で Pi セッションを起動します。
 - 1 本の named cursor（既定 `meta/global`）を `GET /api/cursors/:name` で読み、
   `after_seq = cursor.seq` からイベントを取得します。イベントがなければ何もし
   ません。
+- runner 自身の記録（session `meta/runner` の `meta_run`）は処理範囲に含めず、
+  「前回までの実行」として別枠でエージェントに渡します（Memory の根拠には
+  なりません）。新しいイベントが自身の記録だけなら、実行せずにカーソルだけ
+  その先へ進めます。
+- 失敗した実行は `status: "failed"` の `meta_run` として 1 回だけ記録します。
+  カーソルは進まず、次の tick で同じ範囲（同じ run id）を再処理します。
 - バッチは in-process の直列キューで処理します。agent、Memory patch、
   Harness commit / test / Shadow report がすべて完了した後だけ、
   `PUT /api/cursors/:name` で CAS 更新します。
 - CAS の `expected_event_id` が現在値と一致しない場合は 409
   `cursor_conflict`。別の runner が先に進めた場合は、そのバッチを再処理しません。
-- run id はバッチの先頭・末尾 seq から決定論的に作ります
+- run id は処理範囲の先頭・末尾 seq から決定論的に作ります
   （`meta-<first_seq>-<last_seq>`）。同じバッチをリプレイしても同じ Harness
   ブランチ・同じ report を使い、patch_id も同じになるため Memory は no-op に
   なります。
 - `PI_NEST_META_EVENT_KINDS` で対象 kind を絞れます。未指定は全 kind です。
+  `meta_run` を含めない場合、前回までの実行はエージェントに渡りません。
   セッション終了だけを軽量に処理したい場合は `session_end` を指定します。
 - 定期的に `PI_NEST_META_INTERVAL_MS` で `runOnce` を呼びます。多重実行は
   直列化されます。
