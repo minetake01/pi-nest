@@ -45,7 +45,11 @@ impl LocalNodeStatus {
             Self::Disabled(reason) => format!("無効 ({reason})"),
             Self::Waiting(reason) => format!("設定待ち: {reason}"),
             Self::Starting => "起動中".to_owned(),
-            Self::Running { pid, .. } => format!("稼働中 (PID {pid})"),
+            // `restarts` counts starts; the first is not a restart.
+            Self::Running { pid, restarts } => format!(
+                "稼働中 · pid {pid} · 再起動 {} 回",
+                restarts.saturating_sub(1)
+            ),
             Self::Backoff { seconds, .. } => format!("再試行待ち ({seconds}s)"),
             Self::Failed(message) => format!("停止: {message}"),
             Self::Stopping => "停止中".to_owned(),
@@ -457,7 +461,8 @@ pub fn sanitize_node_id(value: &str) -> String {
     }
 }
 
-fn log_path() -> PathBuf {
+/// Where the supervised node writes its log.
+pub fn log_path() -> PathBuf {
     std::env::var_os("PI_NEST_LOG_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -641,7 +646,7 @@ mod tests {
                 restarts: 1
             }
             .summary(),
-            "稼働中 (PID 12)"
+            "稼働中 · pid 12 · 再起動 0 回"
         );
         assert!(
             LocalNodeStatus::Disabled("--no-local-node".to_owned())

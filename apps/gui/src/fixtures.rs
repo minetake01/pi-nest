@@ -1037,6 +1037,11 @@ fn util_user_event(session_id: &str, node_id: &str, ts: &str) -> CanonicalEvent 
 /// meta run that failed, Memory in two scopes with a retired unit.
 fn ops(state: &mut AppState) {
     state.screen = crate::app::Screen::Ops;
+    // As a desktop window supervising its own node would see it.
+    state.local_node_status = crate::local_node::LocalNodeStatus::Running {
+        pid: 5904,
+        restarts: 1,
+    };
     state.ops_node = Some("node-win".to_owned());
     state.memory = vec![
         crate::model::MemoryScope {

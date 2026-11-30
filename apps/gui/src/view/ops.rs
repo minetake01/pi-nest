@@ -1155,7 +1155,12 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             k,
         ));
     }
-    if state.mode.desktop() {
+    // Only a window that supervises a node of its own has one to show; a
+    // disabled supervisor (verification runs, --no-local-node) has nothing.
+    if !matches!(
+        state.local_node_status,
+        crate::local_node::LocalNodeStatus::Disabled(_)
+    ) {
         body = body
             .child(detail_head("ローカル pi-node（この PC）", None, k))
             .child(kv(
@@ -1167,7 +1172,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             ))
             .child(kv(
                 "ログ",
-                "~/.pi-nest/logs/pi-node.log",
+                &crate::local_node::log_path().display().to_string(),
                 measure::KV_KEY_OPS,
                 true,
                 k,

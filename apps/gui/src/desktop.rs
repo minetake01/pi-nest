@@ -127,7 +127,7 @@ mod tests {
             restarts: 1,
         });
         assert_eq!(labels[0], "開く");
-        assert!(labels[1].contains("PID 42"));
+        assert!(labels[1].contains("pid 42"));
         assert_eq!(labels[2], "ローカル pi-node を再起動");
         assert_eq!(labels[3], "完全終了");
     }
