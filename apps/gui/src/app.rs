@@ -820,24 +820,17 @@ impl AppState {
                 // the ownership object on its own; deserialising the envelope as
                 // the object used to succeed with every field at its default and
                 // report gen 0 for a held session.
-                let Some(payload) = result.get("ownership") else {
-                    if let Some(data) = self.data.get_mut(&session_id) {
-                        data.error = Some("Ownership payload has no ownership field".to_owned());
-                    }
-                    return true;
-                };
-                let ownership: crate::model::SessionOwnership =
-                    match serde_json::from_value(payload.clone()) {
-                        Ok(ownership) => ownership,
-                        Err(error) => {
-                            if let Some(data) = self.data.get_mut(&session_id) {
-                                data.error = Some(format!("Ownership payload: {error}"));
-                            }
-                            return true;
+                match crate::model::parse_ownership(result) {
+                    Ok(ownership) => {
+                        if let Some(data) = self.data.get_mut(&session_id) {
+                            data.ownership = ownership;
                         }
-                    };
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.ownership = Some(ownership);
+                    }
+                    Err(error) => {
+                        if let Some(data) = self.data.get_mut(&session_id) {
+                            data.error = Some(error);
+                        }
+                    }
                 }
                 true
             }
@@ -1063,19 +1056,31 @@ impl AppState {
         // A session the GUI has not opened still waits for a person: the poll
         // is the only place that sees it turn, and a notification is how it
         // reaches someone who is not looking at the window.
+        // The first poll after a connect is a baseline, not news: every session
+        // already waiting would otherwise arrive as a burst of toasts.
+        let first_poll = self.sessions.is_empty();
         let mut newly_waiting: Vec<(String, String)> = Vec::new();
-        for summary in &sessions {
-            if !summary.needs_human {
-                continue;
-            }
-            let was_waiting = self
-                .sessions
-                .iter()
-                .find(|known| known.session_id == summary.session_id)
-                .map(|known| known.needs_human)
-                .unwrap_or(false);
-            if !was_waiting {
-                newly_waiting.push((summary.session_id.clone(), String::new()));
+        if !first_poll {
+            for summary in &sessions {
+                if !summary.needs_human {
+                    continue;
+                }
+                let known_waiting = self
+                    .sessions
+                    .iter()
+                    .find(|known| known.session_id == summary.session_id)
+                    .map(|known| known.needs_human)
+                    .unwrap_or(false);
+                // The live event path already announced a subscribed session and
+                // updated only its data, not this list, so check both.
+                let announced = self
+                    .data
+                    .get(&summary.session_id)
+                    .map(|data| data.summary.needs_human)
+                    .unwrap_or(false);
+                if !known_waiting && !announced {
+                    newly_waiting.push((summary.session_id.clone(), String::new()));
+                }
             }
         }
         for (session_id, hint) in newly_waiting {
@@ -1626,12 +1631,19 @@ impl AppState {
                         .map_err(|error| format!("cursor: {error}"))
                 }) {
                     Ok(value) => {
-                        if let Some(seq) = value
+                        match value
                             .get("cursor")
                             .and_then(|cursor| cursor.get("seq"))
                             .and_then(Value::as_u64)
                         {
-                            self.meta_cursor_seq = Some(seq);
+                            Some(seq) => self.meta_cursor_seq = Some(seq),
+                            // A body without a cursor is a refusal (the Hub
+                            // answers an error envelope for a scope it denies),
+                            // and silently showing a dash hides that.
+                            None => {
+                                self.meta_error =
+                                    Some(format!("カーソルを読めませんでした: {}", status))
+                            }
                         }
                     }
                     Err(error) => self.meta_error = Some(error),

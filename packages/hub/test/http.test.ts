@@ -548,6 +548,34 @@ describe("HTTP transport", () => {
     ).toBe(403);
   });
 
+  it("lets a hub:ui reader see where the runner stands", async () => {
+    // The GUI's token is hub:ui only; the ops screen reads this cursor, and the
+    // route used to answer 403 to it (the GUI then showed a silent dash).
+    const first = makeEvent({ ts: "2026-01-01T00:00:00.000Z" });
+    await testHub.hub.appendEvent(first);
+    expect(
+      (
+        await httpJson(testHub.baseUrl, "/api/cursors/meta%2Fglobal", {
+          method: "PUT",
+          token: "test-token",
+          body: {
+            last_processed_event_id: first.event_id,
+            expected_event_id: null,
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const read = await httpJson(
+      testHub.baseUrl,
+      "/api/cursors/meta%2Fglobal",
+      { token: "test-token" },
+    );
+    expect(read.status).toBe(200);
+    expect((read.body as { cursor: { seq: number } }).cursor.seq).toBe(
+      first.seq ?? 1,
+    );
+  });
+
   it("stores runner cursors and enforces monotonicity", async () => {
     const first = makeEvent({ ts: "2026-01-01T00:00:00.000Z" });
     const second = makeEvent({ ts: "2026-01-01T00:00:01.000Z" });

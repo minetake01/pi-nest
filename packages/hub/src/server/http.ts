@@ -703,11 +703,14 @@ async function route(
   if (cursorMatch !== null) {
     const cursorName = decodePathSegment(cursorMatch[1]!, "cursor name");
     if (method === "GET") {
+      // A read client (the GUI's hub:ui token) has to see where the runner
+      // stands; every other read route grants it, and this one did not.
       requireAnyScope(principal, [
         "hub:read",
         "hub:write",
         "hub:node",
         "hub:meta",
+        "hub:ui",
       ]);
       const cursor = await options.hub.getCursor(cursorName);
       if (cursor === null) {

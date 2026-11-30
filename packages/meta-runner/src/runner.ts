@@ -192,6 +192,10 @@ export class MetaRunner {
     }
   }
 
+  // A failed run advances nothing, so the next tick replays its range; the
+  // record of that failure must not be appended again for every replay.
+  private readonly recordedFailures = new Set<string>();
+
   private async runOnceLocked(): Promise<MetaRunResult> {
     const cursor = await this.hub.getCursor(this.config.cursorName);
     const events = await this.hub.readEvents({
@@ -354,6 +358,10 @@ export class MetaRunner {
     startedAt: string;
     error: string;
   }): Promise<void> {
+    if (this.recordedFailures.has(input.runId)) {
+      return;
+    }
+    this.recordedFailures.add(input.runId);
     const now = nowRfc3339();
     const payload: MetaRunPayload = {
       run_id: input.runId,

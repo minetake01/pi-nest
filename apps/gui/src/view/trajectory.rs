@@ -46,6 +46,7 @@ pub struct TurnSummary {
     pub duration: i64,
     pub steps: u64,
     pub tokens: u64,
+    pub cost: String,
 }
 
 pub fn body(state: &AppState, k: &Kit) -> El {
@@ -1027,6 +1028,11 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
                         .font(k.ty.small)
                         .color(k.c.text_muted),
                 )
+                .child(
+                    text(summary.cost.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
         }
         TrajRow::Fold { first, count } => {
             let k = &k;
@@ -1319,7 +1325,10 @@ fn visible(item: &ItemKind, lens: Lens) -> bool {
         },
         Lens::Context => match item {
             ItemKind::System { kind, .. } => {
-                kind == "compaction" || kind == "branch_summary" || kind == "memory_core"
+                kind == "compaction"
+                    || kind == "branch_summary"
+                    || kind == "memory_core"
+                    || kind == "hidden_record"
             }
             ItemKind::AssistantText { .. } => true,
             ItemKind::Thinking { .. } => true,
@@ -1465,6 +1474,7 @@ fn build_turns(data: &SessionData) -> Vec<TurnSummary> {
         let totals = data.turn_totals(turn);
         if totals.total_tokens > 0 {
             turns[index].tokens = totals.total_tokens;
+            turns[index].cost = totals.cost();
         }
     }
     turns

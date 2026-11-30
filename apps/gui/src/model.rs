@@ -132,6 +132,22 @@ pub struct SessionOwnership {
     #[serde(default)]
     pub node_online: bool,
 }
+/// Reads the `_hub/sessions.ownership` answer.
+///
+/// The Hub answers `{ "ownership": {...} }` and `{ "ownership": null }` when no
+/// row holds the session. Deserialising the envelope as the object used to
+/// succeed with every field defaulted, which is how `gen 0` reached the screen;
+/// the shape is checked here and the mistake is a named error.
+pub fn parse_ownership(result: &Value) -> Result<Option<SessionOwnership>, String> {
+    match result.get("ownership") {
+        None => Err("Ownership payload has no ownership field".to_owned()),
+        Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| format!("Ownership payload: {error}")),
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OwnershipWriter {
     #[serde(default)]
@@ -1271,23 +1287,38 @@ impl SessionData {
                 }
             }
             "custom_message" => {
+                // Pi writes extension-injected messages as `custom_message`, and
+                // a record with `display:false` is still a record: the memory
+                // core arrives this way, and dropping it hides an injection that
+                // shaped the turn.
                 let display = entry
                     .get("display")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                if display {
-                    let text = content_text(entry.get("content"));
-                    if !text.trim().is_empty() {
-                        self.push(
-                            event,
-                            "custom-message",
-                            ItemKind::System {
-                                kind: "custom_message".to_owned(),
-                                text,
-                            },
-                        );
-                    }
-                }
+                let custom_type = entry
+                    .get("customType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let text = content_text(entry.get("content"));
+                let text = if text.trim().is_empty() {
+                    custom_type.to_owned()
+                } else {
+                    text
+                };
+                self.push(
+                    event,
+                    "custom-message",
+                    ItemKind::System {
+                        kind: if custom_type == MEMORY_CORE_TYPE {
+                            "memory_core".to_owned()
+                        } else if display {
+                            "custom_message".to_owned()
+                        } else {
+                            "hidden_record".to_owned()
+                        },
+                        text,
+                    },
+                );
             }
             "compaction" => {
                 let summary = entry
@@ -1342,7 +1373,18 @@ impl SessionData {
                     },
                 );
             }
-            "thinking_level_change" | "usage" | "label" | "context_edit" | "custom" => {}
+            // These carry no conversation, but a silent drop is how the memory
+            // core went missing; they are recorded as one faint line each.
+            "thinking_level_change" | "usage" | "label" | "context_edit" | "custom" => {
+                self.push(
+                    event,
+                    "entry-record",
+                    ItemKind::System {
+                        kind: "hidden_record".to_owned(),
+                        text: format!("記録: {entry_type}"),
+                    },
+                );
+            }
             other => {
                 self.push(
                     event,
@@ -2220,10 +2262,58 @@ fn now_marker() -> u128 {
 }
 
 #[cfg(test)]
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_hub_envelope() {
+        let result = json!({
+            "ownership": {
+                "session_id": "s-1",
+                "node_id": "win-main",
+                "host_os": "windows",
+                "generation": 3,
+                "active": true,
+                "released_at": null,
+                "writer": { "client_id": "gui", "acquired_at": "2026-05-01T09:00:00.000Z" },
+                "node_online": true
+            }
+        });
+        let ownership = parse_ownership(&result).expect("envelope").expect("held");
+        assert_eq!(ownership.generation, 3);
+        assert_eq!(ownership.node_id, "win-main");
+        assert!(ownership.node_online);
+        assert_eq!(
+            ownership
+                .writer
+                .as_ref()
+                .map(|writer| writer.client_id.as_str()),
+            Some("gui")
+        );
+    }
+
+    #[test]
+    fn a_bare_ownership_object_is_an_error_not_defaults() {
+        let bare = json!({ "session_id": "s-1", "node_id": "win-main", "generation": 3 });
+        assert!(parse_ownership(&bare).is_err());
+    }
+
+    #[test]
+    fn a_null_ownership_means_nobody_holds_it() {
+        assert!(matches!(
+            parse_ownership(&json!({ "ownership": null })),
+            Ok(None)
+        ));
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
+    #[allow(dead_code)]
     fn event(kind: &str, payload: Value, actor: &str) -> CanonicalEvent {
         CanonicalEvent {
             event_id: format!("ev-{kind}"),
@@ -2443,7 +2533,8 @@ mod tests {
         }
     }
 
-    fn offloaded_event(event_id: &str, text: &str, actor: &str, kind: &str) -> CanonicalEvent {
+    #[allow(dead_code)]
+fn offloaded_event(event_id: &str, text: &str, actor: &str, kind: &str) -> CanonicalEvent {
         CanonicalEvent {
             event_id: event_id.to_owned(),
             session_id: "s1".to_owned(),
