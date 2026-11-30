@@ -13,6 +13,9 @@ license = "MIT"
 rune = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217", features = ["segmenter-dictionaries"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217", features = ["markdown"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
+# System notifications: the OS is the one place a person looks when the window
+# is not in front, so needs_human reaches them there.
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
 chrono = { version = "0.4", features = ["clock"] }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::app::{AppState, Connection};
 use crate::model::{
-    CanonicalEvent, EventMeta, NeedsHumanInfo, NodeProject, NodeSummary, Project, SessionSummary,
-    SteeringEvidence,
+    CanonicalEvent, EventMeta, NeedsHumanInfo, NodeProbe, NodeProject, NodeRuntime, NodeSummary,
+    Project, SessionSummary, SteeringEvidence,
 };
 
 const T0: &str = "2026-05-01T09:00:00.000Z";
@@ -17,6 +17,9 @@ const T4: &str = "2026-05-01T09:00:20.000Z";
 
 pub fn apply_scene(state: &mut AppState, name: &str) {
     state.reset_fixture();
+    // Scenes are frozen: relative times are measured from two minutes after the
+    // last fixture event, so a snapshot does not change with the wall clock.
+    state.now = 1_777_626_140.0;
     match name {
         "empty" => {}
         "settings" => {
@@ -35,6 +38,25 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
         "streaming" => streaming(state),
         "closed" => closed(state),
         "long" => long(state),
+        "trajectory" => {
+            mixed(state);
+            trajectory(state);
+        }
+        "ops" => {
+            mixed(state);
+            ops(state);
+        }
+        "ops-memory" => {
+            mixed(state);
+            ops(state);
+            state.ops_tab = crate::app::OpsTab::Memory;
+        }
+        "ops-meta" => {
+            mixed(state);
+            ops(state);
+            state.ops_tab = crate::app::OpsTab::Meta;
+        }
+        "inbox-many" => inbox_many(state),
         _ => {}
     }
 }
@@ -49,6 +71,39 @@ fn node(
         node_id: node_id.to_owned(),
         host_os: host_os.to_owned(),
         online,
+        epoch: 18,
+        registered_at: T0.to_owned(),
+        last_seen_at: if online { T4 } else { T1 }.to_owned(),
+        revision: Some("default".to_owned()),
+        probe: Some(NodeProbe {
+            ok: true,
+            tools: vec![
+                "session_list".to_owned(),
+                "session_search".to_owned(),
+                "session_read".to_owned(),
+                "memory_search".to_owned(),
+                "memory_get".to_owned(),
+            ],
+            hooks: vec![
+                "session_start".to_owned(),
+                "input".to_owned(),
+                "tool_call".to_owned(),
+                "message_update".to_owned(),
+                "turn_end".to_owned(),
+            ],
+            memory_available: true,
+            guard_blocked: Some(true),
+            checked_at: T0.to_owned(),
+            error: None,
+        }),
+        config: Some(NodeRuntime {
+            observer_mode: "shadow".to_owned(),
+            observer_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
+            guard_mode: "active".to_owned(),
+            guard_allow: Vec::new(),
+            blob_threshold_bytes: 256 * 1024,
+        }),
+        sessions: Vec::new(),
         projects: projects
             .into_iter()
             .map(|(project_id, path)| NodeProject {
@@ -760,4 +815,367 @@ fn long(state: &mut AppState) {
         &events,
         true,
     );
+}
+
+/// A session with the things the trajectory exists for: two turns, a guard that
+/// stopped a command, an observer that judged a step and one that failed, a
+/// compaction, and the recorded cost of each turn.
+fn trajectory(state: &mut AppState) {
+    let session = "s-traj";
+    let node_id = "node-win";
+    let cwd = "C:\\work\\pinest";
+    let mut events = vec![meta_event(session, node_id, cwd)];
+    events.push(user_event(
+        session,
+        "t1-u",
+        node_id,
+        T0,
+        "リリース前に何を確認すべき？",
+    ));
+    events.push(event(
+        "t1-tool",
+        session,
+        T1,
+        "agent",
+        "entry",
+        entry_payload(
+            "t1-tool",
+            None,
+            T1,
+            json!({
+                "type": "message",
+                "id": "t1-tool",
+                "parentId": "t1-u",
+                "timestamp": T1,
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call-guard",
+                    "toolName": "bash",
+                    "content": [{ "type": "text", "text": "release blocked" }],
+                    "isError": false
+                }
+            }),
+            "release blocked",
+            Vec::new(),
+        ),
+        node_id,
+        None,
+    ));
+    events.push(event(
+        "t1-guard",
+        session,
+        T2,
+        "guard",
+        "guard_decision",
+        json!({
+            "mode": "active",
+            "outcome": "block",
+            "action": "git.push",
+            "detail": "人間のレビュー前に release 操作はできません",
+            "tool_name": "bash",
+            "tool_call_id": "call-guard",
+            "command": "git push origin main"
+        }),
+        node_id,
+        None,
+    ));
+    events.push(event(
+        "t1-judge-ok",
+        session,
+        T2,
+        "proxy",
+        "proxy_decision",
+        json!({
+            "mode": "shadow",
+            "stage": 2,
+            "decision": "silent",
+            "hook": "tool_call",
+            "evidence": [{ "event_id": "t1-u", "quote": "リリース前に何を確認すべき？" }],
+            "unit_ids": ["global-release-checklist"],
+            "summary": "妥当な確認手順",
+            "duration_ms": 1200,
+            "target_event_id": "t1-tool"
+        }),
+        node_id,
+        None,
+    ));
+    events.push(event(
+        "t1-judge-fail",
+        session,
+        T3,
+        "proxy",
+        "proxy_decision",
+        json!({
+            "mode": "shadow",
+            "stage": 1,
+            "decision": "silent",
+            "hook": "turn_end",
+            "evidence": [],
+            "unit_ids": [],
+            "error": "judge returned no JSON object",
+            "duration_ms": 8000,
+            "target_event_id": "t1-tool"
+        }),
+        node_id,
+        None,
+    ));
+    events.push(event(
+        "t1-usage",
+        session,
+        T3,
+        "agent",
+        "turn_usage",
+        json!({
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "input_tokens": 182_000,
+            "output_tokens": 12_400,
+            "cache_read_tokens": 1_204_000,
+            "cache_write_tokens": 41_000,
+            "reasoning_tokens": 3_100,
+            "total_tokens": 1_439_400,
+            "cost_usd": 0.041,
+            "cost_from_provider": true,
+            "turn": 1
+        }),
+        node_id,
+        None,
+    ));
+    events.push(event(
+        "t1-compaction",
+        session,
+        T3,
+        "system",
+        "entry",
+        entry_payload(
+            "t1-compaction",
+            None,
+            T3,
+            json!({
+                "type": "compaction",
+                "id": "t1-compaction",
+                "timestamp": T3,
+                "summary": "214k → 18k tok",
+                "tokensBefore": 214_000,
+                "tokensAfter": 18_000
+            }),
+            "214k → 18k tok",
+            Vec::new(),
+        ),
+        node_id,
+        None,
+    ));
+    events.push(util_user_event(session, node_id, T4));
+    events.push(event(
+        "t2-usage",
+        session,
+        T4,
+        "agent",
+        "turn_usage",
+        json!({
+            "model": "opencode-go/deepseek-v4.1-flash",
+            "input_tokens": 44_000,
+            "output_tokens": 2_100,
+            "cache_read_tokens": 210_000,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": null,
+            "total_tokens": 256_100,
+            "cost_usd": 0.008,
+            "cost_from_provider": true,
+            "turn": 2
+        }),
+        node_id,
+        None,
+    ));
+    state.install_fixture(
+        node(node_id, "windows", true, vec![("p-pinest", Some(cwd))]),
+        Some(project("p-pinest", "PiNest")),
+        summary(
+            session,
+            node_id,
+            Some("p-pinest"),
+            "idle",
+            false,
+            Some(cwd),
+            T4,
+        ),
+        &events,
+        true,
+    );
+    if let Some(data) = state.data.get_mut(session) {
+        data.turn = 2;
+        data.model = Some("opencode-go/deepseek-v4.1-flash".to_owned());
+        data.ownership = Some(crate::model::SessionOwnership {
+            node_id: node_id.to_owned(),
+            generation: 1,
+            writer: None,
+            node_online: true,
+        });
+    }
+    state.session_tab = crate::app::SessionTab::Trajectory;
+    state.traj_selected = Some("t1-guard:guard".to_owned());
+}
+
+fn util_user_event(session_id: &str, node_id: &str, ts: &str) -> CanonicalEvent {
+    user_event(session_id, "t2-u", node_id, ts, "このまま進めて大丈夫？")
+}
+
+/// The ops screen with something in every section: two nodes (one offline), a
+/// meta run that failed, Memory in two scopes with a retired unit.
+fn ops(state: &mut AppState) {
+    state.screen = crate::app::Screen::Ops;
+    state.ops_node = Some("node-win".to_owned());
+    state.memory = vec![
+        crate::model::MemoryScope {
+            scope: "global".to_owned(),
+            revision: 4,
+            updated_at: Some(T3.to_owned()),
+            units: vec![
+                crate::model::MemoryUnitRow {
+                    id: "global-engineering-principles".to_owned(),
+                    content: "開発の基本原則: fallback より Fail-Fast".to_owned(),
+                    evidence_count: 5,
+                    superseded_by: None,
+                    unit_time: T3.to_owned(),
+                },
+                crate::model::MemoryUnitRow {
+                    id: "user-prompting-style".to_owned(),
+                    content: "対話・依頼のスタイル: 指示は最初に全部詰めず、短く".to_owned(),
+                    evidence_count: 2,
+                    superseded_by: Some("global-engineering-principles".to_owned()),
+                    unit_time: T2.to_owned(),
+                },
+            ],
+            tombstones: vec![crate::model::MemoryTombstone {
+                id: "old-duplicate".to_owned(),
+                reason: "重複".to_owned(),
+                retired_at: T2.to_owned(),
+            }],
+            applied_patches: 2,
+        },
+        crate::model::MemoryScope {
+            scope: "project:p-pinest".to_owned(),
+            revision: 21,
+            updated_at: Some(T4.to_owned()),
+            units: vec![crate::model::MemoryUnitRow {
+                id: "pinest-wiring-gaps-audit".to_owned(),
+                content: "pi-nest は Phase 4 まで動くが実装の穴が残る".to_owned(),
+                evidence_count: 5,
+                superseded_by: None,
+                unit_time: T4.to_owned(),
+            }],
+            tombstones: Vec::new(),
+            applied_patches: 9,
+        },
+    ];
+    state.meta_runs = vec![crate::model::MetaRun {
+        event_id: "meta-run-1".to_owned(),
+        ts: T4.to_owned(),
+        run_id: "meta-1088-1124".to_owned(),
+        status: "ok".to_owned(),
+        from_seq: 1088,
+        to_seq: 1124,
+        event_count: 45,
+        started_at: T0.to_owned(),
+        finished_at: T3.to_owned(),
+        memory_put_ids: vec!["project+2".to_owned()],
+        memory_retired_ids: Vec::new(),
+        harness: "branch".to_owned(),
+        branch: Some("meta/1088-1124".to_owned()),
+        commit: Some("4f3c2a1d9e".to_owned()),
+        test: "ok".to_owned(),
+        shadow: "clean".to_owned(),
+        model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
+        error: None,
+    }];
+    state.meta_cursor_seq = Some(1124);
+    if let Some(node) = state.nodes.first_mut() {
+        node.sessions = vec!["s-conv".to_owned()];
+    }
+    // A judge that keeps failing is one problem, not one per decision; the ops
+    // screen says so once. Give it something to say.
+    if let Some(data) = state.data.get_mut("s-conv") {
+        data.apply_event(
+            &event(
+                "ops-judge-fail",
+                "s-conv",
+                T3,
+                "proxy",
+                "proxy_decision",
+                json!({
+                    "mode": "shadow",
+                    "stage": 1,
+                    "decision": "silent",
+                    "hook": "turn_end",
+                    "evidence": [],
+                    "unit_ids": [],
+                    "error": "judge returned no JSON object",
+                    "duration_ms": 8000
+                }),
+                "node-win",
+                Some("p-pinest"),
+            ),
+            true,
+        );
+    }
+    if let Some(data) = state.data.get_mut("s-active") {
+        data.ownership = Some(crate::model::SessionOwnership {
+            node_id: "node-win".to_owned(),
+            generation: 1,
+            writer: Some(crate::model::OwnershipWriter {
+                client_id: "gui-win".to_owned(),
+                acquired_at: T1.to_owned(),
+            }),
+            node_online: true,
+        });
+    }
+}
+
+/// A thousand sessions across six projects and two nodes: the inbox is a
+/// virtualised list, so this is the scene that proves the row count is the only
+/// thing that scales.
+fn inbox_many(state: &mut AppState) {
+    for index in 0..6 {
+        state
+            .projects
+            .push(project(&format!("p-{index}"), &format!("project-{index}")));
+    }
+    state.nodes.push(node(
+        "node-win",
+        "windows",
+        true,
+        vec![("p-0", Some("C:\\work\\p0")), ("p-1", Some("C:\\work\\p1"))],
+    ));
+    state.nodes.push(node(
+        "node-mac",
+        "macos",
+        true,
+        vec![("p-2", Some("/Users/minet/p2"))],
+    ));
+    for index in 0..1000 {
+        let project = format!("p-{}", index % 6);
+        let node_id = if index % 3 == 0 {
+            "node-mac"
+        } else {
+            "node-win"
+        };
+        let needs_human = index % 37 == 0;
+        let status = if needs_human {
+            "needs_human"
+        } else if index % 11 == 0 {
+            "active"
+        } else {
+            "idle"
+        };
+        let mut summary = summary(
+            &format!("s-{index:04}"),
+            node_id,
+            Some(&project),
+            status,
+            needs_human,
+            Some(&format!("C:\\work\\{project}")),
+            T4,
+        );
+        summary.title = Some(format!("セッション {index} の作業"));
+        state.sessions.push(summary);
+    }
 }

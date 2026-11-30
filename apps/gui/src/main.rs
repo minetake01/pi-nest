@@ -12,6 +12,7 @@ mod model;
 mod net;
 mod protocol;
 mod run_mode;
+mod tokens;
 mod view;
 
 use std::time::Duration;
@@ -68,6 +69,26 @@ fn scene_long(state: &mut app::AppState) {
     fixtures::apply_scene(state, "long");
 }
 
+fn scene_trajectory(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "trajectory");
+}
+
+fn scene_ops(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "ops");
+}
+
+fn scene_ops_memory(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "ops-memory");
+}
+
+fn scene_ops_meta(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "ops-meta");
+}
+
+fn scene_inbox_many(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "inbox-many");
+}
+
 fn main() {
     let mode = run_mode::RunMode::detect();
 
@@ -79,6 +100,14 @@ fn main() {
         if !rune::single_instance(INSTANCE_ID) {
             return;
         }
+    }
+
+    // The notifications need an identity before the window exists: Windows
+    // groups the toasts (and the taskbar) under it, and a click that reaches a
+    // closed app opens it through the same scheme.
+    let identity = rune_notify::Identity::new(INSTANCE_ID, "PiNest").activation("pinest");
+    if let Err(error) = rune_notify::register(&identity) {
+        eprintln!("pinest-gui: notifications unavailable: {error}");
     }
 
     rune::text::set_language(Some("ja"));
@@ -105,6 +134,11 @@ fn main() {
         ("streaming", scene_streaming),
         ("closed", scene_closed),
         ("long", scene_long),
+        ("trajectory", scene_trajectory),
+        ("ops", scene_ops),
+        ("ops-memory", scene_ops_memory),
+        ("ops-meta", scene_ops_meta),
+        ("inbox-many", scene_inbox_many),
     ];
     spec.setup = Some(|state, waker| state.setup(waker));
     spec.poll = Some(|state, now, tx| state.poll(now, tx));
@@ -135,6 +169,17 @@ fn main() {
     };
     let tray_available = tray.is_some();
 
+    // A click on a needs_human toast opens what it was about. It can arrive on
+    // a thread of the notification library, so it goes through the handle.
+    let click_handle = handle.clone();
+    rune_notify::on_click(move |click| {
+        let Some(session_id) = click.get("session_id").map(str::to_owned) else {
+            return;
+        };
+        let known = session_id.clone();
+        click_handle.update(move |state, tx| state.open_from_notification(known.clone(), tx));
+    });
+
     let state_handle = handle.clone();
     let ready = handle.clone();
     let mut app =
@@ -147,6 +192,15 @@ fn main() {
     }
     app.on_ready(move |_| {
         ready.update(|state, tx| state.on_ready(tx));
+    })
+    .on_open_url(|state, url, tx| {
+        // A toast click on a closed app comes back as a `pinest://notification/…`
+        // link; the click carries the session id.
+        if let Some(click) = rune_notify::click_from_url(url)
+            && let Some(session_id) = click.get("session_id")
+        {
+            state.open_from_notification(session_id.to_owned(), tx);
+        }
     })
     .on_reopen(app::AppState::on_reopen)
     .on_close(app::AppState::on_close)

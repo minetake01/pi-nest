@@ -11,6 +11,7 @@ pub const NODES_LIST: &str = "_hub/nodes.list";
 pub const SESSIONS_LIST: &str = "_hub/sessions.list";
 pub const SESSIONS_CREATE: &str = "_hub/sessions.create";
 pub const SESSIONS_SUBSCRIBE: &str = "_hub/sessions.subscribe";
+pub const SESSIONS_OWNERSHIP: &str = "_hub/sessions.ownership";
 pub const SESSION_STEERING: &str = "_session/steering";
 pub const SESSION_PROMPT: &str = "session/prompt";
 pub const SESSION_CANCEL: &str = "session/cancel";

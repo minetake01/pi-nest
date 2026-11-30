@@ -24,6 +24,21 @@ const PAGE_SIZE: usize = 500;
 const SESSION_POLL: f64 = 3.0;
 const NODE_POLL: f64 = 10.0;
 const PROJECT_POLL: f64 = 60.0;
+/// Ops state (Memory, meta runs) changes only when a run finishes, so it polls
+/// far slower than the inbox.
+const OPS_POLL: f64 = 30.0;
+
+/// One row of the inbox. The sidebar is a virtualised list over these, so the
+/// whole list must exist while only the visible rows are built.
+#[derive(Clone, Debug)]
+pub enum InboxRow {
+    /// A section's header, with its row count.
+    Section { title: &'static str, count: usize },
+    /// A project's name inside 最近, with its row count.
+    Project { name: String, count: usize },
+    /// A session, by index into `AppState::sessions`.
+    Session(usize),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
@@ -32,6 +47,50 @@ pub enum Connection {
     Initializing,
     Ready,
     Error(String),
+}
+
+/// Which of the three screens the window shows. The sidebar stays; the main
+/// pane changes. Ops is not a session tab because nodes, meta runs and Memory
+/// are not project-scoped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Session,
+    Ops,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionTab {
+    Chat,
+    Trajectory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpsTab {
+    Overview,
+    Nodes,
+    Meta,
+    Memory,
+}
+
+/// What the trajectory shows. The default is everything: a lens that hides
+/// rows must be a deliberate act, or a judgement disappears from review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lens {
+    Abnormal,
+    Intervene,
+    Context,
+    All,
+}
+
+impl Lens {
+    pub fn title(self) -> &'static str {
+        match self {
+            Lens::Abnormal => "異常",
+            Lens::Intervene => "介入",
+            Lens::Context => "文脈",
+            Lens::All => "すべて",
+        }
+    }
 }
 
 enum Pending {
@@ -54,6 +113,9 @@ enum Pending {
         session_id: String,
         retry_prompt: Option<String>,
     },
+    Ownership {
+        session_id: String,
+    },
 }
 
 struct PendingEntry {
@@ -68,6 +130,8 @@ enum HttpPending {
         generation: u64,
     },
     Projects,
+    Memory,
+    MetaRuns,
     Blob {
         session_id: String,
         event_id: String,
@@ -130,21 +194,43 @@ pub struct AppState {
     pub draft: TextEdit,
     pub composer_error: Option<String>,
     pub pane: rune_kit::PaneState,
+    /// Which screen and which tab inside it.
+    pub screen: Screen,
+    pub session_tab: SessionTab,
+    pub ops_tab: OpsTab,
+    /// The trajectory's lens and the row whose detail the inspector shows.
+    pub lens: Lens,
+    pub traj_selected: Option<String>,
+    /// The conversation column's width, so the reading measure is the reader's.
+    pub chat_width: f32,
+    chat_drag_base: f32,
+    pub inbox_query: TextEdit,
     pub show_silent: bool,
-    pub show_thinking: bool,
     pub new_session: Option<NewSessionDialog>,
     pub evidence: Option<EvidenceDetail>,
-    pub toast: Option<(String, String)>,
     pub last_error: Option<String>,
+    /// Ops screen data, fetched when the screen opens and on the slow poll.
+    pub memory: Vec<crate::model::MemoryScope>,
+    pub memory_error: Option<String>,
+    pub meta_runs: Vec<crate::model::MetaRun>,
+    pub meta_error: Option<String>,
+    pub meta_cursor_seq: Option<u64>,
+    /// The node the ops inspector is showing.
+    pub ops_node: Option<String>,
+    memory_inflight: bool,
+    meta_inflight: bool,
+    /// The flattened inbox, rebuilt when sessions, filter or search change.
+    pub inbox: Vec<InboxRow>,
+    inbox_dirty: bool,
     pub now: f64,
     next_sessions_poll: f64,
     next_nodes_poll: f64,
     next_projects_poll: f64,
+    next_ops_poll: f64,
     auto_select: Option<String>,
     explicit_session_missing: bool,
     pub fixture: bool,
     pub settled: bool,
-    pub status_note: Option<String>,
 }
 
 impl AppState {
@@ -204,21 +290,37 @@ impl AppState {
             draft: TextEdit::new(""),
             composer_error: None,
             pane: rune_kit::PaneState::new(308.0),
+            screen: Screen::Session,
+            session_tab: SessionTab::Chat,
+            ops_tab: OpsTab::Overview,
+            lens: Lens::All,
+            traj_selected: None,
+            chat_width: crate::tokens::measure::CHAT_DEFAULT,
+            chat_drag_base: crate::tokens::measure::CHAT_DEFAULT,
+            inbox_query: TextEdit::new(""),
             show_silent: startup.show_silent,
-            show_thinking: false,
             new_session: None,
             evidence: None,
-            toast: None,
             last_error: tray_error,
+            memory: Vec::new(),
+            memory_error: None,
+            meta_runs: Vec::new(),
+            meta_error: None,
+            meta_cursor_seq: None,
+            ops_node: None,
+            memory_inflight: false,
+            meta_inflight: false,
+            inbox: Vec::new(),
+            inbox_dirty: true,
             now: 0.0,
             next_sessions_poll: 0.0,
             next_nodes_poll: 0.0,
             next_projects_poll: 0.0,
+            next_ops_poll: 0.0,
             auto_select: startup.session_id.clone(),
             explicit_session_missing: false,
             fixture: false,
             settled: false,
-            status_note: None,
         }
     }
 
@@ -292,7 +394,6 @@ impl AppState {
         self.connect_error = None;
         self.show_settings = false;
         self.connection = Connection::Connecting;
-        self.status_note = None;
         self.ws_open = false;
         self.pending.clear();
         self.pending_http.clear();
@@ -419,7 +520,11 @@ impl AppState {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        self.now = now;
+        // A fixture scene keeps the clock it was built with, so its snapshot does
+        // not drift with the wall clock.
+        if !self.fixture {
+            self.now = now;
+        }
         let mut changed = false;
 
         for event in self.net.drain() {
@@ -456,6 +561,14 @@ impl AppState {
             if now >= self.next_projects_poll && !self.projects_inflight {
                 self.request_projects();
                 self.next_projects_poll = now + PROJECT_POLL;
+            }
+            if self.screen == Screen::Ops && now >= self.next_ops_poll {
+                self.request_ops();
+                self.next_ops_poll = now + OPS_POLL;
+            }
+            if self.inbox_dirty {
+                self.rebuild_inbox();
+                changed = true;
             }
             let wait = (self.next_sessions_poll - now).clamp(0.05, SESSION_POLL);
             tx.wake_after(Duration::from_secs_f64(wait));
@@ -511,7 +624,6 @@ impl AppState {
                     );
                 } else {
                     self.connection = Connection::Connecting;
-                    self.status_note = Some(format!("Reconnecting: {reason}"));
                 }
                 tx.request_poll();
                 true
@@ -564,7 +676,6 @@ impl AppState {
                     return true;
                 }
                 self.connection = Connection::Ready;
-                self.status_note = None;
                 // The requests below are the first poll for this connection;
                 // schedule the next ones instead of firing them again in the
                 // same tick after the first response lands.
@@ -640,20 +751,19 @@ impl AppState {
                     .and_then(Value::as_str)
                     .unwrap_or("end_turn")
                     .to_owned();
-                self.status_note = None;
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.pending_prompt = None;
                     data.remove_pending_user(&text, false);
                     data.finish_turn();
-                    if stop_reason == "cancelled" {
-                        self.status_note = Some("Turn cancelled".to_owned());
-                    } else if stop_reason == "max_tokens" {
-                        self.status_note = Some("Turn stopped at the token limit".to_owned());
-                    } else if stop_reason == "refusal" {
-                        self.status_note = Some("The model refused the turn".to_owned());
-                    }
-                    let _ = text;
                 }
+                // A turn that stopped for a reason the person did not choose is
+                // said next to the composer, where the next instruction goes.
+                self.composer_error = match stop_reason.as_str() {
+                    "cancelled" => Some("ターンをキャンセルしました".to_owned()),
+                    "max_tokens" => Some("トークン上限でターンが終了しました".to_owned()),
+                    "refusal" => Some("モデルがこのターンを拒否しました".to_owned()),
+                    _ => None,
+                };
                 self.sessions_inflight = false;
                 self.next_sessions_poll = self.now;
                 true
@@ -668,7 +778,6 @@ impl AppState {
                 session_id,
                 retry_prompt,
             } => {
-                self.status_note = None;
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.error = None;
                 }
@@ -676,6 +785,22 @@ impl AppState {
                     self.send_prompt_text(&session_id, text, tx);
                 }
                 self.next_sessions_poll = self.now;
+                true
+            }
+            Pending::Ownership { session_id } => {
+                let ownership: crate::model::SessionOwnership =
+                    match serde_json::from_value(result.clone()) {
+                        Ok(ownership) => ownership,
+                        Err(error) => {
+                            if let Some(data) = self.data.get_mut(&session_id) {
+                                data.error = Some(format!("Ownership payload: {error}"));
+                            }
+                            return true;
+                        }
+                    };
+                if let Some(data) = self.data.get_mut(&session_id) {
+                    data.ownership = Some(ownership);
+                }
                 true
             }
         }
@@ -773,6 +898,11 @@ impl AppState {
                 self.show_settings = true;
                 self.connect_error = Some(message);
             }
+            Pending::Ownership { session_id } => {
+                if let Some(data) = self.data.get_mut(&session_id) {
+                    data.error = Some(format!("Ownership failed: {message}"));
+                }
+            }
         }
         true
     }
@@ -858,9 +988,15 @@ impl AppState {
         {
             data.banner = Some(info);
         }
+        if event.kind == "needs_human"
+            && let Some(summary) = event.payload.get("summary").and_then(Value::as_str)
+        {
+            self.notify_needs_human(&session_id, summary);
+        }
         if event.kind == "session_end" {
             self.next_sessions_poll = self.now;
         }
+        self.mark_inbox_dirty();
         self.request_blobs(&session_id);
         if self.selected.as_deref() == Some(session_id.as_str()) {
             self.sync_title(tx);
@@ -912,6 +1048,7 @@ impl AppState {
                 self.auto_select = Some(first.session_id.clone());
             }
         }
+        self.mark_inbox_dirty();
     }
 
     fn settle_auto_select(&mut self, tx: &mut Tx) {
@@ -932,8 +1069,10 @@ impl AppState {
 
     pub fn select_session(&mut self, session_id: String, tx: &mut Tx) {
         self.selected = Some(session_id.clone());
+        self.screen = Screen::Session;
+        self.traj_selected = None;
         self.composer_error = None;
-        self.status_note = None;
+        self.mark_inbox_dirty();
         self.ensure_data(&session_id);
         self.sync_title(tx);
         if let Some(endpoints) = self.endpoints.clone() {
@@ -1272,6 +1411,14 @@ impl AppState {
                     self.projects_inflight = false;
                     self.last_error = Some("projects request timed out".to_owned());
                 }
+                HttpPending::Memory => {
+                    self.memory_inflight = false;
+                    self.memory_error = Some("Memory request timed out".to_owned());
+                }
+                HttpPending::MetaRuns => {
+                    self.meta_inflight = false;
+                    self.meta_error = Some("meta runs request timed out".to_owned());
+                }
                 HttpPending::Blob {
                     session_id,
                     event_id,
@@ -1329,6 +1476,11 @@ impl AppState {
                 self.connection = Connection::Error("initialize timed out".to_owned());
                 self.show_settings = true;
                 self.connect_error = Some("The Hub did not answer initialize".to_owned());
+            }
+            Pending::Ownership { session_id } => {
+                if let Some(data) = self.data.get_mut(&session_id) {
+                    data.error = Some("Ownership request timed out".to_owned());
+                }
             }
         }
     }
@@ -1398,6 +1550,74 @@ impl AppState {
                         }
                     }
                     Err(error) => self.last_error = Some(error),
+                }
+                true
+            }
+            HttpPending::Memory => {
+                self.memory_inflight = false;
+                self.memory_error = None;
+                match body.and_then(|body| {
+                    serde_json::from_slice::<Value>(&body)
+                        .map_err(|error| format!("memory: {error}"))
+                }) {
+                    Ok(value) => {
+                        self.memory = value
+                            .get("scopes")
+                            .and_then(Value::as_array)
+                            .map(|scopes| {
+                                scopes
+                                    .iter()
+                                    .filter_map(|scope| serde_json::from_value(scope.clone()).ok())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                    }
+                    Err(error) => self.memory_error = Some(error),
+                }
+                true
+            }
+            HttpPending::MetaRuns => {
+                self.meta_inflight = false;
+                self.meta_error = None;
+                match body.and_then(|body| {
+                    serde_json::from_slice::<Value>(&body)
+                        .map_err(|error| format!("meta runs: {error}"))
+                }) {
+                    Ok(value) => {
+                        let mut runs: Vec<crate::model::MetaRun> = value
+                            .get("events")
+                            .and_then(Value::as_array)
+                            .map(|events| {
+                                events
+                                    .iter()
+                                    .filter_map(|event| {
+                                        let payload = event.get("payload")?.clone();
+                                        let mut run: crate::model::MetaRun =
+                                            serde_json::from_value(payload).ok()?;
+                                        run.event_id = event
+                                            .get("event_id")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_owned();
+                                        run.ts = event
+                                            .get("ts")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_owned();
+                                        Some(run)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        // Newest first: the run someone asks about is the last one.
+                        runs.reverse();
+                        self.meta_cursor_seq = runs
+                            .iter()
+                            .find(|run| run.status == "ok")
+                            .map(|run| run.to_seq);
+                        self.meta_runs = runs;
+                    }
+                    Err(error) => self.meta_error = Some(error),
                 }
                 true
             }
@@ -1589,10 +1809,8 @@ impl AppState {
             return;
         }
         if let Some(data) = self.data.get_mut(&session_id) {
-            data.cancelling = true;
             data.running = true;
         }
-        self.status_note = Some("Cancelling…".to_owned());
     }
 
     fn start_resume(&mut self, session_id: &str, retry_prompt: Option<String>, tx: &mut Tx) {
@@ -1630,12 +1848,10 @@ impl AppState {
             },
             Some(Duration::from_secs(180)),
         );
-        if id.is_none() {
-            if let Some(data) = self.data.get_mut(session_id) {
-                data.error = Some("Could not send resume".to_owned());
-            }
-        } else {
-            self.status_note = Some("Resuming the session on a node…".to_owned());
+        if id.is_none()
+            && let Some(data) = self.data.get_mut(session_id)
+        {
+            data.error = Some("Could not send resume".to_owned());
         }
         let _ = tx;
     }
@@ -1744,6 +1960,7 @@ impl AppState {
 
     pub fn set_node_filter(&mut self, node_id: Option<String>, tx: &mut Tx) {
         self.node_filter = node_id;
+        self.mark_inbox_dirty();
         tx.request_poll();
     }
 
@@ -1753,6 +1970,356 @@ impl AppState {
             data.structure_version = data.structure_version.wrapping_add(1);
         }
         tx.request_poll();
+    }
+
+    pub fn open_ops(&mut self, tab: OpsTab, tx: &mut Tx) {
+        self.screen = Screen::Ops;
+        self.ops_tab = tab;
+        self.next_ops_poll = 0.0;
+        self.request_ops();
+        // Who holds the writer lock is only interesting for the sessions that
+        // are doing something, and the Hub answers per session.
+        let running: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|session| {
+                self.data
+                    .get(&session.session_id)
+                    .map(|data| data.running || data.summary.status == "active")
+                    .unwrap_or(session.status == "active")
+            })
+            .take(10)
+            .map(|session| session.session_id.clone())
+            .collect();
+        for session_id in running {
+            self.request_ownership(session_id);
+        }
+        tx.request_poll();
+    }
+
+    pub fn set_session_tab(&mut self, tab: SessionTab, tx: &mut Tx) {
+        self.session_tab = tab;
+        if tab == SessionTab::Trajectory && self.traj_selected.is_none() {
+            self.traj_selected = self
+                .selected_data()
+                .and_then(|data| data.items.last().map(|item| item.id.clone()));
+        }
+        tx.request_poll();
+    }
+
+    pub fn set_ops_tab(&mut self, tab: OpsTab, tx: &mut Tx) {
+        self.ops_tab = tab;
+        tx.request_poll();
+    }
+
+    pub fn select_ops_node(&mut self, node_id: String, tx: &mut Tx) {
+        self.ops_node = Some(node_id);
+        tx.request_poll();
+    }
+
+    pub fn set_lens(&mut self, lens: Lens, tx: &mut Tx) {
+        self.lens = lens;
+        tx.request_poll();
+    }
+
+    pub fn select_traj_row(&mut self, key: String, tx: &mut Tx) {
+        self.traj_selected = Some(key);
+        tx.request_poll();
+    }
+
+    /// Closing the view of a session stops watching it; the Hub keeps it.
+    pub fn close_session(&mut self, tx: &mut Tx) {
+        self.selected = None;
+        self.traj_selected = None;
+        self.composer_error = None;
+        self.sync_title(tx);
+        tx.request_poll();
+    }
+
+    /// A rail's drag starts from the width the column had when the press landed;
+    /// the gesture reports travel from the press, not from the last frame.
+    pub fn begin_chat_resize(&mut self) {
+        self.chat_drag_base = self.chat_width;
+    }
+
+    pub fn set_chat_width(&mut self, width: f32, tx: &mut Tx) {
+        self.chat_width = width.clamp(
+            crate::tokens::measure::CHAT_MIN,
+            crate::tokens::measure::CHAT_MAX,
+        );
+        tx.request_poll();
+    }
+
+    pub fn chat_drag_base(&self) -> f32 {
+        self.chat_drag_base
+    }
+
+    pub fn reset_chat_width(&mut self) {
+        self.chat_width = crate::tokens::measure::CHAT_DEFAULT;
+        self.chat_drag_base = self.chat_width;
+    }
+
+    /// The transcript as rows, folding long runs of identical tool calls.
+    pub fn rows(&self) -> Vec<crate::model::SessionRow> {
+        self.selected_data()
+            .map(|data| data.rows(crate::view::chat::FOLD_FROM))
+            .unwrap_or_default()
+    }
+
+    pub fn row_key(&self, rows: &[crate::model::SessionRow], index: usize) -> String {
+        match rows.get(index) {
+            Some(crate::model::SessionRow::Fold { first, .. }) => self
+                .selected_data()
+                .and_then(|data| data.items.get(*first))
+                .map(|item| format!("fold:{}", item.id))
+                .unwrap_or_else(|| format!("fold:{index}")),
+            Some(crate::model::SessionRow::Item(item)) => self
+                .selected_data()
+                .map(|data| data.render_key(*item))
+                .unwrap_or_else(|| format!("item:{index}")),
+            None => format!("row:{index}"),
+        }
+    }
+
+    pub fn traj_key(&self, rows: &[crate::view::trajectory::TrajRow], index: usize) -> String {
+        match (rows.get(index), self.selected_data()) {
+            (Some(row), Some(data)) => crate::view::trajectory::row_key(data, *row),
+            (Some(row), None) => format!("{row:?}"),
+            (None, _) => format!("row:{index}"),
+        }
+    }
+
+    /// From a session to the question its trajectory answers, keeping the
+    /// session the ops screen was talking about.
+    pub fn jump_to_trajectory(&mut self, session_id: String, tx: &mut Tx) {
+        self.select_session(session_id, tx);
+        self.session_tab = SessionTab::Trajectory;
+        tx.request_poll();
+    }
+
+    pub fn set_inbox_query(&mut self, _tx: &mut Tx) {
+        self.inbox_dirty = true;
+    }
+
+    fn mark_inbox_dirty(&mut self) {
+        self.inbox_dirty = true;
+    }
+
+    /// Inbox order is the order the person's attention moves in: what waits for
+    /// them, what runs now, then everything else by its project.
+    fn rebuild_inbox(&mut self) {
+        self.inbox_dirty = false;
+        let query = self.inbox_query.text.trim().to_lowercase();
+        let mut waiting: Vec<usize> = Vec::new();
+        let mut running: Vec<usize> = Vec::new();
+        let mut recent: Vec<usize> = Vec::new();
+        for (index, session) in self.sessions.iter().enumerate() {
+            if self
+                .node_filter
+                .as_deref()
+                .is_some_and(|node_id| session.node_id != node_id)
+            {
+                continue;
+            }
+            if !query.is_empty() && !self.session_title(session).to_lowercase().contains(&query) {
+                continue;
+            }
+            let (status, needs_human) = self
+                .data
+                .get(&session.session_id)
+                .map(|data| (data.summary.status.clone(), data.summary.needs_human))
+                .unwrap_or_else(|| (session.status.clone(), session.needs_human));
+            if needs_human || status == "needs_human" {
+                waiting.push(index);
+            } else if status == "active" {
+                running.push(index);
+            } else {
+                recent.push(index);
+            }
+        }
+        let by_recent = |indices: &mut Vec<usize>| {
+            indices.sort_by(|left, right| {
+                self.sessions[*right]
+                    .updated_at
+                    .cmp(&self.sessions[*left].updated_at)
+            });
+        };
+        by_recent(&mut waiting);
+        by_recent(&mut running);
+
+        let mut rows = Vec::with_capacity(recent.len() + 8);
+        if !waiting.is_empty() {
+            rows.push(InboxRow::Section {
+                title: "要対応",
+                count: waiting.len(),
+            });
+            rows.extend(waiting.iter().copied().map(InboxRow::Session));
+        }
+        if !running.is_empty() {
+            rows.push(InboxRow::Section {
+                title: "実行中",
+                count: running.len(),
+            });
+            rows.extend(running.iter().copied().map(InboxRow::Session));
+        }
+
+        // 最近 groups by project, newest group first, so a workspace reads as one
+        // block instead of interleaving with the others.
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut order = recent;
+        by_recent(&mut order);
+        for index in order {
+            let name = self
+                .project_name(self.sessions[index].project_id.as_deref())
+                .unwrap_or_else(|| "global".to_owned());
+            match groups.iter_mut().find(|(existing, _)| *existing == name) {
+                Some((_, members)) => members.push(index),
+                None => groups.push((name, vec![index])),
+            }
+        }
+        if !groups.is_empty() {
+            let count = groups.iter().map(|(_, members)| members.len()).sum();
+            rows.push(InboxRow::Section {
+                title: "最近",
+                count,
+            });
+            for (name, members) in groups {
+                rows.push(InboxRow::Project {
+                    name,
+                    count: members.len(),
+                });
+                rows.extend(members.into_iter().map(InboxRow::Session));
+            }
+        }
+        self.inbox = rows;
+    }
+
+    pub fn needs_human_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| {
+                self.data
+                    .get(&session.session_id)
+                    .map(|data| data.summary.needs_human)
+                    .unwrap_or(session.needs_human)
+            })
+            .count()
+    }
+
+    pub fn node_session_count(&self, node_id: Option<&str>) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| node_id.is_none_or(|wanted| session.node_id == wanted))
+            .count()
+    }
+
+    /// The ops screen's data: what Memory holds and what the meta runner did.
+    pub fn request_ops(&mut self) {
+        self.request_memory();
+        self.request_meta_runs();
+    }
+
+    fn request_memory(&mut self) {
+        if self.memory_inflight {
+            return;
+        }
+        let Some(endpoints) = self.endpoints.clone() else {
+            return;
+        };
+        if self.token.trim().is_empty() {
+            return;
+        }
+        self.memory_inflight = true;
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending_http.insert(
+            id,
+            HttpPendingEntry {
+                kind: HttpPending::Memory,
+                sent: Instant::now(),
+                timeout: Duration::from_secs(30),
+            },
+        );
+        if let Err(error) = self
+            .net
+            .http_get(id, endpoints.http("/api/memory"), self.token.clone())
+        {
+            self.pending_http.remove(&id);
+            self.memory_inflight = false;
+            self.memory_error = Some(error);
+        }
+    }
+
+    fn request_meta_runs(&mut self) {
+        if self.meta_inflight {
+            return;
+        }
+        let Some(endpoints) = self.endpoints.clone() else {
+            return;
+        };
+        if self.token.trim().is_empty() {
+            return;
+        }
+        self.meta_inflight = true;
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending_http.insert(
+            id,
+            HttpPendingEntry {
+                kind: HttpPending::MetaRuns,
+                sent: Instant::now(),
+                timeout: Duration::from_secs(30),
+            },
+        );
+        let url = endpoints.http("/api/events?kind=meta_run&limit=100");
+        if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
+            self.pending_http.remove(&id);
+            self.meta_inflight = false;
+            self.meta_error = Some(error);
+        }
+    }
+
+    /// Asks the Hub who holds the session's writer lock right now.
+    pub fn request_ownership(&mut self, session_id: String) {
+        let id = self.send_request(
+            protocol::SESSIONS_OWNERSHIP,
+            json!({ "session_id": session_id.clone() }),
+            Pending::Ownership {
+                session_id: session_id.clone(),
+            },
+            Some(Duration::from_secs(15)),
+        );
+        if id.is_some() {
+            self.mark_inbox_dirty();
+        }
+    }
+
+    /// A notification click brings the session it was about to the front.
+    pub fn open_from_notification(&mut self, session_id: String, tx: &mut Tx) {
+        self.host.open();
+        self.screen = Screen::Session;
+        self.select_session(session_id, tx);
+    }
+
+    /// Tells the OS about a session that now waits for a person. Only when the
+    /// window is not in front: a notification for something already on screen
+    /// is noise.
+    pub fn notify_needs_human(&self, session_id: &str, summary: &str) {
+        if rune_notify::app_focused() {
+            return;
+        }
+        let title = self
+            .sessions
+            .iter()
+            .find(|session| session.session_id == session_id)
+            .map(|session| self.session_title(session))
+            .unwrap_or_else(|| short_id(session_id));
+        let notification =
+            rune_notify::Notification::new(format!("needs-human:{session_id}"), title)
+                .body(truncate(summary, 160))
+                .info("session_id", session_id)
+                .sound(true);
+        rune_notify::post(&notification);
     }
 
     pub fn project_name(&self, project_id: Option<&str>) -> Option<String> {
@@ -1768,18 +2335,14 @@ impl AppState {
         self.nodes.iter().find(|node| node.node_id == node_id)
     }
 
-    pub fn visible_sessions(&self) -> Vec<&SessionSummary> {
-        self.sessions
-            .iter()
-            .filter(|session| {
-                self.node_filter
-                    .as_deref()
-                    .is_none_or(|node_id| session.node_id == node_id)
-            })
-            .collect()
-    }
-
     pub fn session_title(&self, session: &SessionSummary) -> String {
+        if let Some(title) = session
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+        {
+            return title.to_owned();
+        }
         self.data
             .get(&session.session_id)
             .map(SessionData::display_title)
@@ -1787,16 +2350,37 @@ impl AppState {
             .unwrap_or_else(|| short_id(&session.session_id))
     }
 
-    pub fn session_subtitle(&self, session: &SessionSummary) -> String {
-        let project = self
-            .project_name(session.project_id.as_deref())
-            .unwrap_or_else(|| "global".to_owned());
-        let cwd = session
-            .cwd
-            .as_deref()
-            .map(|cwd| truncate(cwd, 64))
-            .unwrap_or_else(|| "no cwd".to_owned());
-        format!("{project} · {cwd}")
+    /// Moving the node filter should not leave the window pointing at a session
+    /// the filter hides.
+    pub fn select_first_visible(&mut self, tx: &mut Tx) {
+        if self.inbox_dirty {
+            self.rebuild_inbox();
+        }
+        let visible = self
+            .inbox
+            .iter()
+            .find_map(|row| match row {
+                InboxRow::Session(index) => self.sessions.get(*index),
+                _ => None,
+            })
+            .map(|session| session.session_id.clone());
+        match visible {
+            Some(session_id) => {
+                if self.selected.as_deref() != Some(session_id.as_str()) {
+                    self.select_session(session_id, tx);
+                }
+            }
+            None => {
+                self.selected = None;
+                self.sync_title(tx);
+            }
+        }
+    }
+
+    pub fn toggle_fold(&mut self, first_item_id: String) {
+        if let Some(data) = self.selected_data_mut() {
+            data.toggle_fold(first_item_id);
+        }
     }
 
     pub fn selected_data(&self) -> Option<&SessionData> {
@@ -1844,19 +2428,13 @@ impl AppState {
     }
 
     pub fn is_thinking_open(&self, key: &str) -> bool {
-        self.show_thinking
-            || self
-                .selected_data()
-                .is_some_and(|data| data.expanded_thinking.contains(key))
+        self.selected_data()
+            .is_some_and(|data| data.expanded_thinking.contains(key))
     }
 
     pub fn is_tool_open(&self, key: &str) -> bool {
         self.selected_data()
             .is_some_and(|data| data.expanded_tools.contains(key))
-    }
-
-    pub fn dismiss_toast(&mut self) {
-        self.toast = None;
     }
 
     pub fn clear_last_error(&mut self) {
@@ -1878,10 +2456,8 @@ impl AppState {
         self.draft = TextEdit::new("");
         self.composer_error = None;
         self.last_error = None;
-        self.toast = None;
         self.evidence = None;
         self.new_session = None;
-        self.status_note = None;
         self.settled = true;
     }
 

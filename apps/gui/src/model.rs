@@ -66,6 +66,317 @@ pub struct NodeSummary {
     pub online: bool,
     #[serde(default)]
     pub projects: Vec<NodeProject>,
+    /// Connection incarnation; a newer epoch replaced an older one.
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default)]
+    pub registered_at: String,
+    #[serde(default)]
+    pub last_seen_at: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub probe: Option<NodeProbe>,
+    #[serde(default)]
+    pub config: Option<NodeRuntime>,
+    #[serde(default)]
+    pub sessions: Vec<String>,
+}
+
+/// What the node's own start-up probe reported about the harness it loaded.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct NodeProbe {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub hooks: Vec<String>,
+    #[serde(default)]
+    pub memory_available: bool,
+    #[serde(default)]
+    pub guard_blocked: Option<bool>,
+    #[serde(default)]
+    pub checked_at: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// The policy a node is running with, as it reported it on connect.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct NodeRuntime {
+    #[serde(default)]
+    pub observer_mode: String,
+    #[serde(default)]
+    pub observer_model: Option<String>,
+    #[serde(default)]
+    pub guard_mode: String,
+    #[serde(default)]
+    pub guard_allow: Vec<String>,
+    #[serde(default)]
+    pub blob_threshold_bytes: u64,
+}
+
+/// Who may write a session right now, and with which fencing token.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SessionOwnership {
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub writer: Option<OwnershipWriter>,
+    #[serde(default)]
+    pub node_online: bool,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct OwnershipWriter {
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub acquired_at: String,
+}
+
+/// One Memory scope as the Hub reads it out of the Memory store.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MemoryScope {
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub units: Vec<MemoryUnitRow>,
+    #[serde(default)]
+    pub tombstones: Vec<MemoryTombstone>,
+    #[serde(default)]
+    pub applied_patches: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MemoryUnitRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub evidence_count: u64,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub unit_time: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MemoryTombstone {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub retired_at: String,
+}
+
+/// One `meta_run` record: what the meta runner did with a range of events.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MetaRun {
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub ts: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub from_seq: u64,
+    #[serde(default)]
+    pub to_seq: u64,
+    #[serde(default)]
+    pub event_count: u64,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: String,
+    #[serde(default)]
+    pub memory_put_ids: Vec<String>,
+    #[serde(default)]
+    pub memory_retired_ids: Vec<String>,
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub test: String,
+    #[serde(default)]
+    pub shadow: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A guard verdict as the gate recorded it.
+#[derive(Clone, Debug, Default)]
+pub struct GuardInfo {
+    pub event_id: String,
+    pub mode: String,
+    pub outcome: String,
+    pub action: Option<String>,
+    pub detail: String,
+    pub tool_name: String,
+    pub tool_call_id: Option<String>,
+    pub command: Option<String>,
+}
+
+/// What one turn of the agent spent, summed from the recorded `turn_usage`.
+#[derive(Clone, Debug, Default)]
+pub struct UsageTotals {
+    pub turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+    pub cost_usd: f64,
+    pub cost_from_provider: bool,
+}
+
+/// One recorded `turn_usage`: what a single turn spent.
+#[derive(Clone, Debug, Default)]
+pub struct TurnUsage {
+    pub turn: u32,
+    pub model: Option<String>,
+    pub totals: UsageTotals,
+}
+
+/// A row of the transcript after folding: runs of plain tool calls collapse to
+/// one row so the shape of a turn (what it read, where it went wrong) stays
+/// visible instead of being buried under identical lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRow {
+    /// The transcript item at this index (live items follow the recorded ones).
+    Item(usize),
+    /// `count` consecutive folded items starting at item `first`.
+    Fold { first: usize, count: usize },
+}
+
+impl SessionData {
+    /// The transcript as rows. `fold_from` is the run length that folds; a run
+    /// shorter than that is shown item by item. An expanded fold stays expanded
+    /// until it is collapsed again, so pressing it does not fight the rebuild.
+    pub fn rows(&self, fold_from: usize) -> Vec<SessionRow> {
+        let mut rows = Vec::with_capacity(self.items.len() + self.live_len());
+        let mut index = 0;
+        while index < self.items.len() {
+            let item = &self.items[index];
+            let foldable = matches!(
+                item.kind,
+                ItemKind::Tool {
+                    is_error: false,
+                    ..
+                }
+            );
+            if !foldable {
+                rows.push(SessionRow::Item(index));
+                index += 1;
+                continue;
+            }
+            let mut end = index;
+            while end < self.items.len()
+                && matches!(
+                    self.items[end].kind,
+                    ItemKind::Tool {
+                        is_error: false,
+                        ..
+                    }
+                )
+            {
+                end += 1;
+            }
+            let run = end - index;
+            let key = Self::fold_key(&self.items[index].id);
+            if run >= fold_from && !self.expanded_tools.contains(&key) {
+                rows.push(SessionRow::Fold {
+                    first: index,
+                    count: run,
+                });
+            } else {
+                rows.extend((index..end).map(SessionRow::Item));
+            }
+            index = end;
+        }
+        let recorded = self.items.len();
+        rows.extend((0..self.live_len()).map(|offset| SessionRow::Item(recorded + offset)));
+        rows
+    }
+
+    pub fn fold_key(first_item_id: &str) -> String {
+        format!("fold:{first_item_id}")
+    }
+
+    pub fn toggle_fold(&mut self, first_item_id: String) {
+        let key = Self::fold_key(&first_item_id);
+        if !self.expanded_tools.remove(&key) {
+            self.expanded_tools.insert(key);
+        }
+        self.structure_version = self.structure_version.wrapping_add(1);
+    }
+}
+
+/// The numbers a screen shows about a session, counted once per frame.
+#[derive(Clone, Debug, Default)]
+pub struct SessionStats {
+    pub usage: UsageTotals,
+    pub steps: u64,
+    pub tool_errors: u64,
+    pub observer_judgments: u64,
+    pub observer_failures: u64,
+    pub guard_blocks: u64,
+    pub steers: u64,
+    pub compactions: u64,
+    pub generation: u64,
+}
+
+impl UsageTotals {
+    pub fn add(&mut self, other: &UsageTotals) {
+        self.turns += other.turns;
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+        self.total_tokens += other.total_tokens;
+        self.cost_usd += other.cost_usd;
+        self.cost_from_provider = self.cost_from_provider || other.cost_from_provider;
+    }
+
+    /// `12.3M` style, for a line that has no room for seven digits.
+    pub fn short_tokens(&self) -> String {
+        let tokens = self.total_tokens;
+        if tokens >= 1_000_000 {
+            format!("{:.1}M", tokens as f64 / 1_000_000.0)
+        } else if tokens >= 1_000 {
+            format!("{:.0}k", tokens as f64 / 1_000.0)
+        } else {
+            tokens.to_string()
+        }
+    }
+
+    pub fn cost(&self) -> String {
+        format!("${:.2}", self.cost_usd)
+    }
+
+    /// The share of input tokens served from the prompt cache.
+    pub fn cache_share(&self) -> u8 {
+        let input = self.input_tokens + self.cache_read_tokens;
+        if input == 0 {
+            return 0;
+        }
+        ((self.cache_read_tokens as f64 / input as f64) * 100.0).round() as u8
+    }
 }
 
 #[allow(dead_code)]
@@ -163,6 +474,14 @@ pub struct ProxyInfo {
     pub unit_ids: Vec<String>,
     pub reason: Option<String>,
     pub suppressed: Option<String>,
+    /// The judge failed; the payload says why (`error` on the decision).
+    pub error: Option<String>,
+    /// The hook the judgment answered (`turn_end`, `tool_call`, …).
+    pub hook: Option<String>,
+    /// The canonical event the judgment was about.
+    pub target_event_id: Option<String>,
+    /// Judge latency, so a timed-out call is recognisable.
+    pub duration_ms: Option<u64>,
     pub injected: bool,
 }
 
@@ -221,6 +540,9 @@ pub enum ItemKind {
     Proxy {
         info: ProxyInfo,
     },
+    Guard {
+        info: GuardInfo,
+    },
     NeedsHuman {
         info: NeedsHumanInfo,
     },
@@ -239,6 +561,10 @@ pub struct TimelineItem {
     pub event_id: Option<String>,
     #[allow(dead_code)]
     pub ts: String,
+    /// Which turn of the conversation the item belongs to, counting the user
+    /// messages: the first user message opens turn 1. Items recorded before any
+    /// user message (session meta, the memory core) belong to turn 0.
+    pub turn: u32,
     pub kind: ItemKind,
 }
 
@@ -269,6 +595,7 @@ impl LiveState {
                     id: "live:thinking".to_owned(),
                     event_id: None,
                     ts: String::new(),
+                    turn: 0,
                     kind: ItemKind::Thinking {
                         text: self.thinking.clone(),
                         redacted: false,
@@ -283,6 +610,7 @@ impl LiveState {
                     id: "live:text".to_owned(),
                     event_id: None,
                     ts: String::new(),
+                    turn: 0,
                     kind: ItemKind::AssistantText {
                         text: self.text.clone(),
                         streaming: true,
@@ -331,7 +659,16 @@ pub struct SessionData {
     pub banner: Option<NeedsHumanInfo>,
     pub pending_prompt: Option<u64>,
     pub pending_steer: Option<u64>,
-    pub cancelling: bool,
+    /// The turn the session is in now; a user message opens the next one.
+    pub turn: u32,
+    /// Summed `turn_usage` records, kept as they arrive.
+    pub usage: UsageTotals,
+    /// The same totals per turn, indexed by turn number (index 0 unused).
+    pub turn_usage: Vec<UsageTotals>,
+    /// The model the last recorded turn ran on.
+    pub model: Option<String>,
+    /// Who may write the session, as the Hub last reported it.
+    pub ownership: Option<SessionOwnership>,
     /// `entry` events whose payload was offloaded to a blob, keyed by event id.
     offloaded: HashMap<String, OffloadedEntry>,
 }
@@ -385,7 +722,11 @@ impl SessionData {
             banner: None,
             pending_prompt: None,
             pending_steer: None,
-            cancelling: false,
+            turn: 0,
+            usage: UsageTotals::default(),
+            turn_usage: Vec::new(),
+            model: None,
+            ownership: None,
             offloaded: HashMap::new(),
         }
     }
@@ -443,15 +784,78 @@ impl SessionData {
         self.live.len()
     }
 
-    pub fn render_count(&self) -> usize {
-        self.items.len() + self.live_len()
+    /// A user message opens the next turn. Steers join the turn they interrupt.
+    fn begin_turn(&mut self) {
+        self.turn = self.turn.saturating_add(1);
+    }
+
+    fn record_usage(&mut self, usage: TurnUsage) {
+        self.usage.add(&usage.totals);
+        if usage.model.is_some() {
+            self.model = usage.model;
+        }
+        let index = usage.turn as usize;
+        if self.turn_usage.len() <= index {
+            self.turn_usage.resize(index + 1, UsageTotals::default());
+        }
+        self.turn_usage[index].add(&usage.totals);
+    }
+
+    pub fn turn_totals(&self, turn: u32) -> UsageTotals {
+        self.turn_usage
+            .get(turn as usize)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The counts the chat status line and the trajectory header show. One pass
+    /// over the transcript, so it stays honest while the session streams.
+    pub fn stats(&self) -> SessionStats {
+        let mut stats = SessionStats {
+            usage: self.usage.clone(),
+            ..Default::default()
+        };
+        for item in &self.items {
+            match &item.kind {
+                ItemKind::Tool { is_error, .. } => {
+                    stats.steps += 1;
+                    if *is_error {
+                        stats.tool_errors += 1;
+                    }
+                }
+                ItemKind::Proxy { info } => {
+                    stats.observer_judgments += 1;
+                    if info.error.is_some() {
+                        stats.observer_failures += 1;
+                    }
+                }
+                ItemKind::Guard { info } => {
+                    if info.outcome == "block" {
+                        stats.guard_blocks += 1;
+                    }
+                }
+                ItemKind::User { steer: true, .. } => stats.steers += 1,
+                ItemKind::System { kind, .. } if kind == "compaction" => {
+                    stats.compactions += 1;
+                }
+                _ => {}
+            }
+        }
+        if let Some(ownership) = &self.ownership {
+            stats.generation = ownership.generation;
+        }
+        stats
     }
 
     pub fn render_item(&self, index: usize) -> Option<TimelineItem> {
         if index < self.items.len() {
             return self.items.get(index).cloned();
         }
-        self.live.item(index - self.items.len())
+        // Live items arrive before the entry that will record them; they belong
+        // to whichever turn the session is in now.
+        let mut item = self.live.item(index - self.items.len())?;
+        item.turn = self.turn;
+        Some(item)
     }
 
     pub fn render_key(&self, index: usize) -> String {
@@ -496,6 +900,17 @@ impl SessionData {
                 );
             }
             "entry" | "steer" => self.apply_entry_event(event),
+            "guard_decision" => {
+                if let Some(info) = parse_guard_decision(&event.payload, &event.event_id) {
+                    self.push(event, "guard", ItemKind::Guard { info });
+                }
+            }
+            "turn_usage" => {
+                if let Some(usage) = parse_turn_usage(&event.payload) {
+                    self.record_usage(usage);
+                    self.structure_version = self.structure_version.wrapping_add(1);
+                }
+            }
             "proxy_decision" => {
                 if let Some(info) = parse_proxy_decision(&event.payload, &event.event_id) {
                     if let Some(item) = self
@@ -528,6 +943,7 @@ impl SessionData {
                     .unwrap_or_default()
                     .to_owned();
                 if !text.trim().is_empty() {
+                    self.begin_turn();
                     self.derive_title(&text);
                     self.push(
                         event,
@@ -595,6 +1011,9 @@ impl SessionData {
                 },
             }
         } else if event.actor == "user" {
+            if event.kind != "steer" {
+                self.begin_turn();
+            }
             ItemKind::User {
                 text,
                 steer: event.kind == "steer",
@@ -711,6 +1130,9 @@ impl SessionData {
                             if event.actor == "user" {
                                 self.clear_needs_human();
                                 self.summary.needs_human = false;
+                            }
+                            if !steer {
+                                self.begin_turn();
                             }
                             self.derive_title(&text);
                             self.push(
@@ -1184,6 +1606,7 @@ impl SessionData {
             id: id.clone(),
             event_id: Some(event.event_id.clone()),
             ts: event.ts.clone(),
+            turn: self.turn,
             kind,
         });
         self.structure_version = self.structure_version.wrapping_add(1);
@@ -1322,6 +1745,7 @@ impl SessionData {
             id: format!("live:tool:{tool_call_id}"),
             event_id: None,
             ts: String::new(),
+            turn: self.turn,
             kind: ItemKind::Tool {
                 tool_call_id,
                 name,
@@ -1345,7 +1769,6 @@ impl SessionData {
         }
         self.pending_prompt = None;
         self.pending_steer = None;
-        self.cancelling = false;
     }
 
     pub fn apply_proxy_notification(&mut self, params: &Value) {
@@ -1395,6 +1818,7 @@ impl SessionData {
             id: format!("proxy-notification:{event_id}"),
             event_id: Some(event_id.to_owned()),
             ts: String::new(),
+            turn: self.turn,
             kind: ItemKind::Proxy { info },
         });
         self.structure_version = self.structure_version.wrapping_add(1);
@@ -1471,6 +1895,8 @@ impl SessionData {
             id: id.clone(),
             event_id: None,
             ts: String::new(),
+            // A steer belongs to the turn it interrupts; a prompt opens the next.
+            turn: if steer { self.turn } else { self.turn + 1 },
             kind: ItemKind::User {
                 text,
                 steer,
@@ -1554,8 +1980,83 @@ pub fn parse_proxy_decision(payload: &Value, event_id: &str) -> Option<ProxyInfo
             .get("suppressed")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        error: payload
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        hook: payload
+            .get("hook")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        target_event_id: payload
+            .get("target_event_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        duration_ms: payload.get("duration_ms").and_then(Value::as_u64),
         injected: payload.get("decision").and_then(Value::as_str) == Some("steer")
             && payload.get("mode").and_then(Value::as_str) == Some("active"),
+    })
+}
+
+pub fn parse_guard_decision(payload: &Value, event_id: &str) -> Option<GuardInfo> {
+    let outcome = payload.get("outcome")?.as_str()?.to_owned();
+    Some(GuardInfo {
+        event_id: event_id.to_owned(),
+        mode: payload
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("active")
+            .to_owned(),
+        outcome,
+        action: payload
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        detail: payload
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        tool_name: payload
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        tool_call_id: payload
+            .get("tool_call_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        command: payload
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+pub fn parse_turn_usage(payload: &Value) -> Option<TurnUsage> {
+    let count = |key: &str| payload.get(key).and_then(Value::as_u64).unwrap_or(0);
+    Some(TurnUsage {
+        turn: payload.get("turn").and_then(Value::as_u64).unwrap_or(0) as u32,
+        model: payload
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        totals: UsageTotals {
+            turns: 1,
+            input_tokens: count("input_tokens"),
+            output_tokens: count("output_tokens"),
+            cache_read_tokens: count("cache_read_tokens"),
+            cache_write_tokens: count("cache_write_tokens"),
+            total_tokens: count("total_tokens"),
+            cost_usd: payload
+                .get("cost_usd")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            cost_from_provider: payload
+                .get("cost_from_provider")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
     })
 }
 

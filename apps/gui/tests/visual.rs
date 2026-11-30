@@ -36,7 +36,7 @@ fn run_scene(dir: &Path, scene: &str) -> Value {
             "--scene",
             scene,
             "--size",
-            "1280x820",
+            "1440x900",
             "--scale",
             "1",
             "--theme",
@@ -115,48 +115,53 @@ fn scenes_have_the_expected_structure_and_text() {
     }
     let dir = temp_dir();
 
+    // The chat screen: one reading column, a folded run of tool calls, and the
+    // status line under the composer instead of a status bar.
     let conversation = run_scene(&dir, "conversation");
     assert!(has(
         &conversation,
         "再接続時にイベントが欠損する問題を直してください。"
     ));
-    assert!(has(&conversation, "Thinking · 54 chars"));
+    assert!(has(&conversation, "思考 · 54 文字"));
     assert!(has(&conversation, "read"));
-    assert!(has(&conversation, "done"));
-    assert!(has(&conversation, "最後の event id"));
+    assert!(has(&conversation, "チャット"));
+    assert!(has(&conversation, "軌跡"));
+    assert!(has(&conversation, "ターン"));
+    assert!(!has(&conversation, "steering mode"));
 
+    // Verdicts in the chat speak the record's words, not a mode label.
     let proxy = run_scene(&dir, "proxy");
-    assert!(has(&proxy, "Observer · shadow"));
-    assert!(has(&proxy, "Observer · steer"));
-    assert!(has(&proxy, "injected"));
-    assert!(has(&proxy, "あなた · steer"));
+    assert!(has(&proxy, "observer · 介入"));
+    assert!(has(&proxy, "observer · 介入"));
+    assert!(has(&proxy, "介入"));
     assert!(has(&proxy, "#u-proxy"));
 
     let needs_human = run_scene(&dir, "needs-human");
     assert!(has(&needs_human, "needs_human"));
-    assert!(has(&needs_human, "最後の event_id を正にする"));
     assert!(has(&needs_human, "人間の判断待ち"));
+    assert!(has(&needs_human, "最後の event_id を正にする"));
 
     let streaming = run_scene(&dir, "streaming");
-    assert!(has(&streaming, "steering mode"));
+    assert!(has(&streaming, "介入できる"));
     assert!(has(&streaming, "停止"));
-    assert!(has(&streaming, "running"));
+    assert!(has(&streaming, "実行中"));
     assert!(has(
         &streaming,
         "日本語のストリーミング応答を確認しています。"
     ));
 
+    // The inbox: what waits, what runs, then everything by project.
     let mixed = run_scene(&dir, "mixed");
-    assert!(has(&mixed, "needs_human"));
-    assert!(has(&mixed, "active"));
-    assert!(has(&mixed, "closed"));
-    assert!(has(&mixed, "unknown node"));
+    assert!(has(&mixed, "要対応"));
+    assert!(has(&mixed, "実行中"));
+    assert!(has(&mixed, "最近"));
+    assert!(has(&mixed, "運用"));
     assert!(elements(&mixed).len() > 50);
 
     let closed = run_scene(&dir, "closed");
     assert!(has(&closed, "このセッションは終了済みです"));
-    assert!(!has(&closed, "steering mode"));
-    assert!(!has(&closed, "prompt mode"));
+    assert!(!has(&closed, "介入できる"));
+    assert!(!has(&closed, "入力待ち"));
 
     let new_session = run_scene(&dir, "new-session");
     assert!(has(&new_session, "新規セッション"));
@@ -170,17 +175,52 @@ fn scenes_have_the_expected_structure_and_text() {
 
     let long = run_scene(&dir, "long");
     assert!(has(&long, "質問 79"));
-    assert!(has(&long, "160 items"));
+    assert!(has(&long, "80 ターン"));
     assert!(
-        elements(&long).len() < 400,
+        elements(&long).len() < 500,
         "long timeline should be virtualized, got {} elements",
         elements(&long).len()
     );
 
     let empty = run_scene(&dir, "empty");
-    assert!(has(&empty, "セッションを選択してください"));
+    assert!(has(&empty, "セッションがありません"));
     assert!(has(&empty, "新規セッション"));
-    assert!(!has(&empty, "prompt mode"));
+    assert!(!has(&empty, "入力待ち"));
+
+    // The trajectory: turns with their numbers, and the verdicts under the step
+    // they judged, including a failed one.
+    let trajectory = run_scene(&dir, "trajectory");
+    assert!(has(&trajectory, "ターン 1"));
+    assert!(has(&trajectory, "ターン 2"));
+    assert!(has(&trajectory, "1 ツール"));
+    assert!(has(&trajectory, "guard"));
+    assert!(has(&trajectory, "判定失敗"));
+    assert!(has(&trajectory, "文脈"));
+    assert!(has(&trajectory, "選択中の行"));
+    assert!(has(&trajectory, "異常"));
+    assert!(has(&trajectory, "すべて"));
+
+    // The ops screen: nodes with their probe and epoch, meta runs, Memory.
+    let ops = run_scene(&dir, "ops");
+    assert!(has(&ops, "ノード"));
+    assert!(has(&ops, "meta-runner"));
+    assert!(has(&ops, "Memory"));
+    assert!(has(&ops, "オンライン"));
+    assert!(has(&ops, "epoch"));
+    assert!(has(&ops, "observer の判定が"));
+    assert!(has(&ops, "writer ロック"));
+    assert!(has(&ops, "実行中のセッション"));
+
+    let meta = run_scene(&dir, "ops-meta");
+    assert!(has(&meta, "meta/global"));
+    assert!(has(&meta, "カーソル"));
+    assert!(has(&meta, "未処理"));
+
+    let memory = run_scene(&dir, "ops-memory");
+    assert!(has(&memory, "global-engineering-principles"));
+    assert!(has(&memory, "退役"));
+    assert!(has(&memory, "読み取り専用"));
+    assert!(has(&memory, "project:p-pinest"));
 
     let _ = fs::remove_dir_all(&dir);
 }
