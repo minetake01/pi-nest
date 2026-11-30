@@ -34,12 +34,18 @@ pnpm meta        # ビルド済み meta-runner を起動
 | ワークフロー | トリガー | 内容 |
 |---|---|---|
 | `ci.yml` | `main` への push、すべての PR | Ubuntu / Windows の両方で `pnpm install --frozen-lockfile`、`typecheck`、`build`、`test` |
-| `gui.yml` | `apps/gui/**` の変更 | Windows で `cargo fmt --check`、`clippy -D warnings`、`cargo test`（全シーンのヘッドレス描画を含む） |
+| `gui.yml` | `main` への push、すべての PR | Windows で `cargo fmt --check`、`clippy -D warnings`、`cargo test`（全シーンのヘッドレス描画を含む） |
 | `release.yml` | `v*` タグの push | TypeScript の検証が通ってから `pinest-gui.exe` をリリースビルドし、zip と SHA256SUMS を GitHub Release に添付 |
 
 テストは兄弟パッケージを `node_modules` 経由（`dist`）で import するため、CI では
 `build` の後に実行します。GUI は Windows 専用なので Windows ランナーだけで動かし、
 GPU のないランナーでは Rune が WARP にフォールバックします。
+
+`main` は PR 経由のマージだけを受け付け、`typescript / ubuntu-latest`、
+`typescript / windows-latest`、`windows / x64` の 3 つを必須チェックにしています。
+GUI のワークフローをパスで絞っていないのは、必須チェックが PR によって現れたり
+消えたりすると、無関係な PR のマージが止まるためです。依存更新は
+`.github/dependabot.yml` が週次でまとめて PR にします。
 
 リリースは次の手順です。
 
