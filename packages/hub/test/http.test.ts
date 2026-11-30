@@ -490,11 +490,13 @@ describe("HTTP transport", () => {
         status: "completed",
         from_seq: 1,
         to_seq: 4,
+        from_event_id: "ev-1",
+        to_event_id: "ev-4",
         event_count: 4,
+        session_count: 1,
         started_at: "2026-01-01T00:00:00.000Z",
         finished_at: "2026-01-01T00:00:02.000Z",
-        memory_put_ids: [],
-        memory_retired_ids: [],
+        memory_ops: [],
         harness: "none",
         test: "skipped",
         shadow: "skipped",
@@ -547,6 +549,22 @@ describe("HTTP transport", () => {
         })
       ).status,
     ).toBe(403);
+  });
+
+  it("says which Hub it is and since when", async () => {
+    await testHub.close();
+    const before = Date.now();
+    testHub = await startTestHub({
+      tokens: [{ token: "ui", subject: "gui", scopes: ["hub:ui"] }],
+    });
+    const read = await httpJson(testHub.baseUrl, "/api/hub", { token: "ui" });
+    expect(read.status).toBe(200);
+    const info = read.body as { version: string; started_at: string };
+    expect(info.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(Date.parse(info.started_at)).toBeGreaterThanOrEqual(before - 1000);
+    expect(
+      (await httpJson(testHub.baseUrl, "/api/hub", { token: null })).status,
+    ).toBe(401);
   });
 
   it("lets a hub:ui reader see where the runner stands", async () => {

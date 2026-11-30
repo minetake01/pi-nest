@@ -273,47 +273,126 @@ pub struct MemoryTombstone {
 }
 
 /// One `meta_run` record: what the meta runner did with a range of events.
-#[derive(Clone, Debug, Default, Deserialize)]
+///
+/// The Hub validates the payload on the way in and out (`parseMetaRunPayload`),
+/// so every field the contract requires is required here too: a record that
+/// does not parse is a contract break to report, not a row to fill with blanks.
+#[derive(Clone, Debug, Deserialize)]
 pub struct MetaRun {
+    /// From the event envelope, not the payload.
     #[serde(default)]
     pub event_id: String,
     #[serde(default)]
     pub ts: String,
-    #[serde(default)]
     pub run_id: String,
-    #[serde(default)]
     pub status: String,
-    #[serde(default)]
     pub from_seq: u64,
-    #[serde(default)]
     pub to_seq: u64,
-    #[serde(default)]
+    pub from_event_id: String,
+    pub to_event_id: String,
     pub event_count: u64,
-    #[serde(default)]
+    pub session_count: u64,
     pub started_at: String,
-    #[serde(default)]
     pub finished_at: String,
-    #[serde(default)]
-    pub memory_put_ids: Vec<String>,
-    #[serde(default)]
-    pub memory_retired_ids: Vec<String>,
-    #[serde(default)]
+    pub memory_ops: Vec<MetaMemoryOp>,
+    pub turn: Option<MetaTurn>,
     pub harness: String,
-    #[serde(default)]
     pub branch: Option<String>,
-    #[serde(default)]
     pub commit: Option<String>,
-    #[serde(default)]
+    pub diff: Option<MetaDiff>,
     pub test: String,
-    #[serde(default)]
+    pub test_command: Option<String>,
+    pub test_ms: Option<u64>,
     pub shadow: String,
     /// `none`, `pending` (waits for a human) or `rejected`.
-    #[serde(default)]
     pub promotion: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
+    pub report: Option<String>,
     pub error: Option<String>,
+}
+
+/// One Memory operation a run asserted.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum MetaMemoryOp {
+    Put {
+        id: String,
+        scope: String,
+        supersedes: Vec<String>,
+        sources: Vec<MetaMemorySource>,
+    },
+    Retire {
+        id: String,
+        reason: String,
+    },
+}
+
+/// Where a unit's evidence was said.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MetaMemorySource {
+    pub event_id: String,
+    pub session_id: String,
+    pub actor: String,
+    pub stated_at: String,
+    pub quote: String,
+}
+
+/// The meta agent's own turn.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MetaTurn {
+    pub model: String,
+    pub total_tokens: u64,
+    /// Calls per tool, in the order the record lists them.
+    pub tools: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MetaDiff {
+    pub files: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+/// Reads `GET /api/events?kind=meta_run`, newest first (the run someone asks
+/// about is the last one). One record that does not parse fails the whole read
+/// with the run it was: a dropped row would hide a contract break.
+pub fn parse_meta_runs(body: &[u8]) -> Result<Vec<MetaRun>, String> {
+    let value: Value =
+        serde_json::from_slice(body).map_err(|error| format!("meta runs: {error}"))?;
+    let events = value
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "meta runs: the answer has no events".to_owned())?;
+    let mut runs = events
+        .iter()
+        .map(|event| {
+            let event_id = event
+                .get("event_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let payload = event
+                .get("payload")
+                .cloned()
+                .ok_or_else(|| format!("meta run {event_id}: no payload"))?;
+            let mut run: MetaRun = serde_json::from_value(payload)
+                .map_err(|error| format!("meta run {event_id}: {error}"))?;
+            run.event_id = event_id.to_owned();
+            run.ts = event
+                .get("ts")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            Ok(run)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    runs.reverse();
+    Ok(runs)
+}
+
+/// `GET /api/hub`: which Hub this is and since when.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HubInfo {
+    pub version: String,
+    pub started_at: String,
 }
 
 /// A guard verdict as the gate recorded it.
@@ -2390,6 +2469,66 @@ fn now_marker() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod meta_run_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(run_id: &str) -> Value {
+        json!({
+            "run_id": run_id,
+            "status": "completed",
+            "from_seq": 1, "to_seq": 4,
+            "from_event_id": "ev-1", "to_event_id": "ev-4",
+            "event_count": 4, "session_count": 1,
+            "started_at": "2026-01-01T00:00:00.000Z",
+            "finished_at": "2026-01-01T00:00:02.000Z",
+            "memory_ops": [
+                { "op": "put", "id": "u", "scope": "project:p", "supersedes": ["old"],
+                  "sources": [{ "event_id": "ev-2", "session_id": "s", "actor": "user",
+                                "stated_at": "2026-01-01T00:00:01.000Z", "quote": "q" }] },
+                { "op": "retire", "id": "old", "reason": "replaced" }
+            ],
+            "harness": "none", "test": "skipped", "shadow": "skipped", "promotion": "none"
+        })
+    }
+
+    #[test]
+    fn reads_the_records_newest_first_with_their_memory_ops() {
+        let body = json!({ "events": [
+            { "event_id": "e1", "ts": "t1", "payload": record("meta-1-4") },
+            { "event_id": "e2", "ts": "t2", "payload": record("meta-5-9") },
+        ]});
+        let runs = parse_meta_runs(body.to_string().as_bytes()).expect("parses");
+        assert_eq!(runs[0].run_id, "meta-5-9");
+        assert_eq!(runs[0].event_id, "e2");
+        assert!(matches!(
+            &runs[1].memory_ops[0],
+            MetaMemoryOp::Put { scope, sources, .. }
+                if scope == "project:p" && sources[0].session_id == "s"
+        ));
+        assert!(matches!(
+            &runs[1].memory_ops[1],
+            MetaMemoryOp::Retire { .. }
+        ));
+    }
+
+    #[test]
+    fn a_record_that_breaks_the_contract_fails_the_read_by_name() {
+        let mut broken = record("meta-5-9");
+        broken.as_object_mut().unwrap().remove("session_count");
+        let body = json!({ "events": [
+            { "event_id": "e1", "ts": "t1", "payload": record("meta-1-4") },
+            { "event_id": "e2", "ts": "t2", "payload": broken },
+        ]});
+        let error = parse_meta_runs(body.to_string().as_bytes()).unwrap_err();
+        assert!(
+            error.contains("e2") && error.contains("session_count"),
+            "{error}"
+        );
+    }
 }
 
 #[cfg(test)]

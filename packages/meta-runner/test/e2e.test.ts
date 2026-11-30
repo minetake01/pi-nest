@@ -10,6 +10,7 @@ import {
   extractEventText,
   type CanonicalEvent,
   type MemoryScope,
+  type MetaTurnSummary,
 } from "@pi-nest/shared";
 import { BlobMemoryProvider } from "@pi-nest/memory";
 import { PiNodeRuntime } from "@pi-nest/pi-node";
@@ -140,7 +141,7 @@ class FakeMetaAgent implements MetaAgent {
     },
   ) {}
 
-  async run(input: MetaAgentInput): Promise<void> {
+  async run(input: MetaAgentInput): Promise<MetaTurnSummary> {
     this.calls += 1;
     const source = input.events.find(
       (event) => event.kind === "entry" && event.actor === "user",
@@ -175,6 +176,11 @@ class FakeMetaAgent implements MetaAgent {
       "feature.txt",
       "use tabs\n",
     );
+    return {
+      model: "fake-model",
+      total_tokens: 1000,
+      tools: { memory_apply_patch: 1, harness_write_file: 1 },
+    };
   }
 }
 
@@ -397,9 +403,33 @@ describe("Phase 4 end-to-end", () => {
       test: "skipped",
       promotion: "none",
     });
-    expect(
-      (runPayloads[0] as unknown as { memory_put_ids: string[] }).memory_put_ids,
-    ).toEqual(["unit-tabs"]);
+    // The record says what the unit is, where it lives and who said it, so
+    // the ops screen can show the evidence without reading the log again.
+    const source = events.find(
+      (event) => event.kind === "entry" && event.actor === "user",
+    )!;
+    expect(runPayloads[0]).toMatchObject({
+      from_event_id: events[0]!.event_id,
+      to_event_id: events.at(-1)!.event_id,
+      session_count: 1,
+      turn: { model: "fake-model", tools: { memory_apply_patch: 1 } },
+      memory_ops: [
+        {
+          op: "put",
+          id: "unit-tabs",
+          scope: `project:${project.project_id}`,
+          supersedes: [],
+          sources: [
+            {
+              event_id: source.event_id,
+              session_id: sessionId,
+              actor: "user",
+              quote: "Always use tabs.",
+            },
+          ],
+        },
+      ],
+    });
   }, 60_000);
 });
 

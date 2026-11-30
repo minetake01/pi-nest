@@ -4,6 +4,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { MetaTurnSummary } from "@pi-nest/shared";
 import { createMetaToolsExtension, META_TOOL_NAMES } from "./tools.js";
 import type { MetaAgent, MetaAgentInput } from "./types.js";
 
@@ -11,6 +12,43 @@ export interface MetaTurnMessage {
   role: string;
   stopReason?: string;
   errorMessage?: string;
+  model?: string;
+  usage?: { totalTokens?: number };
+  content?: unknown;
+}
+
+/**
+ * What the meta agent's turn ran on and used, from the messages it left: the
+ * model of its last answer, the tokens all its answers spent, and how often it
+ * called each tool. An answer without usage (a provider that does not count)
+ * adds no tokens rather than failing the run.
+ */
+export function summarizeMetaTurn(
+  messages: readonly MetaTurnMessage[],
+): MetaTurnSummary {
+  let model = "";
+  let totalTokens = 0;
+  const tools: Record<string, number> = {};
+  for (const message of messages) {
+    if (message.role !== "assistant") {
+      continue;
+    }
+    if (message.model !== undefined && message.model.length > 0) {
+      model = message.model;
+    }
+    totalTokens += message.usage?.totalTokens ?? 0;
+    if (Array.isArray(message.content)) {
+      for (const part of message.content as Array<Record<string, unknown>>) {
+        if (part["type"] === "toolCall" && typeof part["name"] === "string") {
+          tools[part["name"]] = (tools[part["name"]] ?? 0) + 1;
+        }
+      }
+    }
+  }
+  if (model.length === 0) {
+    throw new Error("meta turn names no model");
+  }
+  return { model, total_tokens: totalTokens, tools };
 }
 
 /**
@@ -56,7 +94,7 @@ export class PiMetaAgent implements MetaAgent {
     this.options = options;
   }
 
-  async run(input: MetaAgentInput): Promise<void> {
+  async run(input: MetaAgentInput): Promise<MetaTurnSummary> {
     const settingsManager = SettingsManager.create(
       this.options.cwd,
       this.options.agentDir,
@@ -122,9 +160,9 @@ export class PiMetaAgent implements MetaAgent {
           `meta turn exceeded ${this.options.turnTimeoutMs}ms`,
         );
       }
-      assertMetaTurnSucceeded(
-        session.messages as readonly MetaTurnMessage[],
-      );
+      const messages = session.messages as readonly MetaTurnMessage[];
+      assertMetaTurnSucceeded(messages);
+      return summarizeMetaTurn(messages);
     } finally {
       session.dispose();
     }

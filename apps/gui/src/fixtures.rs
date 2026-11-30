@@ -1072,53 +1072,147 @@ fn ops(state: &mut AppState) {
             applied_patches: 9,
         },
     ];
-    // The drawing's four runs, newest first, in the record's own vocabulary
-    // (`completed`/`failed`, `passed`, `different`, `pending`).
-    let run = |run_id: &str, count: u64, from: u64, to: u64, minutes: i64, seconds: i64| {
-        let started = chrono::DateTime::parse_from_rfc3339(T0)
+    // The drawing's four runs, oldest first as the Hub returns them, in the
+    // record's own shape: they go through the same parser as a live answer.
+    let at = |minutes: i64, seconds: i64| {
+        (chrono::DateTime::parse_from_rfc3339(T0)
             .expect("fixture time")
             .with_timezone(&chrono::Utc)
-            - chrono::Duration::minutes(minutes);
-        let finished = started + chrono::Duration::seconds(seconds);
-        crate::model::MetaRun {
-            event_id: format!("ev-{run_id}"),
-            ts: finished.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            run_id: run_id.to_owned(),
-            status: "completed".to_owned(),
-            from_seq: from,
-            to_seq: to,
-            event_count: count,
-            started_at: started.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            finished_at: finished.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            memory_put_ids: Vec::new(),
-            memory_retired_ids: Vec::new(),
-            harness: "none".to_owned(),
-            branch: None,
-            commit: None,
-            test: "skipped".to_owned(),
-            shadow: "skipped".to_owned(),
-            promotion: "none".to_owned(),
-            model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
-            error: None,
-        }
+            - chrono::Duration::minutes(minutes)
+            + chrono::Duration::seconds(seconds))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     };
-    let mut newest = run("meta-1080-1124", 45, 1080, 1124, 0, 292);
-    newest.memory_put_ids = vec!["unit-a".to_owned(), "unit-b".to_owned()];
-    let mut branched = run("meta-835-1079", 245, 835, 1079, 5, 310);
-    branched.memory_put_ids = vec!["unit-c".to_owned(), "unit-d".to_owned()];
-    branched.memory_retired_ids = vec!["unit-old".to_owned()];
-    branched.harness = "branch".to_owned();
-    branched.branch = Some("meta/835-1079".to_owned());
-    branched.commit = Some("7c1e0a2".to_owned());
-    branched.test = "passed".to_owned();
-    branched.shadow = "different".to_owned();
-    branched.promotion = "pending".to_owned();
-    let mut small = run("meta-537-592", 56, 537, 592, 21, 101);
-    small.memory_put_ids = vec!["unit-e".to_owned()];
-    let mut failed = run("meta-362-536", 175, 362, 536, 25, 600);
-    failed.status = "failed".to_owned();
-    failed.error = Some("timeout".to_owned());
-    state.meta_runs = vec![newest, branched, small, failed];
+    let record = |run_id: &str,
+                  from: u64,
+                  to: u64,
+                  count: u64,
+                  sessions: u64,
+                  minutes: i64,
+                  seconds: i64| {
+        json!({
+            "run_id": run_id,
+            "status": "completed",
+            "from_seq": from,
+            "to_seq": to,
+            "from_event_id": format!("01a2{from:04}0b7e"),
+            "to_event_id": format!("01a2{to:04}6285"),
+            "event_count": count,
+            "session_count": sessions,
+            "started_at": at(minutes, 0),
+            "finished_at": at(minutes, seconds),
+            "memory_ops": [],
+            "turn": {
+                "model": "deepseek-v4.1-flash",
+                "total_tokens": 1_400_000,
+                "tools": { "session_read": 14, "memory_search": 6, "memory_apply_patch": 1 }
+            },
+            "harness": "none",
+            "test": "skipped",
+            "shadow": "skipped",
+            "promotion": "none"
+        })
+    };
+    let put = |id: &str,
+               scope: &str,
+               supersedes: &[&str],
+               session: &str,
+               quote: &str,
+               stated_at: &str| {
+        json!({
+            "op": "put",
+            "id": id,
+            "scope": scope,
+            "supersedes": supersedes,
+            "sources": [{
+                "event_id": format!("ev-{id}"),
+                "session_id": session,
+                "actor": "user",
+                "stated_at": stated_at,
+                "quote": quote
+            }]
+        })
+    };
+    let mut failed = record("meta-362-536", 362, 536, 175, 3, 25, 600);
+    failed["status"] = json!("failed");
+    failed["error"] = json!("timeout");
+    failed.as_object_mut().expect("record").remove("turn");
+    let mut small = record("meta-537-592", 537, 592, 56, 1, 21, 101);
+    small["memory_ops"] = json!([put(
+        "pinest-hub-cursor",
+        "project:p-pinest",
+        &[],
+        "s-conv",
+        "履歴はカーソルから読む",
+        T1
+    )]);
+    let mut branched = record("meta-835-1079", 835, 1079, 245, 2, 5, 310);
+    branched["memory_ops"] = json!([
+        put(
+            "pi-nest-implementation-status-2026-11-30",
+            "project:p-pinest",
+            &["implementation-status-pi-nest"],
+            "s-conv",
+            "最終的に起動からこのセッションの流し込みまでやってもらえますか？",
+            T1,
+        ),
+        put(
+            "pi-nest-end-to-end-gaps-2026-11-30",
+            "project:p-pinest",
+            &[],
+            "s-conv",
+            "実装全体をレビューして、明らかに意図されているが未実装の機能…",
+            T2,
+        ),
+        { "op": "retire", "id": "implementation-status-pi-nest", "reason": "置換" }
+    ]);
+    branched["turn"]["tools"]["harness_write_file"] = json!(2);
+    branched["harness"] = json!("branch");
+    branched["branch"] = json!("meta/835-1079");
+    branched["commit"] = json!("7c1e0a2f93b1");
+    branched["diff"] = json!({ "files": 2, "insertions": 18, "deletions": 4 });
+    branched["test"] = json!("passed");
+    branched["test_command"] = json!("pnpm test");
+    branched["test_ms"] = json!(41_000);
+    branched["shadow"] = json!("different");
+    branched["promotion"] = json!("pending");
+    branched["report"] = json!("meta-835-1079.md");
+    let mut newest = record("meta-1080-1124", 1080, 1124, 45, 1, 0, 292);
+    newest["memory_ops"] = json!([
+        put(
+            "pinest-gui-density",
+            "project:p-pinest",
+            &[],
+            "s-conv",
+            "一覧表示できる数が少ない",
+            T3
+        ),
+        put(
+            "pinest-gui-scale",
+            "project:p-pinest",
+            &[],
+            "s-conv",
+            "スケーラビリティに欠けます",
+            T3
+        ),
+    ]);
+    let events: Vec<Value> = [failed, small, branched, newest]
+        .into_iter()
+        .enumerate()
+        .map(|(index, payload)| {
+            json!({
+                "event_id": format!("meta-ev-{index}"),
+                "ts": payload["finished_at"].clone(),
+                "payload": payload
+            })
+        })
+        .collect();
+    state.meta_runs =
+        crate::model::parse_meta_runs(json!({ "events": events }).to_string().as_bytes())
+            .expect("the fixture's meta runs follow the contract");
+    state.hub_info = Ok(crate::model::HubInfo {
+        version: "0.1.0".to_owned(),
+        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+    });
     state.meta_cursor = crate::model::MetaCursor::At(1124);
     if let Some(node) = state.nodes.first_mut() {
         node.sessions = vec!["s-conv".to_owned()];

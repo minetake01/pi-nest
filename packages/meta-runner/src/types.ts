@@ -1,6 +1,7 @@
 import type {
   CanonicalEvent,
   EventKind,
+  MetaTurnSummary,
   Project,
   RunnerCursor,
 } from "@pi-nest/shared";
@@ -22,7 +23,8 @@ export interface MetaAgentInput {
 }
 
 export interface MetaAgent {
-  run(input: MetaAgentInput): Promise<void>;
+  /** Runs the turn and says what it ran on and what it used. */
+  run(input: MetaAgentInput): Promise<MetaTurnSummary>;
 }
 
 export interface MetaRunResult {

@@ -43,6 +43,7 @@ import {
   WriterLockConflictError,
 } from "../errors.js";
 import type { Hub } from "../hub.js";
+import type { HubInfo } from "./info.js";
 import type { SessionListQuery } from "../db/interfaces.js";
 import type { Logger } from "./logger.js";
 
@@ -54,6 +55,7 @@ export interface HttpHandlerOptions {
   hub: Hub;
   verifier: TokenVerifier;
   logger: Logger;
+  info: HubInfo;
 }
 
 class HttpError extends Error {
@@ -431,6 +433,23 @@ async function route(
   }
 
   const principal = await authorize(request, options.verifier);
+
+  if (url.pathname === "/api/hub") {
+    if (method !== "GET") {
+      methodNotAllowed(response, ["GET"]);
+      return;
+    }
+    // Which Hub this is and since when: the ops screen's header.
+    requireAnyScope(principal, [
+      "hub:read",
+      "hub:write",
+      "hub:node",
+      "hub:meta",
+      "hub:ui",
+    ]);
+    sendJson(response, 200, options.info);
+    return;
+  }
 
   if (url.pathname === "/api/nodes/identity") {
     if (method !== "GET") {

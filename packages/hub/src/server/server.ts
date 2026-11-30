@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import type { TokenVerifier } from "../auth/index.js";
 import type { Hub } from "../hub.js";
 import { createHttpHandler } from "./http.js";
+import { HUB_VERSION } from "./info.js";
 import { consoleLogger, type Logger } from "./logger.js";
 import { WebSocketRelay } from "./websocket.js";
 
@@ -52,6 +53,7 @@ export class HubServer {
         hub: options.hub,
         verifier: options.verifier,
         logger: this.logger,
+        info: { version: HUB_VERSION, started_at: new Date().toISOString() },
       }),
     );
     this.relay = new WebSocketRelay({

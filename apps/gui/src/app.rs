@@ -150,6 +150,7 @@ enum HttpPending {
     Memory,
     MetaCursor,
     MetaRuns,
+    HubInfo,
     Blob {
         session_id: String,
         event_id: String,
@@ -221,6 +222,8 @@ pub struct AppState {
     /// The trajectory's lens and the row whose detail the inspector shows.
     pub lens: Lens,
     pub traj_selected: Option<String>,
+    /// An event a link asked the trajectory to show, until its row exists.
+    traj_target: Option<String>,
     /// The conversation column's width, so the reading measure is the reader's.
     pub chat_width: f32,
     chat_drag_base: f32,
@@ -239,6 +242,8 @@ pub struct AppState {
     pub memory: Vec<crate::model::MemoryScope>,
     pub memory_error: Option<String>,
     pub meta_runs: Vec<crate::model::MetaRun>,
+    /// Which Hub this is and since when, or why that is not known.
+    pub hub_info: Result<crate::model::HubInfo, String>,
     pub meta_error: Option<String>,
     pub meta_cursor: MetaCursor,
     /// The node the ops inspector is showing.
@@ -322,6 +327,7 @@ impl AppState {
             ops_tab: OpsTab::Overview,
             lens: Lens::All,
             traj_selected: None,
+            traj_target: None,
             chat_width: crate::tokens::measure::CHAT,
             chat_drag_base: crate::tokens::measure::CHAT,
             inbox_query: TextEdit::new(""),
@@ -336,6 +342,7 @@ impl AppState {
             memory: Vec::new(),
             memory_error: None,
             meta_runs: Vec::new(),
+            hub_info: Err("未取得".to_owned()),
             meta_error: None,
             meta_cursor: MetaCursor::Unknown,
             ops_node: None,
@@ -579,6 +586,7 @@ impl AppState {
         if self.connection == Connection::Ready {
             self.settle_auto_select(tx);
         }
+        changed |= self.settle_traj_target();
 
         if self.connection == Connection::Ready {
             if now >= self.next_sessions_poll && !self.sessions_inflight {
@@ -1143,6 +1151,7 @@ impl AppState {
         self.selected = Some(session_id.clone());
         self.screen = Screen::Session;
         self.traj_selected = None;
+        self.traj_target = None;
         self.composer_error = None;
         self.mark_inbox_dirty();
         self.ensure_data(&session_id);
@@ -1494,6 +1503,9 @@ impl AppState {
                     self.meta_inflight = false;
                     self.meta_error = Some("meta runs request timed out".to_owned());
                 }
+                HttpPending::HubInfo => {
+                    self.hub_info = Err("hub request timed out".to_owned());
+                }
                 HttpPending::Blob {
                     session_id,
                     event_id,
@@ -1658,42 +1670,17 @@ impl AppState {
             HttpPending::MetaRuns => {
                 self.meta_inflight = false;
                 self.meta_error = None;
-                match body.and_then(|body| {
-                    serde_json::from_slice::<Value>(&body)
-                        .map_err(|error| format!("meta runs: {error}"))
-                }) {
-                    Ok(value) => {
-                        let mut runs: Vec<crate::model::MetaRun> = value
-                            .get("events")
-                            .and_then(Value::as_array)
-                            .map(|events| {
-                                events
-                                    .iter()
-                                    .filter_map(|event| {
-                                        let payload = event.get("payload")?.clone();
-                                        let mut run: crate::model::MetaRun =
-                                            serde_json::from_value(payload).ok()?;
-                                        run.event_id = event
-                                            .get("event_id")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or_default()
-                                            .to_owned();
-                                        run.ts = event
-                                            .get("ts")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or_default()
-                                            .to_owned();
-                                        Some(run)
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        // Newest first: the run someone asks about is the last one.
-                        runs.reverse();
-                        self.meta_runs = runs;
-                    }
+                match body.and_then(|body| crate::model::parse_meta_runs(&body)) {
+                    Ok(runs) => self.meta_runs = runs,
                     Err(error) => self.meta_error = Some(error),
                 }
+                true
+            }
+            HttpPending::HubInfo => {
+                self.hub_info = body.and_then(|body| {
+                    serde_json::from_slice::<crate::model::HubInfo>(&body)
+                        .map_err(|error| format!("hub: {error}"))
+                });
                 true
             }
             HttpPending::HistoryPage {
@@ -2072,6 +2059,35 @@ impl AppState {
         tx.request_poll();
     }
 
+    /// Evidence and meta records point at a statement: open its session's
+    /// trajectory with that event picked. The history may still be loading,
+    /// so the event is held until a row carries it.
+    pub fn open_event_in_trajectory(&mut self, session_id: String, event_id: String, tx: &mut Tx) {
+        self.select_session(session_id, tx);
+        self.traj_target = Some(event_id);
+        self.set_session_tab(SessionTab::Trajectory, tx);
+        self.settle_traj_target();
+    }
+
+    /// Picks the trajectory row of the event a link asked for, once the
+    /// session's history holds it.
+    fn settle_traj_target(&mut self) -> bool {
+        let Some(event_id) = self.traj_target.clone() else {
+            return false;
+        };
+        let Some(row) = self.selected_data().and_then(|data| {
+            data.items
+                .iter()
+                .find(|item| item.event_id.as_deref() == Some(event_id.as_str()))
+                .map(|item| item.id.clone())
+        }) else {
+            return false;
+        };
+        self.traj_selected = Some(row);
+        self.traj_target = None;
+        true
+    }
+
     pub fn set_session_tab(&mut self, tab: SessionTab, tx: &mut Tx) {
         self.session_tab = tab;
         if tab == SessionTab::Trajectory && self.traj_selected.is_none() {
@@ -2112,6 +2128,7 @@ impl AppState {
     pub fn close_session(&mut self, tx: &mut Tx) {
         self.selected = None;
         self.traj_selected = None;
+        self.traj_target = None;
         self.composer_error = None;
         self.sync_title(tx);
         tx.request_poll();
@@ -2361,6 +2378,33 @@ impl AppState {
         self.request_memory();
         self.request_meta_runs();
         self.request_meta_cursor();
+        self.request_hub_info();
+    }
+
+    fn request_hub_info(&mut self) {
+        let Some(endpoints) = self.endpoints.clone() else {
+            return;
+        };
+        if self.token.trim().is_empty() {
+            return;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending_http.insert(
+            id,
+            HttpPendingEntry {
+                kind: HttpPending::HubInfo,
+                sent: Instant::now(),
+                timeout: Duration::from_secs(30),
+            },
+        );
+        if let Err(error) = self
+            .net
+            .http_get(id, endpoints.http("/api/hub"), self.token.clone())
+        {
+            self.pending_http.remove(&id);
+            self.hub_info = Err(error);
+        }
     }
 
     /// The runner's cursor is the Hub's own record; deriving it from the last

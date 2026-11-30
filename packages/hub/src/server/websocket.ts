@@ -59,6 +59,7 @@ import {
 } from "../errors.js";
 import type { Hub } from "../hub.js";
 import { toJsonRpcError } from "./errors.js";
+import { HUB_VERSION } from "./info.js";
 import type { Logger } from "./logger.js";
 
 type Role = "unknown" | "node" | "ui";
@@ -1719,7 +1720,7 @@ function initializeResult(): Record<string, unknown> {
     },
     agentInfo: {
       name: "PiNest Hub",
-      version: "0.0.0",
+      version: HUB_VERSION,
     },
     _meta: {
       "pi-nest/nodes": true,

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HubHttpClient } from "@pi-nest/shared";
+import { HubHttpClient, type MetaTurnSummary } from "@pi-nest/shared";
 import { makeEvent } from "../../hub/test/support/events.js";
 import {
   MetaRunner,
@@ -30,8 +30,14 @@ afterEach(async () => {
   );
 });
 
+const turn: MetaTurnSummary = {
+  model: "test-model",
+  total_tokens: 1200,
+  tools: { session_read: 2 },
+};
+
 const failingAgent: MetaAgent = {
-  async run(): Promise<void> {
+  async run(): Promise<MetaTurnSummary> {
     throw new Error("model unavailable");
   },
 };
@@ -130,11 +136,12 @@ describe("the runner's own records", () => {
     const seen: MetaAgentInput[] = [];
     let fail = true;
     const agent: MetaAgent = {
-      async run(input): Promise<void> {
+      async run(input): Promise<MetaTurnSummary> {
         seen.push(input);
         if (fail) {
           throw new Error("model unavailable");
         }
+        return turn;
       },
     };
     const runner = new MetaRunner({ config, hub, agent });
@@ -157,7 +164,7 @@ describe("the runner's own records", () => {
     const runner = new MetaRunner({
       config,
       hub,
-      agent: { run: async (): Promise<void> => undefined },
+      agent: { run: async (): Promise<MetaTurnSummary> => turn },
     });
     const first = await runner.runOnce();
     expect(first.run_id).toBe("meta-1-1");

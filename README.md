@@ -408,6 +408,12 @@ profile で Pi セッションを起動します。
   セッション終了だけを軽量に処理したい場合は `session_end` を指定します。
 - 定期的に `PI_NEST_META_INTERVAL_MS` で `runOnce` を呼びます。多重実行は
   直列化されます。
+- 実行記録（`meta_run`）は、処理した範囲（両端の seq と event id、件数、
+  セッション数）、Memory への操作（put はスコープ・置換対象・根拠の発言と
+  そのセッション、retire は理由）、meta ターンのモデル・トークン・ツール別の
+  呼び出し回数、Harness のブランチ・commit・diff の規模・テストのコマンドと
+  所要時間・Shadow・昇格状態・report を持ちます。運用画面はこれをそのまま
+  表示し、根拠の発言から元のセッションの軌跡に移れます。
 
 ### Clean profile と allowlist
 
@@ -481,6 +487,8 @@ fake agent でオーケストレーションを検証します。
 | メソッド | パス | 用途 |
 |---|---|---|
 | GET | `/healthz` | ヘルスチェック |
+| GET | `/api/hub` | Hub の `version` と `started_at`（運用画面のヘッダー） |
+| GET | `/api/memory` | Memory の全スコープ（ユニット・廃止・最終更新、読み取り専用） |
 | GET | `/api/nodes/identity` | 認証済みトークンの束縛 `node_id`（`hub:node`） |
 | POST | `/api/events` | イベント追記（`hub:write` / `hub:node`） |
 | GET | `/api/events?session_id=&project_id=&after_event_id=&after_seq=&kind=&actor=&limit=` | イベント読み取り |
@@ -639,10 +647,12 @@ fake agent でオーケストレーションを検証します。
   `user_bash`、lifecycle script、資格情報を使う経路は対象外です。
 - Memory state v1 からの移行は実装していません。開発中のため、既存の
   `memory/v1/scopes/*/state.json` は削除して再構築してください。
-- `meta_run` の payload は `promotion`（`none` / `pending` / `rejected`）を必須に
-  しました。Hub は読み出し時にもイベントを検証するため、この変更より前に書かれた
-  `meta_run` を含む `hub.sqlite` では `GET /api/events?kind=meta_run` が失敗します。
-  移行は実装していません。開発中のため、既存の `hub.sqlite` は作り直してください。
+- `meta_run` の payload の形は変わりました（`promotion`、範囲の両端の
+  event id とセッション数、スコープと根拠付きの `memory_ops`、meta ターンの
+  モデル・トークン・ツール数、diff・テストのコマンドと所要・report）。Hub は
+  読み出し時にもイベントを検証するため、以前の形の `meta_run` を含む
+  `hub.sqlite` では `GET /api/events?kind=meta_run` が失敗します。移行は実装して
+  いません。開発中のため、既存の `hub.sqlite` は作り直してください。
 
 ## ライセンス
 

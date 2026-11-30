@@ -59,23 +59,64 @@ describe("meta_run payload", () => {
     status: "completed",
     from_seq: 835,
     to_seq: 1079,
+    from_event_id: "ev-835",
+    to_event_id: "ev-1079",
     event_count: 245,
+    session_count: 2,
     started_at: "2026-11-30T10:14:02Z",
     finished_at: "2026-11-30T10:19:12Z",
-    memory_put_ids: ["a"],
-    memory_retired_ids: [],
+    memory_ops: [
+      {
+        op: "put",
+        id: "a",
+        scope: "project:p-1",
+        supersedes: ["old-a"],
+        sources: [
+          {
+            event_id: "ev-900",
+            session_id: "s-1",
+            actor: "user",
+            stated_at: "2026-11-29T17:23:00Z",
+            quote: "use tabs",
+          },
+        ],
+      },
+      { op: "retire", id: "old-a", reason: "replaced" },
+    ],
+    turn: {
+      model: "deepseek-v4.1-flash",
+      total_tokens: 1_400_000,
+      tools: { session_read: 14, memory_apply_patch: 1 },
+    },
     harness: "branch",
     branch: "meta/835-1079",
     commit: "7c1e0a2",
+    diff: { files: 2, insertions: 18, deletions: 4 },
     test: "passed",
+    test_command: "pnpm test",
+    test_ms: 41_000,
     shadow: "different",
-    promotion: "none",
+    promotion: "pending",
+    report: "meta-835-1079.md",
   } as const;
 
   it("accepts a completed run", () => {
     const payload = parseMetaRunPayload(base);
-    expect(payload.memory_put_ids).toEqual(["a"]);
+    expect(payload.memory_ops[0]).toMatchObject({ scope: "project:p-1" });
+    expect(payload.turn?.tools["session_read"]).toBe(14);
     expect(payload.branch).toBe("meta/835-1079");
+  });
+
+  it("rejects a put whose evidence names no session", () => {
+    const [put] = base.memory_ops;
+    expect(() =>
+      parseMetaRunPayload({
+        ...base,
+        memory_ops: [
+          { ...put, sources: [{ ...put.sources[0], session_id: undefined }] },
+        ],
+      }),
+    ).toThrow(/memory_ops\[0\]\.sources\[0\]\.session_id/);
   });
 
   it("rejects a failed run with no reason", () => {

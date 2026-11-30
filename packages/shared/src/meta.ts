@@ -1,11 +1,15 @@
 import { ValidationError } from "./errors.js";
+import { ACTORS, type Actor } from "./events.js";
+import { parseMemoryScope, type MemoryScope } from "./memory.js";
 import {
   expectArray,
   expectEnum,
   expectInteger,
+  expectOptionalInteger,
   expectOptionalString,
   expectRecord,
   expectString,
+  expectStringArray,
   isRecord,
 } from "./validation.js";
 
@@ -39,36 +43,135 @@ export type MetaPromotionState = (typeof META_PROMOTION_STATES)[number];
 export const META_RUN_STATUSES = ["completed", "failed"] as const;
 export type MetaRunStatus = (typeof META_RUN_STATUSES)[number];
 
+/**
+ * Where a Memory unit's evidence came from, as the run saw it: the statement
+ * itself and the session it was made in, so the record can be read without
+ * looking every event up again.
+ */
+export interface MetaMemorySource {
+  event_id: string;
+  session_id: string;
+  actor: Actor;
+  stated_at: string;
+  quote: string;
+}
+
+/** One Memory operation the run asserted. */
+export type MetaMemoryOp =
+  | {
+      op: "put";
+      id: string;
+      scope: MemoryScope;
+      supersedes: string[];
+      sources: MetaMemorySource[];
+    }
+  | { op: "retire"; id: string; reason: string };
+
+/** The meta agent's own turn: what it ran on and what it used. */
+export interface MetaTurnSummary {
+  model: string;
+  total_tokens: number;
+  /** Calls per tool name. */
+  tools: Record<string, number>;
+}
+
+/** The candidate commit's size against the base branch. */
+export interface MetaDiffStat {
+  files: number;
+  insertions: number;
+  deletions: number;
+}
+
 export interface MetaRunPayload {
   run_id: string;
   status: MetaRunStatus;
-  /** Exclusive cursor the run started from and the seq it processed through. */
+  /** The range the run processed: seqs, the events at either end, and how
+   * many events and sessions it held. */
   from_seq: number;
   to_seq: number;
+  from_event_id: string;
+  to_event_id: string;
   event_count: number;
+  session_count: number;
   started_at: string;
   finished_at: string;
-  /** Memory units written and retired by this run. */
-  memory_put_ids: string[];
-  memory_retired_ids: string[];
+  memory_ops: MetaMemoryOp[];
+  /** Absent when the agent's turn never finished. */
+  turn?: MetaTurnSummary;
   harness: MetaHarnessOutcome;
   branch?: string;
   commit?: string;
+  diff?: MetaDiffStat;
   test: MetaTestOutcome;
+  test_command?: string;
+  test_ms?: number;
   shadow: MetaShadowOutcome;
   promotion: MetaPromotionState;
-  /** Model messages the run added, so the trajectory can show the meta turn. */
-  model?: string;
+  /** The report the runner wrote for the branch, relative to its report dir. */
+  report?: string;
   error?: string;
 }
 
-function parseStringArray(value: unknown, path: string): string[] {
-  if (value === undefined) {
-    return [];
+function parseMemorySource(value: unknown, path: string): MetaMemorySource {
+  const record = expectRecord(value, path);
+  return {
+    event_id: expectString(record["event_id"], `${path}.event_id`),
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    actor: expectEnum(record["actor"], `${path}.actor`, ACTORS),
+    stated_at: expectString(record["stated_at"], `${path}.stated_at`),
+    quote: expectString(record["quote"], `${path}.quote`, { trim: false }),
+  };
+}
+
+function parseMemoryOp(value: unknown, path: string): MetaMemoryOp {
+  const record = expectRecord(value, path);
+  const op = expectEnum(record["op"], `${path}.op`, ["put", "retire"] as const);
+  if (op === "retire") {
+    return {
+      op,
+      id: expectString(record["id"], `${path}.id`),
+      reason: expectString(record["reason"], `${path}.reason`),
+    };
   }
-  return expectArray(value, path).map((item, index) =>
-    expectString(item, `${path}[${index}]`),
-  );
+  return {
+    op,
+    id: expectString(record["id"], `${path}.id`),
+    scope: parseMemoryScope(record["scope"], `${path}.scope`),
+    supersedes: expectStringArray(record["supersedes"], `${path}.supersedes`),
+    sources: expectArray(record["sources"], `${path}.sources`).map(
+      (source, index) => parseMemorySource(source, `${path}.sources[${index}]`),
+    ),
+  };
+}
+
+function parseTurn(value: unknown, path: string): MetaTurnSummary {
+  const record = expectRecord(value, path);
+  const tools = expectRecord(record["tools"], `${path}.tools`);
+  return {
+    model: expectString(record["model"], `${path}.model`),
+    total_tokens: expectInteger(record["total_tokens"], `${path}.total_tokens`, {
+      min: 0,
+    }),
+    tools: Object.fromEntries(
+      Object.entries(tools).map(([name, count]) => [
+        name,
+        expectInteger(count, `${path}.tools.${name}`, { min: 0 }),
+      ]),
+    ),
+  };
+}
+
+function parseDiff(value: unknown, path: string): MetaDiffStat {
+  const record = expectRecord(value, path);
+  return {
+    files: expectInteger(record["files"], `${path}.files`, { min: 0 }),
+    insertions: expectInteger(record["insertions"], `${path}.insertions`, {
+      min: 0,
+    }),
+    deletions: expectInteger(record["deletions"], `${path}.deletions`, {
+      min: 0,
+    }),
+  };
 }
 
 export function parseMetaRunPayload(
@@ -78,8 +181,15 @@ export function parseMetaRunPayload(
   const record = expectRecord(value, path);
   const branch = expectOptionalString(record["branch"], `${path}.branch`);
   const commit = expectOptionalString(record["commit"], `${path}.commit`);
-  const model = expectOptionalString(record["model"], `${path}.model`);
   const error = expectOptionalString(record["error"], `${path}.error`);
+  const testCommand = expectOptionalString(
+    record["test_command"],
+    `${path}.test_command`,
+  );
+  const testMs = expectOptionalInteger(record["test_ms"], `${path}.test_ms`, {
+    min: 0,
+  });
+  const report = expectOptionalString(record["report"], `${path}.report`);
   if (record["status"] === "failed" && error === undefined) {
     throw new ValidationError(
       `${path}.error`,
@@ -93,20 +203,25 @@ export function parseMetaRunPayload(
       min: 0,
     }),
     to_seq: expectInteger(record["to_seq"], `${path}.to_seq`, { min: 0 }),
+    from_event_id: expectString(
+      record["from_event_id"],
+      `${path}.from_event_id`,
+    ),
+    to_event_id: expectString(record["to_event_id"], `${path}.to_event_id`),
     event_count: expectInteger(
       record["event_count"],
       `${path}.event_count`,
       { min: 0 },
     ),
+    session_count: expectInteger(
+      record["session_count"],
+      `${path}.session_count`,
+      { min: 0 },
+    ),
     started_at: expectString(record["started_at"], `${path}.started_at`),
     finished_at: expectString(record["finished_at"], `${path}.finished_at`),
-    memory_put_ids: parseStringArray(
-      record["memory_put_ids"],
-      `${path}.memory_put_ids`,
-    ),
-    memory_retired_ids: parseStringArray(
-      record["memory_retired_ids"],
-      `${path}.memory_retired_ids`,
+    memory_ops: expectArray(record["memory_ops"], `${path}.memory_ops`).map(
+      (op, index) => parseMemoryOp(op, `${path}.memory_ops[${index}]`),
     ),
     harness: expectEnum(
       record["harness"],
@@ -120,9 +235,17 @@ export function parseMetaRunPayload(
       `${path}.promotion`,
       META_PROMOTION_STATES,
     ),
+    ...(record["turn"] === undefined
+      ? {}
+      : { turn: parseTurn(record["turn"], `${path}.turn`) }),
     ...(branch === undefined ? {} : { branch }),
     ...(commit === undefined ? {} : { commit }),
-    ...(model === undefined ? {} : { model }),
+    ...(record["diff"] === undefined
+      ? {}
+      : { diff: parseDiff(record["diff"], `${path}.diff`) }),
+    ...(testCommand === undefined ? {} : { test_command: testCommand }),
+    ...(testMs === undefined ? {} : { test_ms: testMs }),
+    ...(report === undefined ? {} : { report }),
     ...(error === undefined ? {} : { error }),
   };
   return payload;

@@ -6,6 +6,7 @@ import type { HarnessConfig } from "./types.js";
 export interface CommandResult {
   command: readonly string[];
   exit_code: number;
+  duration_ms: number;
   stdout: string;
   stderr: string;
   timed_out: boolean;
@@ -25,6 +26,8 @@ export interface HarnessReport {
   commit: string;
   base_branch: string;
   worktree: string;
+  /** The commit's size against the base branch. */
+  diff: { files: number; insertions: number; deletions: number };
   tests: CommandResult;
   shadow: ShadowReport;
   promotion: "pending" | "rejected";
@@ -38,6 +41,7 @@ function runCommand(
   cwd: string,
   timeoutMs: number,
 ): Promise<CommandResult> {
+  const started = Date.now();
   return new Promise((resolvePromise) => {
     execFile(
       command[0]!,
@@ -58,6 +62,7 @@ function runCommand(
         resolvePromise({
           command: [...command],
           exit_code: code,
+          duration_ms: Date.now() - started,
           stdout,
           stderr,
           timed_out:
@@ -67,6 +72,26 @@ function runCommand(
       },
     );
   });
+}
+
+/**
+ * `git diff --shortstat`: "2 files changed, 18 insertions(+), 4 deletions(-)",
+ * with either count left out when it is zero and nothing at all for no change.
+ */
+export function parseShortStat(text: string): {
+  files: number;
+  insertions: number;
+  deletions: number;
+} {
+  const count = (pattern: RegExp): number => {
+    const match = pattern.exec(text);
+    return match === null ? 0 : Number(match[1]);
+  };
+  return {
+    files: count(/(\d+) files? changed/),
+    insertions: count(/(\d+) insertions?\(\+\)/),
+    deletions: count(/(\d+) deletions?\(-\)/),
+  };
 }
 
 async function git(cwd: string, args: readonly string[]): Promise<string> {
@@ -274,12 +299,20 @@ export class HarnessWorkspace {
       this.config.commandTimeoutMs,
     );
     const shadow = await this.runShadow();
+    const diff = parseShortStat(
+      await git(this.worktree!, [
+        "diff",
+        "--shortstat",
+        `${this.config.baseBranch}...${commit}`,
+      ]),
+    );
     const report: HarnessReport = {
       run_id: this.runId,
       branch: this.branch,
       commit,
       base_branch: this.config.baseBranch,
       worktree: this.worktree!,
+      diff,
       tests,
       shadow,
       promotion:

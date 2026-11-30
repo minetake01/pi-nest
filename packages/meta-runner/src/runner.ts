@@ -15,7 +15,9 @@ import {
   type MemoryPatchResult,
   type MemoryProvider,
   type MemoryScope,
+  type MetaMemoryOp,
   type MetaRunPayload,
+  type MetaTurnSummary,
   type Project,
 } from "@pi-nest/shared";
 import { summarizeEvent } from "@pi-nest/hub-sync";
@@ -31,6 +33,60 @@ import type {
 
 /** The pseudo-session that holds the runner's own history. */
 const META_RUN_SESSION = "meta/runner";
+
+/** The range a run covers, shared by its success and failure records. */
+interface RunRange {
+  runId: string;
+  first: CanonicalEvent;
+  last: CanonicalEvent;
+  eventCount: number;
+  sessionCount: number;
+  startedAt: string;
+}
+
+function rangeFields(range: RunRange) {
+  return {
+    run_id: range.runId,
+    from_seq: range.first.seq ?? 0,
+    to_seq: range.last.seq ?? 0,
+    from_event_id: range.first.event_id,
+    to_event_id: range.last.event_id,
+    event_count: range.eventCount,
+    session_count: range.sessionCount,
+    started_at: range.startedAt,
+  };
+}
+
+/** The patches' operations as the record keeps them: each put with its scope,
+ * what it replaces and where its evidence was said. */
+function memoryOps(
+  patches: ReadonlyArray<{ patch: MemoryPatch }>,
+  sources: ReadonlyMap<string, CanonicalEvent>,
+): MetaMemoryOp[] {
+  return patches.flatMap(({ patch }) =>
+    patch.ops.map((op): MetaMemoryOp => {
+      if (op.op === "retire") {
+        return { op: "retire", id: op.id, reason: op.reason };
+      }
+      return {
+        op: "put",
+        id: op.unit.id,
+        scope: op.unit.scope,
+        supersedes: [...op.unit.supersedes],
+        sources: op.unit.sources.map((source) => {
+          const event = sources.get(source.event_id)!;
+          return {
+            event_id: source.event_id,
+            session_id: event.session_id,
+            actor: event.actor,
+            stated_at: source.stated_at,
+            quote: source.quote,
+          };
+        }),
+      };
+    }),
+  );
+}
 
 class StaticProjectResolver implements ProjectResolverLike {
   async resolve(): Promise<{
@@ -267,20 +323,25 @@ export class MetaRunner {
       toolset,
       prompt: buildPrompt(runId, work, priorRuns, projects),
     };
+    const range: RunRange = {
+      runId,
+      first,
+      last,
+      eventCount: work.length,
+      sessionCount: new Set(work.map((event) => event.session_id)).size,
+      startedAt,
+    };
     // A run that throws still happened: the cursor does not advance and the
     // batch will be replayed, but "this range failed, and why" is the one fact
     // the ops screen needs to tell a stuck runner from an idle one.
+    let turn: MetaTurnSummary;
     try {
-      await this.agent.run(input);
+      turn = await this.agent.run(input);
     } catch (error) {
-      await this.recordFailure({
-        runId,
-        first,
-        last,
-        eventCount: work.length,
-        startedAt,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      await this.recordFailure(
+        range,
+        error instanceof Error ? error.message : String(error),
+      );
       throw error;
     }
     const harnessReport = await toolset.finalizeHarness();
@@ -290,13 +351,11 @@ export class MetaRunner {
       cursor?.last_processed_event_id ?? null,
     );
     await this.recordRun({
-      runId,
-      first,
-      last,
-      eventCount: work.length,
-      startedAt,
+      ...range,
+      turn,
       patches: toolset.appliedPatches,
       report: harnessReport,
+      work,
     });
     return {
       run_id: runId,
@@ -311,48 +370,46 @@ export class MetaRunner {
    * record is never valid evidence for a memory unit, so keeping its own history
    * here cannot turn the runner into a source of truth about the user.
    */
-  private async recordRun(input: {
-    runId: string;
-    first: CanonicalEvent;
-    last: CanonicalEvent;
-    eventCount: number;
-    startedAt: string;
-    patches: ReadonlyArray<{
-      patch: MemoryPatch;
-      result: MemoryPatchResult;
-    }>;
-    report: HarnessReport | null;
-  }): Promise<void> {
+  private async recordRun(
+    input: RunRange & {
+      turn: MetaTurnSummary;
+      patches: ReadonlyArray<{
+        patch: MemoryPatch;
+        result: MemoryPatchResult;
+      }>;
+      report: HarnessReport | null;
+      work: readonly CanonicalEvent[];
+    },
+  ): Promise<void> {
     const now = nowRfc3339();
     // The record describes what the run asserted, not only what changed: a
     // replay that no-ops an identical patch still claimed those units.
-    const patches = input.patches;
+    const report = input.report;
     const payload: MetaRunPayload = {
-      run_id: input.runId,
+      ...rangeFields(input),
       status: "completed",
-      from_seq: input.first.seq ?? 0,
-      to_seq: input.last.seq ?? 0,
-      event_count: input.eventCount,
-      started_at: input.startedAt,
       finished_at: now,
-      memory_put_ids: patches.flatMap((entry) =>
-        entry.patch.ops.flatMap((op) => (op.op === "put" ? [op.unit.id] : [])),
-      ),
-      memory_retired_ids: patches.flatMap((entry) =>
-        entry.patch.ops.flatMap((op) => (op.op === "retire" ? [op.id] : [])),
-      ),
-      harness: input.report === null ? "none" : "branch",
-      ...(input.report === null
+      memory_ops: memoryOps(input.patches, await this.sourceIndex(input)),
+      turn: input.turn,
+      harness: report === null ? "none" : "branch",
+      ...(report === null
         ? {}
-        : { branch: input.report.branch, commit: input.report.commit }),
+        : {
+            branch: report.branch,
+            commit: report.commit,
+            diff: report.diff,
+            test_command: report.tests.command.join(" "),
+            test_ms: report.tests.duration_ms,
+            report: `${report.run_id}.md`,
+          }),
       test:
-        input.report === null || input.report.tests.timed_out
+        report === null || report.tests.timed_out
           ? "skipped"
-          : input.report.tests.exit_code === 0
+          : report.tests.exit_code === 0
             ? "passed"
             : "failed",
-      shadow: input.report === null ? "skipped" : input.report.shadow.status,
-      promotion: input.report === null ? "none" : input.report.promotion,
+      shadow: report === null ? "skipped" : report.shadow.status,
+      promotion: report === null ? "none" : report.promotion,
     };
     const event = createCanonicalEvent({
       session_id: META_RUN_SESSION,
@@ -380,33 +437,21 @@ export class MetaRunner {
     }
   }
 
-  private async recordFailure(input: {
-    runId: string;
-    first: CanonicalEvent;
-    last: CanonicalEvent;
-    eventCount: number;
-    startedAt: string;
-    error: string;
-  }): Promise<void> {
+  private async recordFailure(input: RunRange, error: string): Promise<void> {
     if (this.recordedFailures.has(input.runId)) {
       return;
     }
     const now = nowRfc3339();
     const payload: MetaRunPayload = {
-      run_id: input.runId,
+      ...rangeFields(input),
       status: "failed",
-      from_seq: input.first.seq ?? 0,
-      to_seq: input.last.seq ?? 0,
-      event_count: input.eventCount,
-      started_at: input.startedAt,
       finished_at: now,
-      memory_put_ids: [],
-      memory_retired_ids: [],
+      memory_ops: [],
       harness: "none",
       test: "skipped",
       shadow: "skipped",
       promotion: "none",
-      error: input.error,
+      error,
     };
     const event = createCanonicalEvent({
       session_id: META_RUN_SESSION,
@@ -434,6 +479,39 @@ export class MetaRunner {
       );
     }
   }
+  /**
+   * The events the run's Memory units cite, so the record can say who said it
+   * and in which session. A source outside the run's range is read from the
+   * Hub; one the Hub does not have fails the record, because the Memory
+   * provider would not have accepted it either.
+   */
+  private async sourceIndex(input: {
+    patches: ReadonlyArray<{ patch: MemoryPatch }>;
+    work: readonly CanonicalEvent[];
+  }): Promise<Map<string, CanonicalEvent>> {
+    const index = new Map(input.work.map((event) => [event.event_id, event]));
+    for (const { patch } of input.patches) {
+      for (const op of patch.ops) {
+        if (op.op !== "put") {
+          continue;
+        }
+        for (const source of op.unit.sources) {
+          if (index.has(source.event_id)) {
+            continue;
+          }
+          const event = await this.hub.getEvent(source.event_id);
+          if (event === null) {
+            throw new Error(
+              `Memory unit ${op.unit.id} cites ${source.event_id}, which the Hub does not have`,
+            );
+          }
+          index.set(event.event_id, event);
+        }
+      }
+    }
+    return index;
+  }
+
   private memoryFor(projects: readonly Project[]): MemoryProvider {
     return new BlobMemoryProvider({
       reader: this.hub,

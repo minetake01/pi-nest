@@ -229,6 +229,14 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&meta, "中断 · timeout"));
     assert!(has(&meta, "meta/835-1079"));
     assert!(has(&meta, "差分あり"));
+    // What the record now carries: scopes, lineage, evidence and the turn.
+    assert!(has(&meta, "project +2 · 置換 1"));
+    assert!(has(&meta, "← 置換 implementation-status-pi-nest"));
+    assert!(has(&meta, "最終的に起動からこのセッションの流し込みまで"));
+    assert!(has(&meta, "pnpm test · 41s"));
+    assert!(has(&meta, "2 files +18 −4"));
+    assert!(has(&meta, "session_read 14"));
+    assert!(has(&meta, "v0.1.0 · 稼働"));
 
     let memory = run_scene(&dir, "ops-memory");
     assert!(has(&memory, "global-engineering-principles"));

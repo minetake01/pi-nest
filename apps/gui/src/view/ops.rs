@@ -10,7 +10,7 @@ use rune::{El, ScrollSpec, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, OpsSelection, OpsTab};
-use crate::model::{MemoryScope, MetaCursor, MetaRun, NodeSummary, truncate};
+use crate::model::{MemoryScope, MetaCursor, MetaMemoryOp, MetaRun, NodeSummary, truncate};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{
@@ -56,10 +56,16 @@ fn header(state: &AppState, k: &Kit) -> El {
         .center_y()
         .child(text("運用").font(k.ty.body_medium).color(k.c.text_base))
         .child(
-            text(format!(
-                "Hub {host} · {}",
-                crate::view::connection_text(state)
-            ))
+            // The drawing's "Hub 192.168.1.101 · v0.1.0 · 稼働 3日": where the
+            // Hub is, which build, and for how long it has been up.
+            text(match &state.hub_info {
+                Ok(info) => format!(
+                    "Hub {host} · v{} · 稼働 {}",
+                    info.version,
+                    crate::view::widgets::uptime(&info.started_at, state.now)
+                ),
+                Err(reason) => format!("Hub {host} · {reason}"),
+            })
             .font(k.ty.small)
             .color(k.c.text_muted),
         )
@@ -562,15 +568,19 @@ fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
     )
 }
 
-/// The record's outcome words, as the screen says them.
-fn test_text(test: &str) -> &'static str {
-    match test {
-        "passed" => "合格",
-        "failed" => "不合格",
-        _ => "—",
+/// `01a2…0b7e`: event ids share their time prefix, so the drawing keeps both
+/// ends of one, where two ids differ.
+fn edge_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    if chars.len() <= 9 {
+        return id.to_owned();
     }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
 }
 
+/// The record's Shadow outcome, as the screen says it.
 fn shadow_text(shadow: &str) -> &'static str {
     match shadow {
         "identical" => "差分なし",
@@ -593,16 +603,34 @@ fn run_state_badge(run: &MetaRun, k: &Kit) -> Option<El> {
     }
 }
 
-/// The Memory patch column: `+2 · 置換 1`. The drawing prefixes the scope
-/// (`project +2`), but a `meta_run` record keeps unit ids only, not their
-/// scopes, so the column says what the record holds.
+/// The Memory patch column, as the drawing writes it: `project +2 · 置換 1`
+/// — puts counted per scope kind, then how many earlier units they replace.
 fn meta_patch_text(run: &MetaRun) -> String {
-    let mut parts = Vec::new();
-    if !run.memory_put_ids.is_empty() {
-        parts.push(format!("+{}", run.memory_put_ids.len()));
+    let mut global = 0;
+    let mut project = 0;
+    let mut replaced = 0;
+    for op in &run.memory_ops {
+        if let MetaMemoryOp::Put {
+            scope, supersedes, ..
+        } = op
+        {
+            if scope == "global" {
+                global += 1;
+            } else {
+                project += 1;
+            }
+            replaced += supersedes.len();
+        }
     }
-    if !run.memory_retired_ids.is_empty() {
-        parts.push(format!("置換 {}", run.memory_retired_ids.len()));
+    let mut parts = Vec::new();
+    if global > 0 {
+        parts.push(format!("global +{global}"));
+    }
+    if project > 0 {
+        parts.push(format!("project +{project}"));
+    }
+    if replaced > 0 {
+        parts.push(format!("置換 {replaced}"));
     }
     parts.join(" · ")
 }
@@ -922,7 +950,7 @@ fn inspector(state: &AppState, k: &Kit) -> El {
         Some(OpsSelection::MetaRun(run_id)) => {
             let run = state.meta_runs.iter().find(|run| &run.run_id == run_id);
             body = match run {
-                Some(run) => meta_detail(run, k),
+                Some(run) => meta_detail(state, run, k),
                 None => body.child(
                     text("この実行記録はまだ読み込まれていません")
                         .font(k.ty.small)
@@ -954,6 +982,11 @@ fn detail_head(title: &str, tint: Option<rune::Color>, k: &Kit) -> El {
         line = line.child(dot(tint));
     }
     line.child(text(title).font(k.ty.small_medium).color(k.c.text_base))
+}
+
+/// A heading with a quiet note after it: `Memory patch  project · 2 件`.
+fn detail_head_with(title: &str, note: &str, k: &Kit) -> El {
+    detail_head(title, None, k).child(muted(note.to_owned(), k))
 }
 
 fn node_detail(state: &AppState, k: &Kit) -> El {
@@ -1151,7 +1184,162 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
     body
 }
 
-fn meta_detail(run: &MetaRun, k: &Kit) -> El {
+/// The drawing's Memory patch block: a heading with the scope and count, then
+/// each unit with what it replaces and the statement it rests on, whose
+/// source opens the session it was said in.
+fn memory_patch_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
+    let puts: Vec<_> = run
+        .memory_ops
+        .iter()
+        .filter_map(|op| match op {
+            MetaMemoryOp::Put {
+                id,
+                scope,
+                supersedes,
+                sources,
+            } => Some((id, scope, supersedes, sources)),
+            MetaMemoryOp::Retire { .. } => None,
+        })
+        .collect();
+    let retires: Vec<_> = run
+        .memory_ops
+        .iter()
+        .filter_map(|op| match op {
+            MetaMemoryOp::Retire { id, reason } => Some((id, reason)),
+            MetaMemoryOp::Put { .. } => None,
+        })
+        .collect();
+    let scopes: std::collections::BTreeSet<String> = puts
+        .iter()
+        .map(|(_, scope, _, _)| scope_label(state, scope))
+        .collect();
+    let mut block = col().w_full().gap(space::S1).child(detail_head_with(
+        "Memory patch",
+        &format!(
+            "{} · {} 件",
+            scopes.into_iter().collect::<Vec<_>>().join(", "),
+            puts.len()
+        ),
+        k,
+    ));
+    if puts.is_empty() && retires.is_empty() {
+        return block.child(muted("この実行は Memory を変更していません".to_owned(), k));
+    }
+    for (index, (id, _, supersedes, sources)) in puts.into_iter().enumerate() {
+        // The drawing's `.unit`: the id, then what it replaces, in one
+        // wrapping line, so a long id pushes the lineage down, not over it.
+        let mut unit = col().w_full().child(
+            text(id.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .w_full()
+                .wrap_anywhere(),
+        );
+        for old in supersedes {
+            unit = unit.child(
+                text(format!("← 置換 {old}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .w_full()
+                    .wrap_anywhere(),
+            );
+        }
+        block = block.child(if index > 0 { unit.mt(space::S3) } else { unit });
+        for source in sources {
+            let session = source.session_id.clone();
+            let event = source.event_id.clone();
+            let title = state
+                .sessions
+                .iter()
+                .find(|summary| summary.session_id == source.session_id)
+                .map(|summary| state.session_title(summary))
+                .unwrap_or_else(|| crate::model::short_id(&source.session_id));
+            let speaker = match source.actor.as_str() {
+                "user" => "人間",
+                "agent" => "エージェント",
+                other => other,
+            };
+            block = block.child(
+                quote(
+                    &format!("「{}」", source.quote),
+                    Some(&format!(
+                        "{speaker} · {} · {title} →",
+                        crate::view::widgets::local_date_time(&source.stated_at)
+                    )),
+                    k.c.text_faint,
+                    k.c.layer_02,
+                    k,
+                )
+                .on_press_tx(move |s: &mut AppState, tx| {
+                    s.open_event_in_trajectory(session.clone(), event.clone(), tx)
+                }),
+            );
+        }
+    }
+    for (id, reason) in retires {
+        block = block.child(muted(format!("廃止 {id} · {reason}"), k));
+    }
+    block
+}
+
+/// The drawing's harness block: the branch, the commit and its size, the
+/// test with its command and time, the Shadow comparison, the report.
+fn harness_detail(run: &MetaRun, k: &Kit) -> El {
+    let mut commit = run.commit.clone().unwrap_or_else(|| "—".to_owned());
+    commit.truncate(7);
+    if let Some(diff) = &run.diff {
+        commit = format!(
+            "{commit} · {} files +{} −{}",
+            diff.files, diff.insertions, diff.deletions
+        );
+    }
+    let test_line = {
+        let mut line = row().gap(space::S2).center_y();
+        line = line.child(match run.test.as_str() {
+            "passed" => badge("合格", Tone::Ok, k),
+            "failed" => badge("不合格", Tone::Error, k),
+            _ => muted("—".to_owned(), k),
+        });
+        if let Some(command) = &run.test_command {
+            let took = run
+                .test_ms
+                .map(|ms| format!(" · {}", short_duration((ms / 1000) as i64)))
+                .unwrap_or_default();
+            line = line.child(
+                text(format!("{command}{took}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_base),
+            );
+        }
+        line
+    };
+    let mut block = col()
+        .w_full()
+        .gap(space::S1)
+        .child(detail_head("harness", None, k))
+        .child(kv(
+            "ブランチ",
+            run.branch.as_deref().unwrap_or("—"),
+            measure::KV_KEY_OPS,
+            true,
+            k,
+        ))
+        .child(kv("commit", &commit, measure::KV_KEY_OPS, true, k))
+        .child(kv_el("テスト", test_line, measure::KV_KEY_OPS, k))
+        .child(kv(
+            "Shadow",
+            shadow_text(&run.shadow),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ));
+    if let Some(report) = &run.report {
+        block = block.child(kv("レポート", report, measure::KV_KEY_OPS, true, k));
+    }
+    block
+}
+
+fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
     let duration = crate::view::widgets::seconds_between(&run.started_at, &run.finished_at)
         .map(short_duration)
         .unwrap_or_else(|| "—".to_owned());
@@ -1166,86 +1354,76 @@ fn meta_detail(run: &MetaRun, k: &Kit) -> El {
         head = head.child(state_badge);
     }
     let mut body = col().w_full().gap(space::S1).child(head.mt(0.0));
+    // 入力 / 実行 / カーソル, as the drawing's first block.
+    let mut ran = format!(
+        "{} – {} · {}",
+        stamp(&run.started_at),
+        stamp(&run.finished_at),
+        duration
+    );
+    if let Some(turn) = &run.turn {
+        ran = format!(
+            "{ran} · {} · {} tok",
+            turn.model,
+            crate::model::short_tokens(turn.total_tokens)
+        );
+    }
     body = body
         .child(kv(
             "入力",
             &format!(
-                "seq {}–{} · {} 件",
-                run.from_seq, run.to_seq, run.event_count
+                "seq {}–{} · {} 件 · {} セッション",
+                run.from_seq, run.to_seq, run.event_count, run.session_count
             ),
             measure::KV_KEY_OPS,
             false,
             k,
         ))
-        .child(kv(
+        .child(kv_el(
             "実行",
+            text(ran)
+                .font(k.ty.small.lh(size::KV_LINE))
+                .color(k.c.text_base)
+                .wrap_anywhere(),
+            measure::KV_KEY_OPS,
+            k,
+        ))
+        .child(kv(
+            "カーソル",
             &format!(
-                "{} – {} · {}",
-                stamp(&run.started_at),
-                crate::view::widgets::local_time(&run.finished_at),
-                duration
+                "{} → {}",
+                edge_id(&run.from_event_id),
+                edge_id(&run.to_event_id)
             ),
             measure::KV_KEY_OPS,
-            false,
-            k,
-        ))
-        .child(kv(
-            "モデル",
-            run.model.as_deref().unwrap_or("—"),
-            measure::KV_KEY_OPS,
             true,
             k,
         ));
-    body = body.child(detail_head("Memory patch", None, k));
-    if run.memory_put_ids.is_empty() && run.memory_retired_ids.is_empty() {
-        body = body.child(muted("この実行は Memory を変更していません".to_owned(), k));
+    body = body.child(memory_patch_detail(state, run, k));
+    if run.harness == "branch" {
+        body = body.child(harness_detail(run, k));
     }
-    for id in &run.memory_put_ids {
-        body = body.child(
-            text(truncate(id, 40))
-                .font(k.ty.mono)
-                .color(k.c.text_muted)
-                .w_full(),
-        );
-    }
-    for id in &run.memory_retired_ids {
-        body = body.child(
-            text(format!("退役 {}", truncate(id, 34)))
-                .font(k.ty.mono)
-                .color(k.c.text_faint)
-                .w_full(),
-        );
-    }
-    body = body.child(detail_head("harness", None, k));
-    body = body
-        .child(kv(
-            "ブランチ",
-            run.branch.as_deref().unwrap_or("—"),
+    if let Some(turn) = &run.turn {
+        let tools = turn
+            .tools
+            .iter()
+            .map(|(name, count)| format!("{name} {}", count.as_u64().unwrap_or(0)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        body = body.child(detail_head("meta の会話", None, k)).child(kv_el(
+            "ツール",
+            text(if tools.is_empty() {
+                "なし".to_owned()
+            } else {
+                tools
+            })
+            .font(k.ty.small.lh(size::KV_LINE))
+            .color(k.c.text_base)
+            .wrap_anywhere(),
             measure::KV_KEY_OPS,
-            true,
-            k,
-        ))
-        .child(kv(
-            "commit",
-            run.commit.as_deref().unwrap_or("—"),
-            measure::KV_KEY_OPS,
-            true,
-            k,
-        ))
-        .child(kv(
-            "テスト",
-            test_text(&run.test),
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ))
-        .child(kv(
-            "Shadow",
-            shadow_text(&run.shadow),
-            measure::KV_KEY_OPS,
-            false,
             k,
         ));
+    }
     if let Some(error) = &run.error {
         body = body.child(detail_head("結果", None, k)).child(quote(
             error,

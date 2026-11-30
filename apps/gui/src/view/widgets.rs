@@ -174,7 +174,13 @@ pub fn quote(body: &str, source: Option<&str>, tint: Color, fill: Color, k: &Kit
                 .wrap_anywhere(),
         );
     if let Some(source) = source {
-        content = content.child(text(source).font(k.ty.small).color(k.c.text_accent));
+        content = content.child(
+            text(source)
+                .font(k.ty.small)
+                .color(k.c.text_accent)
+                .w_full()
+                .wrap_anywhere(),
+        );
     }
     row()
         .w_full()
@@ -250,6 +256,17 @@ pub fn local_time(ts: &str) -> String {
         })
 }
 
+/// "11/29 17:23" — when a statement was made, for evidence that can be days old.
+pub fn local_date_time(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%m/%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "—".to_owned())
+}
+
 pub fn clock(ts: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(ts)
         .map(|time| {
@@ -300,6 +317,23 @@ pub fn relative_time(ts: &str, now: f64) -> String {
     let seconds = (now as i64) - when.timestamp();
     if seconds < 60 {
         "たった今".to_owned()
+    } else if seconds < 3600 {
+        format!("{}分", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}時間", seconds / 3600)
+    } else {
+        format!("{}日", seconds / 86_400)
+    }
+}
+
+/// "3日" — how long something has been running since `ts`.
+pub fn uptime(ts: &str, now: f64) -> String {
+    let Some(when) = parse_ts(ts) else {
+        return "—".to_owned();
+    };
+    let seconds = (now as i64) - when.timestamp();
+    if seconds < 60 {
+        format!("{}秒", seconds.max(0))
     } else if seconds < 3600 {
         format!("{}分", seconds / 60)
     } else if seconds < 86_400 {
