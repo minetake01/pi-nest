@@ -60,6 +60,7 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             ));
         }
         "inbox-many" => inbox_many(state),
+        "design" => design(state),
         _ => {}
     }
 }
@@ -1180,5 +1181,354 @@ fn inbox_many(state: &mut AppState) {
         );
         summary.title = Some(format!("セッション {index} の作業"));
         state.sessions.push(summary);
+    }
+}
+
+/// The scene the design drawings show, reproduced: two nodes, three sessions
+/// that want attention, five projects in 最近 (two of them folded shut), and the
+/// transcript the chat drawing carries. It exists to compare the drawing and the
+/// window side by side, so its content is the drawing's, not the Hub's.
+fn design(state: &mut AppState) {
+    let now = state.now as i64;
+    let stamp = |minutes_ago: i64| -> String {
+        let when = chrono::DateTime::from_timestamp(now - minutes_ago * 60, 0)
+            .unwrap_or_default()
+            .with_timezone(&chrono::Utc);
+        when.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    for (id, name) in [
+        ("p-pinest", "pi-nest"),
+        ("p-comment", "comment-translator"),
+        ("p-mc", "1124McInsightMCP"),
+        ("p-tofu", "TofuCraft_Odyssey_MP"),
+        ("p-hfo", "hfoconcert-lp"),
+    ] {
+        state.projects.push(project(id, name));
+    }
+    let mut win = node(
+        "win-main",
+        "windows",
+        true,
+        vec![("p-pinest", Some("D:\\Develop\\pi-nest"))],
+    );
+    win.sessions = vec![
+        "design-chat".to_owned(),
+        "design-1".to_owned(),
+        "design-2".to_owned(),
+    ];
+    state.nodes.push(win);
+    state.nodes.push(node(
+        "mac-sub",
+        "macos",
+        false,
+        vec![("p-pinest", Some("/Users/minet/pi-nest"))],
+    ));
+
+    let push = |state: &mut AppState,
+                id: &str,
+                project: &str,
+                title: &str,
+                status: &str,
+                needs_human: bool,
+                minutes_ago: i64| {
+        let mut summary = summary(
+            id,
+            "win-main",
+            Some(project),
+            status,
+            needs_human,
+            Some("D:\\Develop\\pi-nest"),
+            &stamp(minutes_ago),
+        );
+        summary.title = Some(title.to_owned());
+        state.sessions.push(summary);
+    };
+    push(
+        state,
+        "design-needs",
+        "p-pinest",
+        "Hub の購読解除をどう設計するか",
+        "needs_human",
+        true,
+        2,
+    );
+
+    push(
+        state,
+        "design-mc",
+        "p-mc",
+        "Minecraft 最新ビルドの動作確認",
+        "active",
+        false,
+        41,
+    );
+    push(
+        state,
+        "design-mac",
+        "p-pinest",
+        "E2E が macOS で失敗する原因",
+        "active",
+        false,
+        3,
+    );
+    push(
+        state,
+        "design-1",
+        "p-pinest",
+        "ノードがオフラインになる問題",
+        "idle",
+        false,
+        7 * 60,
+    );
+    push(
+        state,
+        "design-2",
+        "p-pinest",
+        "GitHub にパブリック公開する準備",
+        "idle",
+        false,
+        8 * 60,
+    );
+    push(
+        state,
+        "design-3",
+        "p-pinest",
+        "実装全体のレビュー",
+        "idle",
+        false,
+        10 * 60,
+    );
+    push(
+        state,
+        "design-c1",
+        "p-comment",
+        "Zed エディタに対応させること",
+        "idle",
+        false,
+        3 * 24 * 60,
+    );
+    push(
+        state,
+        "design-c2",
+        "p-comment",
+        "名前空間を minetake にできるか",
+        "idle",
+        false,
+        3 * 24 * 60,
+    );
+    push(
+        state,
+        "design-c3",
+        "p-comment",
+        "markdown や選択範囲も翻訳",
+        "idle",
+        false,
+        3 * 24 * 60,
+    );
+    push(
+        state,
+        "design-c4",
+        "p-comment",
+        "コメントや文字列をホバー時に翻訳",
+        "idle",
+        false,
+        4 * 24 * 60,
+    );
+    push(
+        state,
+        "design-m1",
+        "p-mc",
+        "Minecraft のチャンク取得が遅い",
+        "idle",
+        false,
+        2 * 24 * 60,
+    );
+    push(
+        state,
+        "design-m2",
+        "p-mc",
+        "/audit-inconsistencies の結果対応",
+        "idle",
+        false,
+        3 * 24 * 60,
+    );
+    push(
+        state,
+        "design-m3",
+        "p-mc",
+        "GitHub Actions の E2E が失敗",
+        "idle",
+        false,
+        3 * 24 * 60,
+    );
+    for index in 0..5 {
+        let id = format!("design-t{index}");
+        let mut summary = summary(
+            &id,
+            "win-main",
+            Some("p-tofu"),
+            "idle",
+            false,
+            Some("D:\\Develop\\tofu"),
+            &stamp(5 * 24 * 60),
+        );
+        summary.title = Some(format!("Tofu の作業 {index}"));
+        state.sessions.push(summary);
+    }
+    for index in 0..12 {
+        let id = format!("design-h{index}");
+        let mut summary = summary(
+            &id,
+            "win-main",
+            Some("p-hfo"),
+            "idle",
+            false,
+            Some("D:\\Develop\\hfoconcert"),
+            &stamp(6 * 24 * 60),
+        );
+        summary.title = Some(format!("hfoconcert の作業 {index}"));
+        state.sessions.push(summary);
+    }
+    state
+        .collapsed_projects
+        .insert("TofuCraft_Odyssey_MP".to_owned());
+    state.collapsed_projects.insert("hfoconcert-lp".to_owned());
+
+    // The transcript the chat drawing carries.
+    let session = "design-chat";
+    let node_id = "win-main";
+    let mut events = vec![meta_event(session, node_id, "D:\\Develop\\pi-nest")];
+    events.push(user_event(
+        session,
+        "d-u1",
+        node_id,
+        &stamp(12),
+        "GUI を改善したいので、取れる情報をすべて取って分析してもらえますか？",
+    ));
+    events.push(assistant_event(
+        session,
+        "d-a1",
+        node_id,
+        &stamp(11),
+        json!([{ "type": "text", "text": "まずワークスペースの構成と、実 Hub のデータ量を確認します。" }]),
+        "toolUse",
+    ));
+    events.push(tool_result_event(
+        session,
+        "d-t1",
+        "d-a1",
+        node_id,
+        &stamp(11),
+        "call-1",
+        "pwsh",
+        "git status",
+        false,
+    ));
+    events.push(tool_result_event(
+        session,
+        "d-t2",
+        "d-a1",
+        node_id,
+        &stamp(10),
+        "call-2",
+        "read",
+        "README.md",
+        false,
+    ));
+    events.push(tool_result_event(
+        session,
+        "d-t3",
+        "d-a1",
+        node_id,
+        &stamp(9),
+        "call-3",
+        "bash",
+        "git push origin main",
+        false,
+    ));
+    events.push(event(
+        "d-guard",
+        session,
+        &stamp(9),
+        "guard",
+        "guard_decision",
+        json!({
+            "mode": "active",
+            "outcome": "block",
+            "action": "git.push",
+            "detail": "人間のレビュー前に実行できません",
+            "tool_name": "bash",
+            "tool_call_id": "call-3",
+            "command": "git push origin main"
+        }),
+        node_id,
+        Some("p-pinest"),
+    ));
+    events.push(assistant_event(
+        session,
+        "d-a2",
+        node_id,
+        &stamp(8),
+        json!([{ "type": "text", "text": "実データの集計が終わりました。observer の判定 464 件はすべて失敗しています……" }]),
+        "stop",
+    ));
+    events.push(event(
+        "d-usage",
+        session,
+        &stamp(8),
+        "agent",
+        "turn_usage",
+        json!({
+            "model": "deepseek-v4.1-flash",
+            "input_tokens": 182_000,
+            "output_tokens": 12_400,
+            "cache_read_tokens": 1_204_000,
+            "cache_write_tokens": 41_000,
+            "reasoning_tokens": null,
+            "total_tokens": 11_740_000,
+            "cost_usd": 0.09,
+            "cost_from_provider": true,
+            "turn": 1
+        }),
+        node_id,
+        Some("p-pinest"),
+    ));
+    state.install_fixture(
+        node(
+            "win-main",
+            "windows",
+            true,
+            vec![("p-pinest", Some("D:\\Develop\\pi-nest"))],
+        ),
+        None,
+        summary(
+            session,
+            "win-main",
+            Some("p-pinest"),
+            "active",
+            false,
+            Some("D:\\Develop\\pi-nest"),
+            &stamp(12),
+        ),
+        &events,
+        true,
+    );
+    if let Some(data) = state.data.get_mut(session) {
+        data.summary.title = Some("GUI 改善のための現状分析".to_owned());
+        data.turn = 1;
+        data.model = Some("deepseek-v4.1-flash".to_owned());
+        data.ownership = Some(crate::model::SessionOwnership {
+            node_id: "win-main".to_owned(),
+            generation: 1,
+            writer: None,
+            node_online: true,
+        });
+    }
+    if let Some(state_summary) = state
+        .sessions
+        .iter_mut()
+        .find(|summary| summary.session_id == session)
+    {
+        state_summary.title = Some("GUI 改善のための現状分析".to_owned());
     }
 }

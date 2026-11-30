@@ -91,7 +91,7 @@ pub fn section(label: &str, count: Option<usize>, tone: Option<Color>, k: &Kit) 
         .label(label.to_owned())
         .w_full()
         .h(size::SEC)
-        .px(space::S5)
+        .px(space::S4)
         .gap(space::S2)
         .center_y()
         .child(

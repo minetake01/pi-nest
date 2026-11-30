@@ -7,6 +7,7 @@
 
 pub mod chat;
 mod dialogs;
+mod icons;
 mod inbox;
 mod ops;
 pub mod trajectory;
@@ -134,13 +135,22 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         );
     }
     if data.is_some() {
-        actions = actions.child(
-            Button::new("閉じる")
-                .variant(ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut AppState, tx| s.close_session(tx))
-                .build(k)
-                .key("close-session"),
-        );
+        actions = actions
+            .child(
+                Button::new("閉じる")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press_tx(|s: &mut AppState, tx| s.close_session(tx))
+                    .build(k)
+                    .key("close-session"),
+            )
+            .child(
+                rune_kit::IconButton::new(&crate::view::icons::GEAR)
+                    .label("このセッションの操作")
+                    .variant(rune_kit::IconButtonVariant::Ghost)
+                    .on_press(|s: &mut AppState| s.open_settings())
+                    .build(k)
+                    .key("session-menu"),
+            );
     }
     if data.is_none() {
         actions = actions.child(

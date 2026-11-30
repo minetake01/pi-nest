@@ -17,6 +17,7 @@ use crate::model::{
     ItemKind, NeedsHumanInfo, ProxyInfo, SessionRow, ToolStatus, tool_summary, truncate,
 };
 use crate::tokens::{color, measure, radius, size, space};
+use crate::view::icons;
 use crate::view::widgets::{Tone, badge, evidence_chips, short_duration};
 
 /// How many identical tool calls in a row are worth reading one by one.
@@ -295,7 +296,15 @@ fn render_item(state: &AppState, index: usize) -> El {
             k,
         ),
         ItemKind::Proxy { info } => observer_line(state, info, &item, k),
-        ItemKind::Guard { info } => guard_line(info, &item, k),
+        ItemKind::Guard { info } => {
+            // A decision about a tool call is drawn on that call (the badge and
+            // the red rail); only a decision with no call to hang from is a row.
+            if info.tool_call_id.is_some() {
+                el().key(item.id.clone()).h(0.0)
+            } else {
+                guard_line(info, &item, k)
+            }
+        }
         ItemKind::NeedsHuman { info, .. } => needs_human_card(state, info, &item, k),
         ItemKind::System { kind, text: body } => system_row(kind, body, &item, k),
         ItemKind::Error { text: body } => col()
@@ -655,8 +664,9 @@ fn composer(state: &AppState, k: &Kit) -> El {
             .on_press(|s: &mut AppState| s.cancel_turn())
             .build(k)
     } else {
-        Button::new("↑")
-            .variant(ButtonVariant::Submit)
+        rune_kit::IconButton::new(&icons::ARROW_UP)
+            .label("送信")
+            .variant(rune_kit::IconButtonVariant::Submit)
             .disabled(!can_send || state.draft.text.trim().is_empty())
             .on_press_tx(|s: &mut AppState, tx| s.send_current(tx))
             .build(k)
@@ -700,16 +710,13 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .w_full()
                 .gap(space::S3)
                 .center_y()
-                .child(text("+").font(k.ty.small).color(k.c.text_faint))
-                .child(
-                    text(format!("{model} v"))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                )
+                .child(rune::icon(&icons::PLUS, 10.0).color(k.c.text_faint))
+                .child(text(model).font(k.ty.small).color(k.c.text_muted))
+                .child(rune::icon(&icons::TRIANGLE_DOWN, 9.0).color(k.c.text_faint))
                 .child(spacer())
                 .child(button),
         );
-    box_ = col().w_full().px(space::S5).child(box_);
+    box_ = row().w_full().px(space::S5).justify_center().child(box_);
     if let Some(error) = &state.composer_error {
         box_ = box_.child(text(error).font(k.ty.small).color(k.c.danger.fg));
     }

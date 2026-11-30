@@ -6,12 +6,13 @@
 //! so a thousand sessions cost the same as thirty. A project in 最近 folds shut
 //! and then shows how many sessions it hides.
 
-use rune::{El, col, el, row, spacer, text};
+use rune::{El, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit, Sidebar, TextInput};
 
 use crate::app::{AppState, InboxRow, OpsTab, Screen};
 use crate::model::truncate;
 use crate::tokens::{radius, size, space};
+use crate::view::icons;
 use crate::view::widgets::{Tone, badge_small, chip, dot, relative_time, section, spinner};
 
 pub fn sidebar(state: &AppState, k: &Kit) -> El {
@@ -24,8 +25,14 @@ pub fn sidebar(state: &AppState, k: &Kit) -> El {
         .child(nav_ops(state, k))
         .child(filters(state, k));
 
+    // The design draws the sidebar edge-to-edge: the rows carry their own 12pt
+    // padding, so the list adds none.
     let sidebar = Sidebar::new()
         .row_height(size::ROW)
+        .inset(0.0)
+        .header_padding(0.0, 0.0)
+        .header_gap(0.0)
+        .row_gap(0.0)
         .header(header)
         .footer(footer(state, k));
 
@@ -77,12 +84,27 @@ fn search(state: &AppState, k: &Kit) -> El {
         .px(space::S4)
         .pb(space::S3)
         .child(
-            TextInput::new(&state.inbox_query)
-                .placeholder("セッションを検索")
-                .on_edit(|s: &mut AppState| &mut s.inbox_query)
-                .on_submit(|s: &mut AppState, tx| s.set_inbox_query(tx))
-                .build(k)
-                .key("inbox-search"),
+            // The design's field: one border, the lens inside it, then the
+            // placeholder. Rune's plain field gives the field without a border.
+            row()
+                .w_full()
+                .h(26.0)
+                .px(space::S3)
+                .gap(space::S2)
+                .center_y()
+                .radius(radius::R1)
+                .border(size::HAIRLINE, k.c.border_base)
+                .child(rune::icon(&icons::SEARCH, 12.0).color(k.c.text_faint))
+                .child(
+                    TextInput::new(&state.inbox_query)
+                        .plain()
+                        .placeholder("セッションを検索")
+                        .on_edit(|s: &mut AppState| &mut s.inbox_query)
+                        .on_submit(|s: &mut AppState, tx| s.set_inbox_query(tx))
+                        .build(k)
+                        .key("inbox-search")
+                        .grow(1.0),
+                ),
         )
 }
 
@@ -104,13 +126,10 @@ fn nav_ops(state: &AppState, k: &Kit) -> El {
         .hover_fill(k.c.hover)
         .on_press_tx(|s: &mut AppState, tx| s.open_ops(OpsTab::Overview, tx))
         .child(
-            // The 運用 mark: a small square outline, drawn rather than typed,
-            // so it does not depend on a glyph the bundled fonts may not have.
-            row().w(14.0).center().child(
-                el().size(10.0, 10.0)
-                    .radius(2.0)
-                    .border(size::HAIRLINE, k.c.text_faint),
-            ),
+            row()
+                .w(14.0)
+                .center()
+                .child(rune::icon(&icons::PANEL, 13.0).color(k.c.text_faint)),
         )
         .child(
             text("運用")
@@ -206,15 +225,21 @@ fn build_row(state: &AppState, index: usize) -> El {
                 .key(format!("proj:{name}"))
                 .w_full()
                 .h(size::FOLD)
-                .px(space::S5)
+                .px(space::S4)
                 .gap(space::S2)
                 .center_y()
                 .hover_fill(k.c.hover)
                 .on_press_tx(move |s: &mut AppState, tx| s.toggle_project(name_owned.clone(), tx))
                 .child(
-                    text(if *collapsed { "▸" } else { "▾" })
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
+                    rune::icon(
+                        if *collapsed {
+                            &icons::TRIANGLE_RIGHT
+                        } else {
+                            &icons::TRIANGLE_DOWN
+                        },
+                        10.0,
+                    )
+                    .color(k.c.text_faint),
                 )
                 .child(
                     text(truncate(name, 24))
@@ -342,8 +367,9 @@ fn footer(state: &AppState, k: &Kit) -> El {
             );
     }
     line.child(spacer()).child(
-        Button::new("⚙")
-            .variant(ButtonVariant::Ghost)
+        rune_kit::IconButton::new(&icons::GEAR)
+            .label("設定")
+            .variant(rune_kit::IconButtonVariant::Ghost)
             .on_press(|s: &mut AppState| s.open_settings())
             .build(k)
             .key("settings"),

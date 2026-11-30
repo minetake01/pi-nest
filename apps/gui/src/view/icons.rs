@@ -1,0 +1,65 @@
+//! The marks the design draws, as SVG paths.
+//!
+//! They are vector icons instead of font characters: the bundled families have
+//! no ▸ ▾ ◫ ⌕ or ⚙, and a missing glyph in a UI mark is a hole where a shape
+//! should be. Each icon below is the path the design implies, in a 16-point box,
+//! drawn with `currentColor` so it takes the ink of where it sits.
+
+use rune::Icon;
+
+/// ▾ — a section or turn that is open.
+pub static TRIANGLE_DOWN: Icon = Icon {
+    name: "pinest-triangle-down",
+    view: 16.0,
+    body: r#"<path d="M4.5 6.25H11.5L8 10.5Z" fill="currentColor"/>"#,
+};
+
+/// ▸ — a section or turn that is closed, and the step marker of a tool call.
+pub static TRIANGLE_RIGHT: Icon = Icon {
+    name: "pinest-triangle-right",
+    view: 16.0,
+    body: r#"<path d="M6.25 4.5V11.5L10.5 8Z" fill="currentColor"/>"#,
+};
+
+/// ◫ — the 運用 mark: a panel with a rail, because the screen is about the
+/// installation rather than the conversation.
+pub static PANEL: Icon = Icon {
+    name: "pinest-panel",
+    view: 16.0,
+    body: r#"<rect x="2.4" y="3.4" width="11.2" height="9.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.2 3.7V12.3" stroke="currentColor" stroke-width="1.2"/>"#,
+};
+
+/// ⌕ — search.
+pub static SEARCH: Icon = Icon {
+    name: "pinest-search",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.3 10.3L13.4 13.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+/// ⚙ — settings, drawn as a hub with eight teeth.
+pub static GEAR: Icon = Icon {
+    name: "pinest-gear",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="1.25 1.9"/>"#,
+};
+
+/// ↑ — send, and the up arrow inside the round send button.
+pub static ARROW_UP: Icon = Icon {
+    name: "pinest-arrow-up",
+    view: 16.0,
+    body: r#"<path d="M8 12.6V4.2M4.6 7.5L8 4.1L11.4 7.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// ＋ — the composer's add mark.
+pub static PLUS: Icon = Icon {
+    name: "pinest-plus",
+    view: 16.0,
+    body: r#"<path d="M8 4.4V11.6M4.4 8H11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+/// → — a link to another screen.
+pub static ARROW_RIGHT: Icon = Icon {
+    name: "pinest-arrow-right",
+    view: 16.0,
+    body: r#"<path d="M3.6 8H12.2M9 4.8L12.4 8L9 11.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};

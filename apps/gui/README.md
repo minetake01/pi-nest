@@ -10,28 +10,37 @@ node directly.
 
 ## What it does
 
-- Left pane: nodes (online/offline), sessions with `needs_human` / `active` /
-  `idle` / `closed` chips, node filter, new-session dialog, unknown-node
-  fallback.
-- Main pane: virtualized transcript with streaming Markdown, collapsible
-  thinking, tool cards, human steer, Proxy `shadow` / `steer` / `needs_human`
-  cards, and inline evidence chips (`event_id` + `quote`).
+- Sidebar (272 pt): the inbox. 要対応, 実行中, then 最近 grouped by project
+  (a project folds shut and then shows its count), one 28-point line per
+  session, a search field, a node filter, and the 運用 entry. The list is
+  virtualised, so a thousand sessions cost the rows on screen.
+- Session screens: `チャット` and `軌跡`.
+  - The chat is a 760-point reading column with a drag rail on each edge: the
+    transcript, runs of tool calls folded after six, a guard stop as a red rail
+    under the call it stopped, compaction as a boundary, and one line of numbers
+    (turns, steps, tokens, cache, cost) under the composer.
+  - The trajectory lays the same record out by turn — health line with badges,
+    lens chips (異常 / 介入 / 文脈 / すべて, counts included, すべて by
+    default), a five-lane time ribbon with its axis, and an inspector that shows
+    the selected row's record: the guard's reply, the judgments about the same
+    step, the stage and latency of each.
+- 運用 (a place, not a tab): node epochs, revisions and start-up probes, the
+  writer lock and fencing generation of running sessions, the Memory each scope
+  holds with its units and retirements, and the meta runs with their cursor.
+  Everything there is read-only, and the inspector follows the row you select.
 - Composer: `session/prompt` while idle, `_session/steering` while a turn is
   running, `session/cancel` via the Stop button. Enter sends, Shift+Enter adds a
   newline, and IME composition is respected.
 - Closed sessions are read-only in this version.
-- Silent `_proxy/event` decisions are stored but hidden unless the sidebar's
-  "silent ログ" switch (or `--show-silent`) is on.
-- `needs_human` options insert text into the composer; they never send on their
-  own.
+- `needs_human` is both said and delivered: an OS notification (Windows toast,
+  macOS notification) when the window is not in front, and a click brings that
+  session up. The notification carries the session id; the click reaches the app
+  through `pinest://` when it is not running.
 - `entry` events whose payload the node offloaded to a blob are fetched from
   `GET /api/blobs/<percent-encoded key>`. The recorded `payload.text` is shown
-  while the fetch is in flight, then the canonical entry replaces it in place,
-  so thinking, tool arguments and tool results survive the 256 KiB threshold.
+  while the fetch is in flight, then the canonical entry replaces it in place.
   Each blob is verified against the recorded `sha256`; a mismatch or a failed
-  fetch removes the placeholder and shows a session error with 再読込 rather
-  than rendering unverified bytes.
-
+  fetch removes the placeholder and shows a session error with 再読込.
 ## Connection sources
 
 Precedence:
@@ -183,7 +192,10 @@ cargo run --release --features visual-testing -- `
 ```
 
 Scenes: `empty`, `settings`, `mixed`, `new-session`, `conversation`, `proxy`,
-`needs-human`, `streaming`, `closed`, `long`. `--list-scenes` prints them.
+`needs-human`, `streaming`, `closed`, `long`, `trajectory`, `ops`,
+`ops-memory`, `ops-meta`, `inbox-many`, `design`. `design` reproduces the
+drawing's own content (two nodes, four sections, the drawn transcript), which is
+what the layout verification measures. `--list-scenes` prints them.
 
 `--tree` is a JSON element tree (keys, labels, text, rects, `warnings`,
 `title`). The integration test asserts those strings and also checks that every
@@ -229,6 +241,31 @@ normalization, runtime-env token/node mapping, run-mode guards, node backoff
 and the tray menu. `tests/local_node_guard.rs` runs a headless scene with a
 temporary node log and asserts the local supervisor never creates it.
 
+## The design the screens follow
+
+The three screens are drawn from one design (`chat.html`, `side.html`,
+`traj-ideal.html`, `ops.html`), and the window uses that design's own scale:
+2/4/8/12/16/24 spacing, 28-point list rows, 26-point event rows, 30-point turn
+headers and section labels, a 44-point title bar, a 30-point tab strip, a
+272-point sidebar, a 760-point conversation column, a 34-point health and lens
+row, and 380/400-point inspectors. `src/tokens.rs` is that scale; no view
+invents a number.
+
+Icons are SVG paths (`src/view/icons.rs`, `rune::icon`): the bundled families
+have no ▸ ▾ ◫ ⌕ or ⚙, and a missing glyph in a UI mark is a hole.
+
+Two checks keep the screens on the design:
+
+```powershell
+pwsh -File scripts/verify-layout.ps1   # design numbers vs the app's element tree
+cargo test --test visual               # every scene renders and says what it must
+```
+
+`scripts/verify-layout.ps1` renders `design`, `trajectory` and `ops` and compares
+22 landmark sizes with the design's numbers (within 1 pt). The `design` scene
+reproduces the drawing's own content — two nodes, four sections, the drawn
+transcript — so a screenshot of it can be held beside the drawing.
+
 ## Known limits (frozen Hub contract)
 
 - There is no tail/before cursor and no unsubscribe. History is read from the
@@ -249,6 +286,12 @@ temporary node log and asserts the local supervisor never creates it.
   `pi-node`'s SIGINT/SIGTERM handlers are not delivered by that call, so a GUI
   quit may not record a final `session_end`; the Job Object guarantee is the
   priority. A graceful IPC shutdown would need a `packages/pi-node` change.
+- The macOS build is the same code with Rune's AppKit backend; a needs_human
+  notification needs the `.app` bundle (macOS reads the identity from
+  Info.plist), so notification permission and the `pinest://` click come from
+  `scripts/make-macos-app.sh` rather than from a bare binary. macOS is verified
+  by the `macos / arm64` CI job (fmt, clippy, tests, bundle); the scene renderer
+  needs a GPU adapter, so the visual test stays Windows-only.
 - The tray is Rune's `Tray` (Windows `Shell_NotifyIcon`). If the shell refuses
   the icon, the GUI keeps the normal window and disables keep-running rather
   than leaving an invisible process.

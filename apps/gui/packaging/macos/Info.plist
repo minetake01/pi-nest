@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>PiNest</string>
+	<key>CFBundleDisplayName</key>
+	<string>PiNest</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.pinest.gui</string>
+	<key>CFBundleExecutable</key>
+	<string>PiNest</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- The scheme a needs_human notification click comes back on; it matches
+	     the scheme main.rs names with rune::url_schemes and rune_notify's
+	     Identity::activation. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.pinest.gui</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pinest</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

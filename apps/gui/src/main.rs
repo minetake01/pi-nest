@@ -89,6 +89,10 @@ fn scene_inbox_many(state: &mut app::AppState) {
     fixtures::apply_scene(state, "inbox-many");
 }
 
+fn scene_design(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "design");
+}
+
 fn main() {
     let mode = run_mode::RunMode::detect();
 
@@ -139,6 +143,7 @@ fn main() {
         ("ops-memory", scene_ops_memory),
         ("ops-meta", scene_ops_meta),
         ("inbox-many", scene_inbox_many),
+        ("design", scene_design),
     ];
     spec.setup = Some(|state, waker| state.setup(waker));
     spec.poll = Some(|state, now, tx| state.poll(now, tx));

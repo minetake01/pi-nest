@@ -16,6 +16,7 @@ use rune_kit::{Kit, TextInput};
 use crate::app::{AppState, Lens};
 use crate::model::{GuardInfo, ItemKind, ProxyInfo, SessionData, tool_summary, truncate};
 use crate::tokens::{color, measure, radius, size, space};
+use crate::view::icons;
 use crate::view::widgets::{
     Tone, badge, chip, clock, evidence_chips, kv, kv_el, quote, short_duration, stamp,
 };
@@ -988,13 +989,20 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
                 .hover_fill(k.c.hover)
                 .on_press_tx(move |s: &mut AppState, tx| s.toggle_turn(turn, tx))
                 .child(
-                    text(if collapsed {
-                        format!("> ターン {turn}")
-                    } else {
-                        format!("v ターン {turn}")
-                    })
-                    .font(k.ty.small)
-                    .color(k.c.text_base),
+                    rune::icon(
+                        if collapsed {
+                            &icons::TRIANGLE_RIGHT
+                        } else {
+                            &icons::TRIANGLE_DOWN
+                        },
+                        10.0,
+                    )
+                    .color(k.c.text_faint),
+                )
+                .child(
+                    text(format!("ターン {turn}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_base),
                 )
                 .child(
                     text(truncate(&summary.question, 60))

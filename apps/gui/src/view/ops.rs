@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 use crate::app::{AppState, OpsSelection, OpsTab};
 use crate::model::{MemoryScope, MetaRun, NodeSummary, truncate};
 use crate::tokens::{color, measure, radius, size, space};
+use crate::view::icons;
 use crate::view::widgets::{
     Tone, badge, dot, kv, kv_el, quote, relative_time, short_duration, stamp,
 };
@@ -195,12 +196,18 @@ fn observer_alert(state: &AppState, k: &Kit) -> Option<El> {
                     .truncate(),
             )
             .child(
-                text("該当セッションの軌跡 →")
-                    .font(k.ty.small)
-                    .color(k.c.text_accent)
+                row()
+                    .gap(space::S2)
+                    .center_y()
                     .on_press_tx(move |s: &mut AppState, tx| {
                         s.jump_to_trajectory(first.clone(), tx)
-                    }),
+                    })
+                    .child(
+                        text("該当セッションの軌跡")
+                            .font(k.ty.small)
+                            .color(k.c.text_accent),
+                    )
+                    .child(rune::icon(&icons::ARROW_RIGHT, 11.0).color(k.c.text_accent)),
             ),
     )
 }

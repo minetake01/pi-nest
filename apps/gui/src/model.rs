@@ -2141,6 +2141,9 @@ fn tool_content_text(value: Option<&Value>) -> Option<String> {
 }
 
 pub fn tool_summary(name: &str, args: &Value) -> String {
+    if !args.is_object() {
+        return String::new();
+    }
     let get = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("");
     match name {
         "read" | "write" | "edit" => get("path").to_owned(),
