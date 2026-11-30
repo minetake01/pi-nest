@@ -64,6 +64,11 @@ export interface SessionPluginContext {
   memory: MemoryProvider;
   proxy: ProxyEventSink;
   guard: GuardDecisionSink;
+  /**
+   * The newest canonical event this session made durable. A judgment uses it to
+   * name the step it was about, which is what anchors it in a trajectory.
+   */
+  current_event_id(): string | null;
   steer: ProxySteerSink;
   notify: ProxyNotifier;
   logger?: (message: string) => void;
@@ -80,4 +85,5 @@ export function memoryScopesForProject(
     ? ["global"]
     : ["global", `project:${projectId}`];
 }
+
 

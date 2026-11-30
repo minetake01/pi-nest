@@ -387,6 +387,7 @@ function setup(options: {
     notify: notifier,
     scopes: ["global", "project:p1"],
     session_id: "session-1",
+    current_event_id: () => null,
     project_id: "p1",
     max_consecutive_steers: options.maxConsecutiveSteers ?? 3,
     timeout_ms: options.timeoutMs ?? 1000,
@@ -719,3 +720,4 @@ describe("observer decisions", () => {
     expect(judge.stage1Calls).toEqual([]);
   });
 });
+

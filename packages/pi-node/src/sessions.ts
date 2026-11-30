@@ -308,6 +308,7 @@ export class SessionRuntime {
           throw new Error("guard events are unavailable during the startup probe");
         },
       },
+      current_event_id: () => null,
       steer: {
         async steer(): Promise<never> {
           throw new Error("steering is unavailable during the startup probe");
@@ -644,6 +645,7 @@ export class SessionRuntime {
         appendGuardDecision: (payload) =>
           recorder.appendGuardDecision(payload),
       },
+      current_event_id: () => recorder.lastRecordedEventId(),
       steer: {
         steer: (content, evidence) =>
           this.steer(input.sessionId, "proxy", content, evidence),
@@ -738,4 +740,5 @@ export class SessionRuntime {
 }
 
 export { extractContent, stopReasonFor };
+
 

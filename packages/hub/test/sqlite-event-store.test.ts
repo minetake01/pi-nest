@@ -8,6 +8,7 @@ import {
 import { SqliteHubDatabase } from "../src/db/sqlite.js";
 import {
   makeEvent,
+  needsHumanPayload,
   timestamp,
   withTempDir,
 } from "./support/events.js";
@@ -59,7 +60,7 @@ describe("SqliteHubDatabase event log", () => {
       ts: timestamp(1),
       kind: "needs_human",
       actor: "proxy",
-      payload: { summary: "two" },
+      payload: needsHumanPayload("two"),
     });
     const third = makeEvent({
       session_id: "session-1",
@@ -196,6 +197,7 @@ describe("SqliteHubDatabase event log", () => {
         session_id: "session-2",
         ts: timestamp(1),
         kind: "needs_human",
+        payload: needsHumanPayload(),
         project_id: "p1",
       }),
     );
@@ -236,6 +238,7 @@ describe("SqliteHubDatabase event log", () => {
         ts: timestamp(1),
         kind: "needs_human",
         actor: "proxy",
+        payload: needsHumanPayload(),
       }),
     );
     await database.appendEvent(
@@ -295,3 +298,5 @@ describe("SqliteHubDatabase event log", () => {
     });
   });
 });
+
+

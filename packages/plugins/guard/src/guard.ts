@@ -21,18 +21,8 @@ function commandOf(input: unknown): string | undefined {
   return typeof command === "string" ? command : undefined;
 }
 
-function toolCallIdOf(input: unknown): string | undefined {
-  if (typeof input !== "object" || input === null) {
-    return undefined;
-  }
-  const record = input as { toolCallId?: unknown; id?: unknown };
-  const id =
-    typeof record.toolCallId === "string"
-      ? record.toolCallId
-      : typeof record.id === "string"
-        ? record.id
-        : undefined;
-  return id;
+function toolCallIdOf(event: { toolCallId?: unknown }): string | undefined {
+  return typeof event.toolCallId === "string" ? event.toolCallId : undefined;
 }
 
 const MAX_RECORDED_COMMAND = 2000;
@@ -49,12 +39,11 @@ export function describeGuardDecision(
 function decisionPayload(
   options: GuardExtensionOptions,
   toolName: string,
-  input: unknown,
+  toolCallId: string | undefined,
   command: string,
   decision: Extract<GuardClassification, { kind: "block" | "unverifiable" }>,
   outcome: GuardDecisionPayload["outcome"],
 ): GuardDecisionPayload {
-  const toolCallId = toolCallIdOf(input);
   return {
     mode: options.mode,
     outcome,
@@ -120,7 +109,7 @@ export function createGuardExtension(
           decisionPayload(
             options,
             event.toolName,
-            event.input,
+            toolCallIdOf(event),
             command,
             decision,
             "would_block",
@@ -136,7 +125,7 @@ export function createGuardExtension(
         decisionPayload(
           options,
           event.toolName,
-          event.input,
+          toolCallIdOf(event),
           command,
           decision,
           "block",
@@ -146,3 +135,4 @@ export function createGuardExtension(
     });
   };
 }
+

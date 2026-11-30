@@ -9,6 +9,21 @@ import {
   type HostOs,
 } from "@pi-nest/shared";
 
+/**
+ * A minimal valid `needs_human` payload. The Hub validates this kind on append,
+ * so a fixture that omits its required fields is rejected rather than stored.
+ */
+export function needsHumanPayload(summary = "needs a human"): unknown {
+  return {
+    mode: "shadow",
+    stage: 1,
+    hook: "turn_end",
+    summary,
+    evidence: [],
+    unit_ids: [],
+  };
+}
+
 export function timestamp(index = 0): string {
   return new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
 }
@@ -61,3 +76,4 @@ export async function withTempDir<T>(
     await rm(directory, { recursive: true, force: true });
   }
 }
+

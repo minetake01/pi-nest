@@ -101,6 +101,8 @@ export interface ObserverDependencies {
   notify: ProxyNotifier;
   scopes: MemoryScope[];
   session_id: string;
+  /** Anchors each judgment to the step it observed. */
+  current_event_id: () => string | null;
   project_id: string | null;
   max_consecutive_steers: number;
   timeout_ms: number;
@@ -118,3 +120,4 @@ export interface DecisionContext {
 
 export type ProxyDecision = ProxyDecisionPayload;
 export type ProxyNeedsHuman = ProxyNeedsHumanPayload;
+

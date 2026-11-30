@@ -111,10 +111,12 @@ export function createObserverExtension(
   const turn: {
     toolCalls: Array<{ name: string; input: unknown }>;
     judgedSignature: string | null;
+  judgeStartedAt: number | null;
     recordedThisTurn: boolean;
   } = {
     toolCalls: [],
     judgedSignature: null,
+  judgeStartedAt: null,
     recordedThisTurn: false,
   };
 
@@ -227,8 +229,18 @@ export function createObserverExtension(
   async function recordDecision(
     payload: ProxyDecisionPayload,
   ): Promise<CanonicalEvent> {
-    const event = await deps.proxy.appendProxyDecision(payload);
-    await notifyDecision(event, payload);
+    // Every judgment names the step it was about and how long it took, so a
+    // trajectory can put it under that step instead of guessing from the hook.
+    const target = deps.current_event_id();
+    const anchored: ProxyDecisionPayload = {
+      ...payload,
+      ...(target === null ? {} : { target_event_id: target }),
+      ...(payload.duration_ms === undefined && turn.judgeStartedAt !== null
+        ? { duration_ms: Date.now() - turn.judgeStartedAt }
+        : {}),
+    };
+    const event = await deps.proxy.appendProxyDecision(anchored);
+    await notifyDecision(event, anchored);
     return event;
   }
 
@@ -637,6 +649,7 @@ export function createObserverExtension(
         return;
       }
 
+      turn.judgeStartedAt = Date.now();
       let stage1: Stage1Result;
       try {
         stage1 = await callJudge(ctx, (signal) =>
@@ -793,3 +806,4 @@ export type {
   Stage2Request,
   Stage2Result,
 } from "./types.js";
+

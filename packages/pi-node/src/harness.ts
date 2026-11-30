@@ -90,6 +90,7 @@ export function createHarnessExtension(
     notify: context.notify,
     scopes,
     session_id: context.session_id,
+    current_event_id: context.current_event_id,
     project_id: context.project_id,
     max_consecutive_steers: options.observerMaxSteers,
     timeout_ms: options.observerTimeoutMs,
@@ -105,3 +106,4 @@ export function createHarnessExtension(
     await observer(pi);
   };
 }
+

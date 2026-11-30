@@ -4,7 +4,12 @@ import { LocalFsBlobStore } from "../src/blob/local-fs.js";
 import { SqliteHubDatabase } from "../src/db/sqlite.js";
 import { SessionClosedError } from "../src/errors.js";
 import { Hub } from "../src/hub.js";
-import { makeEvent, timestamp, withTempDir } from "./support/events.js";
+import {
+  makeEvent,
+  needsHumanPayload,
+  timestamp,
+  withTempDir,
+} from "./support/events.js";
 
 describe("Hub session listing", () => {
   it("overlays active writer leases and needs_human events", async () => {
@@ -41,6 +46,7 @@ describe("Hub session listing", () => {
             session_id: "session-1",
             ts: timestamp(1),
             kind: "needs_human",
+            payload: needsHumanPayload(),
           }),
         );
         expect(await hub.listSessions()).toEqual([
@@ -231,3 +237,5 @@ describe("Hub session listing", () => {
     });
   });
 });
+
+
