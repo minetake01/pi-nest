@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+
+  gui:
+    name: gui / windows-x64
+    needs: verify
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/gui
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/gui -> target
+          key: release
+      - run: rustup show
+      - run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "pinest-gui-${{ github.ref_name }}-windows-x64"
+          Compress-Archive -Path target/release/pinest-gui.exe -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip`n" | Set-Content -Encoding ascii -NoNewline SHA256SUMS.txt
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $name = "pinest-gui-$tag-windows-x64"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "$name.zip" SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag --title $tag --generate-notes "$name.zip" SHA256SUMS.txt
+          }

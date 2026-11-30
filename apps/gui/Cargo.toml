@@ -3,6 +3,7 @@ name = "pinest-gui"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 
 # Keep the Rust app self-contained inside the TypeScript monorepo. The Rune
 # [patch.crates-io] table below only applies at a workspace root.
