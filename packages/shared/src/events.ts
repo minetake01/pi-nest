@@ -2,6 +2,9 @@ import {
   parseEntryEventPayload,
   parseSessionMetaPayload,
 } from "./entries.js";
+import { parseGuardDecisionPayload } from "./guard.js";
+import { parseMetaRunPayload } from "./meta.js";
+import { parseProxyDecisionPayload, parseProxyNeedsHumanPayload } from "./proxy.js";
 import { newUuidv7 } from "./ids.js";
 import { isRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
@@ -16,7 +19,7 @@ import {
 } from "./validation.js";
 import { ValidationError } from "./errors.js";
 
-export const ACTORS = ["user", "agent", "proxy", "system"] as const;
+export const ACTORS = ["user", "agent", "proxy", "guard", "system"] as const;
 export type Actor = (typeof ACTORS)[number];
 
 export const EVENT_KINDS = [
@@ -31,6 +34,8 @@ export const EVENT_KINDS = [
   "branch",
   "proxy_decision",
   "needs_human",
+  "guard_decision",
+  "meta_run",
   "session_meta",
   "session_end",
 ] as const;
@@ -170,6 +175,14 @@ export function parseCanonicalEvent<T = unknown>(
       payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
     } else if (kind === "session_end") {
       payload = parseSessionEndPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "guard_decision") {
+      payload = parseGuardDecisionPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "meta_run") {
+      payload = parseMetaRunPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "proxy_decision") {
+      payload = parseProxyDecisionPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "needs_human") {
+      payload = parseProxyNeedsHumanPayload(record["payload"], payloadPath) as T;
     } else {
       payload = record["payload"] as T;
     }

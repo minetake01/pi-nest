@@ -62,6 +62,14 @@ export interface ProxyDecisionPayload {
   reason?: string;
   suppressed?: ProxySuppression;
   error?: string;
+  /**
+   * The canonical event the judgment was about: the newest event of the
+   * session when the hook fired. It anchors the decision to a transcript row so
+   * a trajectory can show it under the step it judged.
+   */
+  target_event_id?: string;
+  /** Judge latency for this decision, so a slow or timed-out call is visible. */
+  duration_ms?: number;
 }
 
 /**
@@ -148,6 +156,16 @@ export function parseProxyDecisionPayload(
     record["evidence"],
     `${path}.evidence`,
   );
+  const targetEventId = expectOptionalString(
+    record["target_event_id"],
+    `${path}.target_event_id`,
+  );
+  const durationMs =
+    record["duration_ms"] === undefined
+      ? undefined
+      : expectInteger(record["duration_ms"], `${path}.duration_ms`, {
+          min: 0,
+        });
 
   if (decision === "steer") {
     if (content === undefined || content.trim().length === 0) {
@@ -178,6 +196,8 @@ export function parseProxyDecisionPayload(
     ...(reason === undefined ? {} : { reason }),
     ...(suppressed === undefined ? {} : { suppressed }),
     ...(error === undefined ? {} : { error }),
+    ...(targetEventId === undefined ? {} : { target_event_id: targetEventId }),
+    ...(durationMs === undefined ? {} : { duration_ms: durationMs }),
   };
 }
 
