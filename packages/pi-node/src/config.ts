@@ -242,7 +242,7 @@ export function loadNodeConfig(
     observerTimeoutMs: positiveInteger(
       env,
       "PI_NEST_NODE_OBSERVER_TIMEOUT_MS",
-      8_000,
+      30_000,
     ),
     observerHistoryLimit: positiveInteger(
       env,

@@ -77,6 +77,12 @@ export interface JudgeContext {
   modelRegistry: ModelRegistry;
   model: PiModel | undefined;
   signal: AbortSignal;
+  /**
+   * Routing id the provider needs to accept the request. Some providers
+   * (opencode-go) reject a request that carries no session id at all, so the
+   * judge must always send one; it is derived from the observed session.
+   */
+  session_id: string;
 }
 
 /** Injected so tests never need a model and the host can pick a small one. */

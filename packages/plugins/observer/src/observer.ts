@@ -161,6 +161,7 @@ export function createObserverExtension(
       modelRegistry: ctx.modelRegistry,
       model: ctx.model,
       signal,
+      session_id: deps.session_id,
     };
   }
 

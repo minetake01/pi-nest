@@ -218,14 +218,26 @@ async function complete(
     },
     {
       signal: context.signal,
+      // Providers that route by conversation reject a request without this,
+      // and the empty answer would then look like a malformed JSON reply.
+      sessionId: `${context.session_id}/observer`,
       ...(options.maxTokens === undefined
         ? {}
         : { maxTokens: options.maxTokens }),
     },
   );
-  return response.content
+  if (response.stopReason === "error" || response.stopReason === "aborted") {
+    throw new Error(
+      `observer judge call failed (${response.stopReason}): ${response.errorMessage ?? "no error message"}`,
+    );
+  }
+  const text = response.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("\n");
+  if (text.trim().length === 0) {
+    throw new Error("observer judge returned no text");
+  }
+  return text;
 }
 
 /**
