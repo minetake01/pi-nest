@@ -6,7 +6,7 @@
 //! so a thousand sessions cost the same as thirty. A project in 最近 folds shut
 //! and then shows how many sessions it hides.
 
-use rune::{El, col, row, spacer, text};
+use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Sidebar, TextInput};
 
 use crate::app::{AppState, InboxRow, OpsTab, Screen};
@@ -122,7 +122,6 @@ fn nav_ops(state: &AppState, k: &Kit) -> El {
         .gap(space::S3)
         .center_y()
         .radius(radius::R1)
-        .fill(if selected { k.c.pressed } else { k.c.page })
         .hover_fill(k.c.hover)
         .on_press_tx(|s: &mut AppState, tx| s.open_ops(OpsTab::Overview, tx))
         .child(
@@ -144,7 +143,12 @@ fn nav_ops(state: &AppState, k: &Kit) -> El {
     if waiting > 0 {
         line = line.child(badge_small(&waiting.to_string(), Tone::Warn, k));
     }
-    line
+    // Only the selection is painted; every other row shows the sidebar.
+    if selected {
+        line.fill(k.c.pressed)
+    } else {
+        line
+    }
 }
 
 fn filters(state: &AppState, k: &Kit) -> El {
@@ -319,9 +323,11 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bo
         .pr(space::S4)
         .gap(space::S3)
         .center_y()
-        .fill(if selected { k.c.pressed } else { k.c.page })
         .hover_fill(k.c.hover)
         .on_press_tx(move |s: &mut AppState, tx| s.select_session(session_id.clone(), tx));
+    if selected {
+        line = line.fill(k.c.pressed);
+    }
     if let Some(mark) = mark {
         line = line.child(row().w(14.0).center().child(mark));
     }
@@ -356,25 +362,38 @@ fn footer(state: &AppState, k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(text("·").font(k.ty.small).color(k.c.text_faint));
+    // The nodes give way before the gear: they truncate, it stays at the edge.
+    let mut nodes = row()
+        .gap(space::S3)
+        .center_y()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .clip_rounded(0.0);
     for node in state.nodes.iter().take(2) {
-        line = line
+        nodes = nodes
             .child(dot(if online(&node.node_id) {
                 k.c.success.fg
             } else {
                 k.c.text_faint
             }))
             .child(
-                text(crate::model::truncate(&node.node_id, 12))
+                text(node.node_id.clone())
                     .font(k.ty.small)
                     .color(k.c.text_muted),
             );
     }
-    line.child(spacer()).child(
-        rune_kit::IconButton::new(&icons::GEAR)
+    line = line.child(nodes);
+    line.child(
+        row()
+            .key("settings")
+            .role("button")
             .label("設定")
-            .variant(rune_kit::IconButtonVariant::Ghost)
+            .w(14.0)
+            .h(14.0)
+            .center()
+            .hit()
             .on_press(|s: &mut AppState| s.open_settings())
-            .build(k)
-            .key("settings"),
+            .child(rune::icon(&icons::GEAR, 12.0).color(k.c.text_muted)),
     )
 }

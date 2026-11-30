@@ -776,6 +776,8 @@ pub struct SessionData {
     pub ownership: Option<SessionOwnership>,
     /// `entry` events whose payload was offloaded to a blob, keyed by event id.
     offloaded: HashMap<String, OffloadedEntry>,
+    /// When each tool call's result was recorded, by tool call id.
+    tool_finished: HashMap<String, String>,
 }
 
 /// A recorded `entry` whose canonical `SessionEntry` lives in a blob.
@@ -833,6 +835,7 @@ impl SessionData {
             model: None,
             ownership: None,
             offloaded: HashMap::new(),
+            tool_finished: HashMap::new(),
         }
     }
 
@@ -1606,7 +1609,55 @@ impl SessionData {
             ItemKind::Tool { tool_call_id, .. } => tool_call_id != &id,
             _ => true,
         });
+        self.tool_finished.insert(id.clone(), event.ts.clone());
         self.upsert_tool(event, &id, &name, Value::Null, status, output, is_error);
+    }
+
+    /// How long the tool call at `index` took. Pi runs one message's calls in
+    /// turn, so a call starts when the previous call of the same message
+    /// finished (the first one when the message was recorded) and ends when
+    /// its result was. `None` while it runs.
+    pub fn tool_duration(&self, index: usize) -> Option<f64> {
+        let (started, finished) = self.tool_span(index)?;
+        let seconds = (finished - started).num_milliseconds() as f64 / 1000.0;
+        (seconds >= 0.0).then_some(seconds)
+    }
+
+    /// How long the calls `first..first + count` took together.
+    pub fn tools_duration(&self, first: usize, count: usize) -> Option<f64> {
+        let (started, _) = self.tool_span(first)?;
+        let (_, finished) = self.tool_span(first + count - 1)?;
+        let seconds = (finished - started).num_milliseconds() as f64 / 1000.0;
+        (seconds >= 0.0).then_some(seconds)
+    }
+
+    fn tool_span(
+        &self,
+        index: usize,
+    ) -> Option<(
+        chrono::DateTime<chrono::FixedOffset>,
+        chrono::DateTime<chrono::FixedOffset>,
+    )> {
+        let parse = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).ok();
+        let finished_of = |item: &TimelineItem| match &item.kind {
+            ItemKind::Tool { tool_call_id, .. } => self
+                .tool_finished
+                .get(tool_call_id)
+                .and_then(|ts| parse(ts)),
+            _ => None,
+        };
+        let item = self.items.get(index)?;
+        let finished = finished_of(item)?;
+        let previous = index
+            .checked_sub(1)
+            .and_then(|before| self.items.get(before))
+            .filter(|before| before.event_id == item.event_id)
+            .and_then(finished_of);
+        let started = match previous {
+            Some(previous) => previous,
+            None => parse(&item.ts)?,
+        };
+        Some((started, finished))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2285,7 +2336,16 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
                 format!("{pattern} in {path}")
             }
         }
-        "bash" | "powershell" => get("command").to_owned(),
+        // A shell call that says what it is for is shown by that; the command
+        // is in the detail.
+        "bash" | "powershell" | "pwsh" => {
+            let description = get("description");
+            if description.is_empty() {
+                get("command").to_owned()
+            } else {
+                description.to_owned()
+            }
+        }
         _ => {
             let text = args.to_string();
             truncate(&text, 80)

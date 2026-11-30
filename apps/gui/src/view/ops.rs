@@ -106,7 +106,12 @@ fn tabs(state: &AppState, k: &Kit) -> El {
 }
 
 fn column(state: &AppState, k: &Kit) -> El {
-    let mut body = col().w_full().grow(1.0).pb(space::S5).gap(0.0);
+    let mut body = col()
+        .w_full()
+        .grow(1.0)
+        .px(space::S5)
+        .pb(space::S5)
+        .gap(0.0);
     if let Some(alert) = observer_alert(state, k) {
         body = body.child(alert);
     }
@@ -170,7 +175,6 @@ fn observer_alert(state: &AppState, k: &Kit) -> Option<El> {
             .key("ops-alert")
             .w_full()
             .h(size::HEAD - 14.0)
-            .mx(space::S5)
             .mt(space::S4)
             .px(space::S4)
             .gap(space::S3)
@@ -217,7 +221,6 @@ fn section_head(title: &str, right: Vec<El>, k: &Kit) -> El {
         .key(format!("ops-section:{title}"))
         .w_full()
         .h(size::SEC + 4.0)
-        .mx(space::S5)
         .mt(space::S4)
         .gap(space::S3)
         .center_y()
@@ -381,7 +384,7 @@ fn probe_section(state: &AppState, k: &Kit) -> El {
     let Some(probe) = &node.probe else {
         return section.child(empty_row("このノードは probe を報告していません", 12, k));
     };
-    let mut rows = col().w_full().px(space::S5).gap(space::S1);
+    let mut rows = col().w_full().gap(space::S1);
     rows = rows
         .child(kv(
             "結果",
@@ -446,7 +449,7 @@ fn cursor_section(state: &AppState, k: &Kit) -> El {
         .first()
         .map(|run| run.event_count)
         .unwrap_or(0);
-    let mut rows = col().w_full().px(space::S5).gap(space::S1);
+    let mut rows = col().w_full().gap(space::S1);
     rows = rows
         .child(kv("カーソル", "meta/global", measure::KV_KEY_OPS, true, k))
         .child(kv("位置", &cursor, measure::KV_KEY_OPS, true, k));
@@ -652,7 +655,6 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
                     .key(format!("memory-unit-{}", unit.id))
                     .w_full()
                     .h(size::ROW)
-                    .mx(space::S5)
                     .gap(space::S3)
                     .center_y()
                     .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
@@ -708,7 +710,6 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
     let mut rows = col().w_full().child(
         row()
             .w_full()
-            .mx(space::S5)
             .px(space::S3)
             .h(size::FOLD)
             .gap(space::S3)
@@ -728,7 +729,6 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
                     .key(format!("memory-unit-full-{}", unit.id))
                     .w_full()
                     .min_h(size::ROW)
-                    .mx(space::S5)
                     .px(space::S3)
                     .gap(space::S3)
                     .center_y()
@@ -751,17 +751,12 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
                     )),
             )
             .child(
-                col()
-                    .w_full()
-                    .mx(space::S5)
-                    .px(space::S3)
-                    .pb(space::S2)
-                    .child(
-                        text(truncate(&unit.content, 200))
-                            .font(k.ty.small)
-                            .color(k.c.text_faint)
-                            .w_full(),
-                    ),
+                col().w_full().px(space::S3).pb(space::S2).child(
+                    text(truncate(&unit.content, 200))
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .w_full(),
+                ),
             );
     }
     for tombstone in &scope.tombstones {
@@ -770,7 +765,6 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
                 .key(format!("memory-tombstone-{}", tombstone.id))
                 .w_full()
                 .h(size::ROW)
-                .mx(space::S5)
                 .px(space::S3)
                 .gap(space::S3)
                 .center_y()
@@ -800,7 +794,6 @@ fn empty_row(message: &str, pad: i32, k: &Kit) -> El {
     row()
         .w_full()
         .h(size::ROW)
-        .mx(space::S5)
         .px(space::S3)
         .pl(pad as f32)
         .child(text(message).font(k.ty.small).color(k.c.text_faint))
@@ -810,7 +803,6 @@ fn row_header(columns: &[(&str, f32)], k: &Kit) -> El {
     let mut line = row()
         .w_full()
         .h(size::FOLD)
-        .mx(space::S5)
         .px(space::S3)
         .gap(space::S3)
         .center_y()
@@ -834,7 +826,6 @@ fn table_row(
     let mut line = row()
         .w_full()
         .h(size::ROW)
-        .mx(space::S5)
         .px(space::S3)
         .gap(space::S3)
         .center_y()

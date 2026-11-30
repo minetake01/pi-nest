@@ -57,6 +57,14 @@ pub static PLUS: Icon = Icon {
     body: r#"<path d="M8 4.4V11.6M4.4 8H11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
 };
 
+/// The running mark: the drawing's `.spin`, a 10pt ring with a 2pt stroke and
+/// its right quarter open. In a 10-unit box so the stroke stays 2.
+pub static SPIN: Icon = Icon {
+    name: "pinest-spin",
+    view: 10.0,
+    body: r#"<path d="M7.83 2.17A4 4 0 1 0 7.83 7.83" fill="none" stroke="currentColor" stroke-width="2"/>"#,
+};
+
 /// → — a link to another screen.
 pub static ARROW_RIGHT: Icon = Icon {
     name: "pinest-arrow-right",

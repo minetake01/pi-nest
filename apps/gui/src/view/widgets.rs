@@ -111,8 +111,12 @@ pub fn section(label: &str, count: Option<usize>, tone: Option<Color>, k: &Kit) 
 
 /// One key/value pair. `key_width` is 88 in the trajectory and 96 in ops.
 pub fn kv(key: &str, value: &str, key_width: f32, mono: bool, k: &Kit) -> El {
+    // The drawing's `.kv` is a grid of 20pt lines (body line-height), so a
+    // row is one line tall whatever the type size, and key and value share it.
     row()
         .w_full()
+        .min_h(size::KV_LINE)
+        .center_y()
         .gap(space::S3)
         .child(
             text(key)
@@ -141,6 +145,7 @@ pub fn kv(key: &str, value: &str, key_width: f32, mono: bool, k: &Kit) -> El {
 pub fn kv_el(key: &str, value: El, key_width: f32, k: &Kit) -> El {
     row()
         .w_full()
+        .min_h(size::KV_LINE)
         .gap(space::S3)
         .child(
             text(key)
@@ -223,10 +228,7 @@ pub fn dot(tint: Color) -> El {
 
 /// A spinner for a session that is running now.
 pub fn spinner(k: &Kit) -> El {
-    rune_kit::Spinner::new()
-        .size(10.0)
-        .color(k.c.text_accent)
-        .build(k)
+    rune::icon(&crate::view::icons::SPIN, 10.0).color(k.c.text_accent)
 }
 
 /// The event id as the screens refer to it: short, prefixed.
@@ -278,6 +280,15 @@ pub fn short_duration(seconds: i64) -> String {
         format!("{}m{:02}s", seconds / 60, seconds % 60)
     } else {
         format!("{seconds}s")
+    }
+}
+
+/// "0.8s" — a tool call's length: tenths under a minute, where calls live.
+pub fn call_duration(seconds: f64) -> String {
+    if seconds < 60.0 {
+        format!("{seconds:.1}s")
+    } else {
+        short_duration(seconds as i64)
     }
 }
 

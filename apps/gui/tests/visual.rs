@@ -185,7 +185,7 @@ fn scenes_have_the_expected_structure_and_text() {
     // The scene the design draws: its own content, with the run folded and the
     // compaction marked, so the drawing and the window can be held together.
     let design = run_scene(&dir, "design");
-    assert!(has(&design, "ほか 10 件のツール呼び出し"));
+    assert!(has(&design, "ほか 12 件のツール呼び出し · 1m04s"));
     assert!(has(&design, "guard: git.push"));
     assert!(has(&design, "compaction · 214k → 18k tok"));
     assert!(has(&design, "GUI 改善のための現状分析"));

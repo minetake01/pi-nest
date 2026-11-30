@@ -1405,62 +1405,57 @@ fn design(state: &mut AppState) {
         &stamp(12),
         "GUI を改善したいので、取れる情報をすべて取って分析してもらえますか？",
     ));
+    // The drawing's run: pwsh 0.8s, read 0.1s, twelve more calls over 1m04s,
+    // then the push the guard stops. Each call is asked for by the assistant
+    // entry and answered by a result entry, the way Pi records them.
+    let at = |seconds_ago: i64| -> String {
+        let when = chrono::DateTime::from_timestamp(now - 11 * 60 + 90 - seconds_ago, 0)
+            .unwrap_or_default()
+            .with_timezone(&chrono::Utc);
+        when.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let at_ms = |seconds_ago: i64, millis: i64| -> String {
+        let when = chrono::DateTime::from_timestamp_millis(
+            (now - 11 * 60 + 90 - seconds_ago) * 1000 + millis,
+        )
+        .unwrap_or_default()
+        .with_timezone(&chrono::Utc);
+        when.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let mut calls = vec![
+        json!({ "type": "text", "text": "まずワークスペースの構成と、実 Hub のデータ量を確認します。" }),
+        json!({ "type": "toolCall", "id": "call-1", "name": "pwsh", "arguments": { "description": "List workspace structure and git status", "command": "git status" } }),
+        json!({ "type": "toolCall", "id": "call-2", "name": "read", "arguments": { "path": "README.md" } }),
+    ];
+    for index in 0..12 {
+        calls.push(json!({ "type": "toolCall", "id": format!("call-x{index}"), "name": "read", "arguments": { "path": "src/lib.rs" } }));
+    }
+    calls.push(json!({ "type": "toolCall", "id": "call-3", "name": "bash", "arguments": { "command": "git push origin main" } }));
     events.push(assistant_event(
         session,
         "d-a1",
         node_id,
-        &stamp(11),
-        json!([{ "type": "text", "text": "まずワークスペースの構成と、実 Hub のデータ量を確認します。" }]),
+        &at(80),
+        Value::Array(calls),
         "toolUse",
     ));
-    events.push(tool_result_event(
-        session,
-        "d-t1",
-        "d-a1",
-        node_id,
-        &stamp(11),
-        "call-1",
-        "pwsh",
-        "git status",
-        false,
-    ));
-    events.push(tool_result_event(
-        session,
-        "d-t2",
-        "d-a1",
-        node_id,
-        &stamp(10),
-        "call-2",
-        "read",
-        "README.md",
-        false,
-    ));
-    // Ten more calls, so the run is long enough to fold the way the drawing
-    // folds one ("ほか 12 件のツール呼び出し · 1m04s").
-    for index in 0..10 {
+    let mut result = |id: &str, call: &str, name: &str, ts: String, text: &str| {
         events.push(tool_result_event(
-            session,
+            session, id, "d-a1", node_id, &ts, call, name, text, false,
+        ));
+    };
+    result("d-t1", "call-1", "pwsh", at_ms(80, 800), "git status");
+    result("d-t2", "call-2", "read", at_ms(80, 900), "README.md");
+    for index in 0..12 {
+        result(
             &format!("d-extra{index}"),
-            "d-a1",
-            node_id,
-            &stamp(10),
             &format!("call-x{index}"),
             "read",
+            at_ms(80 - (index + 1) * 64 / 12, 900),
             "src/lib.rs",
-            false,
-        ));
+        );
     }
-    events.push(tool_result_event(
-        session,
-        "d-t3",
-        "d-a1",
-        node_id,
-        &stamp(9),
-        "call-3",
-        "bash",
-        "git push origin main",
-        false,
-    ));
+    result("d-t3", "call-3", "bash", at(14), "blocked");
     events.push(event(
         "d-guard",
         session,

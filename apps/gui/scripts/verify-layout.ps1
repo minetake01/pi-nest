@@ -35,17 +35,17 @@ $checks = @(
     @{ Scene = "design"; Key = "sec:実行中"; Width = 272; Height = 26; Part = "section label (26)" }
     @{ Scene = "design"; Key = "proj:pi-nest"; Width = 272; Height = 24; Part = "project label (24)" }
     @{ Scene = "design"; Key = "sidebar-footer"; Width = 272; Height = 30; Part = "sidebar footer (30)" }
-    @{ Scene = "design"; Key = "main-header"; Width = 1160; Height = 44; Part = "title bar (44)" }
-    @{ Scene = "design"; Key = "session-tabs"; Width = 1160; Height = 30; Part = "tab strip (30)" }
+    @{ Scene = "design"; Key = "main-header"; Width = 1168; Height = 44; Part = "title bar (44)" }
+    @{ Scene = "design"; Key = "session-tabs"; Width = 1168; Height = 30; Part = "tab strip (30)" }
     @{ Scene = "design"; Key = "chat-column"; Width = 760; Height = $null; Part = "conversation column (760)" }
     @{ Scene = "design"; Key = "composer"; Width = 760; Height = $null; Part = "composer (760)" }
-    @{ Scene = "trajectory"; Key = "traj-health"; Width = 1160; Height = 34; Part = "health line (34)" }
-    @{ Scene = "trajectory"; Key = "traj-lens"; Width = 1160; Height = 34; Part = "lens row (34)" }
+    @{ Scene = "trajectory"; Key = "traj-health"; Width = 1168; Height = 34; Part = "health line (34)" }
+    @{ Scene = "trajectory"; Key = "traj-lens"; Width = 1168; Height = 34; Part = "lens row (34)" }
     @{ Scene = "trajectory"; Key = "traj-lanes"; Width = $null; Height = 102; Part = "ribbon (5*16 + 14 + 8)" }
-    @{ Scene = "trajectory"; Key = "turn:1"; Width = 780; Height = 30; Part = "turn header (30)" }
+    @{ Scene = "trajectory"; Key = "turn:1"; Width = 788; Height = 30; Part = "turn header (30)" }
     @{ Scene = "trajectory"; Key = "traj-detail"; Width = 380; Height = $null; Part = "trajectory inspector (380)" }
-    @{ Scene = "ops"; Key = "ops-head"; Width = 1160; Height = 44; Part = "title bar (44)" }
-    @{ Scene = "ops"; Key = "ops-tabs"; Width = 1160; Height = 30; Part = "tab strip (30)" }
+    @{ Scene = "ops"; Key = "ops-head"; Width = 1168; Height = 44; Part = "title bar (44)" }
+    @{ Scene = "ops"; Key = "ops-tabs"; Width = 1168; Height = 30; Part = "tab strip (30)" }
     @{ Scene = "ops"; Key = "ops-alert"; Width = $null; Height = 30; Part = "alert strip (30)" }
     @{ Scene = "ops"; Key = "ops-detail"; Width = 400; Height = $null; Part = "ops inspector (400)" }
 )

@@ -95,7 +95,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .child(health(state, data, k))
         .child(lens_row(state, data, k))
-        .child(lanes(state, data, k))
+        .child(row().w_full().px(space::S5).child(lanes(state, data, k)))
         .child(
             split.child(
                 row()
@@ -247,7 +247,6 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
     let mut wrap = col()
         .key("traj-lanes")
         .w_full()
-        .mx(space::S5)
         .py(space::S2)
         .radius(radius::R1)
         .border(size::HAIRLINE, k.c.border_base)
@@ -594,18 +593,18 @@ fn inspector(state: &AppState, data: &SessionData, rows: &[TrajRow], k: &Kit) ->
         .child(body)
 }
 
+/// The drawing's `.detail h4`: the verdict badge first, then what it is about.
 fn heading(title: &str, badge_el: Option<El>, k: &Kit) -> El {
     let mut line = row()
         .w_full()
         .mb(space::S3)
         .mt(space::S4)
         .gap(space::S3)
-        .center_y()
-        .child(text(title).font(k.ty.small_medium).color(k.c.text_base));
+        .center_y();
     if let Some(badge_el) = badge_el {
         line = line.child(badge_el);
     }
-    line
+    line.child(text(title).font(k.ty.small_medium).color(k.c.text_base))
 }
 
 fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El> {

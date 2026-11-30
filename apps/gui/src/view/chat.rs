@@ -18,7 +18,7 @@ use crate::model::{
 };
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
-use crate::view::widgets::{Tone, badge, evidence_chips, short_duration};
+use crate::view::widgets::{Tone, badge, call_duration, evidence_chips, short_duration};
 
 /// How many identical tool calls in a row are worth reading one by one.
 pub const FOLD_FROM: usize = 6;
@@ -174,10 +174,11 @@ fn fold_line(state: &AppState, first: usize, count: usize) -> El {
     let Some(item) = data.items.get(first) else {
         return el().h(0.0);
     };
+    // The calls of one assistant message share its timestamp, so the run's
+    // length is what its calls took, not the distance between rows.
     let seconds = data
-        .items
-        .get(first + count)
-        .and_then(|next| crate::view::widgets::seconds_between(&item.ts, &next.ts))
+        .tools_duration(first, count)
+        .map(|seconds| seconds.round() as i64)
         .unwrap_or(0);
     let first_id = item.id.clone();
     row()
@@ -288,6 +289,7 @@ fn render_item(state: &AppState, index: usize) -> El {
             is_error,
         } => tool_line(
             state,
+            index,
             &item,
             tool_call_id,
             name,
@@ -333,6 +335,7 @@ fn render_item(state: &AppState, index: usize) -> El {
 #[allow(clippy::too_many_arguments)]
 fn tool_line(
     state: &AppState,
+    index: usize,
     item: &crate::model::TimelineItem,
     tool_call_id: &str,
     name: &str,
@@ -372,11 +375,21 @@ fn tool_line(
                 .grow(1.0)
                 .truncate(),
         );
-    line = line.child(
-        text(crate::view::widgets::clock(&item.ts))
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-    );
+    // The drawing's right column is how long the call took; the call's clock
+    // is in the trajectory.
+    // A call the guard stopped never ran; the wait until its refusal is not a
+    // duration.
+    if guard.is_none()
+        && let Some(seconds) = state
+            .selected_data()
+            .and_then(|data| data.tool_duration(index))
+    {
+        line = line.child(
+            text(call_duration(seconds))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+    }
     if status == ToolStatus::Running {
         line = line.child(crate::view::widgets::spinner(k));
     }
@@ -661,16 +674,18 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
         } else {
             format!("branch summary · {body}")
         };
-        return row()
-            .key(item.id.clone())
-            .w_full()
-            .h(size::COMP_RULE)
-            .my(space::S5)
-            .gap(space::S3)
-            .center_y()
-            .child(el().grow(1.0).h(1.0).fill(k.c.border_base))
-            .child(text(label).font(k.ty.small).color(k.c.text_faint))
-            .child(el().grow(1.0).h(1.0).fill(k.c.border_base));
+        // Virtual rows are measured by their own box, so the drawing's
+        // `margin: 24px 0` is padding here.
+        return col().key(item.id.clone()).w_full().py(space::S5).child(
+            row()
+                .w_full()
+                .h(size::COMP_RULE)
+                .gap(space::S3)
+                .center_y()
+                .child(dashed_rule(k))
+                .child(text(label).font(k.ty.small).color(k.c.text_faint))
+                .child(dashed_rule(k)),
+        );
     }
     row()
         .key(item.id.clone())
@@ -678,6 +693,14 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
         .min_h(size::E)
         .justify_center()
         .child(text(body).font(k.ty.small).color(k.c.text_faint).w_full())
+}
+
+/// The drawing's `.comp::before/::after`: a 1pt dashed top border.
+fn dashed_rule(k: &Kit) -> El {
+    el().grow(1.0)
+        .h(1.0)
+        .border_sides([size::HAIRLINE, 0.0, 0.0, 0.0], k.c.border_base)
+        .border_dash(3.0, 3.0)
 }
 
 fn composer(state: &AppState, k: &Kit) -> El {

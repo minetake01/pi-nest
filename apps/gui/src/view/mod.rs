@@ -135,6 +135,10 @@ fn shell(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             |s: &mut AppState| &mut s.pane,
             inbox::sidebar(state, k),
         )
+        // The drawing has no card around the content: it meets the sidebar
+        // at a hairline and runs to the window's edges.
+        .flat_main(true)
+        .frame_inset(0.0)
         .build(k)
 }
 
@@ -151,61 +155,49 @@ pub fn connection_text(state: &AppState) -> String {
 fn main_header(state: &AppState, k: &Kit) -> El {
     let data = state.selected_data();
     let summary = state.selected_summary();
-    let title = data
-        .map(|data| data.display_title())
+    // The same name the sidebar row shows, so the two never disagree.
+    let title = summary
+        .map(|summary| state.session_title(summary))
+        .or_else(|| data.map(|data| data.display_title()))
         .unwrap_or_else(|| "セッションを選択".to_owned());
     let mut subtitle = String::new();
     if let Some(summary) = summary {
         let project = state
             .project_name(summary.project_id.as_deref())
             .unwrap_or_else(|| "global".to_owned());
-        let node = state
-            .node(&summary.node_id)
-            .map(|node| {
-                format!(
-                    "{} · {}",
-                    short_id(&node.node_id),
-                    if node.online { "online" } else { "offline" }
-                )
-            })
-            .unwrap_or_else(|| format!("{} · unknown node", short_id(&summary.node_id)));
+        // Online is the default and goes unsaid; only its absence is news.
+        let node = match state.node(&summary.node_id) {
+            Some(node) if node.online => short_id(&node.node_id),
+            Some(node) => format!("{} · オフライン", short_id(&node.node_id)),
+            None => format!("{} · 不明なノード", short_id(&summary.node_id)),
+        };
         subtitle = format!("{project} · {node}");
     }
 
-    let mut actions = row().gap(space::S3).center_y();
+    // The drawing's actions are quiet text links: 再開先 ▾, 閉じる, ⋯.
+    let mut actions = row().gap(space::S4).center_y();
     let status_source = data.map(|data| &data.summary).or(summary);
-    if let Some(summary) = status_source {
-        actions = actions.child(status_chip(&summary.status, summary.needs_human, k));
-    }
     if let Some(data) = data
         && !data.closed
         && data.cwd.is_some()
     {
-        actions = actions.child(
-            Button::new("再開先 v")
-                .variant(ButtonVariant::Outline)
-                .disabled(data.running || data.summary.status == "active")
-                .on_press_tx(|s: &mut AppState, tx| s.resume_selected(tx))
-                .build(k)
-                .key("resume"),
-        );
+        let enabled = !(data.running || data.summary.status == "active");
+        let mut resume = header_action("resume", "再開先", Some(&icons::TRIANGLE_DOWN), enabled, k);
+        if enabled {
+            resume = resume.on_press_tx(|s: &mut AppState, tx| s.resume_selected(tx));
+        }
+        actions = actions.child(resume);
     }
     if data.is_some() {
         actions = actions
             .child(
-                Button::new("閉じる")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press_tx(|s: &mut AppState, tx| s.close_session(tx))
-                    .build(k)
-                    .key("close-session"),
+                header_action("close-session", "閉じる", None, true, k)
+                    .on_press_tx(|s: &mut AppState, tx| s.close_session(tx)),
             )
             .child(
-                rune_kit::IconButton::new(&crate::view::icons::GEAR)
+                header_action("session-menu", "⋯", None, true, k)
                     .label("このセッションの操作")
-                    .variant(rune_kit::IconButtonVariant::Ghost)
-                    .on_press(|s: &mut AppState| s.open_settings())
-                    .build(k)
-                    .key("session-menu"),
+                    .on_press(|s: &mut AppState| s.open_settings()),
             );
     }
     if data.is_none() {
@@ -249,6 +241,35 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         .child(spacer())
         .child(actions)
 }
+/// One of the header's text actions: 12pt muted text, an optional trailing
+/// mark, faint when it cannot be pressed.
+fn header_action(
+    key: &str,
+    label: &str,
+    mark: Option<&'static rune::Icon>,
+    enabled: bool,
+    k: &Kit,
+) -> El {
+    let ink = if enabled {
+        k.c.text_muted
+    } else {
+        k.c.text_faint
+    };
+    let mut action = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .h(size::ROW)
+        .gap(space::S1)
+        .center_y()
+        .hit()
+        .child(text(label.to_owned()).font(k.ty.small).color(ink));
+    if let Some(mark) = mark {
+        action = action.child(rune::icon(mark, 10.0).color(ink));
+    }
+    action.disabled(!enabled)
+}
+
 fn tab_strip(state: &AppState, k: &Kit) -> El {
     let selected = match state.session_tab {
         SessionTab::Chat => "chat",
@@ -276,17 +297,6 @@ fn tab_strip(state: &AppState, k: &Kit) -> El {
             |s: &mut AppState, tx| s.set_session_tab(SessionTab::Trajectory, tx),
             k,
         ))
-        .child(spacer())
-        .child(
-            text(match state.selected_data() {
-                Some(data) if data.stats().generation > 0 => {
-                    format!("gen {}", data.stats().generation)
-                }
-                _ => String::new(),
-            })
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-        )
 }
 fn connection_banner(state: &AppState, k: &Kit) -> El {
     match &state.connection {
