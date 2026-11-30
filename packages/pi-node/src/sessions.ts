@@ -34,6 +34,7 @@ import {
   type ResolvedProject,
 } from "./project-resolver.js";
 import { replayEntries, restoreSession } from "./restore.js";
+import { createTurnUsageExtension } from "./turn-usage.js";
 
 interface PiImage {
   type: "image";
@@ -668,6 +669,7 @@ export class SessionRuntime {
         : { logger: this.deps.logger }),
     };
     const pluginFactory = this.pluginFactoryFor(context);
+    const turnUsage = createTurnUsageExtension(recorder, input.sessionId);
 
     const settingsManager = SettingsManager.create(
       input.cwd,
@@ -683,7 +685,14 @@ export class SessionRuntime {
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
-      extensionFactories: [pluginFactory],
+      extensionFactories: [
+        // The harness runs first so an observer turn_end judgment anchors on the
+        // turn's entry event; usage is accounting that must trail the judgment.
+        async (pi) => {
+          await pluginFactory(pi);
+          await turnUsage(pi);
+        },
+      ],
     });
     await resourceLoader.reload();
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseCanonicalEvent,
   parseGuardDecisionPayload,
   parseMetaRunPayload,
   parseProxyDecisionPayload,
+  parseTurnUsagePayload,
 } from "../src/index.js";
 
 describe("guard_decision payload", () => {
@@ -79,6 +81,87 @@ describe("meta_run payload", () => {
     expect(() =>
       parseMetaRunPayload({ ...base, status: "failed", error: undefined }),
     ).toThrow(/error.*must record why it failed/);
+  });
+});
+
+describe("turn_usage payload", () => {
+  const base = {
+    model: "claude-sonnet-4-5",
+    input_tokens: 1200,
+    output_tokens: 340,
+    cache_read_tokens: 800,
+    cache_write_tokens: 0,
+    reasoning_tokens: 120,
+    total_tokens: 1540,
+    cost_usd: 0.0123,
+    cost_from_provider: true,
+    turn: 3,
+  } as const;
+
+  it("accepts a provider-reported usage record", () => {
+    expect(parseTurnUsagePayload(base)).toEqual(base);
+  });
+
+  it("normalizes an absent model and turn to null", () => {
+    const payload = parseTurnUsagePayload({
+      ...base,
+      model: undefined,
+      turn: undefined,
+      reasoning_tokens: undefined,
+    });
+    expect(payload.model).toBeNull();
+    expect(payload.turn).toBeNull();
+    expect(payload.reasoning_tokens).toBeNull();
+  });
+
+  it("rejects a negative token count", () => {
+    expect(() =>
+      parseTurnUsagePayload({ ...base, input_tokens: -1 }),
+    ).toThrow(/input_tokens/);
+  });
+
+  it("rejects a non-integer token count", () => {
+    expect(() =>
+      parseTurnUsagePayload({ ...base, output_tokens: 1.5 }),
+    ).toThrow(/output_tokens/);
+  });
+
+  it("rejects a negative or non-finite cost", () => {
+    expect(() => parseTurnUsagePayload({ ...base, cost_usd: -0.1 })).toThrow(
+      /cost_usd/,
+    );
+    expect(() =>
+      parseTurnUsagePayload({ ...base, cost_usd: Number.POSITIVE_INFINITY }),
+    ).toThrow(/cost_usd/);
+  });
+
+  it("is validated by parseCanonicalEvent like every other kind", () => {
+    const event = {
+      event_id: "01a229f4-0000-7000-8000-000000000010",
+      session_id: "session-1",
+      parent_session_id: null,
+      ts: "2026-11-30T10:00:00.000Z",
+      actor: "agent",
+      kind: "turn_usage",
+      payload: base,
+      meta: {
+        node_id: "node-1",
+        host_os: "linux",
+        project_id: "p1",
+        git_head: null,
+        generation: 1,
+      },
+    };
+    const parsed = parseCanonicalEvent(event);
+    expect(parsed.kind).toBe("turn_usage");
+    expect(parsed.actor).toBe("agent");
+    expect(parsed.payload).toEqual(base);
+    expect(() =>
+      parseCanonicalEvent({
+        ...event,
+        payload: { ...base, total_tokens: -1 },
+      }),
+    ).toThrow(/total_tokens/);
   });
 });
 

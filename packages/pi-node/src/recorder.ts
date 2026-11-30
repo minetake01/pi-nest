@@ -18,6 +18,7 @@ import {
   type ProxyNeedsHumanPayload,
   type SessionEndPayload,
   type SessionEndReason,
+  type TurnUsagePayload,
   type SteeringActor,
   type SteeringEvidence,
   type EntryEventPayload,
@@ -350,6 +351,31 @@ export class EventRecorder {
         ts: nowRfc3339(),
       }),
     );
+  }
+
+  /**
+   * Turn usage shares the entry tail so a turn's totals cannot land before the
+   * entries they account for. The session id travels with the payload because
+   * the usage hook receives it from the plugin context, and a recorder must not
+   * silently file another session's turn under its own id.
+   */
+  async appendTurnUsage(
+    input: TurnUsagePayload & { session_id: string },
+  ): Promise<CanonicalEvent> {
+    const { session_id: sessionId, ...payload } = input;
+    return this.enqueueWithResult(() => {
+      if (sessionId !== this.options.sessionId) {
+        throw new Error(
+          `Turn usage for session ${sessionId} reached the recorder for ${this.options.sessionId}`,
+        );
+      }
+      return this.appendEvent({
+        actor: "agent",
+        kind: "turn_usage",
+        payload,
+        ts: nowRfc3339(),
+      });
+    });
   }
 
   /** The newest event this recorder made durable, used to anchor judgments. */

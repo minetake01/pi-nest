@@ -8,4 +8,5 @@ export * from "./recorder.js";
 export * from "./restore.js";
 export * from "./runtime.js";
 export * from "./sessions.js";
+export * from "./turn-usage.js";
 export * from "./ws-client.js";

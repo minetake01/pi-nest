@@ -8,6 +8,7 @@ import { parseProxyDecisionPayload, parseProxyNeedsHumanPayload } from "./proxy.
 import { newUuidv7 } from "./ids.js";
 import { isRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
+  expectBoolean,
   expectEnum,
   expectInteger,
   expectJsonValue,
@@ -36,6 +37,7 @@ export const EVENT_KINDS = [
   "needs_human",
   "guard_decision",
   "meta_run",
+  "turn_usage",
   "session_meta",
   "session_end",
 ] as const;
@@ -96,6 +98,31 @@ export interface SessionEndPayload {
   reason: SessionEndReason;
 }
 
+/**
+ * Token and cost accounting for one finished turn. It is recorded next to the
+ * turn's entries because only the assistant message's `usage` carries the
+ * provider's billed cost; deriving totals from stored entries would make the
+ * GUI reproduce provider pricing instead of reading what was billed.
+ *
+ * `reasoning_tokens` is a subset of `output_tokens` (providers that report the
+ * breakdown include reasoning in output), so summing the columns would
+ * double-count it.
+ */
+export interface TurnUsagePayload {
+  /** Model id that produced the turn; null when the turn reported none. */
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number | null;
+  total_tokens: number;
+  cost_usd: number;
+  /** True when the provider billed the cost rather than a catalog estimate. */
+  cost_from_provider: boolean;
+  turn: number | null;
+}
+
 export interface EventSearchQuery {
   query: string;
   session_id?: string;
@@ -141,6 +168,65 @@ export function parseSessionEndPayload(
   };
 }
 
+function expectCost(value: unknown, path: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new ValidationError(path, "expected a finite number >= 0");
+  }
+  return value;
+}
+
+export function parseTurnUsagePayload(
+  value: unknown,
+  path = "payload",
+): TurnUsagePayload {
+  const record = expectRecord(value, path);
+  const model = record["model"];
+  const reasoning = record["reasoning_tokens"];
+  const turn = record["turn"];
+  return {
+    model:
+      model === undefined || model === null
+        ? null
+        : expectString(model, `${path}.model`),
+    input_tokens: expectInteger(record["input_tokens"], `${path}.input_tokens`, {
+      min: 0,
+    }),
+    output_tokens: expectInteger(
+      record["output_tokens"],
+      `${path}.output_tokens`,
+      { min: 0 },
+    ),
+    cache_read_tokens: expectInteger(
+      record["cache_read_tokens"],
+      `${path}.cache_read_tokens`,
+      { min: 0 },
+    ),
+    cache_write_tokens: expectInteger(
+      record["cache_write_tokens"],
+      `${path}.cache_write_tokens`,
+      { min: 0 },
+    ),
+    reasoning_tokens:
+      reasoning === undefined || reasoning === null
+        ? null
+        : expectInteger(reasoning, `${path}.reasoning_tokens`, { min: 0 }),
+    total_tokens: expectInteger(
+      record["total_tokens"],
+      `${path}.total_tokens`,
+      { min: 0 },
+    ),
+    cost_usd: expectCost(record["cost_usd"], `${path}.cost_usd`),
+    cost_from_provider: expectBoolean(
+      record["cost_from_provider"],
+      `${path}.cost_from_provider`,
+    ),
+    turn:
+      turn === undefined || turn === null
+        ? null
+        : expectInteger(turn, `${path}.turn`, { min: 0 }),
+  };
+}
+
 export function parseEventMeta(value: unknown, path = "meta"): EventMeta {
   const record = expectRecord(value, path);
   return {
@@ -179,6 +265,8 @@ export function parseCanonicalEvent<T = unknown>(
       payload = parseGuardDecisionPayload(record["payload"], payloadPath) as T;
     } else if (kind === "meta_run") {
       payload = parseMetaRunPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "turn_usage") {
+      payload = parseTurnUsagePayload(record["payload"], payloadPath) as T;
     } else if (kind === "proxy_decision") {
       payload = parseProxyDecisionPayload(record["payload"], payloadPath) as T;
     } else if (kind === "needs_human") {
