@@ -173,7 +173,12 @@ meta エージェントへ渡さないでください。
 `event.meta.node_id` が一致しないイベントを追記できません。node は接続ごとに
 単調増加する `epoch` を提示し、Hub は新しい epoch の接続で古い接続を置き換え
 ます。イベント追記時の `X-PiNest-Node-Epoch` が現在の接続 epoch と一致しない
-場合も拒否します。
+場合も拒否します。node は起動時に `GET /api/nodes/identity` で資格情報の束縛を
+解決し、設定された id より束縛を優先します。この API を持たない古い Hub では
+応答が 404 になるため、GUI が起動するローカル node は
+`~/.pi-nest/runtime-env.json` の `nodeId`（または `--node-id`）を束縛された
+`node_id` に合わせる必要があります。`gui-<hostname>` の既定値は束縛のない
+トークン専用です。
 
 ## Project
 
@@ -469,6 +474,7 @@ fake agent でオーケストレーションを検証します。
 | メソッド | パス | 用途 |
 |---|---|---|
 | GET | `/healthz` | ヘルスチェック |
+| GET | `/api/nodes/identity` | 認証済みトークンの束縛 `node_id`（`hub:node`） |
 | POST | `/api/events` | イベント追記（`hub:write` / `hub:node`） |
 | GET | `/api/events?session_id=&project_id=&after_event_id=&after_seq=&kind=&actor=&limit=` | イベント読み取り |
 | GET | `/api/events/:event_id` | 単一イベント |

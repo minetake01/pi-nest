@@ -6,7 +6,7 @@ import type {
   EventSearchQuery,
   SessionSummary,
 } from "./events.js";
-import type { HubClient, RunnerCursor } from "./hub-client.js";
+import type { HubClient, NodeIdentity, RunnerCursor } from "./hub-client.js";
 import { HubClientError } from "./hub-client.js";
 import type { CreateProjectInput, Project } from "./projects.js";
 
@@ -43,6 +43,23 @@ export class HubHttpClient implements HubClient {
 
   setNodeEpoch(epoch: number): void {
     this.nodeEpoch = epoch;
+  }
+
+  /**
+   * Resolve the node id bound to this credential. `null` means the Hub predates
+   * the endpoint, so the node must fall back to its configured id.
+   */
+  async getNodeIdentity(): Promise<NodeIdentity | null> {
+    const response = await this.send("GET", "/api/nodes/identity");
+    if (response.status === 404) {
+      return null;
+    }
+    await this.ensureOk(response);
+    const body = (await response.json()) as { node_id?: string | null };
+    if (body.node_id === undefined) {
+      throw new HubClientError("Hub returned no node identity");
+    }
+    return { node_id: body.node_id };
   }
 
   async health(): Promise<void> {

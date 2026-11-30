@@ -58,9 +58,14 @@ Precedence:
        "ui": "<hub:ui token>",
        "node": "<hub:node token>"
      },
+     "nodeId": "<node_id bound to the node token>",
      "observerMode": "shadow"
    }
    ```
+   `nodeId` is required when the node token carries a `node_id` binding and the
+   Hub predates `GET /api/nodes/identity`. A current Hub reports the binding and
+   the node adopts it before registration, so a matching config is still the
+   safest default but is no longer the only source.
 4. Saved settings: `%APPDATA%\PiNest\gui-config.json` for the URL/session, and
    the token in the OS credential store (`rune::Credentials`, service
    `dev.pinest.gui`).
@@ -124,7 +129,9 @@ A normal launch starts `node <repo>/packages/pi-node/dist/main.js` unless
 
 - Maps the UI and node tokens separately.
 - Uses `PI_NEST_NODE_ID` → runtime-env `nodeId` / `node_id` →
-  `gui-<sanitized hostname>`.
+  `gui-<sanitized hostname>`. The fallback only works for unbound node tokens.
+  A bound token is resolved through `GET /api/nodes/identity`; a Hub without
+  that endpoint still requires the config to name the bound `node_id`.
 - Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_HUB_TOKEN`,
   `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, and runtime-env
   `observerMode` / `observerModel` as `PI_NEST_NODE_OBSERVER_MODE` /

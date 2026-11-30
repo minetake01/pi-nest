@@ -288,6 +288,18 @@ async function route(
 
   const principal = await authorize(request, options.verifier);
 
+  if (url.pathname === "/api/nodes/identity") {
+    if (method !== "GET") {
+      methodNotAllowed(response, ["GET"]);
+      return;
+    }
+    requireAnyScope(principal, ["hub:node"]);
+    sendJson(response, 200, {
+      node_id: principal.nodeId ?? null,
+    });
+    return;
+  }
+
   if (url.pathname === "/api/events") {
     if (method === "POST") {
       requireAnyScope(principal, ["hub:write", "hub:node"]);

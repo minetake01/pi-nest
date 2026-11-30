@@ -15,6 +15,14 @@ export interface RunnerCursor {
   updated_at: string;
 }
 
+/**
+ * The node identity a credential is allowed to register as. `node_id` is null
+ * for an unbound credential, where the node's configured id is authoritative.
+ */
+export interface NodeIdentity {
+  node_id: string | null;
+}
+
 export interface HubCursorStore {
   getCursor(name: string): Promise<RunnerCursor | null>;
   /**

@@ -46,6 +46,7 @@ describe("pi-node runtime", () => {
           token: "node-token",
           subject: "node-test",
           scopes: ["hub:node", "hub:read", "hub:write"],
+          node_id: "node-test",
         },
       ]),
       host: "127.0.0.1",
@@ -59,7 +60,7 @@ describe("pi-node runtime", () => {
       hubUrl: `http://${address.host}:${address.port}`,
       wsUrl: `ws://${address.host}:${address.port}/ws`,
       token: "node-token",
-      nodeId: "node-test",
+      nodeId: "gui-wrong",
       epoch: 1,
       hostOs: "linux",
       stateDir: nodeDirectory,
@@ -96,6 +97,9 @@ describe("pi-node runtime", () => {
       });
       await session.recorder.flush();
 
+      // The token is bound to node-test, so the configured gui-wrong id must
+      // be replaced before any session or recorder is created.
+      expect(runtime.config.nodeId).toBe("node-test");
       const events = await hub.readEvents({
         session_id: session.sessionId,
       });

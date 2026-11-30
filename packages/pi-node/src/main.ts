@@ -2,12 +2,12 @@ import { pathToFileURL } from "node:url";
 import { PiNodeRuntime } from "./runtime.js";
 
 export async function main(): Promise<void> {
-  const runtime = await PiNodeRuntime.create();
-  await runtime.start();
-
   const log = (message: string): void => {
     process.stderr.write(`${message}\n`);
   };
+  const runtime = await PiNodeRuntime.create({ logger: log });
+  await runtime.start();
+
   log(
     `[pi-node] ${runtime.config.nodeId} connected to ${runtime.config.hubUrl}`,
   );
@@ -51,6 +51,9 @@ const isMain =
 if (isMain) {
   void main().catch((error: unknown) => {
     process.stderr.write(`[pi-node] failed to start: ${String(error)}\n`);
-    process.exitCode = 1;
+    // A failed startup has no clean shutdown path; the transport may still own
+    // a live socket until this process exits. Letting the event loop drain
+    // would leave the supervisor's child alive while it is not registered.
+    process.exit(1);
   });
 }
