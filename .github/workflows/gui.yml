@@ -38,6 +38,9 @@ jobs:
       # tests/visual.rs renders every scene through the real binary; the
       # Windows runner has no hardware D3D12 adapter, so Rune uses WARP.
       - run: cargo test
+      # The design's numbers are a check, not a comment: a token drifting away
+      # from the drawing fails here.
+      - run: pwsh -NoProfile -File scripts/verify-layout.ps1
 
   # macOS is verified here and only here: nobody has a Mac to SSH into, so the
   # runner is the second platform's compiler. It builds the .app bundle too, so

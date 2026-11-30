@@ -62,8 +62,11 @@ pub mod size {
     pub const E: f32 = 26.0;
     /// A folded run of steps.
     pub const FOLD: f32 = 24.0;
-    /// A compaction or branch boundary.
+    /// A compaction or branch boundary row in the trajectory.
     pub const BOUNDARY: f32 = 24.0;
+    /// The compaction rule in the chat: its text line, with the section rhythm
+    /// (16 above and below) carrying the rest of the gap.
+    pub const COMP_RULE: f32 = 16.0;
     /// A badge, and the small one on the 運用 row.
     pub const BADGE: f32 = 18.0;
     pub const BADGE_SM: f32 = 16.0;

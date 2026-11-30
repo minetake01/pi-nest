@@ -186,7 +186,7 @@ fn fold_line(state: &AppState, first: usize, count: usize) -> El {
         .h(size::FOLD)
         .gap(space::S2)
         .center_y()
-        .child(text(">").font(k.ty.small).color(k.c.text_faint))
+        .child(rune::icon(&icons::TRIANGLE_RIGHT, 8.0).color(k.c.text_faint))
         .child(
             text(format!(
                 "ほか {count} 件のツール呼び出し · {}",
@@ -355,7 +355,7 @@ fn tool_line(
         .min_h(size::E)
         .gap(space::S3)
         .center_y()
-        .child(text(">").font(k.ty.small).color(k.c.text_faint))
+        .child(rune::icon(&icons::TRIANGLE_RIGHT, 8.0).color(k.c.text_faint))
         .child(text(name).font(k.ty.mono).color(if is_error {
             color::failure_text()
         } else {
@@ -628,6 +628,33 @@ fn needs_human_card(
 /// Compaction and branch boundaries are separators, not cards: the record marks
 /// a cut in the context, and the transcript shows the cut.
 fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit) -> El {
+    if kind == "memory_core" || kind == "hidden_record" {
+        // A record the plugin marked as not-for-display still shaped the turn,
+        // so the transcript says it happened instead of leaving a gap.
+        return row()
+            .key(item.id.clone())
+            .w_full()
+            .min_h(size::E)
+            .gap(space::S3)
+            .center_y()
+            .child(
+                text(if kind == "memory_core" {
+                    "ハーネス"
+                } else {
+                    "記録"
+                })
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w(measure::WHO),
+            )
+            .child(
+                text(truncate(body, 120))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .grow(1.0)
+                    .truncate(),
+            );
+    }
     if kind == "compaction" || kind == "branch_summary" {
         let label = if kind == "compaction" {
             format!("compaction · {body} · 要約を表示")
@@ -637,7 +664,7 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
         return row()
             .key(item.id.clone())
             .w_full()
-            .h(16.0)
+            .h(size::COMP_RULE)
             .my(space::S5)
             .gap(space::S3)
             .center_y()

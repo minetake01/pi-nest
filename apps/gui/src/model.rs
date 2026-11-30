@@ -9,6 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The custom-entry type the memory plugin uses to record the core it injected.
+const MEMORY_CORE_TYPE: &str = "pi-nest/memory-core";
 use sha2::{Digest, Sha256};
 
 #[allow(dead_code)]
@@ -1188,18 +1191,30 @@ impl SessionData {
                             .get("display")
                             .and_then(Value::as_bool)
                             .unwrap_or(true);
-                        if display {
-                            let text = content_text(message.get("content"));
-                            if !text.trim().is_empty() {
-                                self.push(
-                                    event,
-                                    "custom",
-                                    ItemKind::System {
-                                        kind: "custom".to_owned(),
-                                        text,
+                        // A hidden record is still a record: the memory
+                        // core is appended this way (`display:false`), and a
+                        // transcript that drops it entirely makes an injection
+                        // that shaped the turn invisible.
+                        let text = content_text(message.get("content"));
+                        let custom_type = message
+                            .get("customType")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if !text.trim().is_empty() {
+                            self.push(
+                                event,
+                                "custom",
+                                ItemKind::System {
+                                    kind: if custom_type == MEMORY_CORE_TYPE {
+                                        "memory_core".to_owned()
+                                    } else if display {
+                                        "custom".to_owned()
+                                    } else {
+                                        "hidden_record".to_owned()
                                     },
-                                );
-                            }
+                                    text,
+                                },
+                            );
                         }
                     }
                     "bashExecution" => {

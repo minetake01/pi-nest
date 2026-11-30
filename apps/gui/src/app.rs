@@ -148,6 +148,7 @@ enum HttpPending {
     },
     Projects,
     Memory,
+    MetaCursor,
     MetaRuns,
     Blob {
         session_id: String,
@@ -815,8 +816,18 @@ impl AppState {
                 true
             }
             Pending::Ownership { session_id } => {
+                // The Hub answers `{ "ownership": {...} }` (websocket.ts), not
+                // the ownership object on its own; deserialising the envelope as
+                // the object used to succeed with every field at its default and
+                // report gen 0 for a held session.
+                let Some(payload) = result.get("ownership") else {
+                    if let Some(data) = self.data.get_mut(&session_id) {
+                        data.error = Some("Ownership payload has no ownership field".to_owned());
+                    }
+                    return true;
+                };
                 let ownership: crate::model::SessionOwnership =
-                    match serde_json::from_value(result.clone()) {
+                    match serde_json::from_value(payload.clone()) {
                         Ok(ownership) => ownership,
                         Err(error) => {
                             if let Some(data) = self.data.get_mut(&session_id) {
@@ -1049,6 +1060,32 @@ impl AppState {
     }
 
     fn merge_sessions(&mut self, sessions: Vec<SessionSummary>) {
+        // A session the GUI has not opened still waits for a person: the poll
+        // is the only place that sees it turn, and a notification is how it
+        // reaches someone who is not looking at the window.
+        let mut newly_waiting: Vec<(String, String)> = Vec::new();
+        for summary in &sessions {
+            if !summary.needs_human {
+                continue;
+            }
+            let was_waiting = self
+                .sessions
+                .iter()
+                .find(|known| known.session_id == summary.session_id)
+                .map(|known| known.needs_human)
+                .unwrap_or(false);
+            if !was_waiting {
+                newly_waiting.push((summary.session_id.clone(), String::new()));
+            }
+        }
+        for (session_id, hint) in newly_waiting {
+            let summary = sessions
+                .iter()
+                .find(|summary| summary.session_id == session_id)
+                .map(|summary| summary.title.clone().unwrap_or_default())
+                .unwrap_or(hint);
+            self.notify_needs_human(&session_id, &summary);
+        }
         for summary in &sessions {
             if let Some(data) = self.data.get_mut(&summary.session_id) {
                 data.apply_summary(summary.clone());
@@ -1442,6 +1479,9 @@ impl AppState {
                     self.memory_inflight = false;
                     self.memory_error = Some("Memory request timed out".to_owned());
                 }
+                HttpPending::MetaCursor => {
+                    self.meta_error = Some("cursor request timed out".to_owned());
+                }
                 HttpPending::MetaRuns => {
                     self.meta_inflight = false;
                     self.meta_error = Some("meta runs request timed out".to_owned());
@@ -1580,6 +1620,24 @@ impl AppState {
                 }
                 true
             }
+            HttpPending::MetaCursor => {
+                match body.and_then(|body| {
+                    serde_json::from_slice::<Value>(&body)
+                        .map_err(|error| format!("cursor: {error}"))
+                }) {
+                    Ok(value) => {
+                        if let Some(seq) = value
+                            .get("cursor")
+                            .and_then(|cursor| cursor.get("seq"))
+                            .and_then(Value::as_u64)
+                        {
+                            self.meta_cursor_seq = Some(seq);
+                        }
+                    }
+                    Err(error) => self.meta_error = Some(error),
+                }
+                true
+            }
             HttpPending::Memory => {
                 self.memory_inflight = false;
                 self.memory_error = None;
@@ -1638,10 +1696,6 @@ impl AppState {
                             .unwrap_or_default();
                         // Newest first: the run someone asks about is the last one.
                         runs.reverse();
-                        self.meta_cursor_seq = runs
-                            .iter()
-                            .find(|run| run.status == "ok")
-                            .map(|run| run.to_seq);
                         self.meta_runs = runs;
                     }
                     Err(error) => self.meta_error = Some(error),
@@ -2290,6 +2344,34 @@ impl AppState {
     pub fn request_ops(&mut self) {
         self.request_memory();
         self.request_meta_runs();
+        self.request_meta_cursor();
+    }
+
+    /// The runner's cursor is the Hub's own record; deriving it from the last
+    /// successful run would go stale exactly when a run advanced the cursor and
+    /// then failed to record itself.
+    fn request_meta_cursor(&mut self) {
+        let Some(endpoints) = self.endpoints.clone() else {
+            return;
+        };
+        if self.token.trim().is_empty() {
+            return;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending_http.insert(
+            id,
+            HttpPendingEntry {
+                kind: HttpPending::MetaCursor,
+                sent: Instant::now(),
+                timeout: Duration::from_secs(30),
+            },
+        );
+        let url = endpoints.http("/api/cursors/meta%2Fglobal");
+        if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
+            self.pending_http.remove(&id);
+            self.meta_error = Some(error);
+        }
     }
 
     fn request_memory(&mut self) {

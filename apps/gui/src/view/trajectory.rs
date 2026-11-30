@@ -1066,7 +1066,7 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
                 .pl(measure::WHO)
                 .gap(space::S2)
                 .center_y()
-                .child(text(">").font(k.ty.small).color(k.c.text_faint))
+                .child(rune::icon(&icons::TRIANGLE_RIGHT, 8.0).color(k.c.text_faint))
                 .child(
                     text(format!("平凡な {count} ステップ（{summary}）"))
                         .font(k.ty.small)

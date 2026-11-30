@@ -324,7 +324,12 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
             }),
             observer_cell,
             cell(guard, 88.0, k.c.text_muted, k),
-            cell(node.sessions.len().to_string(), 44.0, k.c.text_muted, k),
+            cell(
+                state_running_sessions(state, node).to_string(),
+                44.0,
+                k.c.text_muted,
+                k,
+            ),
             cell(
                 relative_time(&node.last_seen_at, state.now),
                 80.0,
@@ -336,6 +341,19 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
         selected,
         move |s: &mut AppState, tx| s.select_ops_node(id.clone(), tx),
     )
+}
+
+fn state_running_sessions(state: &AppState, node: &NodeSummary) -> u64 {
+    node.sessions
+        .iter()
+        .filter(|session_id| {
+            state
+                .data
+                .get(*session_id)
+                .map(|data| data.running || data.summary.status == "active")
+                .unwrap_or(false)
+        })
+        .count() as u64
 }
 
 fn state_guard_blocks(state: &AppState, node: &NodeSummary) -> u64 {

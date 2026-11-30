@@ -234,7 +234,22 @@ export class MetaRunner {
       toolset,
       prompt: buildPrompt(runId, events, projects),
     };
-    await this.agent.run(input);
+    // A run that throws still happened: the cursor does not advance and the
+    // batch will be replayed, but "this range failed, and why" is the one fact
+    // the ops screen needs to tell a stuck runner from an idle one.
+    try {
+      await this.agent.run(input);
+    } catch (error) {
+      await this.recordFailure({
+        runId,
+        first,
+        last,
+        eventCount: events.length,
+        startedAt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
     const harnessReport = await toolset.finalizeHarness();
     const updated = await this.hub.setCursor(
       this.config.cursorName,
@@ -331,6 +346,53 @@ export class MetaRunner {
     }
   }
 
+  private async recordFailure(input: {
+    runId: string;
+    first: CanonicalEvent;
+    last: CanonicalEvent;
+    eventCount: number;
+    startedAt: string;
+    error: string;
+  }): Promise<void> {
+    const now = nowRfc3339();
+    const payload: MetaRunPayload = {
+      run_id: input.runId,
+      status: "failed",
+      from_seq: input.first.seq ?? 0,
+      to_seq: input.last.seq ?? 0,
+      event_count: input.eventCount,
+      started_at: input.startedAt,
+      finished_at: now,
+      memory_put_ids: [],
+      memory_retired_ids: [],
+      harness: "none",
+      test: "skipped",
+      shadow: "skipped",
+      error: input.error,
+    };
+    const event = createCanonicalEvent({
+      session_id: META_RUN_SESSION,
+      actor: "system",
+      kind: "meta_run",
+      payload,
+      meta: {
+        node_id: "meta-runner",
+        host_os: hostOs(),
+        project_id: null,
+        git_head: null,
+      },
+      ts: now,
+    });
+    try {
+      await this.hub.appendEvent(event);
+    } catch (appendError) {
+      this.logger(
+        `failed to record failed meta run ${input.runId}: ${
+          appendError instanceof Error ? appendError.message : String(appendError)
+        }`,
+      );
+    }
+  }
   private memoryFor(projects: readonly Project[]): MemoryProvider {
     return new BlobMemoryProvider({
       reader: this.hub,
