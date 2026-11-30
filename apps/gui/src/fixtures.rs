@@ -1091,7 +1091,7 @@ fn ops(state: &mut AppState) {
         model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
         error: None,
     }];
-    state.meta_cursor_seq = Some(1124);
+    state.meta_cursor = crate::model::MetaCursor::At(1124);
     if let Some(node) = state.nodes.first_mut() {
         node.sessions = vec!["s-conv".to_owned()];
     }

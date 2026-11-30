@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// The custom-entry type the memory plugin uses to record the core it injected.
 const MEMORY_CORE_TYPE: &str = "pi-nest/memory-core";
-use sha2::{Digest, Sha256};
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -145,6 +145,70 @@ pub fn parse_ownership(result: &Value) -> Result<Option<SessionOwnership>, Strin
         Some(value) => serde_json::from_value(value.clone())
             .map(Some)
             .map_err(|error| format!("Ownership payload: {error}")),
+    }
+}
+
+/// Dollars with enough digits that a single turn is not `$0.00`: a turn
+/// usually costs a fraction of a cent.
+pub fn format_cost(usd: f64) -> String {
+    if usd == 0.0 {
+        "$0".to_owned()
+    } else if usd < 0.01 {
+        format!("${usd:.4}")
+    } else {
+        format!("${usd:.2}")
+    }
+}
+
+/// A non-conversational entry as one line: its type and what it carries,
+/// without the envelope fields every entry has.
+fn record_line(entry_type: &str, entry: &Value) -> String {
+    let mut fields = entry.as_object().cloned().unwrap_or_default();
+    for envelope in ["type", "id", "parentId", "timestamp"] {
+        fields.remove(envelope);
+    }
+    if fields.is_empty() {
+        return entry_type.to_owned();
+    }
+    let payload = Value::Object(fields).to_string();
+    truncate(&format!("{entry_type} {payload}"), 160)
+}
+
+/// Where the meta-runner's `meta/global` cursor stands, as far as the GUI knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetaCursor {
+    /// Not asked yet.
+    Unknown,
+    /// The Hub has no such cursor: the runner has never committed a range.
+    NotCreated,
+    At(u64),
+    Failed(String),
+}
+
+/// Reads the `GET /api/cursors/meta%2Fglobal` answer.
+///
+/// 404 is the Hub's way of saying the cursor was never written, which is a
+/// state, not a failure; anything else without `cursor.seq` is a failure the
+/// cursor section has to say out loud.
+pub fn parse_meta_cursor(status: u16, body: Result<Vec<u8>, String>) -> MetaCursor {
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return MetaCursor::Failed(error),
+    };
+    if status == 404 {
+        return MetaCursor::NotCreated;
+    }
+    let value = match serde_json::from_slice::<Value>(&body) {
+        Ok(value) => value,
+        Err(error) => return MetaCursor::Failed(format!("cursor: {error}")),
+    };
+    match value
+        .get("cursor")
+        .and_then(|cursor| cursor.get("seq"))
+        .and_then(Value::as_u64)
+    {
+        Some(seq) if status == 200 => MetaCursor::At(seq),
+        _ => MetaCursor::Failed(format!("HTTP {status}: カーソルを読めませんでした")),
     }
 }
 
@@ -407,7 +471,7 @@ impl UsageTotals {
     }
 
     pub fn cost(&self) -> String {
-        format!("${:.2}", self.cost_usd)
+        format_cost(self.cost_usd)
     }
 
     /// The share of input tokens served from the prompt cache.
@@ -1381,7 +1445,7 @@ impl SessionData {
                     "entry-record",
                     ItemKind::System {
                         kind: "hidden_record".to_owned(),
-                        text: format!("記録: {entry_type}"),
+                        text: record_line(entry_type, entry),
                     },
                 );
             }
@@ -2262,6 +2326,31 @@ fn now_marker() -> u128 {
 }
 
 #[cfg(test)]
+mod meta_cursor_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_cursor_is_a_state_not_an_error() {
+        let body = br#"{"error":{"code":"cursor_not_found"}}"#.to_vec();
+        assert_eq!(parse_meta_cursor(404, Ok(body)), MetaCursor::NotCreated);
+    }
+
+    #[test]
+    fn reads_the_position() {
+        let body = br#"{"cursor":{"name":"meta/global","seq":1124}}"#.to_vec();
+        assert_eq!(parse_meta_cursor(200, Ok(body)), MetaCursor::At(1124));
+    }
+
+    #[test]
+    fn a_body_without_a_cursor_is_reported() {
+        let body = br#"{"error":{"code":"internal"}}"#.to_vec();
+        assert!(matches!(
+            parse_meta_cursor(500, Ok(body)),
+            MetaCursor::Failed(_)
+        ));
+    }
+}
+
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
@@ -2452,6 +2541,42 @@ mod tests {
         assert_eq!(data.display_title(), "日本語の最初の依頼");
     }
 
+    /// The shape Pi's `appendCustomMessageEntry` persists and the memory plugin
+    /// writes with `display: false`; hidden from the model's chat, not from us.
+    #[test]
+    fn the_memory_core_is_drawn_though_pi_hides_it() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        data.apply_event(
+            &event(
+                "entry",
+                json!({
+                    "entry": {
+                        "type": "custom_message",
+                        "id": "e-core",
+                        "parentId": null,
+                        "timestamp": "2026-01-01T00:00:00.000Z",
+                        "customType": MEMORY_CORE_TYPE,
+                        "content": "タブでインデントする",
+                        "display": false
+                    },
+                    "entry_id": "e-core",
+                    "entry_type": "custom_message",
+                    "timestamp": "2026-01-01T00:00:00.000Z"
+                }),
+                "system",
+            ),
+            false,
+        );
+        assert_eq!(data.items.len(), 1);
+        match &data.items[0].kind {
+            ItemKind::System { kind, text } => {
+                assert_eq!(kind, "memory_core");
+                assert!(text.contains("タブでインデントする"));
+            }
+            other => panic!("expected the memory core line, got {other:?}"),
+        }
+    }
+
     #[test]
     fn live_text_is_replaced_by_the_canonical_entry() {
         let mut data = SessionData::from_summary(SessionSummary::default());
@@ -2534,7 +2659,7 @@ mod tests {
     }
 
     #[allow(dead_code)]
-fn offloaded_event(event_id: &str, text: &str, actor: &str, kind: &str) -> CanonicalEvent {
+    fn offloaded_event(event_id: &str, text: &str, actor: &str, kind: &str) -> CanonicalEvent {
         CanonicalEvent {
             event_id: event_id.to_owned(),
             session_id: "s1".to_owned(),

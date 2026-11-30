@@ -10,7 +10,7 @@ use rune::{El, ScrollSpec, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, OpsSelection, OpsTab};
-use crate::model::{MemoryScope, MetaRun, NodeSummary, truncate};
+use crate::model::{MemoryScope, MetaCursor, MetaRun, NodeSummary, truncate};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{
@@ -440,10 +440,7 @@ fn probe_section(state: &AppState, k: &Kit) -> El {
 }
 
 fn cursor_section(state: &AppState, k: &Kit) -> El {
-    let cursor = state
-        .meta_cursor_seq
-        .map(|seq| format!("seq {seq}"))
-        .unwrap_or_else(|| "—".to_owned());
+    let cursor = cursor_text(&state.meta_cursor);
     let unprocessed = state
         .meta_runs
         .first()
@@ -452,7 +449,11 @@ fn cursor_section(state: &AppState, k: &Kit) -> El {
     let mut rows = col().w_full().px(space::S5).gap(space::S1);
     rows = rows
         .child(kv("カーソル", "meta/global", measure::KV_KEY_OPS, true, k))
-        .child(kv("位置", &cursor, measure::KV_KEY_OPS, true, k))
+        .child(kv("位置", &cursor, measure::KV_KEY_OPS, true, k));
+    if let MetaCursor::Failed(error) = &state.meta_cursor {
+        rows = rows.child(text(error).font(k.ty.small).color(k.c.danger.fg).w_full());
+    }
+    rows = rows
         .child(kv(
             "記録された実行",
             &format!("{} 件", state.meta_runs.len()),
@@ -473,16 +474,21 @@ fn cursor_section(state: &AppState, k: &Kit) -> El {
         .child(rows)
 }
 
+fn cursor_text(cursor: &MetaCursor) -> String {
+    match cursor {
+        MetaCursor::Unknown => "—".to_owned(),
+        MetaCursor::NotCreated => "未作成".to_owned(),
+        MetaCursor::At(seq) => format!("seq {seq}"),
+        MetaCursor::Failed(_) => "読めません".to_owned(),
+    }
+}
+
 fn meta_section(state: &AppState, k: &Kit) -> El {
-    let cursor = state
-        .meta_cursor_seq
-        .map(|seq| seq.to_string())
-        .unwrap_or_else(|| "—".to_owned());
     let mut section = col().w_full().child(section_head(
         "meta-runner",
         vec![
             muted("meta/global".to_owned(), k),
-            muted(format!("seq {cursor}"), k),
+            muted(cursor_text(&state.meta_cursor), k),
         ],
         k,
     ));

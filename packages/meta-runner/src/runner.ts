@@ -213,10 +213,28 @@ export class MetaRunner {
         harness: null,
       };
     }
+    // The runner's own records sit in the same log. They are not about the
+    // user, so they are never input: reading them back would make every run
+    // the cause of the next one, and a failure record would widen the replayed
+    // range and give the same failure a new run_id each time.
+    const end = events[events.length - 1]!;
+    const work = events.filter((event) => event.session_id !== META_RUN_SESSION);
+    if (work.length === 0) {
+      return {
+        run_id: "none",
+        processed: 0,
+        cursor: await this.hub.setCursor(
+          this.config.cursorName,
+          end.event_id,
+          cursor?.last_processed_event_id ?? null,
+        ),
+        harness: null,
+      };
+    }
 
     const startedAt = nowRfc3339();
-    const first = events[0]!;
-    const last = events[events.length - 1]!;
+    const first = work[0]!;
+    const last = work[work.length - 1]!;
     const runId = `meta-${first.seq ?? 0}-${last.seq ?? 0}`;
     const projects = await this.hub.listProjects();
     const memory = this.memoryFor(projects);
@@ -233,10 +251,10 @@ export class MetaRunner {
     });
     const input: MetaAgentInput = {
       run_id: runId,
-      events,
+      events: work,
       projects,
       toolset,
-      prompt: buildPrompt(runId, events, projects),
+      prompt: buildPrompt(runId, work, projects),
     };
     // A run that throws still happened: the cursor does not advance and the
     // batch will be replayed, but "this range failed, and why" is the one fact
@@ -248,7 +266,7 @@ export class MetaRunner {
         runId,
         first,
         last,
-        eventCount: events.length,
+        eventCount: work.length,
         startedAt,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -257,21 +275,21 @@ export class MetaRunner {
     const harnessReport = await toolset.finalizeHarness();
     const updated = await this.hub.setCursor(
       this.config.cursorName,
-      last.event_id,
+      end.event_id,
       cursor?.last_processed_event_id ?? null,
     );
     await this.recordRun({
       runId,
       first,
       last,
-      eventCount: events.length,
+      eventCount: work.length,
       startedAt,
       patches: toolset.appliedPatches,
       report: harnessReport,
     });
     return {
       run_id: runId,
-      processed: events.length,
+      processed: work.length,
       cursor: updated,
       harness: harnessReport,
     };
@@ -361,7 +379,6 @@ export class MetaRunner {
     if (this.recordedFailures.has(input.runId)) {
       return;
     }
-    this.recordedFailures.add(input.runId);
     const now = nowRfc3339();
     const payload: MetaRunPayload = {
       run_id: input.runId,
@@ -393,6 +410,9 @@ export class MetaRunner {
     });
     try {
       await this.hub.appendEvent(event);
+      // Only a failure that reached the log is "recorded"; one whose append
+      // failed is tried again on the next replay of the same range.
+      this.recordedFailures.add(input.runId);
     } catch (appendError) {
       this.logger(
         `failed to record failed meta run ${input.runId}: ${

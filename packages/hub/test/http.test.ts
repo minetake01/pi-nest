@@ -551,13 +551,24 @@ describe("HTTP transport", () => {
   it("lets a hub:ui reader see where the runner stands", async () => {
     // The GUI's token is hub:ui only; the ops screen reads this cursor, and the
     // route used to answer 403 to it (the GUI then showed a silent dash).
+    await testHub.close();
+    testHub = await startTestHub({
+      tokens: [
+        {
+          token: "admin",
+          subject: "admin",
+          scopes: ["hub:read", "hub:write", "hub:node"],
+        },
+        { token: "ui", subject: "gui", scopes: ["hub:ui"] },
+      ],
+    });
     const first = makeEvent({ ts: "2026-01-01T00:00:00.000Z" });
     await testHub.hub.appendEvent(first);
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/cursors/meta%2Fglobal", {
           method: "PUT",
-          token: "test-token",
+          token: "admin",
           body: {
             last_processed_event_id: first.event_id,
             expected_event_id: null,
@@ -568,7 +579,7 @@ describe("HTTP transport", () => {
     const read = await httpJson(
       testHub.baseUrl,
       "/api/cursors/meta%2Fglobal",
-      { token: "test-token" },
+      { token: "ui" },
     );
     expect(read.status).toBe(200);
     expect((read.body as { cursor: { seq: number } }).cursor.seq).toBe(

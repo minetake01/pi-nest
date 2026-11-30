@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use crate::config::{self, HubEndpoints, StartupConfig};
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
-    CanonicalEvent, NeedsHumanInfo, NodeSummary, Project, SessionData, SessionSummary, short_id,
-    truncate,
+    CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeSummary, Project, SessionData, SessionSummary,
+    short_id, truncate,
 };
 use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
@@ -238,7 +238,7 @@ pub struct AppState {
     pub memory_error: Option<String>,
     pub meta_runs: Vec<crate::model::MetaRun>,
     pub meta_error: Option<String>,
-    pub meta_cursor_seq: Option<u64>,
+    pub meta_cursor: MetaCursor,
     /// The node the ops inspector is showing.
     pub ops_node: Option<String>,
     memory_inflight: bool,
@@ -334,7 +334,7 @@ impl AppState {
             memory_error: None,
             meta_runs: Vec::new(),
             meta_error: None,
-            meta_cursor_seq: None,
+            meta_cursor: MetaCursor::Unknown,
             ops_node: None,
             memory_inflight: false,
             meta_inflight: false,
@@ -1485,7 +1485,7 @@ impl AppState {
                     self.memory_error = Some("Memory request timed out".to_owned());
                 }
                 HttpPending::MetaCursor => {
-                    self.meta_error = Some("cursor request timed out".to_owned());
+                    self.meta_cursor = MetaCursor::Failed("cursor request timed out".to_owned());
                 }
                 HttpPending::MetaRuns => {
                     self.meta_inflight = false;
@@ -1626,28 +1626,7 @@ impl AppState {
                 true
             }
             HttpPending::MetaCursor => {
-                match body.and_then(|body| {
-                    serde_json::from_slice::<Value>(&body)
-                        .map_err(|error| format!("cursor: {error}"))
-                }) {
-                    Ok(value) => {
-                        match value
-                            .get("cursor")
-                            .and_then(|cursor| cursor.get("seq"))
-                            .and_then(Value::as_u64)
-                        {
-                            Some(seq) => self.meta_cursor_seq = Some(seq),
-                            // A body without a cursor is a refusal (the Hub
-                            // answers an error envelope for a scope it denies),
-                            // and silently showing a dash hides that.
-                            None => {
-                                self.meta_error =
-                                    Some(format!("カーソルを読めませんでした: {}", status))
-                            }
-                        }
-                    }
-                    Err(error) => self.meta_error = Some(error),
-                }
+                self.meta_cursor = crate::model::parse_meta_cursor(status, body);
                 true
             }
             HttpPending::Memory => {
@@ -2382,7 +2361,7 @@ impl AppState {
         let url = endpoints.http("/api/cursors/meta%2Fglobal");
         if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
             self.pending_http.remove(&id);
-            self.meta_error = Some(error);
+            self.meta_cursor = MetaCursor::Failed(error);
         }
     }
 

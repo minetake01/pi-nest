@@ -293,18 +293,19 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bo
             )
         });
 
-    // The mark in the icon slot says what the row is: waiting, running, or neither.
+    // The mark says what the row is: waiting or running. An idle row has no
+    // slot at all, so its title starts where the drawing's `.row.sub .t` does.
     let mark = if needs_human || status == "needs_human" {
-        dot(k.c.warning.fg)
+        Some(dot(k.c.warning.fg))
     } else if running {
-        spinner(k)
+        Some(spinner(k))
     } else {
-        rune::el().w(0.0).h(0.0)
+        None
     };
     let title = state.session_title(session);
     let session_id = session.session_id.clone();
     let time = relative_time(&session.updated_at, state.now);
-    row()
+    let mut line = row()
         .key(format!("s:{}", session.session_id))
         .role("row")
         .label(title.clone())
@@ -320,16 +321,18 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bo
         .center_y()
         .fill(if selected { k.c.pressed } else { k.c.page })
         .hover_fill(k.c.hover)
-        .on_press_tx(move |s: &mut AppState, tx| s.select_session(session_id.clone(), tx))
-        .child(row().w(14.0).center().child(mark))
-        .child(
-            text(truncate(&title, 44))
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(text(time).font(k.ty.small).color(k.c.text_faint))
+        .on_press_tx(move |s: &mut AppState, tx| s.select_session(session_id.clone(), tx));
+    if let Some(mark) = mark {
+        line = line.child(row().w(14.0).center().child(mark));
+    }
+    line.child(
+        text(truncate(&title, 44))
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .grow(1.0)
+            .truncate(),
+    )
+    .child(text(time).font(k.ty.small).color(k.c.text_faint))
 }
 
 fn footer(state: &AppState, k: &Kit) -> El {
