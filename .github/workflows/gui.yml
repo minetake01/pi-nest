@@ -1,15 +1,12 @@
 name: GUI
 
+# Not path-filtered on purpose: "windows / x64" is a required check on main, and
+# a required check that a path filter can skip would block every PR that does
+# not touch apps/gui.
 on:
   push:
     branches: [main]
-    paths:
-      - "apps/gui/**"
-      - ".github/workflows/gui.yml"
   pull_request:
-    paths:
-      - "apps/gui/**"
-      - ".github/workflows/gui.yml"
   workflow_dispatch:
 
 permissions:
