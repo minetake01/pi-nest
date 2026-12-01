@@ -301,7 +301,10 @@ pub struct AppState {
     /// The flattened inbox, rebuilt when sessions, filter or search change.
     pub inbox: Vec<InboxRow>,
     inbox_dirty: bool,
+    /// The runtime's clock, for poll deadlines.
     pub now: f64,
+    /// Unix seconds, for "how long ago" against recorded timestamps.
+    pub wall_now: f64,
     next_sessions_poll: f64,
     next_nodes_poll: f64,
     next_projects_poll: f64,
@@ -410,6 +413,7 @@ impl AppState {
             inbox: Vec::new(),
             inbox_dirty: true,
             now: 0.0,
+            wall_now: 0.0,
             next_sessions_poll: 0.0,
             next_nodes_poll: 0.0,
             next_projects_poll: 0.0,
@@ -674,11 +678,15 @@ impl AppState {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        // A fixture scene keeps the clock it was built with, so its snapshot does
-        // not drift with the wall clock.
+        // `now` is the runtime's clock, which starts with the window, so the
+        // poll deadlines run on it; what a person reads ("12分", "稼働 3日")
+        // is measured against records stamped on the wall clock, and needs it.
+        // A fixture scene keeps the wall time it was built with, so its
+        // snapshot does not drift.
         if !self.fixture {
-            self.now = now;
+            self.wall_now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
         }
+        self.now = now;
         let mut changed = false;
 
         for event in self.net.drain() {

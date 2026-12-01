@@ -500,12 +500,23 @@ export class PostgresHubDatabase implements HubDatabase {
                 ORDER BY m.seq DESC
                 LIMIT 1
               ) AS cwd,
-              (
-                SELECT m.payload->>'title'
-                FROM canonical_events m
-                WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                ORDER BY m.seq DESC
-                LIMIT 1
+              COALESCE(
+                (
+                  SELECT m.payload->>'title'
+                  FROM canonical_events m
+                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                  ORDER BY m.seq DESC
+                  LIMIT 1
+                ),
+                (
+                  SELECT q.payload->>'text'
+                  FROM canonical_events q
+                  WHERE q.session_id = e.session_id
+                    AND q.actor = 'user'
+                    AND q.kind IN ('prompt', 'entry')
+                  ORDER BY q.seq ASC
+                  LIMIT 1
+                )
               ) AS title,
               CASE
                 WHEN e.kind = 'session_end' THEN FALSE

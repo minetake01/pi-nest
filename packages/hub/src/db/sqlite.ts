@@ -439,12 +439,23 @@ export class SqliteHubDatabase implements HubDatabase {
                   ORDER BY m.seq DESC
                   LIMIT 1
                 ) AS cwd,
-                (
-                  SELECT json_extract(m.payload_json, '$.title')
-                  FROM canonical_events m
-                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                  ORDER BY m.seq DESC
-                  LIMIT 1
+                COALESCE(
+                  (
+                    SELECT json_extract(m.payload_json, '$.title')
+                    FROM canonical_events m
+                    WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                    ORDER BY m.seq DESC
+                    LIMIT 1
+                  ),
+                  (
+                    SELECT json_extract(q.payload_json, '$.text')
+                    FROM canonical_events q
+                    WHERE q.session_id = e.session_id
+                      AND q.actor = 'user'
+                      AND q.kind IN ('prompt', 'entry')
+                    ORDER BY q.seq ASC
+                    LIMIT 1
+                  )
                 ) AS title
          FROM canonical_events e
          JOIN latest l ON l.seq = e.seq

@@ -266,7 +266,7 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bo
     };
     let title = state.session_title(session);
     let session_id = session.session_id.clone();
-    let time = relative_time(&session.updated_at, state.now);
+    let time = relative_time(&session.updated_at, state.wall_now);
     let mut line = row()
         .key(format!("s:{}", session.session_id))
         .role("row")

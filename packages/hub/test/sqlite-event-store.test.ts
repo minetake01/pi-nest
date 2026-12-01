@@ -210,10 +210,12 @@ describe("SqliteHubDatabase event log", () => {
       needs_human: true,
       project_id: "p1",
     });
+    // A session nobody named is known by what it was first asked.
     expect(sessions[1]).toMatchObject({
       session_id: "session-1",
       status: "idle",
       needs_human: false,
+      title: "hello",
     });
 
     const needingHuman = await database.listSessions({ needs_human: true });

@@ -177,14 +177,11 @@ fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
     line
 }
 
+/// How long the session has worked, as the ribbon counts it.
 fn relative_span(data: &SessionData) -> String {
-    let first = data.items.first().map(|item| item.ts.clone());
-    let last = data.items.last().map(|item| item.ts.clone());
-    match (first, last) {
-        (Some(first), Some(last)) => crate::view::widgets::seconds_between(&first, &last)
-            .map(short_duration)
-            .unwrap_or_else(|| "—".to_owned()),
-        _ => "—".to_owned(),
+    match data.working_clock().last() {
+        Some(seconds) => short_duration(seconds.round() as i64),
+        None => "—".to_owned(),
     }
 }
 
@@ -407,12 +404,20 @@ fn turn_spans_by(data: &SessionData, clock: &Clock, pick: impl Fn(&ItemKind) -> 
 }
 
 fn lane(label: &str, spans: Vec<Span>, tint: Color, dashed: bool, k: &Kit) -> El {
-    let mut track = row().key("track").grow(1.0).h(10.0).gap(0.0).pr(space::S3);
-    let mut cursor = 0.0f32;
+    // Each mark is placed on its own full-width layer, from the track's start:
+    // a mark's minimum width then never pushes the marks after it, however
+    // many there are.
+    let mut track = el().key("track").grow(1.0).h(10.0).mr(space::S3);
     for segment in spans {
-        if segment.start > cursor {
-            track = track.child(el().w_frac(segment.start - cursor).h(1.0));
+        let start = segment.start.min(1.0 - 0.004);
+        let mut layer = row().pin(Some(0.0), Some(0.0), Some(0.0), None).h(10.0);
+        if start > 0.0 {
+            layer = layer.child(el().w_frac(start).h(1.0));
         }
+        let segment = Span {
+            start,
+            len: segment.len.min(1.0 - start),
+        };
         let seg = if dashed {
             // The drawing's observer lane: `repeating-linear-gradient(90deg,
             // ink 0 2px, transparent 2px 5px)` — 2pt bars on a 5pt pitch,
@@ -437,11 +442,7 @@ fn lane(label: &str, spans: Vec<Span>, tint: Color, dashed: bool, k: &Kit) -> El
                 .radius(1.0)
                 .fill(tint)
         };
-        track = track.child(seg);
-        cursor = segment.start + segment.len.max(0.004);
-    }
-    if cursor < 1.0 {
-        track = track.child(el().w_frac(1.0 - cursor).h(1.0));
+        track = track.child(layer.child(seg));
     }
     row()
         .key(format!("lane:{label}"))

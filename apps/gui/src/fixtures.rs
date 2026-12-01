@@ -19,7 +19,7 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
     state.reset_fixture();
     // Scenes are frozen: relative times are measured from two minutes after the
     // last fixture event, so a snapshot does not change with the wall clock.
-    state.now = 1_777_626_140.0;
+    state.wall_now = 1_777_626_140.0;
     match name {
         "empty" => {}
         "settings" => {
@@ -1327,7 +1327,7 @@ fn inbox_many(state: &mut AppState) {
 /// transcript the chat drawing carries. It exists to compare the drawing and the
 /// window side by side, so its content is the drawing's, not the Hub's.
 fn design(state: &mut AppState) {
-    let now = state.now as i64;
+    let now = state.wall_now as i64;
     let stamp = |minutes_ago: i64| -> String {
         let when = chrono::DateTime::from_timestamp(now - minutes_ago * 60, 0)
             .unwrap_or_default()

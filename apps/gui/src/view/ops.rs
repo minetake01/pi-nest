@@ -63,7 +63,7 @@ fn header(state: &AppState, caption: f32, k: &Kit) -> El {
                 Ok(info) => format!(
                     "Hub {host} · v{} · 稼働 {}",
                     info.version,
-                    crate::view::widgets::uptime(&info.started_at, state.now)
+                    crate::view::widgets::uptime(&info.started_at, state.wall_now)
                 ),
                 Err(reason) => format!("Hub {host} · {reason}"),
             })
@@ -329,7 +329,7 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
                 k,
             ),
             cell(
-                relative_time(&node.last_seen_at, state.now),
+                relative_time(&node.last_seen_at, state.wall_now),
                 k.c.text_base,
                 k,
             ),
@@ -1125,7 +1125,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
         ))
         .child(kv(
             "最終応答",
-            &relative_time(&node.last_seen_at, state.now),
+            &relative_time(&node.last_seen_at, state.wall_now),
             measure::KV_KEY_OPS,
             false,
             k,
