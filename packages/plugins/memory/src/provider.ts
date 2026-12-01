@@ -1,10 +1,11 @@
 import {
+  EvidenceError,
   HubClientError,
   ValidationError,
-  extractEventText,
   memoryScopesForProject,
   nowRfc3339,
   parseMemoryPatch,
+  verifyEvidence,
   type CanonicalEvent,
   type HubBlobStore,
   type HubReader,
@@ -35,8 +36,8 @@ import {
 export class MemoryEvidenceError extends Error {
   readonly eventId: string;
 
-  constructor(eventId: string, message: string) {
-    super(message);
+  constructor(eventId: string, message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "MemoryEvidenceError";
     this.eventId = eventId;
   }
@@ -490,11 +491,19 @@ export class BlobMemoryProvider implements MemoryProvider {
         `Evidence ${eventId} is a meta run record, not a human statement`,
       );
     }
-    if (!extractEventText(event).includes(quote)) {
-      throw new MemoryEvidenceError(
-        eventId,
-        `Evidence quote is not present in event ${eventId}`,
-      );
+    // Existence + quote containment are the shared citation checks; the
+    // checks above are memory's own additions (stated_at pinning, meta runs
+    // are never evidence). The shared failure is wrapped so callers keep the
+    // memory-flavored error.
+    try {
+      verifyEvidence(event, { event_id: eventId, quote });
+    } catch (error) {
+      if (error instanceof EvidenceError) {
+        throw new MemoryEvidenceError(error.eventId, error.message, {
+          cause: error,
+        });
+      }
+      throw error;
     }
     const projectId = projectIdOfScope(scope);
     if (projectId !== null && event.meta.project_id !== projectId) {

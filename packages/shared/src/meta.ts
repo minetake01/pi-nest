@@ -1,16 +1,21 @@
 import { ValidationError } from "./errors.js";
 import { ACTORS, type Actor } from "./events.js";
-import { parseMemoryScope, type MemoryScope } from "./memory.js";
+import {
+  parseMemoryScope,
+  type MemoryEvidence,
+  type MemoryScope,
+} from "./memory.js";
+import { expectRfc3339Timestamp } from "./time.js";
 import {
   expectArray,
   expectEnum,
   expectInteger,
+  expectNonBlankText,
   expectOptionalInteger,
   expectOptionalString,
   expectRecord,
   expectString,
   expectStringArray,
-  isRecord,
 } from "./validation.js";
 
 /**
@@ -50,16 +55,13 @@ export const META_RUN_STATUSES = ["completed", "failed"] as const;
 export type MetaRunStatus = (typeof META_RUN_STATUSES)[number];
 
 /**
- * Where a Memory unit's evidence came from, as the run saw it: the statement
- * itself and the session it was made in, so the record can be read without
- * looking every event up again.
+ * Where a Memory unit's evidence came from, as the run saw it: the citation
+ * itself (the shared evidence shape) plus the session and actor, so the record
+ * can be read without looking every event up again.
  */
-export interface MetaMemorySource {
-  event_id: string;
+export interface MetaMemorySource extends MemoryEvidence {
   session_id: string;
   actor: Actor;
-  stated_at: string;
-  quote: string;
 }
 
 /** One Memory operation the run asserted. */
@@ -126,8 +128,11 @@ function parseMemorySource(value: unknown, path: string): MetaMemorySource {
     event_id: expectString(record["event_id"], `${path}.event_id`),
     session_id: expectString(record["session_id"], `${path}.session_id`),
     actor: expectEnum(record["actor"], `${path}.actor`, ACTORS),
-    stated_at: expectString(record["stated_at"], `${path}.stated_at`),
-    quote: expectString(record["quote"], `${path}.quote`, { trim: false }),
+    stated_at: expectRfc3339Timestamp(
+      record["stated_at"],
+      `${path}.stated_at`,
+    ),
+    quote: expectNonBlankText(record["quote"], `${path}.quote`),
   };
 }
 
@@ -261,12 +266,4 @@ export function parseMetaRunPayload(
     ...(error === undefined ? {} : { error }),
   };
   return payload;
-}
-
-/**
- * A meta run is the only thing `hub:meta` is allowed to append. It describes
- * work the runner performed; it is never evidence for a memory unit.
- */
-export function isMetaRunEvent(payload: unknown): boolean {
-  return isRecord(payload) && typeof payload["run_id"] === "string";
 }

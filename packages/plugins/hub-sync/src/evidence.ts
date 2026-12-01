@@ -1,43 +1,26 @@
 import {
+  EvidenceError,
   extractEventText,
+  verifyEvidence,
   type CanonicalEvent,
   type HubReader,
   type SteeringEvidence,
 } from "@pi-nest/shared";
 
-export class SteeringEvidenceError extends Error {
-  readonly eventId: string;
-
-  constructor(eventId: string, message: string) {
-    super(message);
-    this.name = "SteeringEvidenceError";
-    this.eventId = eventId;
-  }
-}
+export { EvidenceError as SteeringEvidenceError };
 
 /**
  * Fail-Fast evidence check used before a steer is queued. A citation must name
- * an existing event and its quote must occur in the exact text projection that
- * Phase 3 uses for memory verification.
+ * an existing event and its quote must occur in the exact text projection the
+ * memory provider verifies against; the shared `verifyEvidence` carries both
+ * checks, this wrapper only adds the Hub read.
  */
 export async function verifySteeringEvidence(
   reader: Pick<HubReader, "getEvent">,
   evidence: readonly SteeringEvidence[],
 ): Promise<void> {
   for (const item of evidence) {
-    const event = await reader.getEvent(item.event_id);
-    if (event === null) {
-      throw new SteeringEvidenceError(
-        item.event_id,
-        `Evidence event ${item.event_id} does not exist`,
-      );
-    }
-    if (!extractEventText(event).includes(item.quote)) {
-      throw new SteeringEvidenceError(
-        item.event_id,
-        `Evidence quote is not present in event ${item.event_id}`,
-      );
-    }
+    verifyEvidence(await reader.getEvent(item.event_id), item);
   }
 }
 
