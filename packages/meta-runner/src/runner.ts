@@ -213,7 +213,11 @@ export class MetaRunner {
           `the meta profile cannot resolve model ${provider}/${modelId}`,
         );
       },
-      nodeModels: async () => ({ models: [], providers: [] }),
+      nodeModels: async () => ({
+        models: [],
+        providers: [],
+        defaults: { provider: null, model: null, thinking_level: null },
+      }),
       nodeDefaults: () => ({
         provider: null,
         model: null,

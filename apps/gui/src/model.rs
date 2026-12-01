@@ -141,48 +141,61 @@ pub struct NodeAuthInfo {
     pub source: Option<String>,
 }
 
-/// Reads the `_hub/nodes.models` answer: the picker shows what the node can
-/// run right now, and the auth page shows the providers behind it.
-pub fn parse_nodes_models(
-    body: &[u8],
-) -> Result<(Vec<NodeModelInfo>, Vec<NodeProviderInfo>), String> {
-    let value: Value = serde_json::from_slice(body).map_err(|e| format!("models: {e}"))?;
-    let record = value
-        .as_object()
-        .ok_or_else(|| "models: result is not an object".to_owned())?;
-    let models = record
-        .get("models")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|item| {
-                    serde_json::from_value::<NodeModelInfo>(item.clone())
-                        .map_err(|e| format!("models: {e}"))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap_or_else(|| Ok(Vec::new()))?;
-    let providers = record
-        .get("providers")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|item| {
-                    serde_json::from_value::<NodeProviderInfo>(item.clone())
-                        .map_err(|e| format!("providers: {e}"))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap_or_else(|| Ok(Vec::new()))?;
-    Ok((models, providers))
+/// Where one node's model listing stands. Every view (chat picker, ops panel,
+/// settings) reads the same entry, keyed by node id, so an answer can never
+/// land in a slot nobody is reading.
+#[derive(Clone, Debug)]
+pub enum NodeModelsState {
+    Loading,
+    Loaded(NodeModels),
+    Failed(String),
+}
+
+/// One node's `_hub/nodes.models` answer: the models it can run right now,
+/// every provider it knows (configured or not), and its default selection.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NodeModels {
+    pub models: Vec<NodeModelInfo>,
+    pub providers: Vec<NodeProviderInfo>,
+    pub defaults: NodeDefaults,
+}
+
+impl NodeModels {
+    /// The default as `provider/model-id`, when the settings name both.
+    pub fn default_reference(&self) -> Option<String> {
+        match (&self.defaults.provider, &self.defaults.model) {
+            (Some(provider), Some(model)) => Some(format!("{provider}/{model}")),
+            _ => None,
+        }
+    }
+}
+
+/// The agent settings' default model; each part is absent while unset.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NodeDefaults {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// Reads the `_hub/nodes.models` answer. A malformed answer is an error, not
+/// an empty list: an empty list would read as "nothing configured".
+pub fn parse_nodes_models(result: &Value) -> Result<NodeModels, String> {
+    serde_json::from_value(result.clone()).map_err(|e| format!("models: {e}"))
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct NodeProviderInfo {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub auth: NodeAuthInfo,
+    /// Login flows the provider offers: `api_key` and/or `oauth`.
+    pub login_methods: Vec<String>,
+}
+
+impl NodeProviderInfo {
+    pub fn accepts_api_key(&self) -> bool {
+        self.login_methods.iter().any(|method| method == "api_key")
+    }
 }
 
 /// Who may write a session right now, and with which fencing token.

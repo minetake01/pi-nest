@@ -8,7 +8,7 @@ use rune::{El, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 
 use crate::app::{AppState, ComposerTarget, NewSessionComposer};
-use crate::model::{cwd_basename, short_id};
+use crate::model::{NodeModelsState, cwd_basename, short_id};
 use crate::tokens::{radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{dot, spinner};
@@ -397,8 +397,25 @@ pub fn model_picker(state: &AppState, k: &Kit) -> El {
         .pt(space::S1)
         .gap(0.0)
         .max_h(240.0);
-    match &state.model_picker_models {
-        Err(error) => {
+    let listing = state
+        .model_picker_node()
+        .and_then(|node_id| state.node_models_of(&node_id));
+    match listing {
+        None => {
+            list = list.child(
+                text("このセッションのノードが分かりません")
+                    .font(k.ty.small)
+                    .color(k.c.danger.fg),
+            );
+        }
+        Some(NodeModelsState::Loading) => {
+            list = list.child(
+                text("読み込み中…")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
+        Some(NodeModelsState::Failed(error)) => {
             list = list.child(
                 text(error.clone())
                     .font(k.ty.small)
@@ -406,15 +423,15 @@ pub fn model_picker(state: &AppState, k: &Kit) -> El {
                     .wrap_anywhere(),
             );
         }
-        Ok(models) if models.is_empty() => {
+        Some(NodeModelsState::Loaded(listing)) if listing.models.is_empty() => {
             list = list.child(
                 text("このノードが使えるモデルがありません。認証を設定してください。")
                     .font(k.ty.small)
                     .color(k.c.text_muted),
             );
         }
-        Ok(models) => {
-            for model in models {
+        Some(NodeModelsState::Loaded(listing)) => {
+            for model in &listing.models {
                 let value = format!("{}/{}", model.provider, model.id);
                 let on = model.auth.configured;
                 list = list.child(

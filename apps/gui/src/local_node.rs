@@ -447,6 +447,11 @@ fn repo_root(configured: Option<&str>) -> PathBuf {
     fs::canonicalize(&candidate).unwrap_or(candidate)
 }
 
+/// The id the local node registers under, as the supervisor starts it.
+pub fn local_node_id(startup: &StartupConfig) -> String {
+    node_id(startup.node_id.as_deref())
+}
+
 fn node_id(configured: Option<&str>) -> String {
     match configured.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => sanitize_node_id(value),

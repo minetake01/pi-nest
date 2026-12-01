@@ -325,7 +325,11 @@ async function fixture(): Promise<FixtureHandle> {
         `no model runtime in this fixture: ${provider}/${modelId}`,
       );
     },
-    nodeModels: async () => ({ models: [], providers: [] }),
+    nodeModels: async () => ({
+      models: [],
+      providers: [],
+      defaults: { provider: null, model: null, thinking_level: null },
+    }),
     nodeDefaults: () => ({ provider: null, model: null, thinking_level: null }),
     setNodeDefaults: async (input) => {
       // The fake backend remembers what was written, as settings.json would.

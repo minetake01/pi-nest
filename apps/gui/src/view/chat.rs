@@ -840,7 +840,9 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 s.model_picker_open = None;
             } else {
                 s.model_picker_open = Some(session_id.clone());
-                s.request_models_for_picker();
+                if let Some(node_id) = s.model_picker_node() {
+                    s.request_node_models(node_id);
+                }
             }
         })
         .child(text(model.clone()).font(k.ty.small).color(k.c.text_muted))

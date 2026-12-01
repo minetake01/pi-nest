@@ -37,6 +37,14 @@ fn scene_settings(state: &mut app::AppState) {
     fixtures::apply_scene(state, "settings");
 }
 
+fn scene_settings_models(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-models");
+}
+
+fn scene_settings_auth(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-auth");
+}
+
 fn scene_mixed(state: &mut app::AppState) {
     fixtures::apply_scene(state, "mixed");
 }
@@ -130,6 +138,8 @@ fn main() {
     spec.scenes = &[
         ("empty", scene_empty),
         ("settings", scene_settings),
+        ("settings-models", scene_settings_models),
+        ("settings-auth", scene_settings_auth),
         ("mixed", scene_mixed),
         ("conversation", scene_conversation),
         ("new-session", scene_new_session),

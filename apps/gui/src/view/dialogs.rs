@@ -3,11 +3,11 @@
 //! They are few and each answers one question, so they live together.
 
 use rune::{El, ScrollSpec, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, Combobox, ComboboxOption, Kit, Switch, TextInput};
 
 use crate::app::{AppState, Connection, EvidenceDetail, SettingsSection};
 use crate::config::Source;
-use crate::config::hostname_or_local;
+use crate::model::{NodeModelsState, NodeProviderInfo};
 use crate::tokens::{radius, size, space};
 
 /// Settings, as a dialog over the window: the sections on the left, the one
@@ -47,11 +47,14 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         );
     }
 
+    // Popovers a page opens sit over the settings dialog, so they join the
+    // layer after it.
+    let mut popovers = Vec::new();
     let page = match state.settings_section {
         SettingsSection::Connection => connection_page(state, k),
         SettingsSection::LocalNode => local_node_page(state, k),
-        SettingsSection::Models => models_page(state, k),
-        SettingsSection::Auth => auth_page(state, k),
+        SettingsSection::Models => models_page(state, k, &mut popovers),
+        SettingsSection::Auth => auth_page(state, k, &mut popovers),
         SettingsSection::Display => display_page(state, k),
         SettingsSection::Notifications => notifications_page(state, k),
         SettingsSection::About => about_page(state, k),
@@ -98,6 +101,7 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
             .on_close(|s: &mut AppState| s.close_settings());
     }
     dialog.build(k, layer);
+    layer.extend(popovers);
 
     // Dialogs over the settings dialog, when one is up.
     credential_dialog(state, k, layer);
@@ -428,22 +432,19 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
     out
 }
 
-/// The node's default model and thinking level. The node's agent settings
-/// file is the one source; this writes it through `_hub/nodes.set_defaults`,
-/// so a change needs no restart and applies to the next session anywhere.
-fn models_page(state: &AppState, k: &Kit) -> Vec<El> {
+/// The local node's default model. The node's agent settings file is the one
+/// source; a choice writes it through `_hub/nodes.set_defaults`, so it needs
+/// no restart and applies to the next session anywhere. The choices are the
+/// models the node can run right now, from every provider with a credential.
+fn models_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
     let mut out = vec![note(
         "新しいセッションの既定モデル。セッションごとの変更はチャット画面のモデル欄から行えます（そのセッションにだけ効きます）。",
         k.c.text_muted,
         k,
     )];
     // The local node is the one this screen edits; a remote node's defaults
-    // are edited from the ops screen's node panel.
-    let node_id = state
-        .startup
-        .node_id
-        .clone()
-        .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
+    // are edited on that machine.
+    let node_id = state.local_node_id();
     let online = state.nodes.iter().any(|n| n.node_id == node_id && n.online);
     if !online {
         out.push(note(
@@ -452,198 +453,218 @@ fn models_page(state: &AppState, k: &Kit) -> Vec<El> {
             k,
         ));
     }
-    let current = state
-        .node_models
-        .as_ref()
-        .ok()
-        .map(|(models, _)| models.len());
-    out.push(field(
+    out.push(listing_status(state, &node_id, k));
+    let Some(NodeModelsState::Loaded(listing)) = state.node_models_of(&node_id) else {
+        return out;
+    };
+    if listing.models.is_empty() {
+        out.push(note(
+            "使えるモデルがありません。「プロバイダ認証」でプロバイダの API キーを登録してください。",
+            k.c.warning.fg,
+            k,
+        ));
+        return out;
+    }
+    let options: Vec<ComboboxOption> = listing
+        .models
+        .iter()
+        .map(|model| {
+            let mut option = ComboboxOption::new(
+                format!("{}/{}", model.provider, model.id),
+                model.name.clone(),
+            );
+            option.detail = format!("{}/{}", model.provider, model.id);
+            option
+        })
+        .collect();
+    let current = listing.default_reference();
+    let combo = Combobox::new(
+        "settings-default-model",
+        &state.defaults_model_combo,
+        &options,
+        |s: &mut AppState| &mut s.defaults_model_combo,
+    )
+    .label("既定モデル")
+    .placeholder("モデルを選択")
+    .search_placeholder("モデル名・プロバイダで検索")
+    .empty_message("一致するモデルがありません")
+    .current(current.as_deref())
+    .width(SETTINGS_WIDTH - SETTINGS_NAV - FIELD_KEY - space::S5 * 2.0 - space::S4)
+    .max_height(280.0)
+    .disabled(!state.ws_ready() || !online)
+    .on_choose(|s: &mut AppState, id: &str, _tx| s.choose_default_model(id.to_owned()))
+    .build(k, layer);
+    out.push(field("既定モデル", combo, k));
+    if current.is_none() {
+        out.push(note(
+            "既定モデルが未設定です。選ぶまで新しいセッションは Pi の既定で始まります。",
+            k.c.text_faint,
+            k,
+        ));
+    }
+    out
+}
+
+/// Provider credentials. Every provider the local node knows is listed, so a
+/// key can be set for any of them, not only for ones already in use. The key
+/// itself is typed on this machine and stored by the node's own auth storage;
+/// the GUI never holds it after the call. A remote node's credentials stay on
+/// that machine.
+fn auth_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
+    let mut out = vec![note(
+        "プロバイダの認証状態。API キーの登録・削除はこの PC のローカルノードに対してのみ行えます（キーがネットワークを流れません）。",
+        k.c.text_muted,
+        k,
+    )];
+    let node_id = state.local_node_id();
+    out.push(listing_status(state, &node_id, k));
+    let Some(NodeModelsState::Loaded(listing)) = state.node_models_of(&node_id) else {
+        return out;
+    };
+
+    let configured: Vec<&NodeProviderInfo> = listing
+        .providers
+        .iter()
+        .filter(|provider| provider.auth.configured)
+        .collect();
+    if configured.is_empty() {
+        out.push(note(
+            "接続済みのプロバイダはまだありません。",
+            k.c.text_faint,
+            k,
+        ));
+    }
+    for provider in configured {
+        let models = listing
+            .models
+            .iter()
+            .filter(|model| model.provider == provider.id)
+            .count();
+        let source = provider.auth.source.clone().unwrap_or_else(|| "—".to_owned());
+        let mut line = row()
+            .key(format!("auth-provider:{}", provider.id))
+            .w_full()
+            .min_h(size::ROW)
+            .gap(space::S3)
+            .center_y()
+            .child(text("接続済み").font(k.ty.small).color(k.c.success.fg))
+            .child(
+                text(format!("{models} モデル · {source}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            )
+            .child(spacer());
+        if provider.accepts_api_key() {
+            let id = provider.id.clone();
+            line = line.child(
+                Button::new("キーを更新…")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut AppState| s.open_credential_prompt(id.clone()))
+                    .build(k),
+            );
+        }
+        // Only a stored key can be removed here; an environment variable or
+        // other ambient source belongs to whoever set it.
+        if provider.auth.source.as_deref() == Some("stored") {
+            let id = provider.id.clone();
+            line = line.child(
+                Button::new("削除")
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(!state.ws_ready())
+                    .on_press_tx(move |s: &mut AppState, tx| {
+                        s.remove_provider_credential(id.clone(), tx)
+                    })
+                    .build(k),
+            );
+        }
+        out.push(field(&provider.name, line, k));
+    }
+
+    // Providers a key can be added for: those whose login takes an API key.
+    // OAuth-only providers need pi's own interactive login.
+    let options: Vec<ComboboxOption> = listing
+        .providers
+        .iter()
+        .filter(|provider| provider.accepts_api_key())
+        .map(|provider| {
+            let mut option = ComboboxOption::new(provider.id.clone(), provider.name.clone());
+            option.detail = if provider.auth.configured {
+                format!("{} · 接続済み", provider.id)
+            } else {
+                provider.id.clone()
+            };
+            option
+        })
+        .collect();
+    let combo = Combobox::new(
+        "settings-auth-provider",
+        &state.auth_provider_combo,
+        &options,
+        |s: &mut AppState| &mut s.auth_provider_combo,
+    )
+    .label("プロバイダ")
+    .placeholder("プロバイダを選んでキーを登録…")
+    .search_placeholder("プロバイダ名で検索")
+    .empty_message("一致するプロバイダがありません")
+    .width(SETTINGS_WIDTH - SETTINGS_NAV - FIELD_KEY - space::S5 * 2.0 - space::S4)
+    .max_height(280.0)
+    .on_choose(|s: &mut AppState, id: &str, _tx| s.open_credential_prompt(id.to_owned()))
+    .build(k, layer);
+    out.push(field("API キーを登録", combo, k));
+    out.push(note(
+        "選ぶとキー入力ダイアログが開き、入力したキーは子プロセスの標準入力経由でノードの認証ストアに渡ります。OAuth ログインだけのプロバイダは pi 本体のログインを使ってください。",
+        k.c.text_faint,
+        k,
+    ));
+    out
+}
+
+/// Where the local node's listing stands, with a way to read it again.
+fn listing_status(state: &AppState, node_id: &str, k: &Kit) -> El {
+    let (message, ink) = match state.node_models_of(node_id) {
+        None => ("未取得".to_owned(), k.c.text_muted),
+        Some(NodeModelsState::Loading) => ("読み込み中…".to_owned(), k.c.text_muted),
+        Some(NodeModelsState::Failed(error)) => {
+            (format!("読めませんでした: {error}"), k.c.warning.fg)
+        }
+        Some(NodeModelsState::Loaded(listing)) => (
+            format!(
+                "{} 個のモデルが利用可能 · 接続済みプロバイダ {}",
+                listing.models.len(),
+                listing
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.auth.configured)
+                    .count()
+            ),
+            k.c.text_muted,
+        ),
+    };
+    let node_id = node_id.to_owned();
+    field(
         "読み込み",
         row()
+            .w_full()
             .gap(space::S2)
             .center_y()
             .child(
-                text(match current {
-                    Some(count) => format!("{count} 個のモデルが利用可能"),
-                    None => "モデル一覧を未取得".to_owned(),
-                })
-                .font(k.ty.small)
-                .color(k.c.text_muted),
+                text(message)
+                    .font(k.ty.small)
+                    .color(ink)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
             )
             .child(
                 Button::new("再読込")
                     .variant(ButtonVariant::Outline)
                     .disabled(!state.ws_ready())
-                    .on_press(move |s: &mut AppState| {
-                        s.node_models_open = Some(node_id.clone());
-                        s.node_models = Err("読み込み中…".to_owned());
-                        s.request_node_models(node_id.clone());
-                    })
+                    .on_press(move |s: &mut AppState| s.request_node_models(node_id.clone()))
                     .build(k),
             ),
         k,
-    ));
-    out.push(field(
-        "既定モデル",
-        row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(
-                TextInput::new(&state.defaults_model_input)
-                    .placeholder("provider/model（例: opencode-go/deepseek-v4.1-flash）")
-                    .on_edit(|s: &mut AppState| &mut s.defaults_model_input)
-                    .on_submit(|s: &mut AppState, _tx| s.apply_default_model())
-                    .build(k)
-                    .key("settings-default-model")
-                    .grow(1.0),
-            )
-            .child(
-                Button::new("保存")
-                    .variant(ButtonVariant::Neutral)
-                    .disabled(!state.ws_ready())
-                    .on_press(|s: &mut AppState| s.apply_default_model())
-                    .build(k),
-            ),
-        k,
-    ));
-    if let Ok((models, _)) = &state.node_models
-        && !models.is_empty()
-    {
-        let mut list = col().gap(space::S1).pl(FIELD_KEY + space::S4);
-        for model in models.iter().take(8) {
-            let auth = if model.auth.configured {
-                ""
-            } else {
-                "（未接続）"
-            };
-            let thinking = if model.reasoning && !model.thinking_levels.is_empty() {
-                format!(" · thinking: {}", model.thinking_levels.join("/"))
-            } else {
-                String::new()
-            };
-            list = list.child(
-                text(format!(
-                    "· {} — {}{}{}",
-                    model.id, model.name, auth, thinking
-                ))
-                .font(k.ty.small)
-                .color(if model.auth.configured {
-                    k.c.text_muted
-                } else {
-                    k.c.text_faint
-                }),
-            );
-        }
-        out.push(field("利用可能", list.max_w(f32::MAX), k));
-    }
-    out
-}
-
-/// Provider credentials. The key itself is typed on this machine and stored
-/// by the node's own auth storage; the GUI never sees or holds it. A remote
-/// node shows state only: its credentials stay on that machine.
-fn auth_page(state: &AppState, k: &Kit) -> Vec<El> {
-    let mut out = vec![note(
-        "プロバイダの認証状態。API キーの登録・削除はこの PC のローカルノードに対してのみ行えます（キーがネットワークを流れません）。リモートノードは状態表示のみです。",
-        k.c.text_muted,
-        k,
-    )];
-    match &state.node_models {
-        Err(error) => out.push(note(
-            &format!(
-                "{}: {error}",
-                if state.node_models_inflight {
-                    "読み込み中"
-                } else {
-                    "読めませんでした"
-                }
-            ),
-            k.c.warning.fg,
-            k,
-        )),
-        Ok((_, providers)) => {
-            if providers.is_empty() {
-                out.push(note(
-                    "プロバイダ情報がありません。pi-node が稼働しているか確認してください。",
-                    k.c.text_muted,
-                    k,
-                ));
-            }
-            for provider in providers {
-                let (tone, state_text) = if provider.auth.configured {
-                    (k.c.success.fg, "接続済み".to_owned())
-                } else {
-                    (k.c.warning.fg, "未接続".to_owned())
-                };
-                let source = provider
-                    .auth
-                    .source
-                    .clone()
-                    .unwrap_or_else(|| "—".to_owned());
-                let mut line = row()
-                    .key(format!("auth-provider:{}", provider.id))
-                    .w_full()
-                    .min_h(size::ROW)
-                    .gap(space::S3)
-                    .center_y()
-                    .child(
-                        text(provider.name.clone())
-                            .font(k.ty.ui)
-                            .color(k.c.text_base)
-                            .w(180.0)
-                            .shrink(),
-                    )
-                    .child(text(state_text).font(k.ty.small).color(tone))
-                    .child(text(source).font(k.ty.small).color(k.c.text_faint));
-                // A credential can only be managed on this machine; the
-                // remove button appears for every listed provider of the
-                // local node's agent dir.
-                if provider.auth.configured {
-                    let id = provider.id.clone();
-                    line = line.child(spacer()).child(
-                        Button::new("削除")
-                            .variant(ButtonVariant::Ghost)
-                            .disabled(!state.ws_ready())
-                            .on_press_tx(move |s: &mut AppState, tx| {
-                                s.remove_provider_credential(id.clone(), tx)
-                            })
-                            .build(k),
-                    );
-                }
-                out.push(field(&provider.id, line, k));
-            }
-        }
-    }
-    out.push(field(
-        "API キーを登録",
-        row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(
-                TextInput::new(&state.auth_provider_input)
-                    .placeholder("プロバイダ id（例: opencode-go）")
-                    .on_edit(|s: &mut AppState| &mut s.auth_provider_input)
-                    .build(k)
-                    .key("settings-auth-provider")
-                    .grow(1.0),
-            )
-            .child(
-                Button::new("キーを入力して登録…")
-                    .variant(ButtonVariant::Neutral)
-                    .disabled(!state.ws_ready())
-                    .on_press_tx(|s: &mut AppState, tx| s.open_credential_prompt(tx))
-                    .build(k),
-            ),
-        k,
-    ));
-    out.push(note(
-        "登録はキー入力ダイアログを開き、入力したキーを子プロセスの標準入力経由でノードの認証ストアに渡します。キーが保存・表示されることはありません。",
-        k.c.text_faint,
-        k,
-    ));
-    out
+    )
 }
 
 fn display_page(state: &AppState, k: &Kit) -> Vec<El> {

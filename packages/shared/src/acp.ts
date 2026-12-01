@@ -23,6 +23,7 @@ import {
   expectArray,
   expectBoolean,
   expectEnum,
+  expectEnumArray,
   expectInteger,
   expectNullableString,
   expectOptionalBoolean,
@@ -1020,10 +1021,17 @@ export interface NodeProviderAuthInfo {
   source: string | null;
 }
 
+/** How a credential for a provider can be set up. */
+export type NodeProviderLoginMethod = "api_key" | "oauth";
+
+const LOGIN_METHODS = ["api_key", "oauth"] as const;
+
 export interface NodeProviderInfo {
   id: string;
   name: string;
   auth: NodeProviderAuthInfo;
+  /** Login flows the provider offers; empty for ambient-only credentials. */
+  login_methods: NodeProviderLoginMethod[];
 }
 
 /** The session's own config options, in the ACP `SessionConfigOption` shape. */
@@ -1042,8 +1050,19 @@ export interface NodesModelsParams {
 }
 
 export interface NodesModelsResult {
+  /** Models the node can run right now (their provider has credentials). */
   models: NodeModelInfo[];
+  /** Every provider the node knows, configured or not. */
   providers: NodeProviderInfo[];
+  /** The agent settings' default selection, as `_hub/nodes.set_defaults` writes it. */
+  defaults: NodeDefaults;
+}
+
+/** The agent settings' default selection; each part is null while unset. */
+export interface NodeDefaults {
+  provider: string | null;
+  model: string | null;
+  thinking_level: string | null;
 }
 
 export interface NodesSetDefaultsParams {
@@ -1169,8 +1188,26 @@ export function parseNodesModelsResult(
             entry["auth"],
             `${path}.providers[${index}].auth`,
           ),
+          login_methods: expectEnumArray(
+            entry["login_methods"],
+            `${path}.providers[${index}].login_methods`,
+            LOGIN_METHODS,
+          ),
         };
       },
+    ),
+    defaults: parseNodeDefaults(record["defaults"], `${path}.defaults`),
+  };
+}
+
+function parseNodeDefaults(value: unknown, path: string): NodeDefaults {
+  const record = expectRecord(value, path);
+  return {
+    provider: expectNullableString(record["provider"], `${path}.provider`),
+    model: expectNullableString(record["model"], `${path}.model`),
+    thinking_level: expectNullableString(
+      record["thinking_level"],
+      `${path}.thinking_level`,
     ),
   };
 }

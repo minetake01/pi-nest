@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use crate::config::{self, HubEndpoints, StartupConfig};
 
-use crate::config::hostname_or_local;
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
     CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeSummary, Project, SessionData, SessionSummary,
@@ -285,10 +284,10 @@ pub struct AppState {
     pub settings_error: Option<String>,
     pub observer_model_input: TextEdit,
     pub guard_allow_input: TextEdit,
-    /// The default-model editor's text, as `provider/model-id`.
-    pub defaults_model_input: TextEdit,
-    /// The auth page's provider id field.
-    pub auth_provider_input: TextEdit,
+    /// The local node's default-model chooser.
+    pub defaults_model_combo: rune_kit::ComboboxState,
+    /// The auth page's provider chooser.
+    pub auth_provider_combo: rune_kit::ComboboxState,
     /// The credential entry dialog's key field. Never saved, never logged.
     pub credential_input: TextEdit,
     /// The provider the credential dialog is entering a key for.
@@ -373,24 +372,13 @@ pub struct AppState {
     explicit_session_missing: bool,
     /// The session whose model picker is open, when one is.
     pub model_picker_open: Option<String>,
-    /// The owning node's model list for the open picker, or why it could not
-    /// be read.
-    pub model_picker_models: Result<Vec<crate::model::NodeModelInfo>, String>,
-    /// Providers of the open picker's node, for the auth display.
-    pub model_picker_providers: Vec<crate::model::NodeProviderInfo>,
     /// The ops node whose model/auth panel is open.
     pub node_models_open: Option<String>,
-    pub node_models: Result<
-        (
-            Vec<crate::model::NodeModelInfo>,
-            Vec<crate::model::NodeProviderInfo>,
-        ),
-        String,
-    >,
+    /// Each node's model listing, as last asked for.
+    pub node_models: HashMap<String, crate::model::NodeModelsState>,
     /// The restart a settings change asked for, waiting for the operator to
     /// agree to kill the sessions running on the local node.
     pub restart_confirm: Option<String>,
-    pub node_models_inflight: bool,
     pub fixture: bool,
     pub settled: bool,
 }
@@ -441,8 +429,8 @@ impl AppState {
                 startup.settings.observer_model.clone().unwrap_or_default(),
             ),
             guard_allow_input: TextEdit::new(startup.guard_allow.clone().unwrap_or_default()),
-            defaults_model_input: TextEdit::new(""),
-            auth_provider_input: TextEdit::new(""),
+            defaults_model_combo: rune_kit::ComboboxState::default(),
+            auth_provider_combo: rune_kit::ComboboxState::default(),
             credential_input: TextEdit::new("").secure(),
             credential_provider: None,
             settings: startup.settings.clone(),
@@ -508,12 +496,9 @@ impl AppState {
             auto_select: startup.session_id.clone(),
             explicit_session_missing: false,
             model_picker_open: None,
-            model_picker_models: Ok(Vec::new()),
-            model_picker_providers: Vec::new(),
             node_models_open: None,
-            node_models: Ok((Vec::new(), Vec::new())),
+            node_models: HashMap::new(),
             restart_confirm: None,
-            node_models_inflight: false,
             fixture: false,
             settled: false,
         }
@@ -722,6 +707,12 @@ impl AppState {
 
     pub fn set_settings_section(&mut self, section: SettingsSection) {
         self.settings_section = section;
+        // Both pages show the local node's listing; opening one reads it
+        // afresh so a key added from a terminal shows too.
+        if matches!(section, SettingsSection::Models | SettingsSection::Auth) && self.ws_open {
+            let node_id = self.local_node_id();
+            self.request_node_models(node_id);
+        }
     }
 
     fn save_settings(&mut self) {
@@ -1165,28 +1156,11 @@ impl AppState {
                 true
             }
             Pending::NodeModels { node_id } => {
-                self.node_models_inflight = false;
-                match crate::model::parse_nodes_models(result.to_string().as_bytes()) {
-                    Ok((models, providers)) => {
-                        // The chat picker and the ops panel read different
-                        // slots, whichever asked.
-                        if self.model_picker_open.is_some() {
-                            self.model_picker_models = Ok(models.clone());
-                            self.model_picker_providers = providers.clone();
-                        }
-                        if self.node_models_open.as_deref() == Some(node_id.as_str()) {
-                            self.node_models = Ok((models, providers));
-                        }
-                    }
-                    Err(error) => {
-                        if self.model_picker_open.is_some() {
-                            self.model_picker_models = Err(error.clone());
-                        }
-                        if self.node_models_open.as_deref() == Some(node_id.as_str()) {
-                            self.node_models = Err(error);
-                        }
-                    }
-                }
+                let state = match crate::model::parse_nodes_models(result) {
+                    Ok(listing) => crate::model::NodeModelsState::Loaded(listing),
+                    Err(error) => crate::model::NodeModelsState::Failed(error),
+                };
+                self.node_models.insert(node_id, state);
                 true
             }
             Pending::SetConfigOption { session_id } => {
@@ -1206,8 +1180,8 @@ impl AppState {
                 true
             }
             Pending::SetDefaults { node_id } => {
-                self.last_error = None;
-                let _ = node_id;
+                self.settings_error = None;
+                self.request_node_models(node_id);
                 true
             }
         }
@@ -1326,20 +1300,15 @@ impl AppState {
                 }
             }
             Pending::NodeModels { node_id } => {
-                self.node_models_inflight = false;
-                if self.model_picker_open.is_some() {
-                    self.model_picker_models = Err(message.clone());
-                }
-                if self.node_models_open.as_deref() == Some(node_id.as_str()) {
-                    self.node_models = Err(message);
-                }
+                self.node_models
+                    .insert(node_id, crate::model::NodeModelsState::Failed(message));
             }
             Pending::SetConfigOption { session_id } => {
                 self.composer_error = Some(format!("モデルを変えられませんでした: {message}"));
                 let _ = session_id;
             }
             Pending::SetDefaults { .. } => {
-                self.last_error = Some(format!("既定モデルを保存できませんでした: {message}"));
+                self.settings_error = Some(format!("既定モデルを保存できませんでした: {message}"));
             }
         }
         true
@@ -1367,6 +1336,14 @@ impl AppState {
                     self.restore_draft(text);
                 }
                 self.composer_error = Some("再開中に Hub との接続が切れました".to_owned());
+            }
+            Pending::NodeModels { node_id } => {
+                self.node_models.insert(
+                    node_id,
+                    crate::model::NodeModelsState::Failed(
+                        "モデル一覧の取得中に Hub との接続が切れました".to_owned(),
+                    ),
+                );
             }
             _ => {}
         }
@@ -1985,22 +1962,19 @@ impl AppState {
                     data.error = Some("実行権の確認がタイムアウトしました".to_owned());
                 }
             }
-            Pending::NodeModels { .. } => {
-                self.node_models_inflight = false;
-                if self.model_picker_open.is_some() {
-                    self.model_picker_models =
-                        Err("モデル一覧の取得がタイムアウトしました".to_owned());
-                }
-                if let Some(node) = self.node_models_open.clone() {
-                    self.node_models = Err("モデル一覧の取得がタイムアウトしました".to_owned());
-                    let _ = node;
-                }
+            Pending::NodeModels { node_id } => {
+                self.node_models.insert(
+                    node_id,
+                    crate::model::NodeModelsState::Failed(
+                        "モデル一覧の取得がタイムアウトしました".to_owned(),
+                    ),
+                );
             }
             Pending::SetConfigOption { .. } => {
                 self.composer_error = Some("モデルの変更がタイムアウトしました".to_owned());
             }
             Pending::SetDefaults { .. } => {
-                self.last_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
+                self.settings_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
             }
         }
     }
@@ -3248,28 +3222,34 @@ impl AppState {
         }
     }
 
-    /// Fetches the owning node's models for the open chat picker.
-    pub fn request_models_for_picker(&mut self) {
-        let Some(session_id) = self.model_picker_open.clone() else {
-            return;
-        };
-        let Some(node_id) = self
-            .data
-            .get(&session_id)
+    /// The node the open chat picker lists models for.
+    pub fn model_picker_node(&self) -> Option<String> {
+        let session_id = self.model_picker_open.as_ref()?;
+        self.data
+            .get(session_id)
             .map(|data| data.summary.node_id.clone())
-        else {
-            self.model_picker_models = Err("このセッションのノードが分かりません".to_owned());
-            return;
-        };
-        self.request_node_models(node_id);
     }
 
-    /// Fetches one node's models and provider auth states.
+    /// The id the local node registers under.
+    pub fn local_node_id(&self) -> String {
+        crate::local_node::local_node_id(&self.startup)
+    }
+
+    /// The node's model listing as last asked for, if it was.
+    pub fn node_models_of(&self, node_id: &str) -> Option<&crate::model::NodeModelsState> {
+        self.node_models.get(node_id)
+    }
+
+    /// Fetches one node's models, providers, and defaults. A request already
+    /// on its way for the node answers this one too.
     pub fn request_node_models(&mut self, node_id: String) {
-        if self.node_models_inflight {
+        let inflight = self
+            .pending
+            .values()
+            .any(|entry| matches!(&entry.kind, Pending::NodeModels { node_id: id } if *id == node_id));
+        if inflight {
             return;
         }
-        self.node_models_inflight = true;
         let id = self.send_request(
             protocol::NODES_MODELS,
             json!({ "node_id": node_id }),
@@ -3278,9 +3258,13 @@ impl AppState {
             },
             Some(Duration::from_secs(20)),
         );
-        if id.is_none() {
-            self.node_models_inflight = false;
-        }
+        let state = match id {
+            Some(_) => crate::model::NodeModelsState::Loading,
+            None => crate::model::NodeModelsState::Failed(
+                "Hub に接続されていません".to_owned(),
+            ),
+        };
+        self.node_models.insert(node_id, state);
     }
 
     /// Switches the open session's model. Session-scoped on purpose: the
@@ -3321,29 +3305,17 @@ impl AppState {
         );
     }
 
-    /// Applies the models page's default-model field to the local node.
-    pub fn apply_default_model(&mut self) {
-        let model = self.defaults_model_input.text.trim().to_owned();
-        if model.is_empty() {
-            self.settings_error = Some("provider/model の形で入力してください".to_owned());
-            return;
-        }
-        let node_id = self
-            .startup
-            .node_id
-            .clone()
-            .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
+    /// Makes a chosen `provider/model-id` the local node's default. The
+    /// listing is re-read after the save so the page shows what the node
+    /// now holds, not what was asked for.
+    pub fn choose_default_model(&mut self, model: String) {
+        let node_id = self.local_node_id();
         self.set_node_defaults(node_id, model, None);
     }
 
     /// Opens the key-entry dialog for one provider. The key goes to the child
     /// process's stdin and nowhere else.
-    pub fn open_credential_prompt(&mut self, _tx: &mut Tx) {
-        let provider = self.auth_provider_input.text.trim().to_owned();
-        if provider.is_empty() {
-            self.settings_error = Some("プロバイダ id を入力してください".to_owned());
-            return;
-        }
+    pub fn open_credential_prompt(&mut self, provider: String) {
         self.credential_provider = Some(provider);
         self.credential_input = TextEdit::new("").secure();
         self.settings_error = None;
@@ -3365,15 +3337,10 @@ impl AppState {
             self.settings_error = Some(format!("認証を保存できませんでした: {error}"));
             return;
         }
-        // The running node (if any) refreshes from disk on its next listing;
-        // ask for it now so the page reflects the new credential.
-        self.auth_provider_input = TextEdit::new("");
-        let node_id = self
-            .startup
-            .node_id
-            .clone()
-            .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
-        self.node_models = Err("読み込み中…".to_owned());
+        // The running node refreshes from disk on its next listing; ask for
+        // it now so the page reflects the new credential.
+        self.settings_error = None;
+        let node_id = self.local_node_id();
         self.request_node_models(node_id);
     }
 
@@ -3388,12 +3355,8 @@ impl AppState {
             self.settings_error = Some(format!("認証を削除できませんでした: {error}"));
             return;
         }
-        let node_id = self
-            .startup
-            .node_id
-            .clone()
-            .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
-        self.node_models = Err("読み込み中…".to_owned());
+        self.settings_error = None;
+        let node_id = self.local_node_id();
         self.request_node_models(node_id);
     }
 
@@ -3533,6 +3496,7 @@ impl AppState {
         self.last_error = None;
         self.evidence = None;
         self.new_session = None;
+        self.node_models.clear();
         // A fixture scene decides its own screen; the default is the session.
         self.screen = Screen::Session;
         self.settled = true;

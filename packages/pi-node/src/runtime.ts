@@ -181,23 +181,25 @@ export class PiNodeRuntime {
     const nodeModels = async (): Promise<NodesModelsResult> => {
       await refreshModels();
       const models = modelRuntime.getAvailableSnapshot();
-      const providers = new Map<
-        string,
-        NodesModelsResult["providers"][number]
-      >();
-      for (const model of models) {
-        if (!providers.has(model.provider)) {
-          const status = modelRuntime.getProviderAuthStatus(model.provider);
-          providers.set(model.provider, {
-            id: model.provider,
-            name: model.provider,
-            auth: {
-              configured: status.configured,
-              source: status.source ?? null,
-            },
-          });
-        }
-      }
+      // Every known provider, not only those with a credential: the list is
+      // also where a person picks which provider to set a key for.
+      const providers = modelRuntime.getProviders().map((provider) => {
+        const status = modelRuntime.getProviderAuthStatus(provider.id);
+        return {
+          id: provider.id,
+          name: provider.name,
+          auth: {
+            configured: status.configured,
+            source: status.source ?? null,
+          },
+          login_methods: [
+            ...(provider.auth.apiKey?.login === undefined
+              ? []
+              : (["api_key"] as const)),
+            ...(provider.auth.oauth === undefined ? [] : (["oauth"] as const)),
+          ],
+        };
+      });
       return {
         models: models.map((model) => ({
           provider: model.provider,
@@ -211,7 +213,8 @@ export class PiNodeRuntime {
               modelRuntime.getProviderAuthStatus(model.provider).source ?? null,
           },
         })),
-        providers: [...providers.values()],
+        providers,
+        defaults: nodeDefaults(),
       };
     };
     const availableModels = () =>

@@ -27,6 +27,14 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             state.connection = Connection::Disconnected;
             state.token_input = rune::TextEdit::new("").secure();
         }
+        "settings-models" | "settings-auth" => {
+            settings_models(state);
+            state.settings_section = if name == "settings-models" {
+                crate::app::SettingsSection::Models
+            } else {
+                crate::app::SettingsSection::Auth
+            };
+        }
         "mixed" => mixed(state),
         "new-session" => {
             mixed(state);
@@ -118,6 +126,43 @@ fn node(
             })
             .collect(),
     }
+}
+
+/// The local node online with one configured provider among several known
+/// ones, as `_hub/nodes.models` answers it.
+fn settings_models(state: &mut AppState) {
+    state.show_settings = true;
+    let node_id = state.local_node_id();
+    state.nodes.push(node(&node_id, "windows", true, vec![]));
+    let listing = crate::model::parse_nodes_models(&json!({
+        "models": [
+            { "provider": "opencode-go", "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": true, "source": "stored" } },
+            { "provider": "opencode-go", "id": "kimi-k3", "name": "Kimi K3",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": true, "source": "stored" } },
+            { "provider": "anthropic", "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": true, "source": "environment" } }
+        ],
+        "providers": [
+            { "id": "anthropic", "name": "Anthropic",
+              "auth": { "configured": true, "source": "environment" },
+              "login_methods": ["api_key", "oauth"] },
+            { "id": "openai-codex", "name": "OpenAI Codex",
+              "auth": { "configured": false, "source": null }, "login_methods": ["oauth"] },
+            { "id": "opencode-go", "name": "OpenCode Go",
+              "auth": { "configured": true, "source": "stored" }, "login_methods": ["api_key"] },
+            { "id": "openrouter", "name": "OpenRouter",
+              "auth": { "configured": false, "source": null }, "login_methods": ["api_key", "oauth"] }
+        ],
+        "defaults": { "provider": "opencode-go", "model": "deepseek-v4.1-flash", "thinking_level": "high" }
+    }))
+    .expect("fixture listing parses");
+    state
+        .node_models
+        .insert(node_id, crate::model::NodeModelsState::Loaded(listing));
 }
 
 fn project(project_id: &str, name: &str) -> Project {

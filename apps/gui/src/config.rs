@@ -381,13 +381,6 @@ pub fn agent_dir_override() -> Option<String> {
     )
 }
 
-/// This machine's short name, for the local node's default id display.
-pub fn hostname_or_local() -> String {
-    env::var("COMPUTERNAME")
-        .or_else(|_| env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "local".to_owned())
-}
-
 fn read_stored_token() -> (Option<String>, Option<String>) {
     let credentials = rune::credentials::Credentials::system();
     match credentials.read(SERVICE) {

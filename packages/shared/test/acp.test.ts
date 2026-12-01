@@ -186,18 +186,38 @@ describe("ACP extension validators", () => {
       providers: [
         {
           id: "opencode-go",
-          name: "opencode-go",
+          name: "OpenCode Go",
           auth: { configured: true, source: "stored" },
+          login_methods: ["api_key"],
+        },
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          auth: { configured: false, source: null },
+          login_methods: ["api_key", "oauth"],
         },
       ],
+      defaults: {
+        provider: "opencode-go",
+        model: "deepseek-v4.1",
+        thinking_level: null,
+      },
     };
     expect(parseNodesModelsResult(result)).toEqual(result);
+    expect(() =>
+      parseNodesModelsResult({
+        models: [],
+        providers: [{ ...result.providers[0], login_methods: ["password"] }],
+        defaults: result.defaults,
+      }),
+    ).toThrow(ValidationError);
     expect(() =>
       parseNodesModelsResult({
         models: [
           { ...result.models[0], thinking_levels: ["unheard-of"] },
         ],
         providers: [],
+        defaults: result.defaults,
       }),
     ).toThrow(ValidationError);
 

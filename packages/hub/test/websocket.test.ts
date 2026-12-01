@@ -300,10 +300,16 @@ describe("WebSocket transport", () => {
           providers: [
             {
               id: "opencode-go",
-              name: "opencode-go",
+              name: "OpenCode Go",
               auth: { configured: true, source: "stored" },
+              login_methods: ["api_key"],
             },
           ],
+          defaults: {
+            provider: "opencode-go",
+            model: "deepseek-v4.1",
+            thinking_level: "high",
+          },
         }),
       );
       expect(

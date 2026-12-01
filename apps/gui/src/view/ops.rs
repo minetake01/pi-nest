@@ -10,7 +10,9 @@ use rune::{El, ScrollSpec, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, OpsSelection, OpsTab};
-use crate::model::{MemoryScope, MetaCursor, MetaMemoryOp, MetaRun, NodeSummary, truncate};
+use crate::model::{
+    MemoryScope, MetaCursor, MetaMemoryOp, MetaRun, NodeModelsState, NodeSummary, truncate,
+};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{
@@ -1357,7 +1359,6 @@ fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
                         return;
                     }
                     s.node_models_open = Some(node_id.clone());
-                    s.node_models = Err("読み込み中…".to_owned());
                     s.request_node_models(node_id.clone());
                     let _ = tx;
                 }
@@ -1370,8 +1371,11 @@ fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
     if !open {
         return block;
     }
-    match &state.node_models {
-        Err(error) => {
+    match state.node_models_of(&node.node_id) {
+        None | Some(NodeModelsState::Loading) => {
+            block = block.child(muted("読み込み中…".to_owned(), k));
+        }
+        Some(NodeModelsState::Failed(error)) => {
             block = block.child(
                 text(error.clone())
                     .font(k.ty.small)
@@ -1379,14 +1383,17 @@ fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
                     .wrap_anywhere(),
             );
         }
-        Ok((models, providers)) => {
-            if providers.is_empty() {
+        Some(NodeModelsState::Loaded(listing)) => {
+            let models = &listing.models;
+            if models.is_empty() {
                 block = block.child(muted(
                     "利用できるモデルがありません。認証を設定してください。".to_owned(),
                     k,
                 ));
             }
-            for provider in providers {
+            // Only providers with a credential: the rest is the catalogue of
+            // what could be set up, which belongs to the settings screen.
+            for provider in listing.providers.iter().filter(|p| p.auth.configured) {
                 let state_text = if provider.auth.configured {
                     "接続済み"
                 } else {
