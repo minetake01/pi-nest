@@ -410,6 +410,7 @@ describe("Phase 4 end-to-end", () => {
     )!;
     expect(runPayloads[0]).toMatchObject({
       from_event_id: events[0]!.event_id,
+      from_session_id: events[0]!.session_id,
       to_event_id: events.at(-1)!.event_id,
       session_count: 1,
       turn: { model: "fake-model", tools: { memory_apply_patch: 1 } },

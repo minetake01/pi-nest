@@ -40,6 +40,12 @@ export type MetaShadowOutcome = (typeof META_SHADOW_OUTCOMES)[number];
 export const META_PROMOTION_STATES = ["none", "pending", "rejected"] as const;
 export type MetaPromotionState = (typeof META_PROMOTION_STATES)[number];
 
+/**
+ * The pseudo-session that holds the meta-runner's own history. It is a record
+ * stream, not a conversation, so the Hub keeps it out of the session list.
+ */
+export const META_RUN_SESSION = "meta/runner";
+
 export const META_RUN_STATUSES = ["completed", "failed"] as const;
 export type MetaRunStatus = (typeof META_RUN_STATUSES)[number];
 
@@ -90,6 +96,8 @@ export interface MetaRunPayload {
   from_seq: number;
   to_seq: number;
   from_event_id: string;
+  /** The session the range starts in, so a reader can open the run there. */
+  from_session_id: string;
   to_event_id: string;
   event_count: number;
   session_count: number;
@@ -206,6 +214,10 @@ export function parseMetaRunPayload(
     from_event_id: expectString(
       record["from_event_id"],
       `${path}.from_event_id`,
+    ),
+    from_session_id: expectString(
+      record["from_session_id"],
+      `${path}.from_session_id`,
     ),
     to_event_id: expectString(record["to_event_id"], `${path}.to_event_id`),
     event_count: expectInteger(

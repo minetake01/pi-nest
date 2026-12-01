@@ -491,6 +491,7 @@ describe("HTTP transport", () => {
         from_seq: 1,
         to_seq: 4,
         from_event_id: "ev-1",
+        from_session_id: "s-1",
         to_event_id: "ev-4",
         event_count: 4,
         session_count: 1,
@@ -512,6 +513,14 @@ describe("HTTP transport", () => {
         })
       ).status,
     ).toBe(201);
+    const listed = await httpJson(testHub.baseUrl, "/api/sessions", {
+      token: "admin",
+    });
+    expect(
+      (listed.body as { sessions: { session_id: string }[] }).sessions.map(
+        (session) => session.session_id,
+      ),
+    ).not.toContain("meta/runner");
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/events?after_seq=0", {

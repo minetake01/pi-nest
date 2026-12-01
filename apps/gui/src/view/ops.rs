@@ -125,14 +125,14 @@ fn column(state: &AppState, k: &Kit) -> El {
     body = match state.ops_tab {
         OpsTab::Overview => body
             .child(nodes_section(state, k))
-            .child(meta_section(state, k))
+            .child(meta_section(state, Some(OVERVIEW_RUNS), k))
             .child(memory_table(state, k)),
         OpsTab::Nodes => body
             .child(nodes_section(state, k))
             .child(probe_section(state, k)),
         OpsTab::Meta => body
             .child(cursor_section(state, k))
-            .child(meta_section(state, k)),
+            .child(meta_section(state, None, k)),
         OpsTab::Memory => body
             .child(memory_table(state, k))
             .child(memory_units_table(state, k)),
@@ -479,7 +479,10 @@ fn cursor_text(cursor: &MetaCursor) -> String {
     }
 }
 
-fn meta_section(state: &AppState, k: &Kit) -> El {
+/// The overview shows the latest runs; the meta tab shows them all.
+const OVERVIEW_RUNS: usize = 20;
+
+fn meta_section(state: &AppState, limit: Option<usize>, k: &Kit) -> El {
     let mut section = col().w_full().child(section_head(
         "meta-runner",
         vec![
@@ -495,10 +498,33 @@ fn meta_section(state: &AppState, k: &Kit) -> El {
     if state.meta_runs.is_empty() {
         return section.child(empty_row("まだ実行記録がありません", 12, k));
     }
-    for run in state.meta_runs.iter().take(20) {
+    let shown = limit.unwrap_or(usize::MAX).min(state.meta_runs.len());
+    for run in &state.meta_runs[..shown] {
         section = section.child(meta_row(state, run, k));
     }
+    if state.meta_runs.len() > shown {
+        section = section.child(more_row(
+            "meta-more",
+            &format!(
+                "ほか {} 件 · meta タブで一覧",
+                state.meta_runs.len() - shown
+            ),
+            OpsTab::Meta,
+            k,
+        ));
+    }
     section
+}
+
+/// The overview's last row when a table holds more than it shows: how many
+/// more, and the tab that lists them all.
+fn more_row(key: &str, message: &str, tab: OpsTab, k: &Kit) -> El {
+    empty_row(message, 12, k)
+        .key(key.to_owned())
+        .role("button")
+        .label(message.to_owned())
+        .hit()
+        .on_press_tx(move |s: &mut AppState, tx| s.set_ops_tab(tab, tx))
 }
 
 fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
@@ -715,9 +741,13 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         }
     }
     if units > shown {
-        section = section.child(empty_row(
-            &format!("ほか {} ユニット · Memory タブで絞り込み", units - shown),
-            12,
+        section = section.child(more_row(
+            "memory-more",
+            &format!(
+                "ほか {} ユニット · Memory タブで検索・絞り込み",
+                units - shown
+            ),
+            OpsTab::Memory,
             k,
         ));
     }
@@ -1438,5 +1468,20 @@ fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             k,
         ));
     }
+    // The run is read where its input begins: the first event it processed,
+    // in the session that event belongs to.
+    let session = run.from_session_id.clone();
+    let event = run.from_event_id.clone();
+    body = body.child(
+        row().w_full().mt(space::S3).child(
+            Button::new("軌跡で開く")
+                .variant(ButtonVariant::Neutral)
+                .on_press_tx(move |s: &mut AppState, tx| {
+                    s.open_event_in_trajectory(session.clone(), event.clone(), tx)
+                })
+                .build(k)
+                .key("meta-open-trajectory"),
+        ),
+    );
     body
 }

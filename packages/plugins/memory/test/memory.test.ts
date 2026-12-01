@@ -171,6 +171,7 @@ describe("BlobMemoryProvider evidence verification", () => {
           from_seq: 1,
           to_seq: 4,
           from_event_id: "ev-1",
+          from_session_id: "s-1",
           to_event_id: "ev-4",
           event_count: 4,
           session_count: 1,

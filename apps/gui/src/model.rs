@@ -283,12 +283,15 @@ pub struct MetaRun {
     #[serde(default)]
     pub event_id: String,
     #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
     pub ts: String,
     pub run_id: String,
     pub status: String,
     pub from_seq: u64,
     pub to_seq: u64,
     pub from_event_id: String,
+    pub from_session_id: String,
     pub to_event_id: String,
     pub event_count: u64,
     pub session_count: u64,
@@ -352,9 +355,10 @@ pub struct MetaDiff {
     pub deletions: u64,
 }
 
-/// Reads `GET /api/events?kind=meta_run`, newest first (the run someone asks
-/// about is the last one). One record that does not parse fails the whole read
-/// with the run it was: a dropped row would hide a contract break.
+/// Reads one page of `GET /api/events?kind=meta_run`, newest first (the run
+/// someone asks about is the last one). One record that does not parse fails
+/// the whole read with the run it was: a dropped row would hide a contract
+/// break.
 pub fn parse_meta_runs(body: &[u8]) -> Result<Vec<MetaRun>, String> {
     let value: Value =
         serde_json::from_slice(body).map_err(|error| format!("meta runs: {error}"))?;
@@ -376,6 +380,10 @@ pub fn parse_meta_runs(body: &[u8]) -> Result<Vec<MetaRun>, String> {
             let mut run: MetaRun = serde_json::from_value(payload)
                 .map_err(|error| format!("meta run {event_id}: {error}"))?;
             run.event_id = event_id.to_owned();
+            run.seq = event
+                .get("seq")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("meta run {event_id}: no seq"))?;
             run.ts = event
                 .get("ts")
                 .and_then(Value::as_str)
@@ -2551,7 +2559,7 @@ mod meta_run_tests {
             "run_id": run_id,
             "status": "completed",
             "from_seq": 1, "to_seq": 4,
-            "from_event_id": "ev-1", "to_event_id": "ev-4",
+            "from_event_id": "ev-1", "from_session_id": "s-1", "to_event_id": "ev-4",
             "event_count": 4, "session_count": 1,
             "started_at": "2026-01-01T00:00:00.000Z",
             "finished_at": "2026-01-01T00:00:02.000Z",
@@ -2568,8 +2576,8 @@ mod meta_run_tests {
     #[test]
     fn reads_the_records_newest_first_with_their_memory_ops() {
         let body = json!({ "events": [
-            { "event_id": "e1", "ts": "t1", "payload": record("meta-1-4") },
-            { "event_id": "e2", "ts": "t2", "payload": record("meta-5-9") },
+            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("meta-1-4") },
+            { "event_id": "e2", "seq": 2, "ts": "t2", "payload": record("meta-5-9") },
         ]});
         let runs = parse_meta_runs(body.to_string().as_bytes()).expect("parses");
         assert_eq!(runs[0].run_id, "meta-5-9");
@@ -2590,8 +2598,8 @@ mod meta_run_tests {
         let mut broken = record("meta-5-9");
         broken.as_object_mut().unwrap().remove("session_count");
         let body = json!({ "events": [
-            { "event_id": "e1", "ts": "t1", "payload": record("meta-1-4") },
-            { "event_id": "e2", "ts": "t2", "payload": broken },
+            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("meta-1-4") },
+            { "event_id": "e2", "seq": 2, "ts": "t2", "payload": broken },
         ]});
         let error = parse_meta_runs(body.to_string().as_bytes()).unwrap_err();
         assert!(

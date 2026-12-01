@@ -60,6 +60,7 @@ describe("meta_run payload", () => {
     from_seq: 835,
     to_seq: 1079,
     from_event_id: "ev-835",
+    from_session_id: "s-1",
     to_event_id: "ev-1079",
     event_count: 245,
     session_count: 2,

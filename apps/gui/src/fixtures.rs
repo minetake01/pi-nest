@@ -1109,6 +1109,7 @@ fn ops(state: &mut AppState) {
             "from_seq": from,
             "to_seq": to,
             "from_event_id": format!("01a2{from:04}0b7e"),
+            "from_session_id": "s-conv",
             "to_event_id": format!("01a2{to:04}6285"),
             "event_count": count,
             "session_count": sessions,
@@ -1215,6 +1216,7 @@ fn ops(state: &mut AppState) {
         .map(|(index, payload)| {
             json!({
                 "event_id": format!("meta-ev-{index}"),
+                "seq": 1125 + index,
                 "ts": payload["finished_at"].clone(),
                 "payload": payload
             })
@@ -1225,7 +1227,7 @@ fn ops(state: &mut AppState) {
             .expect("the fixture's meta runs follow the contract");
     state.hub_info = Ok(crate::model::HubInfo {
         version: "0.1.0".to_owned(),
-        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        started_at: "2026-04-28T06:00:00.000Z".to_owned(),
     });
     state.meta_cursor = crate::model::MetaCursor::At(1124);
     if let Some(node) = state.nodes.first_mut() {

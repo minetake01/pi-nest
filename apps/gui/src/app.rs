@@ -149,7 +149,11 @@ enum HttpPending {
     Projects,
     Memory,
     MetaCursor,
-    MetaRuns,
+    /// Every run is listed, so the read walks the pages and shows them once
+    /// the last arrives; `gathered` holds the earlier pages, newest first.
+    MetaRuns {
+        gathered: Vec<crate::model::MetaRun>,
+    },
     HubInfo,
     Blob {
         session_id: String,
@@ -1499,7 +1503,7 @@ impl AppState {
                 HttpPending::MetaCursor => {
                     self.meta_cursor = MetaCursor::Failed("cursor request timed out".to_owned());
                 }
-                HttpPending::MetaRuns => {
+                HttpPending::MetaRuns { .. } => {
                     self.meta_inflight = false;
                     self.meta_error = Some("meta runs request timed out".to_owned());
                 }
@@ -1667,12 +1671,29 @@ impl AppState {
                 }
                 true
             }
-            HttpPending::MetaRuns => {
-                self.meta_inflight = false;
-                self.meta_error = None;
+            HttpPending::MetaRuns { mut gathered } => {
                 match body.and_then(|body| crate::model::parse_meta_runs(&body)) {
-                    Ok(runs) => self.meta_runs = runs,
-                    Err(error) => self.meta_error = Some(error),
+                    Ok(page) => {
+                        let full = page.len() >= PAGE_SIZE;
+                        let after = page.first().map(|run| run.seq);
+                        // Pages arrive oldest first and each is newest first,
+                        // so a later page goes in front.
+                        gathered.splice(0..0, page);
+                        match after {
+                            Some(after) if full => {
+                                self.request_meta_page(after, gathered);
+                            }
+                            _ => {
+                                self.meta_inflight = false;
+                                self.meta_error = None;
+                                self.meta_runs = gathered;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.meta_inflight = false;
+                        self.meta_error = Some(error);
+                    }
                 }
                 true
             }
@@ -2469,24 +2490,32 @@ impl AppState {
         if self.meta_inflight {
             return;
         }
-        let Some(endpoints) = self.endpoints.clone() else {
-            return;
-        };
-        if self.token.trim().is_empty() {
+        if self.endpoints.is_none() || self.token.trim().is_empty() {
             return;
         }
         self.meta_inflight = true;
+        self.request_meta_page(0, Vec::new());
+    }
+
+    fn request_meta_page(&mut self, after_seq: u64, gathered: Vec<crate::model::MetaRun>) {
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.meta_inflight = false;
+            self.meta_error = Some("Hub URL disappeared".to_owned());
+            return;
+        };
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         self.pending_http.insert(
             id,
             HttpPendingEntry {
-                kind: HttpPending::MetaRuns,
+                kind: HttpPending::MetaRuns { gathered },
                 sent: Instant::now(),
                 timeout: Duration::from_secs(30),
             },
         );
-        let url = endpoints.http("/api/events?kind=meta_run&limit=100");
+        let url = endpoints.http(&format!(
+            "/api/events?kind=meta_run&after_seq={after_seq}&limit={PAGE_SIZE}"
+        ));
         if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
             self.pending_http.remove(&id);
             self.meta_inflight = false;

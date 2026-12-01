@@ -7,6 +7,7 @@ import {
   type SessionHostConfig,
 } from "@pi-nest/pi-node/host";
 import {
+  META_RUN_SESSION,
   createCanonicalEvent,
   nowRfc3339,
   type CanonicalEvent,
@@ -31,9 +32,6 @@ import type {
   MetaRunResult,
 } from "./types.js";
 
-/** The pseudo-session that holds the runner's own history. */
-const META_RUN_SESSION = "meta/runner";
-
 /** The range a run covers, shared by its success and failure records. */
 interface RunRange {
   runId: string;
@@ -50,6 +48,7 @@ function rangeFields(range: RunRange) {
     from_seq: range.first.seq ?? 0,
     to_seq: range.last.seq ?? 0,
     from_event_id: range.first.event_id,
+    from_session_id: range.first.session_id,
     to_event_id: range.last.event_id,
     event_count: range.eventCount,
     session_count: range.sessionCount,

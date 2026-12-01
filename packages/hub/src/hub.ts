@@ -8,6 +8,7 @@ import {
   type RunnerCursor,
   type SessionEndReason,
   type SessionSummary,
+  META_RUN_SESSION,
   ValidationError,
   createCanonicalEvent,
   nowRfc3339,
@@ -391,6 +392,9 @@ export class Hub {
     });
 
     const filtered = withRuntimeState.filter((summary) => {
+      if (summary.session_id === META_RUN_SESSION) {
+        return false;
+      }
       if (
         query.status !== undefined &&
         summary.status !== query.status
