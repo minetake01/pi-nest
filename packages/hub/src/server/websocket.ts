@@ -888,7 +888,8 @@ export class WebSocketRelay {
    * has already enforced the same-project rule; the Hub refuses anything that
    * is not an unattached session or one it already lists under this project,
    * so a second, independent fence stands between a bug and another project's
-   * event history.
+   * event history. The report is made durable (see Hub.joinProject), not just
+   * noted in the registry.
    */
   private async bindSession(
     client: ClientState,
@@ -907,29 +908,11 @@ export class WebSocketRelay {
         "A node can only bind sessions it owns",
       );
     }
-    const current = this.hub.nodes.projectIdForSession(params.session_id);
-    if (current !== null && current !== params.project_id) {
-      throw new JsonRpcCallError(
-        JSON_RPC_ERROR_CODES.invalidParams,
-        `Session ${params.session_id} already belongs to project ${current}; a session never changes projects`,
-      );
-    }
-    const owner = this.hub.nodes.nodeForSession(params.session_id);
-    if (owner !== null && owner !== client.nodeId) {
-      throw new JsonRpcCallError(
-        HUB_ERROR_CODES.forbidden,
-        `Session ${params.session_id} is owned by ${owner}`,
-      );
-    }
-    this.hub.nodes.rememberProject(
-      params.node_id,
-      params.project_id,
-      params.local_path,
-    );
-    this.hub.nodes.bindSession(
+    await this.hub.joinProject(
       params.session_id,
       params.node_id,
       params.project_id,
+      params.local_path,
     );
     this.send(
       client,

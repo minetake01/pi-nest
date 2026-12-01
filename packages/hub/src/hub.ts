@@ -172,6 +172,50 @@ export class Hub {
     return owner;
   }
 
+  /**
+   * A node's report that a live session joined a project (or moved inside it).
+   * The report is a fact the session stated about itself, so it becomes durable
+   * here: the ownership row is written (or verified) at report time, not on the
+   * session's next append. The registry still holds the live routing view.
+   */
+  async joinProject(
+    sessionId: string,
+    nodeId: string,
+    projectId: string,
+    localPath: string,
+  ): Promise<SessionOwnerRecord | null> {
+    const current = this.nodes.projectIdForSession(sessionId);
+    if (current !== null && current !== projectId) {
+      throw new ValidationError(
+        "project_id",
+        `Session ${sessionId} already belongs to project ${current}; a session never changes projects`,
+      );
+    }
+    this.nodes.rememberProject(nodeId, projectId, localPath);
+
+    const existing = await this.database.getSessionOwner(sessionId);
+    if (existing === null) {
+      // The session has not appended yet; its first event will create the
+      // ownership row with the node id this report came from.
+      this.nodes.bindSession(sessionId, nodeId, projectId, 1);
+      return null;
+    }
+    if (!existing.active || existing.node_id !== nodeId) {
+      throw new SessionBindingConflictError(
+        sessionId,
+        existing.node_id,
+        nodeId,
+      );
+    }
+    this.nodes.bindSession(
+      sessionId,
+      nodeId,
+      projectId,
+      existing.generation,
+    );
+    return existing;
+  }
+
   async registerNode(params: NodeRegisterParams): Promise<void> {
     const sessions: NonNullable<NodeRegisterParams["sessions"]> = [];
     for (const session of params.sessions ?? []) {
