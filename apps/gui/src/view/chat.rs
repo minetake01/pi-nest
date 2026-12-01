@@ -71,7 +71,7 @@ fn transcript(state: &AppState, k: &Kit) -> El {
         .child(
             col()
                 .key("chat-column")
-                .w(measure::CHAT)
+                .w(state.chat_width)
                 .min_h(0.0)
                 .py(space::S5)
                 .scroll(ScrollSpec::stick_bottom())
@@ -102,6 +102,7 @@ fn rail(state: &AppState, k: &Kit, direction: f32) -> El {
         .w(measure::GRIP + measure::GRIP_OFFSET * 2.0)
         .center()
         .hit()
+        .hover_group()
         .cursor(Cursor::ResizeEw)
         .on_drag(move |s: &mut AppState, drag, tx| match drag.phase {
             Phase::Down => s.begin_chat_resize(),
@@ -117,7 +118,10 @@ fn rail(state: &AppState, k: &Kit, direction: f32) -> El {
                 .w(measure::GRIP_BAR)
                 .h(measure::GRIP_BAR_LEN)
                 .radius(1.0)
-                .fill(k.c.text_faint),
+                .fill(k.c.text_faint)
+                // The bar is the hover group's member: it draws only while the
+                // pointer is on the rail, and a held drag keeps it lit.
+                .group_opacity(0.0, 1.0),
         )
 }
 
@@ -228,7 +232,7 @@ fn render_item(state: &AppState, index: usize) -> El {
             let mut bubble = col()
                 .key(format!("{key}:card"))
                 .w_fit()
-                .max_w(measure::CHAT * 0.78)
+                .max_w(state.chat_width * 0.78)
                 .py(space::S3)
                 .px(space::S4)
                 .gap(space::S1)
@@ -329,7 +333,7 @@ fn render_item(state: &AppState, index: usize) -> El {
             }
         }
         ItemKind::NeedsHuman { info, .. } => needs_human_card(state, info, &item, k),
-        ItemKind::System { kind, text: body } => system_row(kind, body, &item, k),
+        ItemKind::System { kind, text: body } => system_row(state, kind, body, &item, k),
         ItemKind::Error { text: body } => col()
             .key(item.id.clone())
             .w_full()
@@ -672,7 +676,13 @@ fn needs_human_card(
 
 /// Compaction and branch boundaries are separators, not cards: the record marks
 /// a cut in the context, and the transcript shows the cut.
-fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit) -> El {
+fn system_row(
+    state: &AppState,
+    kind: &str,
+    body: &str,
+    item: &crate::model::TimelineItem,
+    k: &Kit,
+) -> El {
     if kind == "memory_core" || kind == "hidden_record" {
         // A record the plugin marked as not-for-display still shaped the turn,
         // so the transcript says it happened instead of leaving a gap.
@@ -728,7 +738,7 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
                     .color(k.c.text_faint)
                     .shrink()
                     .min_w(0.0)
-                    .max_w(measure::CHAT * 0.6)
+                    .max_w(state.chat_width * 0.6)
                     .truncate(),
             )
             .child(text("· 要約を表示").font(k.ty.small).color(k.c.text_faint))
@@ -808,7 +818,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
 
     let box_ = col()
         .key("composer")
-        .w(measure::CHAT)
+        .w(state.chat_width)
         // ox-sizing: border-box with a 1pt border: the padding sits inside it.
         .py(space::S3 + size::HAIRLINE)
         .px(space::S4 + size::HAIRLINE)
@@ -844,7 +854,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
     // A send that could not go says why right under the box it came from,
     // and when the Hub could not pick a node to resume on, offers the ones
     // that are online.
-    let mut column = col().w(measure::CHAT).gap(space::S2).child(box_);
+    let mut column = col().w(state.chat_width).gap(space::S2).child(box_);
     if let Some(error) = &state.composer_error {
         let mut line = row()
             .key("composer-error")
