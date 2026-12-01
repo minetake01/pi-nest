@@ -34,7 +34,11 @@ export interface AcpAttachment {
   close(): void;
 }
 
-function toolKind(name: string): string {
+/**
+ * The ACP tool kind a Pi tool name projects to. Live updates and replay use
+ * this one projection so a tool never changes kind between the two.
+ */
+export function toolKind(name: string): string {
   switch (name) {
     case "read":
     case "ls":
@@ -220,7 +224,7 @@ export class AcpBridge {
       const params = context.params;
       if (params.mcpServers.length > 0) {
         throw RequestError.invalidParams({
-          reason: "Phase 2 does not support MCP servers",
+          reason: "MCP servers are not supported",
         });
       }
       const meta = params._meta ?? {};
@@ -365,19 +369,6 @@ export class AcpBridge {
       },
     );
 
-    this.app.onRequest("session/load", async (context) => {
-      return this.load(context.params, true, context.client);
-    });
-
-    this.app.onRequest("session/resume", async (context) => {
-      return this.load(context.params, false, context.client);
-    });
-
-    this.app.onRequest("session/close", async (context) => {
-      await this.runtime.close(context.params.sessionId);
-      return {};
-    });
-
     // Standard ACP session configuration: the model and thinking-level pickers
     // ride the protocol instead of a PiNest-only method, so any ACP client
     // sees the same selectors.
@@ -459,7 +450,7 @@ export class AcpBridge {
   ): Promise<Record<string, unknown>> {
     if ((params.mcpServers?.length ?? 0) > 0) {
       throw RequestError.invalidParams({
-        reason: "Phase 2 does not support MCP servers",
+        reason: "MCP servers are not supported",
       });
     }
     const meta = params._meta ?? {};

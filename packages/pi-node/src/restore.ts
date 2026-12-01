@@ -7,6 +7,7 @@ import {
   type HubReader,
   type SessionMetaPayload,
 } from "@pi-nest/shared";
+import { toolKind } from "./acp-bridge.js";
 import {
   CURRENT_SESSION_VERSION,
   type FileEntry,
@@ -195,28 +196,10 @@ function textBlocks(value: unknown): Array<Record<string, unknown>> {
   return blocks;
 }
 
-function toolKind(name: string): string {
-  switch (name) {
-    case "read":
-    case "ls":
-      return "read";
-    case "grep":
-    case "find":
-      return "search";
-    case "write":
-    case "edit":
-      return "edit";
-    case "bash":
-    case "powershell":
-      return "execute";
-    default:
-      return "other";
-  }
-}
-
 /**
  * ACP replay for `session/load`. The same entry source that restores Pi feeds
- * the client-visible transcript, so the two cannot drift.
+ * the client-visible transcript, so the two cannot drift; the tool-kind
+ * projection is the one `toolKind` both paths share.
  */
 export async function replayEntries(
   entries: readonly FileEntry[],

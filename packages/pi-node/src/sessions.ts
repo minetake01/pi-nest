@@ -23,7 +23,6 @@ import {
   type SessionConfigOption,
   type SessionEndReason,
   type SessionPluginContext,
-  type SessionStatus,
   type SteeringActor,
   type SteeringEvidence,
 } from "@pi-nest/shared";
@@ -379,14 +378,15 @@ export function selectionOf(
 export class SessionRuntime {
   private readonly deps: SessionDependencies;
   /**
-   * The host's config with the constants filled in: a host only overrides what
-   * it needs to differ from production, so every read below sees a number.
+   * The host's config with the numbers resolved. A host that omits the
+   * numerics (the meta profile) gets the node's constants here; scratchDir
+   * stays undefined for a host that never starts an unattached session, and
+   * such a start then fails instead of writing into an undefined root.
    */
   private readonly config: SessionHostConfig & {
     blobThresholdBytes: number;
     outboxMaxAttempts: number;
     outboxBaseDelayMs: number;
-    scratchDir: string;
   };
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly bindings = new Map<string, SessionBinding>();
@@ -400,7 +400,6 @@ export class SessionRuntime {
         deps.config.blobThresholdBytes ?? NODE_BLOB_THRESHOLD_BYTES,
       outboxMaxAttempts: deps.config.outboxMaxAttempts ?? NODE_OUTBOX_ATTEMPTS,
       outboxBaseDelayMs: deps.config.outboxBaseDelayMs ?? NODE_OUTBOX_DELAY_MS,
-      scratchDir: deps.config.scratchDir ?? "",
     };
     this.pluginFactoryFor = deps.pluginFactoryFor;
   }
@@ -530,18 +529,20 @@ export class SessionRuntime {
   }
 
   async create(input: CreateSessionInput): Promise<ManagedSession> {
-    if (input.cwd === undefined && this.config.scratchDir === "") {
+    if (input.cwd === undefined && this.config.scratchDir === undefined) {
       // Only a host that cannot host unattached sessions (meta-runner) lacks a
       // scratch root; failing here beats writing into an undefined directory.
       throw new WorkspaceChangeError(
         "this host has no scratch workspace root for unattached sessions",
       );
     }
-    const scratch = new ScratchWorkspaces(this.config.scratchDir);
+    const scratch = new ScratchWorkspaces(
+      this.config.scratchDir ?? "",
+    );
     const cwd = input.cwd ?? (await scratch.create(newUuidv7()));
     const resolved =
       input.projectId === undefined
-        ? await this.resolveProject(cwd, null)
+        ? await this.resolveProject(cwd)
         : { projectId: input.projectId, projectName: null, git: await readGitInfo(cwd) };
     const sessionId = newUuidv7();
     const { agent, recorder } = await this.createAgent({
@@ -600,7 +601,9 @@ export class SessionRuntime {
         `workspace ${input.cwd} does not exist or is not a directory`,
       );
     }
-    const scratch = new ScratchWorkspaces(this.config.scratchDir);
+    const scratch = new ScratchWorkspaces(
+      this.config.scratchDir ?? "",
+    );
     if (scratch.owns(input.cwd)) {
       throw new WorkspaceChangeError(
         "a scratch workspace cannot become a project workspace",
@@ -816,7 +819,7 @@ export class SessionRuntime {
     const projectId =
       mappedProjectId ??
       eventProjectId ??
-      (await this.resolveProject(input.cwd, null)).projectId;
+      (await this.resolveProject(input.cwd)).projectId;
     if (projectId !== null && mappedProjectId === null) {
       await this.deps.projects.remember(input.cwd, projectId);
     }
@@ -954,20 +957,11 @@ export class SessionRuntime {
     }
   }
 
-  status(): SessionStatus {
-    return "idle";
+  private async resolveProject(cwd: string): Promise<ResolvedProject> {
+    return this.deps.projects.resolve(cwd);
   }
 
-  private async resolveProject(
-    cwd: string,
-    requestedProjectId: string | null,
-  ): Promise<ResolvedProject> {
-    if (requestedProjectId !== null) {
-      const git = await readGitInfo(cwd);
-      return { projectId: requestedProjectId, projectName: null, git };
-    }
-    return this.deps.projects.resolve(cwd);
-  }  private async createAgent(input: {
+  private async createAgent(input: {
     sessionId: string;
     cwd: string;
     projectId: string | null;

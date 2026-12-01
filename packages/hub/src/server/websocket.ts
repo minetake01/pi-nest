@@ -940,20 +940,20 @@ export class WebSocketRelay {
     if (mcpServers !== undefined && expectArray(mcpServers, "params.mcpServers").length > 0) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
-        "Phase 2 does not support MCP servers",
+        "MCP servers are not supported",
       );
     }
     const additional = record["additionalDirectories"];
     if (additional !== undefined && expectArray(additional, "params.additionalDirectories").length > 0) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
-        "Phase 2 does not support additional directories",
+        "Additional directories are not supported",
       );
     }
     if (record["systemPrompt"] !== undefined && record["systemPrompt"] !== null) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
-        "Phase 2 does not support client-provided system prompts",
+        "Client-provided system prompts are not supported",
       );
     }
 
@@ -1040,20 +1040,20 @@ export class WebSocketRelay {
     if (mcpServers !== undefined && expectArray(mcpServers, "params.mcpServers").length > 0) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
-        "Phase 2 does not support MCP servers",
+        "MCP servers are not supported",
       );
     }
     const additional = record["additionalDirectories"];
     if (additional !== undefined && expectArray(additional, "params.additionalDirectories").length > 0) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
-        "Phase 2 does not support additional directories",
+        "Additional directories are not supported",
       );
     }
     if (record["systemPrompt"] !== undefined && record["systemPrompt"] !== null) {
       throw new JsonRpcCallError(
         JSON_RPC_ERROR_CODES.invalidParams,
-        "Phase 2 does not support client-provided system prompts",
+        "Client-provided system prompts are not supported",
       );
     }
 
