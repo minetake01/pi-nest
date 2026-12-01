@@ -46,7 +46,7 @@ describe("PostgresHubDatabase", () => {
     await database.initialize();
     driver.queries.length = 0;
 
-    const event = makeEvent({ payload: { text: "parameterized" } });
+    const event = makeEvent({ text: "parameterized" });
     await database.appendEvent(event);
 
     expect(driver.queries).toHaveLength(1);

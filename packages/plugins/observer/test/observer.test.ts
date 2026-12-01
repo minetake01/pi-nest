@@ -42,16 +42,38 @@ function sessionEvent(options: {
   actor?: CanonicalEvent["actor"];
   kind?: CanonicalEvent["kind"];
   payload?: unknown;
+  text?: string;
   ts?: string;
 }): CanonicalEvent {
+  const ts = options.ts ?? "2026-01-01T00:00:00.000Z";
+  const text = options.text ?? "previous";
+  const entryPayload = {
+    entry: {
+      type: "message",
+      id: options.id,
+      parentId: null,
+      timestamp: ts,
+      message: {
+        role: options.actor === "user" ? "user" : "assistant",
+        content: [{ type: "text", text }],
+      },
+    },
+    blob: null,
+    text,
+    entry_id: options.id,
+    entry_type: "message",
+    parent_id: null,
+    timestamp: ts,
+    evidence: [],
+  };
   return eventWithSeq(
     createCanonicalEvent({
       event_id: options.id,
       session_id: options.session_id ?? "session-1",
       actor: options.actor ?? "agent",
-      kind: options.kind ?? "text",
-      payload: options.payload ?? { text: "previous" },
-      ts: options.ts ?? "2026-01-01T00:00:00.000Z",
+      kind: options.kind ?? "entry",
+      payload: options.payload ?? entryPayload,
+      ts,
       meta: {
         node_id: "node-1",
         host_os: "linux",
@@ -448,7 +470,7 @@ describe("observer decisions", () => {
     });
     const source = sessionEvent({
       id: "event-policy",
-      payload: { text: "Use explicit failures." },
+      text: "Use explicit failures.",
     });
     const { pi, proxy, notifier, steer } = setup({
       judge,
@@ -524,7 +546,7 @@ describe("observer decisions", () => {
     });
     const source = sessionEvent({
       id: "event-policy",
-      payload: { text: "Use explicit failures." },
+      text: "Use explicit failures.",
     });
     const { pi, proxy, steer } = setup({
       mode: "shadow",
@@ -571,7 +593,7 @@ describe("observer decisions", () => {
     });
     const source = sessionEvent({
       id: "event-policy",
-      payload: { text: "Use explicit failures." },
+      text: "Use explicit failures.",
     });
     // The proxy steer is not human input, so the dedupe set survives.
     const judge = judgeWith({
@@ -603,7 +625,7 @@ describe("observer decisions", () => {
     });
     const source = sessionEvent({
       id: "event-policy",
-      payload: { text: "Use explicit failures." },
+      text: "Use explicit failures.",
     });
     const judge = judgeWith({
       stage1: async () => contradiction(),
@@ -678,7 +700,7 @@ describe("observer decisions", () => {
     });
     const source = sessionEvent({
       id: "event-policy",
-      payload: { text: "Use explicit failures." },
+      text: "Use explicit failures.",
     });
     const { pi, proxy, steer } = setup({
       judge,

@@ -299,18 +299,12 @@ function extractEntryText(entry: Record<string, unknown>): string {
 }
 
 function extractPayloadText(payload: Record<string, unknown>): string {
-  for (const key of ["text", "content", "summary", "message"]) {
+  // The prose fields the live payload contracts actually carry: a steer's
+  // `content` and a needs_human `summary`. Entries take the `entry` branch.
+  for (const key of ["content", "summary"]) {
     const value = payload[key];
     if (typeof value === "string" && value.length > 0) {
       return value;
-    }
-    if (Array.isArray(value)) {
-      const parts: string[] = [];
-      collectText(value, parts);
-      const text = joinText(parts);
-      if (text.length > 0) {
-        return text;
-      }
     }
   }
   return "";
@@ -322,7 +316,8 @@ function extractPayloadText(payload: Record<string, unknown>): string {
  * exactly the same text the recorder observed.
  *
  * `entry`/`steer` events carry the extraction directly when the raw entry was
- * offloaded to a blob; other event kinds fall back to their known text fields.
+ * offloaded to a blob; judgment events carry their text in `content` or
+ * `summary`.
  */
 export function extractEventText(event: {
   kind: string;

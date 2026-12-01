@@ -34,6 +34,8 @@ export interface MakeEventOptions {
   actor?: Actor;
   kind?: EventKind;
   payload?: unknown;
+  /** Plain prose for the default entry payload. */
+  text?: string;
   project_id?: string | null;
   node_id?: string;
   host_os?: HostOs;
@@ -46,12 +48,33 @@ export interface MakeEventOptions {
 export function makeEvent(
   options: MakeEventOptions = {},
 ): CanonicalEvent {
+  const ts = options.ts ?? timestamp();
+  const text = options.text ?? "hello";
+  const entryId = options.event_id ?? "entry-1";
   return createCanonicalEvent({
     session_id: options.session_id ?? "session-1",
     parent_session_id: options.parent_session_id ?? null,
     actor: options.actor ?? "user",
-    kind: options.kind ?? "prompt",
-    payload: options.payload ?? { text: "hello" },
+    kind: options.kind ?? "entry",
+    payload: options.payload ?? {
+      entry: {
+        type: "message",
+        id: entryId,
+        parentId: null,
+        timestamp: ts,
+        message: {
+          role: options.actor === "agent" ? "assistant" : "user",
+          content: [{ type: "text", text }],
+        },
+      },
+      blob: null,
+      text,
+      entry_id: entryId,
+      entry_type: "message",
+      parent_id: null,
+      timestamp: ts,
+      evidence: [],
+    },
     meta: {
       node_id: options.node_id ?? "node-1",
       host_os: options.host_os ?? "linux",

@@ -168,7 +168,7 @@ describe("HTTP transport", () => {
   });
 
   it("appends and reads canonical events without exposing mutation routes", async () => {
-    const event = makeEvent({ payload: { text: "through http" } });
+    const event = makeEvent({ text: "through http" });
     const created = await httpJson(testHub.baseUrl, "/api/events", {
       method: "POST",
       body: event,
@@ -459,7 +459,7 @@ describe("HTTP transport", () => {
     });
     const event = makeEvent({
       ts: "2026-01-01T00:00:00.000Z",
-      payload: { text: "meta read" },
+      text: "meta read",
     });
     expect(
       (

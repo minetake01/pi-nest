@@ -70,7 +70,7 @@ describe("Hub session listing", () => {
           makeEvent({
             session_id: "session-1",
             ts: timestamp(2),
-            kind: "prompt",
+            kind: "entry",
             actor: "agent",
           }),
         );
@@ -82,7 +82,7 @@ describe("Hub session listing", () => {
           makeEvent({
             session_id: "session-1",
             ts: timestamp(3),
-            kind: "prompt",
+            kind: "entry",
             actor: "user",
           }),
         );
@@ -115,7 +115,7 @@ describe("Hub session listing", () => {
             node_id: "node-a",
             project_id: "p1",
             actor: "user",
-            kind: "prompt",
+            kind: "entry",
             ts: timestamp(0),
           }),
           { nodeId: "node-a" },

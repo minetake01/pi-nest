@@ -16,9 +16,9 @@ async function setup(): Promise<{
 describe("CanonicalEventStream", () => {
   it("replays after_event_id and then delivers live events to every reader", async () => {
     const { database, stream } = await setup();
-    const first = makeEvent({ ts: timestamp(0), payload: { n: 1 } });
-    const second = makeEvent({ ts: timestamp(1), payload: { n: 2 } });
-    const third = makeEvent({ ts: timestamp(2), payload: { n: 3 } });
+    const first = makeEvent({ ts: timestamp(0), text: "one" });
+    const second = makeEvent({ ts: timestamp(1), text: "two" });
+    const third = makeEvent({ ts: timestamp(2), text: "three" });
     await stream.append(first);
     await stream.append(second);
     await stream.append(third);
@@ -48,7 +48,7 @@ describe("CanonicalEventStream", () => {
     ]);
     expect(stream.subscriberCount("session-1")).toBe(2);
 
-    const fourth = makeEvent({ ts: timestamp(3), payload: { n: 4 } });
+    const fourth = makeEvent({ ts: timestamp(3), text: "four" });
     await stream.append(fourth);
     expect(readerOne).toEqual([third.event_id, fourth.event_id]);
     expect(readerTwo).toEqual([

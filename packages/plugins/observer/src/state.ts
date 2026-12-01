@@ -31,12 +31,10 @@ export async function readAllSessionEvents(
   }
 }
 
-function isHumanInput(event: CanonicalEvent): boolean {
+export function isHumanInput(event: CanonicalEvent): boolean {
   return (
     event.actor === "user" &&
-    (event.kind === "prompt" ||
-      event.kind === "entry" ||
-      event.kind === "steer")
+    (event.kind === "entry" || event.kind === "steer")
   );
 }
 

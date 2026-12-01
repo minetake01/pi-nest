@@ -22,9 +22,9 @@ async function openDatabase(): Promise<SqliteHubDatabase> {
 describe("SqliteHubDatabase event log", () => {
   it("returns events in append order and follows after_event_id", async () => {
     const database = await openDatabase();
-    const first = makeEvent({ ts: timestamp(0), payload: { n: 1 } });
-    const second = makeEvent({ ts: timestamp(1), payload: { n: 2 } });
-    const third = makeEvent({ ts: timestamp(2), payload: { n: 3 } });
+    const first = makeEvent({ ts: timestamp(0), text: "one" });
+    const second = makeEvent({ ts: timestamp(1), text: "two" });
+    const third = makeEvent({ ts: timestamp(2), text: "three" });
 
     await database.appendEvent(first);
     await database.appendEvent(second);
@@ -51,9 +51,9 @@ describe("SqliteHubDatabase event log", () => {
     const first = makeEvent({
       session_id: "session-1",
       ts: timestamp(0),
-      kind: "prompt",
+      kind: "entry",
       actor: "user",
-      payload: { text: "one" },
+      text: "one",
     });
     const second = makeEvent({
       session_id: "session-2",
@@ -108,7 +108,7 @@ describe("SqliteHubDatabase event log", () => {
       makeEvent({
         session_id: "session-1",
         ts: timestamp(0),
-        kind: "prompt",
+        kind: "entry",
       }),
     );
     await database.appendEvent(
@@ -160,15 +160,15 @@ describe("SqliteHubDatabase event log", () => {
     const database = await openDatabase();
     const old = makeEvent({
       ts: timestamp(0),
-      payload: { text: "needle old" },
+      text: "needle old",
     });
     const other = makeEvent({
       ts: timestamp(1),
-      payload: { text: "nothing here" },
+      text: "nothing here",
     });
     const recent = makeEvent({
       ts: timestamp(2),
-      payload: { text: "needle recent" },
+      text: "needle recent",
     });
     await database.appendEvent(old);
     await database.appendEvent(other);
@@ -188,20 +188,20 @@ describe("SqliteHubDatabase event log", () => {
     const beforeBind = makeEvent({
       session_id: "session-1",
       ts: timestamp(0),
-      payload: { text: "scratch phase" },
+      text: "scratch phase",
     });
     const afterBind = makeEvent({
       session_id: "session-1",
       ts: timestamp(1),
       project_id: "p1",
-      payload: { text: "project phase" },
+      text: "project phase",
     });
     // A different project's session, which must never leak into p1.
     const foreign = makeEvent({
       session_id: "session-2",
       ts: timestamp(2),
       project_id: "p2",
-      payload: { text: "other project" },
+      text: "other project",
     });
     await database.appendEvent(beforeBind);
     await database.appendEvent(afterBind);
@@ -225,7 +225,7 @@ describe("SqliteHubDatabase event log", () => {
     const unattached = makeEvent({
       session_id: "session-3",
       ts: timestamp(3),
-      payload: { text: "still scratch" },
+      text: "still scratch",
     });
     await database.appendEvent(unattached);
     expect(
@@ -242,7 +242,7 @@ describe("SqliteHubDatabase event log", () => {
       makeEvent({
         session_id: "session-1",
         ts: timestamp(0),
-        kind: "prompt",
+        kind: "entry",
         project_id: "p1",
       }),
     );
@@ -285,7 +285,7 @@ describe("SqliteHubDatabase event log", () => {
       makeEvent({
         session_id: "session-1",
         ts: timestamp(0),
-        kind: "prompt",
+        kind: "entry",
       }),
     );
     await database.appendEvent(
@@ -301,7 +301,7 @@ describe("SqliteHubDatabase event log", () => {
       makeEvent({
         session_id: "session-1",
         ts: timestamp(2),
-        kind: "prompt",
+        kind: "entry",
         actor: "agent",
       }),
     );
@@ -318,7 +318,7 @@ describe("SqliteHubDatabase event log", () => {
       makeEvent({
         session_id: "session-1",
         ts: timestamp(3),
-        kind: "prompt",
+        kind: "entry",
         actor: "user",
       }),
     );
@@ -335,7 +335,7 @@ describe("SqliteHubDatabase event log", () => {
       const path = join(directory, "hub.sqlite");
       const database = new SqliteHubDatabase(path);
       await database.initialize();
-      await database.appendEvent(makeEvent({ payload: { text: "immutable" } }));
+      await database.appendEvent(makeEvent({ text: "immutable" }));
       await database.close();
 
       const raw = new DatabaseSync(path);

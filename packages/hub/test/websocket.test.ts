@@ -91,9 +91,9 @@ describe("WebSocket transport", () => {
   });
 
   it("catches up after_event_id without gaps and fans out live events to N readers", async () => {
-    const first = makeEvent({ ts: timestamp(0), payload: { n: 1 } });
-    const second = makeEvent({ ts: timestamp(1), payload: { n: 2 } });
-    const third = makeEvent({ ts: timestamp(2), payload: { n: 3 } });
+    const first = makeEvent({ ts: timestamp(0), text: "one" });
+    const second = makeEvent({ ts: timestamp(1), text: "two" });
+    const third = makeEvent({ ts: timestamp(2), text: "three" });
     await testHub.hub.appendEvent(first);
     await testHub.hub.appendEvent(second);
     await testHub.hub.appendEvent(third);
@@ -146,7 +146,7 @@ describe("WebSocket transport", () => {
         third.event_id,
       ]);
 
-      const fourth = makeEvent({ ts: timestamp(3), payload: { n: 4 } });
+      const fourth = makeEvent({ ts: timestamp(3), text: "four" });
       await testHub.hub.appendEvent(fourth);
 
       expect(

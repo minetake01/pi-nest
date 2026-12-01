@@ -24,6 +24,7 @@ import {
   readAllSessionEvents,
   reconstructObserverState,
 } from "./state.js";
+import { isHumanInput } from "./state.js";
 import type {
   Grounding,
   GroundingEvent,
@@ -65,15 +66,6 @@ function buildQuery(observation: Observation): string {
         ? observation.output
         : observation.thinking;
   return source.replace(/\s+/gu, " ").trim().slice(0, 200);
-}
-
-function isHumanInput(event: CanonicalEvent): boolean {
-  return (
-    event.actor === "user" &&
-    (event.kind === "prompt" ||
-      event.kind === "entry" ||
-      event.kind === "steer")
-  );
 }
 
 function toGroundingEvent(

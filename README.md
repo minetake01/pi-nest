@@ -93,7 +93,9 @@ export type EventKind =
   | "session_end"    // セッション終了（reason: closed / shutdown / offline / crashed）
   | "proxy_decision"
   | "needs_human"
-  | ...              // prompt / thinking / tool_call などの予約 kind
+  | "guard_decision"
+  | "meta_run"
+  | "turn_usage"
 ```
 
 - `entry` / `steer` の payload は raw `SessionEntry`（id / parentId / timestamp

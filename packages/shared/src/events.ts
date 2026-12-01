@@ -24,16 +24,13 @@ import { ValidationError } from "./errors.js";
 export const ACTORS = ["user", "agent", "proxy", "guard", "system"] as const;
 export type Actor = (typeof ACTORS)[number];
 
+/**
+ * The kinds any writer actually appends. Conversation content rides `entry`
+ * (and `steer`) with its type in the payload, so no per-block kinds exist.
+ */
 export const EVENT_KINDS = [
   "entry",
   "steer",
-  "prompt",
-  "thinking",
-  "text",
-  "tool_call",
-  "tool_result",
-  "compaction",
-  "branch",
   "proxy_decision",
   "needs_human",
   "guard_decision",
