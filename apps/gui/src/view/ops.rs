@@ -882,8 +882,10 @@ fn empty_row(message: &str, pad: i32, k: &Kit) -> El {
 
 /// A table's columns as the drawing's browser lays them out at 1440: each
 /// width is the whole `th`/`td` box, 8pt padding on both sides included, and
-/// the last column takes what is left. One list feeds the header and every
-/// row, so a column cannot drift from its title.
+/// the last column takes what is left. [`column_box`] reads each width
+/// against [`DRAWING_ROW`], so a table keeps the drawing's proportions and
+/// stretches with the window. One list feeds the header and every row, so a
+/// column cannot drift from its title.
 const NODE_COLUMNS: &[(&str, f32)] = &[
     ("", 23.0),
     ("ノード", 69.0),
@@ -915,12 +917,25 @@ const MEMORY_COLUMNS: &[(&str, f32)] = &[
     ("更新", 0.0),
 ];
 
-/// One table cell box: the column's width (or the rest, for the last), the
-/// drawing's 8pt side padding, content clipped to it.
+/// The row the design drew its tables on at 1440: the ops column's content
+/// width, fixed column widths plus the last column's remainder. Column boxes
+/// are fractions of it, so a table keeps the drawing's layout at 1440 and
+/// stretches with the window beyond it.
+const DRAWING_ROW: f32 = 736.0;
+
+/// One table cell box: the column's share of the drawing's row, scaled to
+/// whatever width the window gives the row, with the drawing's 8pt side
+/// padding and content clipped to it. The last column (0.0) has no drawing
+/// width: it takes what the row has left.
 fn column_box(width: f32, content: El) -> El {
-    let cell = row().px(space::S3).center_y().min_w(0.0).child(content);
+    let cell = row()
+        .px(space::S3)
+        .center_y()
+        .min_w(0.0)
+        .shrink()
+        .child(content);
     if width > 0.0 {
-        cell.w(width)
+        cell.w_frac(width / DRAWING_ROW)
     } else {
         cell.grow(1.0)
     }

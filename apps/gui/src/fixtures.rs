@@ -88,6 +88,8 @@ fn node(
                 "session_read".to_owned(),
                 "memory_search".to_owned(),
                 "memory_get".to_owned(),
+                "session_spawn".to_owned(),
+                "session_status".to_owned(),
             ],
             hooks: vec![
                 "session_start".to_owned(),
@@ -1063,6 +1065,13 @@ fn ops(state: &mut AppState) {
                     superseded_by: Some("global-engineering-principles".to_owned()),
                     unit_time: T2.to_owned(),
                 },
+                crate::model::MemoryUnitRow {
+                    id: "global-review-checkpoints".to_owned(),
+                    content: "設計の判断は描いた絵の上で確かめ、実装前に名前を固定する".to_owned(),
+                    evidence_count: 3,
+                    superseded_by: None,
+                    unit_time: T1.to_owned(),
+                },
             ],
             tombstones: vec![crate::model::MemoryTombstone {
                 id: "old-duplicate".to_owned(),
@@ -1081,6 +1090,13 @@ fn ops(state: &mut AppState) {
                 evidence_count: 5,
                 superseded_by: None,
                 unit_time: T4.to_owned(),
+            },
+            crate::model::MemoryUnitRow {
+                id: "pinest-observer-judge-fallback".to_owned(),
+                content: "observer の判定失敗はセッションを跨いで一つにまとめて報告する".to_owned(),
+                evidence_count: 2,
+                superseded_by: None,
+                unit_time: T3.to_owned(),
             }],
             tombstones: Vec::new(),
             applied_patches: 9,
