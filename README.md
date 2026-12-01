@@ -390,7 +390,8 @@ profile で Pi セッションを起動します。
   ません。
 - runner 自身の記録（session `meta/runner` の `meta_run`）は処理範囲に含めず、
   「前回までの実行」として別枠でエージェントに渡します（Memory の根拠には
-  なりません）。新しいイベントが自身の記録だけなら、実行せずにカーソルだけ
+  なりません）。`meta/runner` は会話ではないため、Hub のセッション一覧には
+  出ません。新しいイベントが自身の記録だけなら、実行せずにカーソルだけ
   その先へ進めます。
 - 失敗した実行は `status: "failed"` の `meta_run` として 1 回だけ記録します。
   カーソルは進まず、次の tick で同じ範囲（同じ run id）を再処理します。
@@ -408,8 +409,8 @@ profile で Pi セッションを起動します。
   セッション終了だけを軽量に処理したい場合は `session_end` を指定します。
 - 定期的に `PI_NEST_META_INTERVAL_MS` で `runOnce` を呼びます。多重実行は
   直列化されます。
-- 実行記録（`meta_run`）は、処理した範囲（両端の seq と event id、件数、
-  セッション数）、Memory への操作（put はスコープ・置換対象・根拠の発言と
+- 実行記録（`meta_run`）は、処理した範囲（両端の seq と event id、先頭の
+  イベントのセッション、件数、セッション数）、Memory への操作（put はスコープ・置換対象・根拠の発言と
   そのセッション、retire は理由）、meta ターンのモデル・トークン・ツール別の
   呼び出し回数、Harness のブランチ・commit・diff の規模・テストのコマンドと
   所要時間・Shadow・昇格状態・report を持ちます。運用画面はこれをそのまま
@@ -648,7 +649,7 @@ fake agent でオーケストレーションを検証します。
 - Memory state v1 からの移行は実装していません。開発中のため、既存の
   `memory/v1/scopes/*/state.json` は削除して再構築してください。
 - `meta_run` の payload の形は変わりました（`promotion`、範囲の両端の
-  event id とセッション数、スコープと根拠付きの `memory_ops`、meta ターンの
+  event id・先頭のセッション・セッション数、スコープと根拠付きの `memory_ops`、meta ターンの
   モデル・トークン・ツール数、diff・テストのコマンドと所要・report）。Hub は
   読み出し時にもイベントを検証するため、以前の形の `meta_run` を含む
   `hub.sqlite` では `GET /api/events?kind=meta_run` が失敗します。移行は実装して
