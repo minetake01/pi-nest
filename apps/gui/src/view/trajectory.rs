@@ -1424,7 +1424,8 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
 }
 
 /// When something happened, in full: the list says how long a step took, and
-/// the inspector is where its date and time are read.
+/// the inspector is where its date and time are read. The inspector names the
+/// moment exactly, so the date is always present.
 fn when(ts: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(ts)
         .map(|time| {

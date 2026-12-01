@@ -151,6 +151,41 @@ pub enum NodeModelsState {
     Failed(String),
 }
 
+impl NodeModelsState {
+    /// The one-line status every view shows while a listing is not usable:
+    /// what is happening, or why nothing can be listed. The views arrange it
+    /// (a picker line, a panel, a combobox) but do not restate it.
+    pub fn status_line(&self) -> Option<String> {
+        match self {
+            NodeModelsState::Loading => Some("読み込み中…".to_owned()),
+            NodeModelsState::Failed(error) => Some(format!("読めません: {error}")),
+            NodeModelsState::Loaded(listing) if listing.models.is_empty() => {
+                Some("使えるモデルがありません".to_owned())
+            }
+            NodeModelsState::Loaded(_) => None,
+        }
+    }
+
+    /// The loaded listing, when there is one worth picking from.
+    pub fn loaded(&self) -> Option<&NodeModels> {
+        match self {
+            NodeModelsState::Loaded(listing) if !listing.models.is_empty() => Some(listing),
+            _ => None,
+        }
+    }
+
+    /// Whether a model can be chosen at all: it exists and its provider has a
+    /// credential. Every picker disables the same way.
+    pub fn is_selectable(&self, model: &NodeModelInfo) -> bool {
+        self.loaded().is_some_and(|listing| {
+            listing
+                .providers
+                .iter()
+                .any(|p| p.id == model.provider && p.auth.configured)
+        })
+    }
+}
+
 /// One node's `_hub/nodes.models` answer: the models it can run right now,
 /// every provider it knows (configured or not), and its default selection.
 #[derive(Clone, Debug, Deserialize)]
@@ -691,6 +726,134 @@ fn idle() -> String {
     "idle".to_owned()
 }
 
+/// One row of the inbox. The sidebar is a virtualised list over these, so the
+/// whole list must exist while only the visible rows are built.
+#[derive(Clone, Debug)]
+pub enum InboxRow {
+    /// A section's header, with its count where the design shows one.
+    Section {
+        title: &'static str,
+        count: Option<usize>,
+    },
+    /// A project inside 最近. A collapsed project shows its count instead of
+    /// its sessions.
+    Project {
+        name: String,
+        project_id: Option<String>,
+        count: usize,
+        collapsed: bool,
+    },
+    /// A session by index into the session list; `sub` rows sit under a
+    /// project and are indented.
+    Session { index: usize, sub: bool },
+}
+
+/// Inbox order is the order the person's attention moves in: what waits, what
+/// runs now, then everything else by its project, newest group first. A
+/// section's count is shown only where the design shows one (最近 has none),
+/// and a collapsed project shows how many sessions it hides.
+pub fn build_inbox(
+    sessions: &[SessionSummary],
+    data: &HashMap<String, SessionData>,
+    query: &str,
+    collapsed_projects: &std::collections::HashSet<String>,
+    project_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<InboxRow> {
+    let query = query.to_lowercase();
+    let title = |session: &SessionSummary| -> String {
+        data.get(&session.session_id)
+            .map(|d| d.display_title())
+            .unwrap_or_else(|| session.title.clone().unwrap_or_default())
+    };
+    let mut waiting: Vec<usize> = Vec::new();
+    let mut running: Vec<usize> = Vec::new();
+    let mut recent: Vec<usize> = Vec::new();
+    for (index, session) in sessions.iter().enumerate() {
+        if !query.is_empty() && !title(session).to_lowercase().contains(&query) {
+            continue;
+        }
+        let (status, needs_human) = data
+            .get(&session.session_id)
+            .map(|d| (d.summary.status.clone(), d.summary.needs_human))
+            .unwrap_or_else(|| (session.status.clone(), session.needs_human));
+        if needs_human || status == "needs_human" {
+            waiting.push(index);
+        } else if status == "active" {
+            running.push(index);
+        } else {
+            recent.push(index);
+        }
+    }
+    let by_recent = |indices: &mut Vec<usize>| {
+        indices.sort_by(|left, right| sessions[*right].updated_at.cmp(&sessions[*left].updated_at));
+    };
+    by_recent(&mut waiting);
+    by_recent(&mut running);
+
+    let mut rows = Vec::with_capacity(recent.len() + 12);
+    if !waiting.is_empty() {
+        rows.push(InboxRow::Section {
+            title: "要対応",
+            count: Some(waiting.len()),
+        });
+        rows.extend(waiting.iter().map(|index| InboxRow::Session {
+            index: *index,
+            sub: false,
+        }));
+    }
+    if !running.is_empty() {
+        rows.push(InboxRow::Section {
+            title: "実行中",
+            count: Some(running.len()),
+        });
+        rows.extend(running.iter().map(|index| InboxRow::Session {
+            index: *index,
+            sub: false,
+        }));
+    }
+
+    // 最近 groups by project, newest group first, so a workspace reads as one
+    // block instead of interleaving with the others.
+    let mut groups: Vec<(String, Option<String>, Vec<usize>)> = Vec::new();
+    let mut order = recent;
+    by_recent(&mut order);
+    for index in order {
+        let project_id = sessions[index].project_id.clone();
+        let name = project_id
+            .as_deref()
+            .and_then(project_name)
+            .unwrap_or_else(|| "global".to_owned());
+        match groups.iter_mut().find(|(existing, _, _)| *existing == name) {
+            Some((_, _, members)) => members.push(index),
+            None => groups.push((name, project_id, vec![index])),
+        }
+    }
+    if !groups.is_empty() {
+        rows.push(InboxRow::Section {
+            title: "最近",
+            count: None,
+        });
+        for (name, project_id, members) in groups {
+            let collapsed = collapsed_projects.contains(&name);
+            rows.push(InboxRow::Project {
+                name: name.clone(),
+                project_id,
+                count: members.len(),
+                collapsed,
+            });
+            if collapsed {
+                continue;
+            }
+            rows.extend(
+                members
+                    .into_iter()
+                    .map(|index| InboxRow::Session { index, sub: true }),
+            );
+        }
+    }
+    rows
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Project {
@@ -1027,6 +1190,13 @@ pub struct BlobRequest {
 }
 
 impl SessionData {
+    /// The one "is this turn running" predicate: the live flag, or the last
+    /// summary said active. Views and the app state read this instead of
+    /// restating the disjunction.
+    pub fn is_running(&self) -> bool {
+        self.running || self.summary.status == "active"
+    }
+
     pub fn from_summary(summary: SessionSummary) -> SessionData {
         let closed = summary.status == "closed";
         let running = summary.status == "active";

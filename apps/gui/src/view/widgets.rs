@@ -242,10 +242,16 @@ pub fn event_label(event_id: &str) -> String {
     format!("#{}", crate::model::short_id(event_id))
 }
 
-/// "17:23" today, "11/29 17:23" on another day: the ops screen lists records
-/// that outlive the day they were made, and a bare hour would lie about them.
+/// "17:23" today, "11/29 17:23" on another day, "2025/11/29 17:23" in another
+/// year: the ops screen lists records that outlive the day (and the year) they
+/// were made, and a bare hour would lie about them.
 pub fn local_time(ts: &str) -> String {
     local_stamp(ts, "%H:%M")
+}
+
+/// The same clock, with seconds: an inspector names the exact moment.
+pub fn local_date_time(ts: &str) -> String {
+    local_stamp(ts, "%H:%M:%S")
 }
 
 fn local_stamp(ts: &str, time_format: &str) -> String {
@@ -261,17 +267,6 @@ fn local_stamp(ts: &str, time_format: &str) -> String {
     } else {
         time.format(&format!("%Y/%m/%d {time_format}")).to_string()
     }
-}
-
-/// "11/29 17:23" — when a statement was made, for evidence that can be days old.
-pub fn local_date_time(ts: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%m/%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|_| "—".to_owned())
 }
 
 fn parse_ts(ts: &str) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -392,4 +387,30 @@ pub fn tab(
                 .pb(space::S2)
                 .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], k.c.text_accent),
         )
+}
+
+/// The choices a judgment offers, as the buttons that put one into the
+/// composer. Every screen that shows options (the proxy line, the needs-human
+/// card, the banner) draws this same row.
+pub fn option_buttons(
+    options: &[String],
+    key_prefix: &str,
+    truncate_to: usize,
+    gap: f32,
+    k: &Kit,
+) -> El {
+    use rune_kit::{Button, ButtonVariant};
+    let mut buttons = row().w_full().gap(gap).flex_wrap();
+    for (index, option) in options.iter().enumerate() {
+        let option = option.clone();
+        buttons = buttons.child(
+            Button::new(truncate(option.as_str(), truncate_to))
+                .help(option.clone())
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut crate::app::AppState| s.insert_composer_text(&option))
+                .build(k)
+                .key(format!("{key_prefix}:{index}")),
+        );
+    }
+    buttons
 }

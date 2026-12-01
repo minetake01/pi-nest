@@ -8,7 +8,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const SERVICE: &str = "dev.pinest.gui";
 const TOKEN_ACCOUNT: &str = "hub-token";
@@ -369,6 +369,43 @@ pub fn settings_path() -> Option<PathBuf> {
 /// Where the node's bootstrap settings live; the guard policy is saved here.
 pub fn runtime_env_path() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".pi-nest").join("runtime-env.json"))
+}
+
+/// Persists the guard policy to the runtime-env file the node reads at start.
+/// It is policy, not display preference, so it lives beside the node's other
+/// bootstrap settings rather than in the window's config file.
+pub fn save_guard_policy(
+    guard_mode: &Option<String>,
+    guard_allow: &Option<String>,
+) -> Result<(), String> {
+    let path = runtime_env_path().ok_or_else(|| "保存先 (home) が決まりません".to_owned())?;
+    let mut value: Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    if !value.is_object() {
+        value = json!({});
+    }
+    match guard_mode {
+        Some(mode) => value["guardMode"] = json!(mode),
+        None => {
+            value.as_object_mut().map(|o| o.remove("guardMode"));
+        }
+    }
+    match guard_allow {
+        Some(allow) => value["guardAllow"] = json!(allow),
+        None => {
+            value.as_object_mut().map(|o| o.remove("guardAllow"));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&value).unwrap_or_default(),
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The agent dir the local node should use, as the auth CLI reads it. The

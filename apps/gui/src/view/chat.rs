@@ -13,9 +13,7 @@ use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, Kit, Markdown, MarkdownStyle, TextArea};
 
 use crate::app::AppState;
-use crate::model::{
-    ItemKind, NeedsHumanInfo, ProxyInfo, SessionRow, ToolStatus, tool_summary, truncate,
-};
+use crate::model::{ItemKind, NeedsHumanInfo, ProxyInfo, SessionRow, ToolStatus, tool_summary};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{Tone, badge, call_duration, evidence_chips, short_duration};
@@ -571,19 +569,13 @@ fn observer_line(
         block = block.child(badge("判定失敗", Tone::ObserverFailed, k));
     }
     if !info.options.is_empty() {
-        let mut options = row().w_full().gap(space::S2).flex_wrap();
-        for (index, option) in info.options.iter().enumerate() {
-            let option = option.clone();
-            options = options.child(
-                Button::new(truncate(option.as_str(), 48))
-                    .help(option.clone())
-                    .variant(ButtonVariant::Outline)
-                    .on_press(move |s: &mut AppState| s.insert_composer_text(&option))
-                    .build(k)
-                    .key(format!("{}:proxy-option:{index}", item.id)),
-            );
-        }
-        block = block.child(options);
+        block = block.child(crate::view::widgets::option_buttons(
+            &info.options,
+            &format!("{}:proxy-option", item.id),
+            48,
+            space::S2,
+            k,
+        ));
     }
     block
 }
@@ -663,19 +655,13 @@ fn needs_human_card(
         );
     }
     if !info.options.is_empty() {
-        let mut options = row().w_full().gap(space::S2).flex_wrap();
-        for (index, option) in info.options.iter().enumerate() {
-            let option = option.clone();
-            options = options.child(
-                Button::new(truncate(option.as_str(), 56))
-                    .help(option.clone())
-                    .variant(ButtonVariant::Outline)
-                    .on_press(move |s: &mut AppState| s.insert_composer_text(&option))
-                    .build(k)
-                    .key(format!("{}:option:{index}", item.id)),
-            );
-        }
-        card = card.child(options);
+        card = card.child(crate::view::widgets::option_buttons(
+            &info.options,
+            &format!("{}:option", item.id),
+            56,
+            space::S2,
+            k,
+        ));
     }
     card
 }
@@ -776,7 +762,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
     let Some(data) = state.selected_data() else {
         return el().h(0.0);
     };
-    let running = data.running || data.summary.status == "active";
+    let running = data.is_running();
     let closed = data.closed;
     let can_send = !closed && state.ws_ready();
     let button = if running {

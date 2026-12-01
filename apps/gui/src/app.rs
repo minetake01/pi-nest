@@ -31,28 +31,6 @@ const PROJECT_POLL: f64 = 60.0;
 /// far slower than the inbox.
 const OPS_POLL: f64 = 30.0;
 
-/// One row of the inbox. The sidebar is a virtualised list over these, so the
-/// whole list must exist while only the visible rows are built.
-#[derive(Clone, Debug)]
-pub enum InboxRow {
-    /// A section's header, with its count where the design shows one.
-    Section {
-        title: &'static str,
-        count: Option<usize>,
-    },
-    /// A project inside 最近. A collapsed project shows its count instead of
-    /// its sessions.
-    Project {
-        name: String,
-        project_id: Option<String>,
-        count: usize,
-        collapsed: bool,
-    },
-    /// A session by index into `AppState::sessions`; `sub` rows sit under a
-    /// project and are indented.
-    Session { index: usize, sub: bool },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
     Disconnected,
@@ -365,7 +343,7 @@ pub struct AppState {
     memory_inflight: bool,
     meta_inflight: bool,
     /// The flattened inbox, rebuilt when sessions, filter or search change.
-    pub inbox: Vec<InboxRow>,
+    pub inbox: Vec<crate::model::InboxRow>,
     inbox_dirty: bool,
     /// The runtime's clock, for poll deadlines.
     pub now: f64,
@@ -785,7 +763,7 @@ impl AppState {
     /// the ops screen the moment the node reports it.
     pub fn set_guard_mode(&mut self, mode: String) {
         self.startup.guard_mode = Some(mode);
-        if let Err(error) = self.save_guard_to_runtime_env() {
+        if let Err(error) = self.save_guard_policy() {
             self.settings_error = Some(error);
             return;
         }
@@ -796,47 +774,15 @@ impl AppState {
         let allow =
             Some(self.guard_allow_input.text.trim().to_owned()).filter(|value| !value.is_empty());
         self.startup.guard_allow = allow;
-        if let Err(error) = self.save_guard_to_runtime_env() {
+        if let Err(error) = self.save_guard_policy() {
             self.settings_error = Some(error);
             return;
         }
         self.confirm_restart_with_running("guard 許可一覧の変更");
     }
 
-    /// Persists the guard settings to the runtime-env file the node reads at
-    /// start. They are policy, not display preference, so they live beside the
-    /// node's other bootstrap settings rather than in this window's config.
-    fn save_guard_to_runtime_env(&mut self) -> Result<(), String> {
-        let Some(path) = crate::config::runtime_env_path() else {
-            return Err("保存先 (home) が決まりません".to_owned());
-        };
-        let mut value: serde_json::Value = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-        if !value.is_object() {
-            value = serde_json::json!({});
-        }
-        match &self.startup.guard_mode {
-            Some(mode) => value["guardMode"] = serde_json::json!(mode),
-            None => {
-                value.as_object_mut().map(|o| o.remove("guardMode"));
-            }
-        }
-        match &self.startup.guard_allow {
-            Some(allow) => value["guardAllow"] = serde_json::json!(allow),
-            None => {
-                value.as_object_mut().map(|o| o.remove("guardAllow"));
-            }
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&value).unwrap_or_default(),
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))
+    fn save_guard_policy(&mut self) -> Result<(), String> {
+        config::save_guard_policy(&self.startup.guard_mode, &self.startup.guard_allow)
     }
 
     /// A settings change needs a node restart. Sessions running on the local
@@ -863,7 +809,7 @@ impl AppState {
             .filter(|session| {
                 self.data
                     .get(&session.session_id)
-                    .map(|data| data.running || data.summary.status == "active")
+                    .map(|data| data.is_running())
                     .unwrap_or(false)
             })
             .count()
@@ -2249,7 +2195,7 @@ impl AppState {
             self.composer_error = Some("Hub に接続していません".to_owned());
             return;
         }
-        let running = data.running || data.summary.status == "active";
+        let running = data.is_running();
         if running {
             self.send_steer_text(&session_id, text, tx);
         } else {
@@ -2368,7 +2314,7 @@ impl AppState {
             self.composer_error = Some("このセッションは終了済みです（読み取り専用）".to_owned());
             return;
         }
-        if data.running || data.summary.status == "active" {
+        if data.is_running() {
             self.composer_error = Some("ターンの実行中は再開できません".to_owned());
             return;
         }
@@ -2798,7 +2744,7 @@ impl AppState {
             .filter(|session| {
                 self.data
                     .get(&session.session_id)
-                    .map(|data| data.running || data.summary.status == "active")
+                    .map(|data| data.is_running())
                     .unwrap_or(session.status == "active")
             })
             .take(10)
@@ -3018,103 +2964,18 @@ impl AppState {
     }
 
     /// Inbox order is the order the person's attention moves in: what waits,
-    /// what runs now, then everything else by its project. A section's count is
-    /// shown only where the design shows one (最近 has none), and a collapsed
-    /// project shows how many sessions it hides.
+    /// what runs now, then everything else by its project. The shape lives in
+    /// model.rs; this only feeds it the state it reads and remembers whether
+    /// the input has changed since.
     fn rebuild_inbox(&mut self) {
         self.inbox_dirty = false;
-        let query = self.inbox_query.text.trim().to_lowercase();
-        let mut waiting: Vec<usize> = Vec::new();
-        let mut running: Vec<usize> = Vec::new();
-        let mut recent: Vec<usize> = Vec::new();
-        for (index, session) in self.sessions.iter().enumerate() {
-            if !query.is_empty() && !self.session_title(session).to_lowercase().contains(&query) {
-                continue;
-            }
-            let (status, needs_human) = self
-                .data
-                .get(&session.session_id)
-                .map(|data| (data.summary.status.clone(), data.summary.needs_human))
-                .unwrap_or_else(|| (session.status.clone(), session.needs_human));
-            if needs_human || status == "needs_human" {
-                waiting.push(index);
-            } else if status == "active" {
-                running.push(index);
-            } else {
-                recent.push(index);
-            }
-        }
-        let by_recent = |indices: &mut Vec<usize>| {
-            indices.sort_by(|left, right| {
-                self.sessions[*right]
-                    .updated_at
-                    .cmp(&self.sessions[*left].updated_at)
-            });
-        };
-        by_recent(&mut waiting);
-        by_recent(&mut running);
-
-        let mut rows = Vec::with_capacity(recent.len() + 12);
-        if !waiting.is_empty() {
-            rows.push(InboxRow::Section {
-                title: "要対応",
-                count: Some(waiting.len()),
-            });
-            rows.extend(waiting.iter().map(|index| InboxRow::Session {
-                index: *index,
-                sub: false,
-            }));
-        }
-        if !running.is_empty() {
-            rows.push(InboxRow::Section {
-                title: "実行中",
-                count: Some(running.len()),
-            });
-            rows.extend(running.iter().map(|index| InboxRow::Session {
-                index: *index,
-                sub: false,
-            }));
-        }
-
-        // 最近 groups by project, newest group first, so a workspace reads as one
-        // block instead of interleaving with the others.
-        let mut groups: Vec<(String, Option<String>, Vec<usize>)> = Vec::new();
-        let mut order = recent;
-        by_recent(&mut order);
-        for index in order {
-            let project_id = self.sessions[index].project_id.clone();
-            let name = self
-                .project_name(project_id.as_deref())
-                .unwrap_or_else(|| "global".to_owned());
-            match groups.iter_mut().find(|(existing, _, _)| *existing == name) {
-                Some((_, _, members)) => members.push(index),
-                None => groups.push((name, project_id, vec![index])),
-            }
-        }
-        if !groups.is_empty() {
-            rows.push(InboxRow::Section {
-                title: "最近",
-                count: None,
-            });
-            for (name, project_id, members) in groups {
-                let collapsed = self.collapsed_projects.contains(&name);
-                rows.push(InboxRow::Project {
-                    name: name.clone(),
-                    project_id,
-                    count: members.len(),
-                    collapsed,
-                });
-                if collapsed {
-                    continue;
-                }
-                rows.extend(
-                    members
-                        .into_iter()
-                        .map(|index| InboxRow::Session { index, sub: true }),
-                );
-            }
-        }
-        self.inbox = rows;
+        self.inbox = crate::model::build_inbox(
+            &self.sessions,
+            &self.data,
+            self.inbox_query.text.trim(),
+            &self.collapsed_projects,
+            &|project_id| self.project_name(Some(project_id)),
+        );
     }
 
     pub fn toggle_project(&mut self, name: String, tx: &mut Tx) {

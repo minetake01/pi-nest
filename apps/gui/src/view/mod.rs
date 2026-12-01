@@ -463,19 +463,13 @@ fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
                 .w_full(),
         );
     if !info.options.is_empty() {
-        let mut options = row().w_full().gap(space::S3).flex_wrap();
-        for (index, option) in info.options.iter().enumerate() {
-            let option = option.clone();
-            options = options.child(
-                Button::new(truncate(option.as_str(), 56))
-                    .help(option.clone())
-                    .variant(ButtonVariant::Outline)
-                    .on_press(move |s: &mut AppState| s.insert_composer_text(&option))
-                    .build(k)
-                    .key(format!("needs-option-{index}")),
-            );
-        }
-        body = body.child(options);
+        body = body.child(crate::view::widgets::option_buttons(
+            &info.options,
+            "needs-option",
+            56,
+            space::S3,
+            k,
+        ));
     }
     if !info.evidence.is_empty() {
         body = body.child(evidence_chips(&info.evidence, k, "banner"));

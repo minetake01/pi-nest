@@ -625,24 +625,28 @@ fn auth_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
 
 /// Where the local node's listing stands, with a way to read it again.
 fn listing_status(state: &AppState, node_id: &str, k: &Kit) -> El {
-    let (message, ink) = match state.node_models_of(node_id) {
-        None => ("未取得".to_owned(), k.c.text_muted),
-        Some(NodeModelsState::Loading) => ("読み込み中…".to_owned(), k.c.text_muted),
-        Some(NodeModelsState::Failed(error)) => {
-            (format!("読めませんでした: {error}"), k.c.warning.fg)
+    let models = state.node_models_of(node_id);
+    // The one status line the listing states, or what a loaded listing holds.
+    let (message, ink) = match models.as_ref().and_then(|m| m.status_line()) {
+        Some(status) if matches!(models, Some(NodeModelsState::Failed(_))) => {
+            (status, k.c.warning.fg)
         }
-        Some(NodeModelsState::Loaded(listing)) => (
-            format!(
-                "{} 個のモデルが利用可能 · 接続済みプロバイダ {}",
-                listing.models.len(),
-                listing
-                    .providers
-                    .iter()
-                    .filter(|provider| provider.auth.configured)
-                    .count()
+        Some(status) => (status, k.c.text_muted),
+        None => match models.as_ref().and_then(|m| m.loaded()) {
+            Some(listing) => (
+                format!(
+                    "{} 個のモデルが利用可能 · 接続済みプロバイダ {}",
+                    listing.models.len(),
+                    listing
+                        .providers
+                        .iter()
+                        .filter(|provider| provider.auth.configured)
+                        .count()
+                ),
+                k.c.text_muted,
             ),
-            k.c.text_muted,
-        ),
+            None => ("未取得".to_owned(), k.c.text_muted),
+        },
     };
     let node_id = node_id.to_owned();
     field(

@@ -9,7 +9,8 @@
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Sidebar, TextInput};
 
-use crate::app::{AppState, InboxRow, OpsTab, Screen};
+use crate::app::{AppState, OpsTab, Screen};
+use crate::model::InboxRow;
 use crate::model::truncate;
 use crate::tokens::{radius, size, space};
 use crate::view::icons;
@@ -270,7 +271,7 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bo
             (
                 data.summary.status.clone(),
                 data.summary.needs_human,
-                data.running || data.summary.status == "active",
+                data.is_running(),
             )
         })
         .unwrap_or_else(|| {

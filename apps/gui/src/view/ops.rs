@@ -11,7 +11,8 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, OpsSelection, OpsTab};
 use crate::model::{
-    MemoryScope, MetaCursor, MetaMemoryOp, MetaRun, NodeModelsState, NodeSummary, truncate,
+    MemoryScope, MetaCursor, MetaMemoryOp, MetaRun, NodeModels, NodeModelsState, NodeSummary,
+    truncate,
 };
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
@@ -98,21 +99,62 @@ fn tabs(state: &AppState, k: &Kit) -> El {
             OpsTab::Memory => "Memory",
         };
         let on = state.ops_tab == tab;
-        line = line.child(
-            col()
-                .key(format!("ops-tab:{label}"))
-                .pb(space::S2)
-                .gap(0.0)
-                .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], k.c.text_accent)
-                .on_press_tx(move |s: &mut AppState, tx| s.set_ops_tab(tab, tx))
-                .child(text(label).font(k.ty.small).color(if on {
-                    k.c.text_base
-                } else {
-                    k.c.text_muted
-                })),
-        );
+        line = line.child(crate::view::widgets::tab(
+            label,
+            on,
+            &format!("ops-tab:{label}"),
+            move |s: &mut AppState, tx| s.set_ops_tab(tab, tx),
+            k,
+        ));
     }
     line
+}
+
+/// The loaded listing as the ops panel reads it: the providers with a
+/// credential (the rest is the settings screen's catalogue) and the models.
+fn render_listing(block: El, listing: &NodeModels, k: &Kit) -> El {
+    let mut block = block;
+    // Only providers with a credential: the rest is the catalogue of
+    // what could be set up, which belongs to the settings screen.
+    for provider in listing.providers.iter().filter(|p| p.auth.configured) {
+        let state_text = if provider.auth.configured {
+            "接続済み"
+        } else {
+            "未接続"
+        };
+        let source = provider
+            .auth
+            .source
+            .clone()
+            .unwrap_or_else(|| "—".to_owned());
+        block = block.child(kv(
+            &format!("provider {}", provider.name),
+            &format!("{state_text} · {source}"),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ));
+    }
+    for model in listing.models.iter().take(12) {
+        let auth = if model.auth.configured {
+            ""
+        } else {
+            "（未接続）"
+        };
+        let thinking = if model.reasoning && !model.thinking_levels.is_empty() {
+            format!(" · {}", model.thinking_levels.join("/"))
+        } else {
+            String::new()
+        };
+        block = block.child(kv(
+            &format!("model {}", model.id),
+            &format!("{}{auth}{thinking}", model.name),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ));
+    }
+    block
 }
 
 fn column(state: &AppState, k: &Kit) -> El {
@@ -349,7 +391,7 @@ fn state_running_sessions(state: &AppState, node: &NodeSummary) -> u64 {
             state
                 .data
                 .get(*session_id)
-                .map(|data| data.running || data.summary.status == "active")
+                .map(|data| data.is_running())
                 .unwrap_or(false)
         })
         .count() as u64
@@ -1230,7 +1272,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             state
                 .data
                 .get(&session.session_id)
-                .map(|data| data.running || data.summary.status == "active")
+                .map(|data| data.is_running())
                 .unwrap_or(false)
         })
         .collect();
@@ -1371,66 +1413,25 @@ fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
     if !open {
         return block;
     }
-    match state.node_models_of(&node.node_id) {
-        None | Some(NodeModelsState::Loading) => {
-            block = block.child(muted("読み込み中…".to_owned(), k));
-        }
-        Some(NodeModelsState::Failed(error)) => {
+    let models = state.node_models_of(&node.node_id);
+    // The one status line the listing states (loading, failed, empty).
+    match models.as_ref().and_then(|m| m.status_line()) {
+        Some(status) if matches!(models, Some(NodeModelsState::Failed(_))) => {
             block = block.child(
-                text(error.clone())
+                text(status)
                     .font(k.ty.small)
                     .color(k.c.warning.fg)
                     .wrap_anywhere(),
             );
         }
-        Some(NodeModelsState::Loaded(listing)) => {
-            let models = &listing.models;
-            if models.is_empty() {
-                block = block.child(muted(
-                    "利用できるモデルがありません。認証を設定してください。".to_owned(),
-                    k,
-                ));
-            }
-            // Only providers with a credential: the rest is the catalogue of
-            // what could be set up, which belongs to the settings screen.
-            for provider in listing.providers.iter().filter(|p| p.auth.configured) {
-                let state_text = if provider.auth.configured {
-                    "接続済み"
-                } else {
-                    "未接続"
-                };
-                let source = provider
-                    .auth
-                    .source
-                    .clone()
-                    .unwrap_or_else(|| "—".to_owned());
-                block = block.child(kv(
-                    &format!("provider {}", provider.name),
-                    &format!("{state_text} · {source}"),
-                    measure::KV_KEY_OPS,
-                    false,
-                    k,
-                ));
-            }
-            for model in models.iter().take(12) {
-                let auth = if model.auth.configured {
-                    ""
-                } else {
-                    "（未接続）"
-                };
-                let thinking = if model.reasoning && !model.thinking_levels.is_empty() {
-                    format!(" · {}", model.thinking_levels.join("/"))
-                } else {
-                    String::new()
-                };
-                block = block.child(kv(
-                    &format!("model {}", model.id),
-                    &format!("{}{auth}{thinking}", model.name),
-                    measure::KV_KEY_OPS,
-                    false,
-                    k,
-                ));
-            }
+        Some(status) => {
+            block = block.child(muted(status, k));
+        }
+        None => {
+            let listing = models
+                .and_then(|m| m.loaded())
+                .expect("status_line was None");
+            block = render_listing(block, listing, k);
         }
     }
     block

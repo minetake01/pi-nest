@@ -438,31 +438,24 @@ fn model_picker(
                     .disabled(true),
             );
         }
-        Some(NodeModelsState::Loading) => {
-            menu = menu.item(
-                MenuItem::new("読み込み中…")
-                    .key("composer-model-loading")
-                    .disabled(true),
-            );
-        }
-        Some(NodeModelsState::Failed(error)) => {
-            menu = menu.item(
-                MenuItem::new("モデル一覧の取得に失敗しました")
-                    .key("composer-model-failed")
-                    .description(error.clone())
-                    .danger(true)
-                    .disabled(true),
-            );
-        }
-        Some(NodeModelsState::Loaded(listing)) if listing.models.is_empty() => {
-            menu = menu.item(
-                MenuItem::new("このノードが使えるモデルがありません")
-                    .key("composer-model-empty")
-                    .description("認証を設定してください")
-                    .disabled(true),
-            );
-        }
-        Some(NodeModelsState::Loaded(listing)) => {
+        Some(models) => {
+            // The one status line the listing states (loading, failed, empty);
+            // a pickable listing falls through to the choices.
+            if let Some(status) = models.status_line() {
+                let failed = matches!(models, NodeModelsState::Failed(_));
+                let mut item = MenuItem::new(status.clone())
+                    .key("composer-model-status")
+                    .disabled(true);
+                if failed {
+                    item = item.danger(true);
+                }
+                menu = menu.item(item);
+                if !matches!(models, NodeModelsState::Loading) {
+                    return menu.build(k, layer);
+                }
+                return menu.build(k, layer);
+            }
+            let listing = models.loaded().expect("status_line was None");
             // The node default is the value an absent choice means.
             menu = menu.item(
                 MenuItem::new("ノードのデフォルトに従う")
@@ -474,7 +467,7 @@ fn model_picker(
             menu = menu.separator();
             for model in &listing.models {
                 let value = format!("{}/{}", model.provider, model.id);
-                let on = model.auth.configured;
+                let on = models.is_selectable(model);
                 let current = composer.model.as_deref() == Some(value.as_str());
                 let mut item = MenuItem::new(model.name.clone())
                     .key(format!("composer-model-{value}"))
@@ -520,57 +513,54 @@ pub fn chat_model_list(state: &AppState, k: &Kit) -> El {
                     .color(k.c.danger.fg),
             );
         }
-        Some(NodeModelsState::Loading) => {
-            list = list.child(text("読み込み中…").font(k.ty.small).color(k.c.text_muted));
-        }
-        Some(NodeModelsState::Failed(error)) => {
-            list = list.child(
-                text(error.clone())
-                    .font(k.ty.small)
-                    .color(k.c.danger.fg)
-                    .wrap_anywhere(),
-            );
-        }
-        Some(NodeModelsState::Loaded(listing)) if listing.models.is_empty() => {
-            list = list.child(
-                text("このノードが使えるモデルがありません。認証を設定してください。")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            );
-        }
-        Some(NodeModelsState::Loaded(listing)) => {
-            for model in &listing.models {
-                let value = format!("{}/{}", model.provider, model.id);
-                let on = model.auth.configured;
+        Some(models) => {
+            if let Some(status) = models.status_line() {
+                let failed = matches!(models, NodeModelsState::Failed(_));
                 list = list.child(
-                    row()
-                        .key(format!("model-picker:{}", value))
-                        .role("button")
-                        .label(format!("モデル {value}"))
-                        .w_full()
-                        .h(size::ROW)
-                        .px(space::S3)
-                        .gap(space::S2)
-                        .center_y()
-                        .radius(radius::R1)
-                        .hover_fill(k.c.hover)
-                        .hit()
-                        .disabled(!on)
-                        .on_press(move |s: &mut AppState| {
-                            s.set_session_model(value.clone());
-                        })
-                        .child(text(model.name.clone()).font(k.ty.ui).color(if on {
-                            k.c.text_base
+                    text(status)
+                        .font(k.ty.small)
+                        .color(if failed {
+                            k.c.danger.fg
                         } else {
-                            k.c.text_faint
-                        }))
-                        .child(spacer())
-                        .child(
-                            text(model.provider.clone())
-                                .font(k.ty.small)
-                                .color(k.c.text_faint),
-                        ),
+                            k.c.text_muted
+                        })
+                        .wrap_anywhere(),
                 );
+            } else {
+                let listing = models.loaded().expect("status_line was None");
+                for model in &listing.models {
+                    let value = format!("{}/{}", model.provider, model.id);
+                    let on = models.is_selectable(model);
+                    list = list.child(
+                        row()
+                            .key(format!("model-picker:{}", value))
+                            .role("button")
+                            .label(format!("モデル {value}"))
+                            .w_full()
+                            .h(size::ROW)
+                            .px(space::S3)
+                            .gap(space::S2)
+                            .center_y()
+                            .radius(radius::R1)
+                            .hover_fill(k.c.hover)
+                            .hit()
+                            .disabled(!on)
+                            .on_press(move |s: &mut AppState| {
+                                s.set_session_model(value.clone());
+                            })
+                            .child(text(model.name.clone()).font(k.ty.ui).color(if on {
+                                k.c.text_base
+                            } else {
+                                k.c.text_faint
+                            }))
+                            .child(spacer())
+                            .child(
+                                text(model.provider.clone())
+                                    .font(k.ty.small)
+                                    .color(k.c.text_faint),
+                            ),
+                    );
+                }
             }
         }
     }
