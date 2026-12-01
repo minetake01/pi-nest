@@ -1,6 +1,7 @@
 import {
   EvidenceError,
   HubClientError,
+  MEMORY_STATE_PREFIX,
   ValidationError,
   memoryScopesForProject,
   nowRfc3339,
@@ -55,7 +56,7 @@ export interface BlobMemoryProviderOptions {
   defaultLimit?: number;
 }
 
-const DEFAULT_PREFIX = "memory/v1";
+const DEFAULT_PREFIX = MEMORY_STATE_PREFIX;
 const DEFAULT_SEARCH_LIMIT = 20;
 
 function stableJson(value: unknown): string {

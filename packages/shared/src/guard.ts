@@ -17,6 +17,13 @@ export const GUARD_MODES = ["active", "shadow"] as const;
 export type GuardMode = (typeof GUARD_MODES)[number];
 
 /**
+ * The one policy-mode vocabulary: the guard's gate and the observer's judgment
+ * mode are the same "advice only, or act" choice, so both run on this union.
+ */
+export const POLICY_MODES = ["shadow", "active"] as const;
+export type PolicyMode = (typeof POLICY_MODES)[number];
+
+/**
  * The canonical `guard_decision` payload. Only decisions worth reviewing are
  * recorded: a block in active mode, and the equivalent judgment in shadow mode.
  * A permitted call is not recorded, so the store stays a record of the gate's

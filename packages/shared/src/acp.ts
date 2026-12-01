@@ -8,6 +8,12 @@ import {
 } from "./events.js";
 import { HOST_OSES } from "./events.js";
 import {
+  GUARD_MODES,
+  POLICY_MODES,
+  type GuardMode,
+  type PolicyMode,
+} from "./guard.js";
+import {
   parseSteeringEvidenceArray,
   type SteeringEvidence,
 } from "./evidence.js";
@@ -113,9 +119,9 @@ export interface NodeProbeReport {
 
 /** The runtime policy a node is currently running with. */
 export interface NodeRuntimeConfig {
-  observer_mode: "shadow" | "active";
+  observer_mode: PolicyMode;
   observer_model: string | null;
-  guard_mode: "active" | "shadow";
+  guard_mode: GuardMode;
   guard_allow: string[];
 }
 
@@ -269,8 +275,9 @@ export interface SessionSteeringResult {
   accepted: true;
 }
 
-export type ProxyMode = "shadow" | "active";
-export const PROXY_MODES = ["shadow", "active"] as const;
+/** The observer's judgment mode: the shared policy-mode vocabulary. */
+export type ProxyMode = PolicyMode;
+export const PROXY_MODES = POLICY_MODES;
 
 export type ProxyDecision = "silent" | "steer" | "needs_human";
 export const PROXY_DECISIONS = ["silent", "steer", "needs_human"] as const;
@@ -495,18 +502,20 @@ function parseRuntimeConfig(
   }
   const record = expectRecord(value, path);
   return {
-    observer_mode: expectEnum(record["observer_mode"], `${path}.observer_mode`, [
-      "shadow",
-      "active",
-    ]),
+    observer_mode: expectEnum(
+      record["observer_mode"],
+      `${path}.observer_mode`,
+      POLICY_MODES,
+    ),
     observer_model: expectNullableString(
       record["observer_model"],
       `${path}.observer_model`,
     ),
-    guard_mode: expectEnum(record["guard_mode"], `${path}.guard_mode`, [
-      "active",
-      "shadow",
-    ]),
+    guard_mode: expectEnum(
+      record["guard_mode"],
+      `${path}.guard_mode`,
+      GUARD_MODES,
+    ),
     guard_allow: expectStringArray(record["guard_allow"], `${path}.guard_allow`),
   };
 }

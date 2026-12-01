@@ -14,7 +14,9 @@ export const GUARD_ACTIONS = [
 
 export type GuardAction = (typeof GUARD_ACTIONS)[number];
 
-export type GuardMode = "shadow" | "active";
+export { GUARD_MODES, type GuardMode } from "@pi-nest/shared";
+
+import type { GuardMode } from "@pi-nest/shared";
 
 export interface GuardPolicy {
   mode: GuardMode;

@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  MEMORY_STATE_PREFIX,
   ValidationError,
   parseEventKind,
   type EventKind,
@@ -119,15 +120,6 @@ export function loadMetaRunnerConfig(
   const stateDir = resolve(
     env["PI_NEST_META_STATE_DIR"] ?? join(homedir(), ".pi-nest", "meta"),
   );
-  const memoryPrefix = (env["PI_NEST_META_MEMORY_PREFIX"] ?? "memory/v1")
-    .trim()
-    .replace(/\/+$/u, "");
-  if (memoryPrefix.length === 0) {
-    throw new ValidationError(
-      "PI_NEST_META_MEMORY_PREFIX",
-      "must not be empty",
-    );
-  }
   return {
     hubUrl: (env["PI_NEST_HUB_URL"] ?? "http://127.0.0.1:8080").replace(
       /\/+$/,
@@ -150,7 +142,7 @@ export function loadMetaRunnerConfig(
     agentDir: resolve(
       env["PI_NEST_META_AGENT_DIR"] ?? join(stateDir, "agent"),
     ),
-    memoryPrefix,
+    memoryPrefix: MEMORY_STATE_PREFIX,
     eventKinds: parseEventKinds(env["PI_NEST_META_EVENT_KINDS"]),
     harness: harnessConfig(env, stateDir),
   };

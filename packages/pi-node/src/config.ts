@@ -13,6 +13,7 @@ import {
   NODE_OUTBOX_ATTEMPTS,
   NODE_OUTBOX_DELAY_MS,
 } from "./defaults.js";
+import { MEMORY_STATE_PREFIX } from "@pi-nest/shared";
 
 export interface PiNodeConfig extends SessionHostConfig {
   hubUrl: string;
@@ -171,7 +172,7 @@ export function loadNodeConfig(
     blobThresholdBytes: NODE_BLOB_THRESHOLD_BYTES,
     outboxMaxAttempts: NODE_OUTBOX_ATTEMPTS,
     outboxBaseDelayMs: NODE_OUTBOX_DELAY_MS,
-    memoryBlobPrefix: "memory/v1",
+    memoryBlobPrefix: MEMORY_STATE_PREFIX,
     observerMode: observerMode(env["PI_NEST_NODE_OBSERVER_MODE"]),
     observerModel: optionalModel(env["PI_NEST_NODE_OBSERVER_MODEL"]),
     guardMode: guardMode(env["PI_NEST_NODE_GUARD_MODE"]),

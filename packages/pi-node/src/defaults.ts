@@ -18,10 +18,6 @@ export const NODE_OUTBOX_ATTEMPTS = 6;
 /** Base delay for the outbox's exponential backoff. */
 export const NODE_OUTBOX_DELAY_MS = 250;
 
-/** Blob key prefix of Memory state. The Hub reads the same constant; both
- * sides must agree or Memory silently vanishes. */
-export const MEMORY_BLOB_PREFIX = "memory/v1";
-
 /** Directories under the OS temp root resolve to no project. */
 export const TREAT_TMP_AS_EPHEMERAL = true;
 
