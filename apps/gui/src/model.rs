@@ -1573,6 +1573,15 @@ impl SessionData {
                     .get("modelId")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                // The session runs on what it last switched to, until a turn's
+                // usage says which model actually answered.
+                if !model.is_empty() {
+                    self.model = Some(if provider.is_empty() {
+                        model.to_owned()
+                    } else {
+                        format!("{provider}/{model}")
+                    });
+                }
                 self.push(
                     event,
                     "model",

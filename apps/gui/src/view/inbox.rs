@@ -345,14 +345,13 @@ fn footer(state: &AppState, k: &Kit) -> El {
         .map(|node| node.node_id.as_str())
         .collect();
     let down = state.nodes.len() - up.len();
-    let mut summary = if up.is_empty() {
-        "オンラインのノードなし".to_owned()
-    } else {
-        up.join(", ")
+    // Short words, so a narrow sidebar cuts the tail of a list and never the
+    // verdict that nothing is online.
+    let summary = match (up.len(), down) {
+        (0, 0) => "ノードなし".to_owned(),
+        (_, 0) => up.join(", "),
+        (online, down) => format!("オンライン {online}/{}", online + down),
     };
-    if down > 0 {
-        summary.push_str(&format!(" · オフライン {down}"));
-    }
     nodes = nodes
         .child(dot(if up.is_empty() {
             k.c.text_faint

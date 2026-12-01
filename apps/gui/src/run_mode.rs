@@ -63,6 +63,12 @@ impl RunMode {
         self.desktop() && self.minimized
     }
 
+    /// Only the app a person runs writes their settings file: a render or a
+    /// scripted run that picks a session must not change what they open next.
+    pub fn persists_settings(&self) -> bool {
+        self.desktop()
+    }
+
     pub fn local_node(&self) -> bool {
         self.desktop() && !self.no_local_node
     }
@@ -134,6 +140,7 @@ mod tests {
             assert!(!mode.tray(), "{args:?}");
             assert!(!mode.single_instance(), "{args:?}");
             assert!(!mode.local_node(), "{args:?}");
+            assert!(!mode.persists_settings(), "{args:?}");
             assert!(!mode.start_minimized(), "{args:?}");
         }
     }

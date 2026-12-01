@@ -575,7 +575,7 @@ fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             mono_cell(&run.run_id, k.c.text_base, k),
             cell(format!("{} 件", run.event_count), k.c.text_muted, k),
             cell(
-                crate::view::widgets::local_time(&run.started_at),
+                relative_time(&run.started_at, state.wall_now),
                 k.c.text_muted,
                 k,
             ),
@@ -731,7 +731,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
                         cell(unit.content.replace('\n', " "), k.c.text_base, k),
                         cell(unit.evidence_count.to_string(), k.c.text_base, k),
                         cell(
-                            crate::view::widgets::local_time(&unit.unit_time),
+                            relative_time(&unit.unit_time, state.wall_now),
                             k.c.text_muted,
                             k,
                         ),
@@ -838,7 +838,7 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                     if unit.superseded_by.is_some() {
                         "退役".to_owned()
                     } else {
-                        crate::view::widgets::local_time(&unit.unit_time)
+                        relative_time(&unit.unit_time, state.wall_now)
                     },
                     k,
                 )),
@@ -862,7 +862,7 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                         .wrap_anywhere(),
                 )
                 .child(muted(
-                    crate::view::widgets::local_time(&tombstone.retired_at),
+                    relative_time(&tombstone.retired_at, state.wall_now),
                     k,
                 )),
         );

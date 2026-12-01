@@ -633,6 +633,9 @@ impl AppState {
     }
 
     fn save_settings(&mut self) {
+        if !self.mode.persists_settings() {
+            return;
+        }
         self.settings_error = config::save_settings(&self.settings).err();
     }
 
@@ -2602,6 +2605,11 @@ impl AppState {
 
     /// The ops screen's data: what Memory holds and what the meta runner did.
     pub fn request_ops(&mut self) {
+        // A fixture holds its own ops data; asking a Hub would replace it
+        // with whatever (or nothing) is there.
+        if self.fixture {
+            return;
+        }
         self.request_memory();
         self.request_meta_runs();
         self.request_meta_cursor();
