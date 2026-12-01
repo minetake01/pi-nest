@@ -8,7 +8,6 @@ import {
   type HostOs,
   type Project,
   type RunnerCursor,
-  type SessionStatus,
   type SessionSummary,
   ValidationError,
   newUuidv7,
@@ -26,19 +25,24 @@ import {
   ProjectNotFoundError,
   SessionGenerationConflictError,
 } from "../errors.js";
+import {
+  DEFAULT_READ_LIMIT,
+  DEFAULT_SEARCH_LIMIT,
+  MAX_READ_LIMIT,
+  MAX_SEARCH_LIMIT,
+  checkReadQuery,
+  checkSearchQuery,
+  escapeLike,
+  filterSessionSummaries,
+  readLimit,
+  sessionStatusOf,
+} from "./query.js";
 import type {
   CreateProjectRecord,
   HubDatabase,
   SessionListQuery,
   SessionOwnerRecord,
 } from "./interfaces.js";
-
-const DEFAULT_READ_LIMIT = 500;
-const MAX_READ_LIMIT = 5000;
-const DEFAULT_SEARCH_LIMIT = 50;
-const MAX_SEARCH_LIMIT = 500;
-const DEFAULT_SESSION_LIMIT = 100;
-const MAX_SESSION_LIMIT = 1000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS canonical_events (
@@ -162,10 +166,6 @@ function isConstraintError(error: unknown): boolean {
   );
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
-}
-
 /**
  * The WHERE fragment that selects every event of the sessions a project owns:
  * the event's own meta, plus the pre-bind (`project_id: null`) events of any
@@ -191,20 +191,11 @@ function projectMembershipSql(): string {
   `;
 }
 
-function readLimit(value: number | undefined, fallback: number, max: number): number {
-  if (value === undefined) {
-    return fallback;
-  }
-  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
-    throw new ValidationError("limit", `must be an integer between 1 and ${max}`);
-  }
-  return value;
-}
-
 /**
  * SQLite-backed canonical store. The Hub process is the only writer, so the
  * synchronous DatabaseSync API is sufficient; the public interface stays async
- * so a Postgres adapter is a drop-in replacement.
+ * so a Postgres adapter is a drop-in replacement. What a query means is decided
+ * in `query.ts`; this class owns the dialect and the row shapes only.
  */
 export class SqliteHubDatabase implements HubDatabase {
   private readonly db: DatabaseSync;
@@ -288,66 +279,34 @@ export class SqliteHubDatabase implements HubDatabase {
   }
 
   async readEvents(query: EventReadQuery): Promise<CanonicalEvent[]> {
+    const checked = checkReadQuery(query);
     const conditions: string[] = [];
     const parameters: SQLInputValue[] = [];
 
-    if (query.session_id !== undefined) {
-      if (typeof query.session_id !== "string" || query.session_id.length === 0) {
-        throw new ValidationError("session_id", "must be a non-empty string");
-      }
+    if (checked.sessionId !== null) {
       conditions.push("session_id = ?");
-      parameters.push(query.session_id);
+      parameters.push(checked.sessionId);
     }
-    if (query.project_id !== undefined) {
-      if (typeof query.project_id !== "string" || query.project_id.length === 0) {
-        throw new ValidationError("project_id", "must be a non-empty string");
-      }
+    if (checked.projectId !== null) {
       conditions.push(
         projectMembershipSql().replaceAll(":project_id", "?"),
       );
-      parameters.push(query.project_id, query.project_id);
+      parameters.push(checked.projectId, checked.projectId);
     }
-    if (query.kinds !== undefined) {
-      if (query.kinds.length === 0) {
-        throw new ValidationError("kinds", "must not be empty");
-      }
-      conditions.push(`kind IN (${query.kinds.map(() => "?").join(", ")})`);
-      parameters.push(...query.kinds);
+    if (checked.kinds !== null) {
+      conditions.push(`kind IN (${checked.kinds.map(() => "?").join(", ")})`);
+      parameters.push(...checked.kinds);
     }
-    if (query.actors !== undefined) {
-      if (query.actors.length === 0) {
-        throw new ValidationError("actors", "must not be empty");
-      }
-      conditions.push(`actor IN (${query.actors.map(() => "?").join(", ")})`);
-      parameters.push(...query.actors);
+    if (checked.actors !== null) {
+      conditions.push(`actor IN (${checked.actors.map(() => "?").join(", ")})`);
+      parameters.push(...checked.actors);
     }
-    if (
-      query.after_seq !== undefined &&
-      query.after_event_id !== undefined
-    ) {
-      throw new ValidationError(
-        "after_seq",
-        "cannot be combined with after_event_id",
-      );
-    }
-    if (query.after_seq !== undefined) {
-      if (!Number.isSafeInteger(query.after_seq) || query.after_seq < 0) {
-        throw new ValidationError(
-          "after_seq",
-          "must be a non-negative integer",
-        );
-      }
+    if (checked.afterSeq !== null) {
       conditions.push("seq > ?");
-      parameters.push(query.after_seq);
+      parameters.push(checked.afterSeq);
     }
 
     if (query.after_event_id !== undefined) {
-      if (query.session_id === undefined) {
-        throw new ValidationError(
-          "after_event_id",
-          "requires session_id so the cursor is unambiguous",
-        );
-      }
       const cursor = this.db
         .prepare(
           `SELECT session_id, seq FROM canonical_events WHERE event_id = ?`,
@@ -355,15 +314,15 @@ export class SqliteHubDatabase implements HubDatabase {
         .get(query.after_event_id);
       if (cursor === undefined) {
         throw new InvalidCursorError(
-          query.session_id,
+          checked.sessionId!,
           query.after_event_id,
           "cursor event does not exist",
         );
       }
       const cursorSession = asString(cursor["session_id"], "session_id");
-      if (cursorSession !== query.session_id) {
+      if (cursorSession !== checked.sessionId) {
         throw new InvalidCursorError(
-          query.session_id,
+          checked.sessionId!,
           query.after_event_id,
           "cursor event belongs to another session",
         );
@@ -389,22 +348,20 @@ export class SqliteHubDatabase implements HubDatabase {
   }
 
   async searchEvents(query: EventSearchQuery): Promise<CanonicalEvent[]> {
-    if (typeof query.query !== "string" || query.query.trim().length === 0) {
-      throw new ValidationError("query", "must not be blank");
-    }
+    const checked = checkSearchQuery(query);
 
     const conditions: string[] = ["payload_json LIKE ? ESCAPE '\\'"];
-    const parameters: SQLInputValue[] = [`%${escapeLike(query.query)}%`];
+    const parameters: SQLInputValue[] = [`%${escapeLike(checked.query)}%`];
 
-    if (query.session_id !== undefined) {
+    if (checked.sessionId !== null) {
       conditions.push("session_id = ?");
-      parameters.push(query.session_id);
+      parameters.push(checked.sessionId);
     }
-    if (query.project_id !== undefined) {
+    if (checked.projectId !== null) {
       conditions.push(
         projectMembershipSql().replaceAll(":project_id", "?"),
       );
-      parameters.push(query.project_id, query.project_id);
+      parameters.push(checked.projectId, checked.projectId);
     }
 
     const limit = readLimit(
@@ -437,7 +394,7 @@ export class SqliteHubDatabase implements HubDatabase {
          human AS (
            SELECT session_id, MAX(seq) AS seq
            FROM canonical_events
-           WHERE actor = 'user' AND kind IN ('prompt', 'entry', 'steer')
+           WHERE actor = 'user' AND kind IN ('entry', 'steer')
            GROUP BY session_id
          ),
          needs AS (
@@ -481,7 +438,7 @@ export class SqliteHubDatabase implements HubDatabase {
                     FROM canonical_events q
                     WHERE q.session_id = e.session_id
                       AND q.actor = 'user'
-                      AND q.kind IN ('prompt', 'entry')
+                      AND q.kind = 'entry'
                     ORDER BY q.seq ASC
                     LIMIT 1
                   )
@@ -498,11 +455,6 @@ export class SqliteHubDatabase implements HubDatabase {
       const closed = asNumber(row["closed"], "closed") === 1;
       const needsHuman =
         !closed && asNumber(row["needs_human"], "needs_human") === 1;
-      const status: SessionStatus = closed
-        ? "closed"
-        : needsHuman
-          ? "needs_human"
-          : "idle";
       return {
         session_id: asString(row["session_id"], "session_id"),
         parent_session_id: asNullableString(
@@ -511,7 +463,7 @@ export class SqliteHubDatabase implements HubDatabase {
         ),
         project_id: asNullableString(row["project_id"], "project_id"),
         node_id: asString(row["node_id"], "node_id"),
-        status,
+        status: sessionStatusOf(closed, needsHuman),
         needs_human: needsHuman,
         updated_at: asString(row["ts"], "ts"),
         cwd: asNullableString(row["cwd"], "cwd"),
@@ -519,31 +471,7 @@ export class SqliteHubDatabase implements HubDatabase {
       };
     });
 
-    const filtered = summaries.filter((summary) => {
-      if (query.project_id !== undefined) {
-        if (summary.project_id !== query.project_id) {
-          return false;
-        }
-      }
-      if (query.status !== undefined && summary.status !== query.status) {
-        return false;
-      }
-      if (
-        query.needs_human !== undefined &&
-        summary.needs_human !== query.needs_human
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    if (query.limit === undefined) {
-      return filtered;
-    }
-    return filtered.slice(
-      0,
-      readLimit(query.limit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT),
-    );
+    return filterSessionSummaries(summaries, query);
   }
 
   async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
@@ -694,7 +622,8 @@ export class SqliteHubDatabase implements HubDatabase {
       .run(nowRfc3339(), nowRfc3339(), sessionId, nodeId);
   }
 
-  async createProject(input: CreateProjectRecord): Promise<Project> {    const name = input.name.trim();
+  async createProject(input: CreateProjectRecord): Promise<Project> {
+    const name = input.name.trim();
     if (name.length === 0) {
       throw new ValidationError("name", "must not be empty");
     }

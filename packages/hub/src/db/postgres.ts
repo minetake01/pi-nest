@@ -6,7 +6,6 @@ import type {
   HostOs,
   Project,
   RunnerCursor,
-  SessionStatus,
   SessionSummary,
 } from "@pi-nest/shared";
 import {
@@ -26,6 +25,18 @@ import {
   ProjectNotFoundError,
   SessionGenerationConflictError,
 } from "../errors.js";
+import {
+  DEFAULT_READ_LIMIT,
+  DEFAULT_SEARCH_LIMIT,
+  MAX_READ_LIMIT,
+  MAX_SEARCH_LIMIT,
+  checkReadQuery,
+  checkSearchQuery,
+  escapeLike,
+  filterSessionSummaries,
+  readLimit,
+  sessionStatusOf,
+} from "./query.js";
 import type {
   CreateProjectRecord,
   HubDatabase,
@@ -127,13 +138,6 @@ const SCHEMA_STATEMENTS = [
      FOR EACH ROW EXECUTE FUNCTION pi_nest_cursors_monotonic()`,
 ];
 
-const DEFAULT_READ_LIMIT = 500;
-const MAX_READ_LIMIT = 5000;
-const DEFAULT_SEARCH_LIMIT = 50;
-const MAX_SEARCH_LIMIT = 500;
-const DEFAULT_SESSION_LIMIT = 100;
-const MAX_SESSION_LIMIT = 1000;
-
 /**
  * The WHERE fragment that selects every event of the sessions a project owns:
  * the event's own meta, plus the pre-bind (`project_id: null`) events of any
@@ -223,20 +227,6 @@ function isCursorRegression(error: unknown): boolean {
   );
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
-}
-
-function readLimit(value: number | undefined, fallback: number, max: number): number {
-  if (value === undefined) {
-    return fallback;
-  }
-  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
-    throw new ValidationError("limit", `must be an integer between 1 and ${max}`);
-  }
-  return value;
-}
-
 function normalizeAliases(aliases: readonly string[]): string[] {
   const normalized: string[] = [];
   const seen = new Set<string>();
@@ -291,7 +281,9 @@ function toCursor(row: CursorRow): RunnerCursor {
 
 /**
  * Postgres implementation of the same append-only contract as SQLite. The SQL
- * is driver-agnostic; `initialize()` must be awaited before use.
+ * is driver-agnostic; `initialize()` must be awaited before use. What a query
+ * means is decided in `query.ts`; this class owns the dialect and the row
+ * shapes only.
  */
 export class PostgresHubDatabase implements HubDatabase {
   private readonly driver: PostgresDriver;
@@ -352,65 +344,33 @@ export class PostgresHubDatabase implements HubDatabase {
   }
 
   async readEvents(query: EventReadQuery): Promise<CanonicalEvent[]> {
+    const checked = checkReadQuery(query);
     const conditions: string[] = [];
     const parameters: unknown[] = [];
 
-    if (query.session_id !== undefined) {
-      if (query.session_id.length === 0) {
-        throw new ValidationError("session_id", "must be non-empty");
-      }
-      parameters.push(query.session_id);
+    if (checked.sessionId !== null) {
+      parameters.push(checked.sessionId);
       conditions.push(`session_id = $${parameters.length}`);
     }
-    if (query.project_id !== undefined) {
-      if (query.project_id.length === 0) {
-        throw new ValidationError("project_id", "must be non-empty");
-      }
+    if (checked.projectId !== null) {
       const firstParameter = parameters.length + 1;
       conditions.push(projectMembershipSql(`$${firstParameter}`));
-      parameters.push(query.project_id, query.project_id);
+      parameters.push(checked.projectId, checked.projectId);
     }
-    if (query.kinds !== undefined) {
-      if (query.kinds.length === 0) {
-        throw new ValidationError("kinds", "must not be empty");
-      }
-      parameters.push(query.kinds);
+    if (checked.kinds !== null) {
+      parameters.push(checked.kinds);
       conditions.push(`kind = ANY($${parameters.length}::text[])`);
     }
-    if (query.actors !== undefined) {
-      if (query.actors.length === 0) {
-        throw new ValidationError("actors", "must not be empty");
-      }
-      parameters.push(query.actors);
+    if (checked.actors !== null) {
+      parameters.push(checked.actors);
       conditions.push(`actor = ANY($${parameters.length}::text[])`);
     }
-    if (
-      query.after_seq !== undefined &&
-      query.after_event_id !== undefined
-    ) {
-      throw new ValidationError(
-        "after_seq",
-        "cannot be combined with after_event_id",
-      );
-    }
-    if (query.after_seq !== undefined) {
-      if (!Number.isSafeInteger(query.after_seq) || query.after_seq < 0) {
-        throw new ValidationError(
-          "after_seq",
-          "must be a non-negative integer",
-        );
-      }
-      parameters.push(query.after_seq);
+    if (checked.afterSeq !== null) {
+      parameters.push(checked.afterSeq);
       conditions.push(`seq > $${parameters.length}`);
     }
 
     if (query.after_event_id !== undefined) {
-      if (query.session_id === undefined) {
-        throw new ValidationError(
-          "after_event_id",
-          "requires session_id so the cursor is unambiguous",
-        );
-      }
       const cursor = await this.driver.query<{
         session_id: string;
         seq: string;
@@ -421,14 +381,14 @@ export class PostgresHubDatabase implements HubDatabase {
       const cursorRow = cursor.rows[0];
       if (cursorRow === undefined) {
         throw new InvalidCursorError(
-          query.session_id,
+          checked.sessionId!,
           query.after_event_id,
           "cursor event does not exist",
         );
       }
-      if (cursorRow.session_id !== query.session_id) {
+      if (cursorRow.session_id !== checked.sessionId) {
         throw new InvalidCursorError(
-          query.session_id,
+          checked.sessionId!,
           query.after_event_id,
           "cursor event belongs to another session",
         );
@@ -453,23 +413,21 @@ export class PostgresHubDatabase implements HubDatabase {
   }
 
   async searchEvents(query: EventSearchQuery): Promise<CanonicalEvent[]> {
-    if (query.query.trim().length === 0) {
-      throw new ValidationError("query", "must not be blank");
-    }
+    const checked = checkSearchQuery(query);
 
     const conditions: string[] = [
       `payload::text ILIKE $1 ESCAPE '\\'`,
     ];
-    const parameters: unknown[] = [`%${escapeLike(query.query)}%`];
+    const parameters: unknown[] = [`%${escapeLike(checked.query)}%`];
 
-    if (query.session_id !== undefined) {
-      parameters.push(query.session_id);
+    if (checked.sessionId !== null) {
+      parameters.push(checked.sessionId);
       conditions.push(`session_id = $${parameters.length}`);
     }
-    if (query.project_id !== undefined) {
+    if (checked.projectId !== null) {
       const firstParameter = parameters.length + 1;
       conditions.push(projectMembershipSql(`$${firstParameter}`));
-      parameters.push(query.project_id, query.project_id);
+      parameters.push(checked.projectId, checked.projectId);
     }
 
     const limit = readLimit(
@@ -500,7 +458,7 @@ export class PostgresHubDatabase implements HubDatabase {
        human AS (
          SELECT session_id, MAX(seq) AS seq
          FROM canonical_events
-         WHERE actor = 'user' AND kind IN ('prompt', 'entry', 'steer')
+         WHERE actor = 'user' AND kind IN ('entry', 'steer')
          GROUP BY session_id
        ),
        needs AS (
@@ -540,7 +498,7 @@ export class PostgresHubDatabase implements HubDatabase {
                   FROM canonical_events q
                   WHERE q.session_id = e.session_id
                     AND q.actor = 'user'
-                    AND q.kind IN ('prompt', 'entry')
+                    AND q.kind = 'entry'
                   ORDER BY q.seq ASC
                   LIMIT 1
                 )
@@ -561,17 +519,12 @@ export class PostgresHubDatabase implements HubDatabase {
     const summaries: SessionSummary[] = result.rows.map((row) => {
       const closed = row.closed === true;
       const needsHuman = !closed && row.needs_human === true;
-      const status: SessionStatus = closed
-        ? "closed"
-        : needsHuman
-          ? "needs_human"
-          : "idle";
       return {
         session_id: row.session_id,
         parent_session_id: row.parent_session_id,
         project_id: row.project_id,
         node_id: row.node_id,
-        status,
+        status: sessionStatusOf(closed, needsHuman),
         needs_human: needsHuman,
         updated_at: row.ts,
         cwd: row.cwd,
@@ -579,32 +532,7 @@ export class PostgresHubDatabase implements HubDatabase {
       };
     });
 
-    const filtered = summaries.filter((summary) => {
-      if (
-        query.project_id !== undefined &&
-        summary.project_id !== query.project_id
-      ) {
-        return false;
-      }
-      if (query.status !== undefined && summary.status !== query.status) {
-        return false;
-      }
-      if (
-        query.needs_human !== undefined &&
-        summary.needs_human !== query.needs_human
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    if (query.limit === undefined) {
-      return filtered;
-    }
-    return filtered.slice(
-      0,
-      readLimit(query.limit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT),
-    );
+    return filterSessionSummaries(summaries, query);
   }
 
   async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
