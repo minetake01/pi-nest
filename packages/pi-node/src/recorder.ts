@@ -88,6 +88,21 @@ function isRetryable(error: unknown): boolean {
  * The canonical recorder. It is driven by `AgentSession.subscribe` rather than
  * the extension API because only `entry_appended` carries the persisted entry
  * id/parentId/timestamp needed for exact restoration.
+ *
+ * The recorder owns two responsibilities that meet only here:
+ *
+ * - The single write tail. Every canonical event this session makes durable
+ *   passes through it in order, retried by the outbox, with one fatal error
+ *   gate. That is why steer matching lives here too: a delivered steer is not
+ *   a separate event but a user entry with its origin integrated, and only the
+ *   tail knows which entry the steer landed on.
+ * - Two write contracts, named by shape. Streaming entries (`recordEntry`,
+ *   `recordBranch`) cannot report back to a Pi callback that has already
+ *   returned, so they enqueue and surface failures through `fatal` /
+ *   `onFatal`. Command-originated writes (`recordSessionEnd`,
+ *   `appendProxyDecision`, `appendGuardDecision`, `appendTurnUsage`) are
+ *   awaited by their caller and reject directly. Neither contract reorders the
+ *   other: both join the same tail.
  */
 export class EventRecorder {
   private readonly options: EventRecorderOptions;
@@ -154,6 +169,12 @@ export class EventRecorder {
     );
   }
 
+  /**
+   * Records a steer the host verified and delivered. The steer is not its own
+   * row: when the matching user entry arrives, `recordEntry` integrates the
+   * origin (actor, evidence) into that one entry event, which is what keeps
+   * the log one-fact-per-row. Unmatched steers expire from the front.
+   */
   noteSteer(
     actor: SteeringActor,
     evidence: SteeringEvidence[],
@@ -410,10 +431,12 @@ export class EventRecorder {
     await this.enqueueWithResult(() => this.appendEvent(input));
   }
 
+  /** Enqueue for streaming entries: failures surface through `fatal`. */
   private enqueue(operation: () => Promise<void>): void {
     void this.enqueueWithResult(operation).catch(() => undefined);
   }
 
+  /** Enqueue for command-originated writes: the caller awaits the result. */
   private enqueueWithResult<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.tail.then(async () => {
       if (this.fatalError !== null) {
