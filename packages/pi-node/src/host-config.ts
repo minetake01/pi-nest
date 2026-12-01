@@ -11,4 +11,6 @@ export interface SessionHostConfig {
   blobThresholdBytes: number;
   outboxMaxAttempts: number;
   outboxBaseDelayMs: number;
+  /** Parent of the scratch workspaces unattached sessions start in. */
+  scratchDir: string;
 }

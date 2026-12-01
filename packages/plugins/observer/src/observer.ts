@@ -294,12 +294,13 @@ export function createObserverExtension(
     observation: Observation,
   ): Promise<Grounding> {
     const query = buildQuery(observation);
+    const scopes = deps.scopes();
     const units: MemoryUnit[] = [];
     if (query.length > 0) {
       try {
         units.push(
           ...(await deps.memory.query({
-            scopes: deps.scopes,
+            scopes,
             query,
             limit: deps.max_units,
           })),
@@ -330,11 +331,12 @@ export function createObserverExtension(
       }
     }
 
-    if (query.length > 0 && deps.project_id !== null) {
+    const projectId = deps.project_id();
+    if (query.length > 0 && projectId !== null) {
       try {
         const found = await deps.reader.searchEvents({
           query,
-          project_id: deps.project_id,
+          project_id: projectId,
           limit: deps.max_events,
         });
         for (const event of found) {

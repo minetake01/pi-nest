@@ -1,4 +1,5 @@
 import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { BlobMemoryProvider } from "@pi-nest/memory";
 import {
   SessionRuntime,
@@ -104,6 +105,10 @@ class StaticProjectResolver implements ProjectResolverLike {
     return null;
   }
 
+  async projectForRemote(): Promise<string | null> {
+    return null;
+  }
+
   async remember(): Promise<void> {
     // A meta run never owns a work project.
   }
@@ -191,6 +196,9 @@ export class MetaRunner {
       blobThresholdBytes: 256 * 1024,
       outboxMaxAttempts: 1,
       outboxBaseDelayMs: 1,
+      // The meta profile never starts an unattached session; the scratch root
+      // only names where one would live if a probe asked for it.
+      scratchDir: join(this.config.stateDir, "workspaces"),
     };
     const runtime = new SessionRuntime({
       config: hostConfig,
@@ -211,6 +219,9 @@ export class MetaRunner {
       notify: {
         proxyEvent: () => undefined,
         needsHuman: () => undefined,
+      },
+      bindSessionToProject: async () => {
+        // The meta profile has no live session to promote.
       },
       tools: META_TOOL_NAMES,
       logger: this.logger,

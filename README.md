@@ -89,6 +89,7 @@ export type EventKind =
   | "entry"          // Pi の永続化済み SessionEntry（復元の正本）
   | "steer"          // 配信された steer を 1 本の entry event に統合したもの
   | "session_meta"   // cwd / title / branch / generation
+  | "session_workspace" // ワークスペースの変更（昇格・同プロジェクト内移動）
   | "session_end"    // セッション終了（reason: closed / shutdown / offline / crashed）
   | "proxy_decision"
   | "needs_human"
@@ -197,6 +198,38 @@ pi-node の解決順:
 OS の一時ディレクトリ配下は既定で単発ワークスペースとして `project_id: null` に
 なります。`PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL=false` で無効化できます。
 
+### 未所属セッションと昇格
+
+`_hub/sessions.create` で `local_path` も `project_id` も指定しないと、ノードは
+`<PI_NEST_NODE_SCRATCH_DIR>`（既定 `<state>/workspaces`）配下にセッション専用の
+空ディレクトリを作り、`project_id: null` で開始します。実行中のセッションは
+`session_set_workspace` ツールで既存プロジェクトのディレクトリへ昇格できます。
+
+- 遷移は「未所属 → プロジェクト」と「同一プロジェクト内の別ディレクトリ」のみ。
+  別プロジェクトへの乗換え、一時ディレクトリへの逆遷移、実行中ターンの移動は
+  Fail-Fast で拒否します。
+- まだプロジェクトに属していないセッションの昇格は、通常のセッション開始と同じ
+  解決（Git リモート → ローカル対応表 → 新規作成）を行います。すでに属している
+  セッションは、副作用なしで移動先の帰属を照合し、同一プロジェクトと証明できた
+  場合だけ移動を許します（新規プロジェクトは作りません）。
+- 昇格は `session_workspace` イベントとして記録され、ノードから
+  `_hub/sessions.bind` で Hub へ報告されます。旧一時ディレクトリにファイルが
+  残っていれば、ツール応答の `leftover_files` に相対パス一覧を載せます
+  （空なら出さず、ディレクトリも削除します）。
+- `session_set_title` ツールは `session_meta` を追記してタイトルを更新します。
+- `AgentSession.setCwd`（`@earendil-works/pi-coding-agent` への `pnpm patch` で
+  追加）が組み込みツールのベースパス・拡張コンテキスト・システムプロンプトの
+  `<cwd>` セクションを新しいディレクトリへ差し替えます。
+- Memory のスコープと Observer の根拠範囲はセッションごとのバインディング
+  ホルダーから毎回解決するため、昇格の直後から新しいプロジェクトの
+  `memory_search` / `memory_get` とプロジェクト横断の根拠検索が効きます
+  （プロジェクト Memory の自動注入はせず、従来どおり自律検索と Observer に
+  委ねます）。
+- プロジェクト単位のイベント読み取り・検索と Memory の根拠検証は、同一セッション
+  内の紐づけ前（`project_id: null`）イベントもそのプロジェクトに属するものとして
+  扱います。「1 セッション＝高々 1 プロジェクト」の不変条件のもと、セッションの
+  最新の非 null `project_id` が一致するセッションの前段イベントまでを読みます。
+
 ## ACP Relay
 
 エンドポイントは `ws://<host>:<port>/ws`。HTTP と WS の両方で
@@ -219,7 +252,8 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 | `_hub/nodes.heartbeat` | 接続の生存通知 |
 | `_hub/nodes.list` | 接続中ノード一覧 |
 | `_hub/sessions.list` | 全ノード横断セッション一覧 |
-| `_hub/sessions.create` | 指定ノード・パスでセッション開始 |
+| `_hub/sessions.create` | 指定ノード・パスでセッション開始（`local_path` も `project_id` も省略すると未所属で開始し、ノードが専用の一時ディレクトリを作る） |
+| `_hub/sessions.bind` | ノードが実行中セッションのプロジェクト昇格を報告（未所属 → プロジェクト、同一プロジェクト内の移動のみ。それ以外は拒否） |
 | `_hub/sessions.claim` | 別ノードへの所有権移譲（expected_generation 必須） |
 | `_hub/sessions.subscribe` | `after_event_id` からのイベント購読 |
 
@@ -573,6 +607,7 @@ fake agent でオーケストレーションを検証します。
 | `PI_NEST_NODE_ID` | 必須 | 永続的な node 識別子 |
 | `PI_NEST_NODE_EPOCH` | `1` | 初期 epoch（永続状態が優先） |
 | `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | project map / epoch / revision 状態 |
+| `PI_NEST_NODE_SCRATCH_DIR` | `<STATE_DIR>/workspaces` | 未所属セッションの専用一時ディレクトリの親 |
 | `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | harness 専用 Pi agent dir |
 | `PI_NEST_NODE_HARNESS_DIR` | - | revision を置く harness ディレクトリ |
 | `PI_NEST_NODE_HARNESS_REVISION` | - | 起動する revision（HARNESS_DIR 指定時は必須） |

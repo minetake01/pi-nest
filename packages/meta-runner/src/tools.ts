@@ -60,7 +60,7 @@ export function createMetaToolsExtension(
   return async (pi) => {
     await createMemoryExtension({
       provider: toolset.memory,
-      scopes: [...toolset.scopes],
+      scopes: () => [...toolset.scopes],
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     })(pi);
     await createHubSyncExtension({ reader: toolset.reader })(pi);

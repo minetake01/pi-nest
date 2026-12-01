@@ -11,7 +11,11 @@ import { Type } from "typebox";
 
 export interface MemoryToolDependencies {
   provider: MemoryProvider;
-  scopes: MemoryScope[];
+  /**
+   * Resolved per call, so a session that promoted from an unattached start
+   * reads its new project's scope on the next search without re-composing.
+   */
+  scopes: () => MemoryScope[];
 }
 
 function textResult(value: unknown): {
@@ -53,8 +57,9 @@ export function createMemoryTools(
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
       }),
       async execute(_toolCallId, params) {
+        const scopes = deps.scopes();
         const units = await deps.provider.query({
-          scopes: deps.scopes,
+          scopes,
           query: params.query,
           ...(params.limit === undefined
             ? {}
@@ -62,7 +67,7 @@ export function createMemoryTools(
         });
         return textResult({
           units: units.map(serializeUnit),
-          scopes: deps.scopes,
+          scopes,
         });
       },
     }),

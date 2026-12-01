@@ -85,7 +85,7 @@ fn brand(_state: &AppState, k: &Kit) -> El {
         .child(
             Button::new("＋ 新規")
                 .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut AppState| s.open_new_session())
+                .on_press(|s: &mut AppState| s.open_new_session(None))
                 .build(k)
                 .key("new-session"),
         )
@@ -182,10 +182,29 @@ fn build_row(state: &AppState, index: usize) -> El {
         }
         InboxRow::Project {
             name,
+            project_id,
             count,
             collapsed,
         } => {
             let name_owned = name.clone();
+            // The row's `+` opens the composer with this project preselected;
+            // it appears only while the pointer is on the row.
+            let plus = project_id.clone().map(|project_id| {
+                row()
+                    .key(format!("proj-add:{name}"))
+                    .role("button")
+                    .label(format!("{name} の新規セッション"))
+                    .w(size::ROW)
+                    .h(size::ROW)
+                    .center()
+                    .radius(radius::R1)
+                    .hover_fill(k.c.hover)
+                    .on_press(move |s: &mut AppState| s.open_new_session(Some(project_id.clone())))
+                    .child(text("+").font(k.ty.ui).color(k.c.text_muted))
+                    // A member of the row's hover group: visible only while the
+                    // pointer is on the row itself.
+                    .group_opacity(0.0, 1.0)
+            });
             let mut line = row()
                 .key(format!("proj:{name}"))
                 .w_full()
@@ -194,6 +213,7 @@ fn build_row(state: &AppState, index: usize) -> El {
                 .gap(space::S2)
                 .center_y()
                 .hover_fill(k.c.hover)
+                .hover_group()
                 .on_press_tx(move |s: &mut AppState, tx| s.toggle_project(name_owned.clone(), tx))
                 .child(
                     rune::icon(
@@ -213,6 +233,9 @@ fn build_row(state: &AppState, index: usize) -> El {
                         .grow(1.0)
                         .truncate(),
                 );
+            if let Some(plus) = plus {
+                line = line.child(plus);
+            }
             if *collapsed {
                 line = line.child(
                     text(count.to_string())

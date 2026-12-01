@@ -99,11 +99,15 @@ export interface ObserverDependencies {
   proxy: ProxyEventSink;
   steer: ProxySteerSink;
   notify: ProxyNotifier;
-  scopes: MemoryScope[];
+  /**
+   * Resolved at each judgment, so a session that promoted from an unattached
+   * start grounds against its new project from the next turn on.
+   */
+  scopes: () => MemoryScope[];
   session_id: string;
   /** Anchors each judgment to the step it observed. */
   current_event_id: () => string | null;
-  project_id: string | null;
+  project_id: () => string | null;
   max_consecutive_steers: number;
   timeout_ms: number;
   history_limit: number;

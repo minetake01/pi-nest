@@ -134,6 +134,31 @@ const MAX_SEARCH_LIMIT = 500;
 const DEFAULT_SESSION_LIMIT = 100;
 const MAX_SESSION_LIMIT = 1000;
 
+/**
+ * The WHERE fragment that selects every event of the sessions a project owns:
+ * the event's own meta, plus the pre-bind (`project_id: null`) events of any
+ * session whose latest non-null project is this one. The caller supplies the
+ * parameter slot twice, once per branch.
+ */
+function projectMembershipSql(projectParameter: string): string {
+  return `
+    session_id IN (
+      SELECT session_id FROM canonical_events
+      WHERE meta->>'project_id' = ${projectParameter}
+      UNION
+      SELECT session_id FROM canonical_events
+      WHERE meta->>'project_id' IS NOT NULL
+      GROUP BY session_id
+      HAVING MAX(CASE WHEN meta->>'project_id' = ${projectParameter} THEN 1 ELSE 0 END) = 1
+        AND MAX(seq) = (
+          SELECT MAX(inner_event.seq) FROM canonical_events inner_event
+          WHERE inner_event.session_id = canonical_events.session_id
+            AND inner_event.meta->>'project_id' IS NOT NULL
+        )
+    )
+  `;
+}
+
 interface EventRow {
   seq: string | number | bigint;
   event_id: string;
@@ -341,8 +366,9 @@ export class PostgresHubDatabase implements HubDatabase {
       if (query.project_id.length === 0) {
         throw new ValidationError("project_id", "must be non-empty");
       }
-      parameters.push(query.project_id);
-      conditions.push(`meta->>'project_id' = $${parameters.length}`);
+      const firstParameter = parameters.length + 1;
+      conditions.push(projectMembershipSql(`$${firstParameter}`));
+      parameters.push(query.project_id, query.project_id);
     }
     if (query.kinds !== undefined) {
       if (query.kinds.length === 0) {
@@ -441,8 +467,9 @@ export class PostgresHubDatabase implements HubDatabase {
       conditions.push(`session_id = $${parameters.length}`);
     }
     if (query.project_id !== undefined) {
-      parameters.push(query.project_id);
-      conditions.push(`meta->>'project_id' = $${parameters.length}`);
+      const firstParameter = parameters.length + 1;
+      conditions.push(projectMembershipSql(`$${firstParameter}`));
+      parameters.push(query.project_id, query.project_id);
     }
 
     const limit = readLimit(

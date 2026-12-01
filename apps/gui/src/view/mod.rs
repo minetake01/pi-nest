@@ -6,6 +6,7 @@
 //! session in front of you.
 
 pub mod chat;
+mod composer;
 mod dialogs;
 mod icons;
 mod inbox;
@@ -98,9 +99,6 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn shell(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
-    if let Some(dialog) = &state.new_session {
-        dialogs::new_session(state, dialog, k, layer);
-    }
     if let Some(evidence) = &state.evidence {
         dialogs::evidence(state, evidence, k, layer);
     }
@@ -115,6 +113,16 @@ fn shell(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(connection_banner(state, k))
             .child(last_error_banner(state, k))
             .child(ops::body(state, caption, k))
+    } else if state.screen == crate::app::Screen::Composer {
+        col()
+            .key("composer-pane")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(k.c.page)
+            .child(connection_banner(state, k))
+            .child(last_error_banner(state, k))
+            .child(composer::body(state, k))
     } else {
         col()
             .key("main-pane")

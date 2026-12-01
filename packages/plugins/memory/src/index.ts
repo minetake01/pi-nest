@@ -25,7 +25,8 @@ export const MEMORY_CORE_CUSTOM_TYPE = "pi-nest/memory-core";
 
 export interface MemoryExtensionDependencies {
   provider: MemoryProvider;
-  scopes: MemoryScope[];
+  /** Resolved per call; see `MemoryToolDependencies.scopes`. */
+  scopes: () => MemoryScope[];
   logger?: (message: string) => void;
 }
 

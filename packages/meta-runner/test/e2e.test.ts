@@ -113,6 +113,7 @@ function nodeConfig(options: {
     harnessDir: options.harnessDir ?? null,
     harnessRevision: options.harnessRevision ?? null,
     treatTmpAsEphemeral: false,
+    scratchDir: join(options.stateDir, "workspaces"),
     heartbeatIntervalMs: 500,
     blobThresholdBytes: 256 * 1024,
     outboxMaxAttempts: 3,

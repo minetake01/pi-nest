@@ -29,6 +29,7 @@ import {
   parseProxyNeedsHumanNotification,
   parseSessionClaimParams,
   parseSessionSteeringParams,
+  parseSessionsBindParams,
   parseSessionsCreateParams,
   parseSessionsListParams,
   parseSessionsOwnershipParams,
@@ -404,6 +405,11 @@ export class WebSocketRelay {
           await this.handleClaim(client, request);
           return;
         }
+        if (request.method === ACP_EXTENSION_METHODS.sessionsBind) {
+          requireAnyScope(client.principal, ["hub:node"]);
+          await this.bindSession(client, request);
+          return;
+        }
         if (request.method === ACP_EXTENSION_METHODS.sessionSteering) {
           await this.handleSteering(client, request);
           return;
@@ -467,6 +473,13 @@ export class WebSocketRelay {
       }
       if (request.method === ACP_EXTENSION_METHODS.sessionSteering) {
         await this.handleSteering(client, request);
+        return;
+      }
+      if (
+        request.method === ACP_EXTENSION_METHODS.sessionSetWorkspace ||
+        request.method === ACP_EXTENSION_METHODS.sessionSetTitle
+      ) {
+        await this.forwardWorkspaceRequest(client, request);
         return;
       }
       if (request.method.startsWith("_")) {
@@ -722,6 +735,11 @@ export class WebSocketRelay {
         await this.createSession(client, request.id, params);
         return;
       }
+      case ACP_EXTENSION_METHODS.sessionsBind: {
+        requireAnyScope(client.principal, ["hub:node"]);
+        await this.bindSession(client, request);
+        return;
+      }
       case ACP_EXTENSION_METHODS.sessionsSubscribe: {
         requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         const params = parseSessionsSubscribeParams(request.params);
@@ -752,11 +770,16 @@ export class WebSocketRelay {
           ?.projects.find(
             (project) => project.local_path === params.local_path,
           )?.project_id ?? null;
-    } else {
-      projectId = params.project_id!;
+    } else if (params.project_id !== undefined) {
+      projectId = params.project_id;
       cwd = this.hub.nodes.localPathForProject(params.node_id, projectId);
+    } else {
+      // An unattached start: the node mints a scratch workspace and the
+      // session belongs to no project until it promotes itself.
+      cwd = "";
+      projectId = null;
     }
-    if (!isAbsolutePath(cwd)) {
+    if (params.local_path !== undefined && !isAbsolutePath(cwd)) {
       throw new ValidationError("local_path", "must be an absolute path");
     }
 
@@ -779,8 +802,69 @@ export class WebSocketRelay {
         session_id: created.sessionId,
         node_id: params.node_id,
         project_id: created.projectId,
+        cwd: created.cwd,
         generation: created.generation,
       }),
+    );
+  }
+
+  /**
+   * A node's report that a live session moved to a project workspace. The node
+   * has already enforced the same-project rule; the Hub refuses anything that
+   * is not an unattached session or one it already lists under this project,
+   * so a second, independent fence stands between a bug and another project's
+   * event history.
+   */
+  private async bindSession(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    if (client.role !== "node" || client.nodeId === null) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidRequest,
+        "Only a registered node can bind a session it owns",
+      );
+    }
+    const params = parseSessionsBindParams(request.params);
+    if (params.node_id !== client.nodeId) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.forbidden,
+        "A node can only bind sessions it owns",
+      );
+    }
+    const current = this.hub.nodes.projectIdForSession(params.session_id);
+    if (current !== null && current !== params.project_id) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        `Session ${params.session_id} already belongs to project ${current}; a session never changes projects`,
+      );
+    }
+    const owner = this.hub.nodes.nodeForSession(params.session_id);
+    if (owner !== null && owner !== client.nodeId) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.forbidden,
+        `Session ${params.session_id} is owned by ${owner}`,
+      );
+    }
+    this.hub.nodes.rememberProject(
+      params.node_id,
+      params.project_id,
+      params.local_path,
+    );
+    this.hub.nodes.bindSession(
+      params.session_id,
+      params.node_id,
+      params.project_id,
+    );
+    this.send(
+      client,
+      jsonRpcResultResponse(request.id, {
+        session_id: params.session_id,
+        project_id: params.project_id,
+      }),
+    );
+    this.logger.info(
+      `Session ${params.session_id} bound to project ${params.project_id} at ${params.local_path}`,
     );
   }
 
@@ -1059,6 +1143,8 @@ export class WebSocketRelay {
   ): Promise<{
     sessionId: string;
     projectId: string | null;
+    /** The directory the node actually runs the session in. */
+    cwd: string;
     generation: number;
   }> {
     const outcome = await this.sendNodeRequest(
@@ -1084,12 +1170,18 @@ export class WebSocketRelay {
     const sessionId = expectString(result["sessionId"], "sessionId");
     const responseProjectId = projectIdOfMeta(result);
     const resolvedProjectId = responseProjectId ?? projectId;
+    const responseCwd = result["cwd"];
+    const resolvedCwd =
+      typeof responseCwd === "string" && responseCwd.length > 0
+        ? responseCwd
+        : cwd;
     if (resolvedProjectId !== null) {
-      this.hub.nodes.rememberProject(nodeId, resolvedProjectId, cwd);
+      this.hub.nodes.rememberProject(nodeId, resolvedProjectId, resolvedCwd);
     }
     return {
       sessionId,
       projectId: resolvedProjectId,
+      cwd: resolvedCwd,
       generation,
     };
   }
@@ -1179,6 +1271,40 @@ export class WebSocketRelay {
       nodeId,
       ACP_EXTENSION_METHODS.sessionSteering,
       params,
+    );
+    if (!outcome.ok) {
+      this.send(client, jsonRpcErrorResponse(request.id, outcome.error));
+      return;
+    }
+    this.send(client, jsonRpcResultResponse(request.id, outcome.result));
+  }
+
+  /**
+   * A UI's `session_set_workspace` / `session_set_title` relayed to the owning
+   * node. The node owns the rules; the Hub only needs the target.
+   */
+  private async forwardWorkspaceRequest(
+    client: ClientState,
+    request: AnyRequest,
+  ): Promise<void> {
+    this.ensureUi(client);
+    requireAnyScope(client.principal, ["hub:ui"]);
+    const sessionId = sessionIdOf(request.params);
+    if (sessionId === null) {
+      throw new JsonRpcCallError(
+        JSON_RPC_ERROR_CODES.invalidParams,
+        `Method ${request.method} requires params.sessionId`,
+      );
+    }
+    const nodeId = this.hub.nodes.nodeForSession(sessionId);
+    if (nodeId === null) {
+      throw new SessionNotFoundError(sessionId);
+    }
+    const outcome = await this.sendNodeRequest(
+      nodeId,
+      request.method,
+      request.params,
+      { timeoutMs: this.nodeRequestTimeoutMs },
     );
     if (!outcome.ok) {
       this.send(client, jsonRpcErrorResponse(request.id, outcome.error));

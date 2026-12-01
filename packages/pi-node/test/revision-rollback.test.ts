@@ -86,6 +86,7 @@ function config(options: {
     harnessDir: options.harnessDir,
     harnessRevision: "rev-bad",
     treatTmpAsEphemeral: false,
+    scratchDir: join(options.stateDir, "workspaces"),
     heartbeatIntervalMs: 500,
     blobThresholdBytes: 256 * 1024,
     outboxMaxAttempts: 3,

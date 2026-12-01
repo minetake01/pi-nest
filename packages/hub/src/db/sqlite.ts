@@ -166,6 +166,31 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`);
 }
 
+/**
+ * The WHERE fragment that selects every event of the sessions a project owns:
+ * the event's own meta, plus the pre-bind (`project_id: null`) events of any
+ * session whose latest non-null project is this one. Parameters are bound as
+ * `project_id` twice, once per branch.
+ */
+function projectMembershipSql(): string {
+  return `
+    session_id IN (
+      SELECT session_id FROM canonical_events
+      WHERE project_id = :project_id
+      UNION
+      SELECT session_id FROM canonical_events
+      WHERE project_id IS NOT NULL
+      GROUP BY session_id
+      HAVING MAX(CASE WHEN project_id = :project_id THEN 1 ELSE 0 END) = 1
+        AND MAX(seq) = (
+          SELECT MAX(inner_event.seq) FROM canonical_events inner_event
+          WHERE inner_event.session_id = canonical_events.session_id
+            AND inner_event.project_id IS NOT NULL
+        )
+    )
+  `;
+}
+
 function readLimit(value: number | undefined, fallback: number, max: number): number {
   if (value === undefined) {
     return fallback;
@@ -277,8 +302,10 @@ export class SqliteHubDatabase implements HubDatabase {
       if (typeof query.project_id !== "string" || query.project_id.length === 0) {
         throw new ValidationError("project_id", "must be a non-empty string");
       }
-      conditions.push("project_id = ?");
-      parameters.push(query.project_id);
+      conditions.push(
+        projectMembershipSql().replaceAll(":project_id", "?"),
+      );
+      parameters.push(query.project_id, query.project_id);
     }
     if (query.kinds !== undefined) {
       if (query.kinds.length === 0) {
@@ -374,8 +401,10 @@ export class SqliteHubDatabase implements HubDatabase {
       parameters.push(query.session_id);
     }
     if (query.project_id !== undefined) {
-      conditions.push("project_id = ?");
-      parameters.push(query.project_id);
+      conditions.push(
+        projectMembershipSql().replaceAll(":project_id", "?"),
+      );
+      parameters.push(query.project_id, query.project_id);
     }
 
     const limit = readLimit(

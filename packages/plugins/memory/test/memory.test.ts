@@ -31,6 +31,7 @@ function patch(
 
 class FakeReader implements HubReader {
   private readonly events = new Map<string, CanonicalEvent>();
+  sessions: SessionSummary[] = [];
 
   add(event: CanonicalEvent): CanonicalEvent {
     this.events.set(event.event_id, event);
@@ -49,13 +50,17 @@ class FakeReader implements HubReader {
     return [...this.events.values()];
   }
 
-  async listSessions(_query?: {
+  async listSessions(query?: {
     project_id?: string | null;
     status?: string;
     needs_human?: boolean;
     limit?: number;
   }): Promise<SessionSummary[]> {
-    return [];
+    return this.sessions.filter(
+      (session) =>
+        query?.project_id === undefined ||
+        session.project_id === query.project_id,
+    );
   }
 }
 
@@ -365,6 +370,7 @@ describe("BlobMemoryProvider evidence verification", () => {
         text: "project two policy",
         ts: "2026-01-01T00:00:00.000Z",
         project_id: "p2",
+        session_id: "session-other",
       }),
     );
 
@@ -374,6 +380,86 @@ describe("BlobMemoryProvider evidence verification", () => {
           op: "put",
           unit: unit("unit-1", "project:p1", "x", [
             { event_id: other.event_id, stated_at: other.ts, quote: "policy" },
+          ]),
+        },
+      ])),
+    ).rejects.toBeInstanceOf(MemoryEvidenceError);
+  });
+
+  it("accepts pre-bind evidence from a session the project owns", async () => {
+    const { reader, provider } = setup({ projectId: "p1" });
+    const beforeBind = reader.add(
+      textEvent({
+        id: "event-pre",
+        text: "decided while unattached",
+        ts: "2026-01-01T00:00:00.000Z",
+        session_id: "session-promoted",
+      }),
+    );
+    reader.sessions = [
+      {
+        session_id: "session-promoted",
+        parent_session_id: null,
+        project_id: "p1",
+        node_id: "node-1",
+        status: "idle",
+        needs_human: false,
+        updated_at: "2026-01-01T00:00:00.000Z",
+        cwd: "/work",
+        title: null,
+      },
+    ];
+
+    await expect(
+      provider.applyPatch(patch([
+        {
+          op: "put",
+          unit: unit("unit-1", "project:p1", "x", [
+            {
+              event_id: beforeBind.event_id,
+              stated_at: beforeBind.ts,
+              quote: "unattached",
+            },
+          ]),
+        },
+      ])),
+    ).resolves.toMatchObject({ applied: true });
+  });
+
+  it("refuses pre-bind evidence from a session another project owns", async () => {
+    const { reader, provider } = setup({ projectId: "p1" });
+    const stranger = reader.add(
+      textEvent({
+        id: "event-stranger",
+        text: "decided while unattached",
+        ts: "2026-01-01T00:00:00.000Z",
+        session_id: "session-stranger",
+      }),
+    );
+    reader.sessions = [
+      {
+        session_id: "session-stranger",
+        parent_session_id: null,
+        project_id: "p2",
+        node_id: "node-1",
+        status: "idle",
+        needs_human: false,
+        updated_at: "2026-01-01T00:00:00.000Z",
+        cwd: "/work",
+        title: null,
+      },
+    ];
+
+    await expect(
+      provider.applyPatch(patch([
+        {
+          op: "put",
+          unit: unit("unit-1", "project:p1", "x", [
+            {
+              event_id: stranger.event_id,
+              stated_at: stranger.ts,
+              quote: "unattached",
+            },
           ]),
         },
       ])),

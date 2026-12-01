@@ -30,6 +30,7 @@ function configFor(port: number, stateDir: string): PiNodeConfig {
     harnessDir: null,
     harnessRevision: null,
     treatTmpAsEphemeral: false,
+    scratchDir: join(stateDir, "workspaces"),
     heartbeatIntervalMs: 1000,
     blobThresholdBytes: 256 * 1024,
     outboxMaxAttempts: 3,

@@ -59,6 +59,21 @@ describe("PostgresHubDatabase", () => {
     );
   });
 
+  it("reads pre-bind events through project membership on both stores", async () => {
+    const driver = new RecordingDriver();
+    const database = new PostgresHubDatabase(driver);
+    await database.initialize();
+    driver.queries.length = 0;
+
+    await database.readEvents({ project_id: "p1" });
+    const read = driver.queries[0]!;
+    // Both membership branches bind the same project parameter; the limit follows.
+    expect(read.parameters?.slice(0, 2)).toEqual(["p1", "p1"]);
+    expect(read.parameters).toHaveLength(3);
+    expect(read.sql).toContain("meta->>'project_id' = $1");
+    expect((read.sql.match(/\$1/g) ?? []).length).toBe(2);
+  });
+
   it("returns null when the driver has no row", async () => {
     const driver = new RecordingDriver();
     const database = new PostgresHubDatabase(driver);

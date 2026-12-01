@@ -1,0 +1,123 @@
+diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
+index f61225f2da158f995127d6df58161937aa47afb3..330f324fdf8599f05d729d1f78e918116ee44605 100644
+--- a/dist/core/agent-session.d.ts
++++ b/dist/core/agent-session.d.ts
+@@ -870,6 +870,12 @@ export declare class AgentSession {
+      */
+     abortBash(): void;
+     /** Whether a bash command is currently running */
++    /**
++     * Move the session to a new working directory. Rebuilds the base tool
++     * definitions, the extension runner's context cwd and the base system
++     * prompt options, so the next request carries the new `<cwd>` section.
++     */
++    setCwd(cwd: string): Promise<void>;
+     get isBashRunning(): boolean;
+     /** Whether there are pending bash messages waiting to be flushed */
+     get hasPendingBashMessages(): boolean;
+diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index fc41fb4139ac8177a5d27704e057830ebdb55764..c402504157e637ed2d3837d0f3f93bb4862cb933 100644
+--- a/dist/core/agent-session.js
++++ b/dist/core/agent-session.js
+@@ -1355,6 +1355,40 @@ export class AgentSession {
+         }
+         return Array.from(unique);
+     }
++    /**
++     * Move the session to a new working directory. Rebuilds everything that
++     * captured the old cwd at construction: the base tool definitions (read,
++     * write, edit, bash resolve relative paths against it), the extension
++     * runner's context cwd, and the base system prompt options so the next
++     * request's `<cwd>` section diff carries the new path. The session
++     * manager's header cwd follows, so a later fork previews in the new
++     * directory too.
++     */
++    async setCwd(cwd) {
++        const { stat } = await import("node:fs/promises");
++        const info = await stat(cwd);
++        if (!info.isDirectory())
++            throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
++        if (this.isStreaming)
++            throw new Error("Cannot change the working directory while a turn is streaming");
++        this._cwd = cwd;
++        this.sessionManager.setCwd(cwd);
++        const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
++        const shellPath = this.settingsManager.getShellPath();
++        const autoResizeImages = this.settingsManager.getImageAutoResize();
++        const baseToolDefinitions = this._baseToolsOverride
++            ? Object.fromEntries(Object.entries(this._baseToolsOverride).map(([name, tool]) => [
++                name,
++                createToolDefinitionFromAgentTool(tool),
++            ]))
++            : createAllToolDefinitions(cwd, {
++                read: { autoResizeImages },
++                bash: { commandPrefix: shellCommandPrefix, shellPath },
++            });
++        this._baseToolDefinitions = new Map(Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool]));
++        this._extensionRunner.updateCwd(cwd);
++        this._rebuildSystemPrompt(this.getActiveToolNames());
++    }
+     _rebuildSystemPrompt(toolNames) {
+         const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
+         const toolSnippets = {};
+diff --git a/dist/core/extensions/runner.d.ts b/dist/core/extensions/runner.d.ts
+index 237dcfb192e70f71fa3b7cae6e1cf6115b51d32e..7f042596f020173577369d3df5a08228cc385aad 100644
+--- a/dist/core/extensions/runner.d.ts
++++ b/dist/core/extensions/runner.d.ts
+@@ -195,6 +195,8 @@ export declare class ExtensionRunner {
+     emitBeforeProviderRequest(payload: unknown): Promise<unknown>;
+     emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders>;
+     emitBeforeAgentStart(trigger: BeforeAgentStartTrigger, systemPromptOptions: BuildSystemPromptOptions): Promise<BeforeAgentStartCombinedResult>;
++    /** Move the extension context to a new working directory (see AgentSession.setCwd). */
++    updateCwd(cwd: string): void;
+     emitResourcesDiscover(cwd: string, reason: ResourcesDiscoverEvent["reason"]): Promise<{
+         skillPaths: Array<{
+             path: string;
+diff --git a/dist/core/extensions/runner.js b/dist/core/extensions/runner.js
+index 4228ed2e38c91208dd3fb474159fb218b44ea038..2de20e7acedd661a98a6d9a0157991079301ff9b 100644
+--- a/dist/core/extensions/runner.js
++++ b/dist/core/extensions/runner.js
+@@ -211,6 +211,10 @@ export class ExtensionRunner {
+         this.sessionManager = sessionManager;
+         this.modelRegistry = modelRegistry;
+     }
++    /** Move the extension context to a new working directory (see AgentSession.setCwd). */
++    updateCwd(cwd) {
++        this.cwd = cwd;
++    }
+     bindCore(actions, contextActions, providerActions) {
+         // Copy actions into the shared runtime (all extension APIs reference this)
+         this.runtime.sendMessage = actions.sendMessage;
+diff --git a/dist/core/session-manager.d.ts b/dist/core/session-manager.d.ts
+index c042aaf3f7aff9aa8dca36a83a6d96cdbbfc949e..2e7bd5342d8b2e1efe792e8a6c4cd619d63c4d63 100644
+--- a/dist/core/session-manager.d.ts
++++ b/dist/core/session-manager.d.ts
+@@ -248,6 +248,8 @@ export declare class SessionManager {
+     private _rewriteFile;
+     isPersisted(): boolean;
+     getCwd(): string;
++    /** Move the session to a new working directory (see AgentSession.setCwd). */
++    setCwd(cwd: string): void;
+     getSessionDir(): string;
+     usesDefaultSessionDir(): boolean;
+     getSessionId(): string;
+diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+index 129679cdfda1bd939828af147c255b72858a7f38..98821ac3049893087530f6f64bfcb22ea1831e0c 100644
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -784,6 +784,15 @@ export class SessionManager {
+     getCwd() {
+         return this.cwd;
+     }
++    /**
++     * Move the session to a new working directory (see AgentSession.setCwd).
++     * pi-nest keeps no on-disk session files, so only the in-memory field moves;
++     * the header entry (built from this.cwd when persisted) follows on the next
++     * build.
++     */
++    setCwd(cwd) {
++        this.cwd = resolvePath(cwd);
++    }
+     getSessionDir() {
+         return this.sessionDir;
+     }

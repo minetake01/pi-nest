@@ -43,6 +43,7 @@ pub enum InboxRow {
     /// its sessions.
     Project {
         name: String,
+        project_id: Option<String>,
         count: usize,
         collapsed: bool,
     },
@@ -62,11 +63,13 @@ pub enum Connection {
 
 /// Which of the three screens the window shows. The sidebar stays; the main
 /// pane changes. Ops is not a session tab because nodes, meta runs and Memory
-/// are not project-scoped.
+/// are not project-scoped, and the composer is not a dialog because a new
+/// session begins with its first message, not with a form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Session,
     Ops,
+    Composer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,13 +205,23 @@ struct HttpPendingEntry {
     timeout: Duration,
 }
 
-pub struct NewSessionDialog {
+/// What the composer screen starts a session with. `project` selects an
+/// existing project, `path` names a directory on the node, and `none` starts
+/// unattached: the node mints a scratch workspace and the session can promote
+/// itself into a project later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposerTarget {
+    None,
+    Project(String),
+    Path(String),
+}
+
+pub struct NewSessionComposer {
     pub node_id: Option<String>,
-    pub project_id: Option<String>,
-    pub custom_path: TextEdit,
+    pub target: ComposerTarget,
+    pub path_input: TextEdit,
     pub error: Option<String>,
     pub creating: bool,
-    pub use_custom: bool,
 }
 
 pub struct EvidenceDetail {
@@ -285,7 +298,7 @@ pub struct AppState {
     pub traj_query: TextEdit,
     /// What the ops inspector shows.
     pub ops_selected: Option<OpsSelection>,
-    pub new_session: Option<NewSessionDialog>,
+    pub new_session: Option<NewSessionComposer>,
     pub evidence: Option<EvidenceDetail>,
     pub last_error: Option<String>,
     /// Ops screen data, fetched when the screen opens and on the slow poll.
@@ -385,7 +398,9 @@ impl AppState {
             resume_prompt: None,
             sidebar_width: crate::tokens::measure::SIDEBAR,
             sidebar_drag_base: crate::tokens::measure::SIDEBAR,
-            screen: Screen::Session,
+            // With no session open the main pane is the composer itself, not
+            // an empty shell; the first message creates the session.
+            screen: Screen::Composer,
             session_tab: SessionTab::Chat,
             ops_tab: OpsTab::Overview,
             lens: Lens::All,
@@ -900,11 +915,7 @@ impl AppState {
                     }
                     return true;
                 };
-                let session_id = session_id.to_owned();
-                self.new_session = None;
-                self.sessions_inflight = false;
-                self.next_sessions_poll = self.now;
-                self.select_session(session_id, tx);
+                self.finish_create_session(session_id.to_owned(), tx);
                 true
             }
             Pending::Subscribe { session_id } => {
@@ -2160,25 +2171,38 @@ impl AppState {
         tx.request_poll();
     }
 
-    pub fn open_new_session(&mut self) {
-        let node = self.nodes.iter().find(|node| node.online);
+    /// Opens the composer screen. `project` preselects a project row (`+` on a
+    /// sidebar project); plain `＋ 新規` passes none and starts unattached.
+    pub fn open_new_session(&mut self, project: Option<String>) {
+        let node = self
+            .nodes
+            .iter()
+            .find(|node| {
+                node.online
+                    && node
+                        .projects
+                        .iter()
+                        .any(|project| project.local_path.is_some())
+            })
+            .or_else(|| self.nodes.iter().find(|node| node.online));
         let node_id = node.map(|node| node.node_id.clone());
-        let project_id = node.and_then(|node| {
-            node.projects
-                .iter()
-                .find(|project| project.local_path.is_some())
-                .map(|project| project.project_id.clone())
-        });
-        self.new_session = Some(NewSessionDialog {
+        let target = match project {
+            Some(project_id) => ComposerTarget::Project(project_id),
+            None => ComposerTarget::None,
+        };
+        self.new_session = Some(NewSessionComposer {
             node_id,
-            project_id,
-            custom_path: TextEdit::new(""),
+            target,
+            path_input: TextEdit::new(""),
             error: None,
             creating: false,
-            use_custom: false,
         });
+        self.screen = Screen::Composer;
     }
 
+    /// Sends the composer's draft as the first message of a new session. The
+    /// session is created and the text goes on it; a failure returns the text
+    /// to the composer.
     pub fn create_session(&mut self) {
         let Some(dialog) = self.new_session.as_mut() else {
             return;
@@ -2187,20 +2211,25 @@ impl AppState {
             dialog.error = Some("オンラインのノードを選んでください".to_owned());
             return;
         };
-        let project_id = dialog.project_id.clone();
-        let custom = dialog.custom_path.text.trim().to_owned();
+        let text = self.draft.text.trim().to_owned();
+        if text.is_empty() {
+            dialog.error = Some("最初のメッセージを入力してください".to_owned());
+            return;
+        }
         let mut params = json!({ "node_id": node_id });
-        match (dialog.use_custom, project_id) {
-            (false, Some(project_id)) => {
+        match dialog.target.clone() {
+            ComposerTarget::Project(project_id) => {
                 params["project_id"] = Value::String(project_id);
             }
-            _ => {
-                if custom.is_empty() {
-                    dialog.error =
-                        Some("絶対パスを入力するか、プロジェクトを選んでください".to_owned());
+            ComposerTarget::Path(path) => {
+                if path.trim().is_empty() {
+                    dialog.error = Some("ノード上の絶対パスを入力してください".to_owned());
                     return;
                 }
-                params["local_path"] = Value::String(custom);
+                params["local_path"] = Value::String(path.trim().to_owned());
+            }
+            ComposerTarget::None => {
+                // The node mints a scratch workspace.
             }
         }
         dialog.creating = true;
@@ -2216,6 +2245,44 @@ impl AppState {
         {
             dialog.creating = false;
             dialog.error = Some("Hub に接続していません".to_owned());
+        }
+    }
+
+    /// Sends the composer's draft as the first message of a new session. The
+    /// session is created and the text goes on it; a failure returns the text
+    /// to the composer.
+    pub fn send_composer(&mut self, tx: &mut Tx) {
+        self.create_session();
+        let _ = tx;
+    }
+
+    /// The path the composer screen's "パスを指定" field edits.
+    pub fn composer_path(&self) -> &TextEdit {
+        static EMPTY: std::sync::OnceLock<TextEdit> = std::sync::OnceLock::new();
+        self.new_session
+            .as_ref()
+            .map(|composer| &composer.path_input)
+            .unwrap_or_else(|| EMPTY.get_or_init(|| TextEdit::new("")))
+    }
+
+    pub fn composer_path_mut(&mut self) -> &mut TextEdit {
+        self.new_session
+            .as_mut()
+            .map(|composer| &mut composer.path_input)
+            .expect("composer path input exists only on the composer screen")
+    }
+
+    /// A created session takes the composer's text as its first turn.
+    pub fn finish_create_session(&mut self, session_id: String, tx: &mut Tx) {
+        self.new_session = None;
+        self.screen = Screen::Session;
+        self.sessions_inflight = false;
+        self.next_sessions_poll = self.now;
+        self.select_session(session_id.clone(), tx);
+        let text = self.draft.text.trim().to_owned();
+        if !text.is_empty() {
+            self.draft = TextEdit::new("");
+            self.send_prompt_text(&session_id, text, tx);
         }
     }
 
@@ -2522,16 +2589,17 @@ impl AppState {
 
         // 最近 groups by project, newest group first, so a workspace reads as one
         // block instead of interleaving with the others.
-        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<(String, Option<String>, Vec<usize>)> = Vec::new();
         let mut order = recent;
         by_recent(&mut order);
         for index in order {
+            let project_id = self.sessions[index].project_id.clone();
             let name = self
-                .project_name(self.sessions[index].project_id.as_deref())
+                .project_name(project_id.as_deref())
                 .unwrap_or_else(|| "global".to_owned());
-            match groups.iter_mut().find(|(existing, _)| *existing == name) {
-                Some((_, members)) => members.push(index),
-                None => groups.push((name, vec![index])),
+            match groups.iter_mut().find(|(existing, _, _)| *existing == name) {
+                Some((_, _, members)) => members.push(index),
+                None => groups.push((name, project_id, vec![index])),
             }
         }
         if !groups.is_empty() {
@@ -2539,10 +2607,11 @@ impl AppState {
                 title: "最近",
                 count: None,
             });
-            for (name, members) in groups {
+            for (name, project_id, members) in groups {
                 let collapsed = self.collapsed_projects.contains(&name);
                 rows.push(InboxRow::Project {
                     name: name.clone(),
+                    project_id,
                     count: members.len(),
                     collapsed,
                 });
@@ -2888,6 +2957,8 @@ impl AppState {
         self.last_error = None;
         self.evidence = None;
         self.new_session = None;
+        // A fixture scene decides its own screen; the default is the session.
+        self.screen = Screen::Session;
         self.settled = true;
     }
 

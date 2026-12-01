@@ -30,7 +30,7 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
         "mixed" => mixed(state),
         "new-session" => {
             mixed(state);
-            state.open_new_session();
+            state.open_new_session(None);
         }
         "conversation" => conversation(state),
         "proxy" => proxy(state),

@@ -210,6 +210,15 @@ export class PiNodeRuntime {
       pluginFactoryFor: unavailableFactoryFor,
       memoryForSession,
       notify: notifier,
+      bindSessionToProject: (sessionId, projectId, localPath) =>
+        transport?.bindSession(sessionId, projectId, localPath).catch(
+          (error: unknown) => {
+            log(
+              `[pi-node] hub bind failed for ${sessionId}: ${String(error)}`,
+            );
+            throw error;
+          },
+        ) ?? Promise.reject(new Error("Node transport is not connected")),
       ...(logger === undefined ? {} : { logger }),
     });
     const bridge = new AcpBridge(sessions);

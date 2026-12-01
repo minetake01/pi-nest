@@ -106,6 +106,24 @@ export class NodeTransport {
   }
 
   /**
+   * Reports a workspace promotion to the Hub. The node enforces the
+   * same-project rule first; this makes the binding visible to every client
+   * that reads the node inventory.
+   */
+  async bindSession(
+    sessionId: string,
+    projectId: string,
+    localPath: string,
+  ): Promise<void> {
+    await this.request(ACP_EXTENSION_METHODS.sessionsBind, {
+      session_id: sessionId,
+      node_id: this.options.nodeId,
+      project_id: projectId,
+      local_path: localPath,
+    });
+  }
+
+  /**
    * Publish the policy this node actually runs: the harness revision, what the
    * startup probe proved, and the runtime configuration. Called after the probe
    * because the probe is what makes those answers true.

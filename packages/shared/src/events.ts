@@ -1,6 +1,7 @@
 import {
   parseEntryEventPayload,
   parseSessionMetaPayload,
+  parseSessionWorkspacePayload,
 } from "./entries.js";
 import { parseGuardDecisionPayload } from "./guard.js";
 import { parseMetaRunPayload } from "./meta.js";
@@ -39,6 +40,7 @@ export const EVENT_KINDS = [
   "meta_run",
   "turn_usage",
   "session_meta",
+  "session_workspace",
   "session_end",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -259,6 +261,11 @@ export function parseCanonicalEvent<T = unknown>(
       payload = parseEntryEventPayload(record["payload"], payloadPath) as T;
     } else if (kind === "session_meta") {
       payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
+    } else if (kind === "session_workspace") {
+      payload = parseSessionWorkspacePayload(
+        record["payload"],
+        payloadPath,
+      ) as T;
     } else if (kind === "session_end") {
       payload = parseSessionEndPayload(record["payload"], payloadPath) as T;
     } else if (kind === "guard_decision") {

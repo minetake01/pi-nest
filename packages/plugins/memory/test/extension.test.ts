@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  MemoryScope,
   MemoryProvider,
   MemoryQuery,
   MemoryUnit,
@@ -103,7 +104,7 @@ describe("memory extension", () => {
     const pi = fakePi();
     createMemoryExtension({
       provider,
-      scopes: ["global", "project:p1"],
+      scopes: () => ["global", "project:p1"] as MemoryScope[],
     })(pi as never);
 
     expect(pi.tools.map((tool) => tool.name)).toEqual([
@@ -125,7 +126,7 @@ describe("memory extension", () => {
   it("injects the global core once and skips a restored marker", async () => {
     const provider = providerWith();
     const pi = fakePi();
-    createMemoryExtension({ provider, scopes: ["global"] })(pi as never);
+    createMemoryExtension({ provider, scopes: () => ["global"] })(pi as never);
 
     await fire(pi, "session_start", sessionContext());
     expect(pi.messages).toHaveLength(1);
@@ -147,7 +148,7 @@ describe("memory extension", () => {
   it("does not inject an empty core", async () => {
     const provider = providerWith({ async getGlobalCore() { return []; } });
     const pi = fakePi();
-    createMemoryExtension({ provider, scopes: ["global"] })(pi as never);
+    createMemoryExtension({ provider, scopes: () => ["global"] })(pi as never);
     await fire(pi, "session_start", sessionContext());
     expect(pi.messages).toEqual([]);
   });
@@ -162,7 +163,7 @@ describe("memory extension", () => {
     const pi = fakePi();
     createMemoryExtension({
       provider,
-      scopes: ["global"],
+      scopes: () => ["global"] as MemoryScope[],
       logger: (message) => messages.push(message),
     })(pi as never);
 

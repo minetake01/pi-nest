@@ -53,13 +53,17 @@ export interface ProxyNotifier {
  * Everything a harness plugin may know about the session it runs in. The host
  * composes this per session so a plugin never guesses node or project identity
  * from the current working directory.
+ *
+ * `cwd`, `project_id` and `git_head` are accessors: a session may promote from
+ * an unattached start to a project mid-life, and the next read sees the new
+ * binding instead of the one the session was composed with.
  */
 export interface SessionPluginContext {
   session_id: string;
-  cwd: string;
-  project_id: string | null;
-  generation: number;
-  git_head: string | null;
+  cwd(): string;
+  project_id(): string | null;
+  generation(): number;
+  git_head(): string | null;
   reader: HubReader;
   memory: MemoryProvider;
   proxy: ProxyEventSink;
@@ -89,5 +93,3 @@ export function memoryScopesForProject(
     ? ["global"]
     : ["global", `project:${projectId}`];
 }
-
-

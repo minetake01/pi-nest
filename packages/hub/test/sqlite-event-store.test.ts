@@ -182,6 +182,60 @@ describe("SqliteHubDatabase event log", () => {
     await database.close();
   });
 
+  it("reads a session's pre-bind events as part of the project it joined", async () => {
+    const database = await openDatabase();
+    // The session starts unattached (project_id: null), then binds to p1.
+    const beforeBind = makeEvent({
+      session_id: "session-1",
+      ts: timestamp(0),
+      payload: { text: "scratch phase" },
+    });
+    const afterBind = makeEvent({
+      session_id: "session-1",
+      ts: timestamp(1),
+      project_id: "p1",
+      payload: { text: "project phase" },
+    });
+    // A different project's session, which must never leak into p1.
+    const foreign = makeEvent({
+      session_id: "session-2",
+      ts: timestamp(2),
+      project_id: "p2",
+      payload: { text: "other project" },
+    });
+    await database.appendEvent(beforeBind);
+    await database.appendEvent(afterBind);
+    await database.appendEvent(foreign);
+
+    const read = await database.readEvents({ project_id: "p1" });
+    expect(read.map((event) => event.event_id)).toEqual([
+      beforeBind.event_id,
+      afterBind.event_id,
+    ]);
+
+    const search = await database.searchEvents({
+      query: "scratch phase",
+      project_id: "p1",
+    });
+    expect(search.map((event) => event.event_id)).toEqual([
+      beforeBind.event_id,
+    ]);
+
+    // A session still unattached has no project membership at all.
+    const unattached = makeEvent({
+      session_id: "session-3",
+      ts: timestamp(3),
+      payload: { text: "still scratch" },
+    });
+    await database.appendEvent(unattached);
+    expect(
+      (await database.readEvents({ project_id: "p1" })).map(
+        (event) => event.event_id,
+      ),
+    ).toEqual([beforeBind.event_id, afterBind.event_id]);
+    await database.close();
+  });
+
   it("derives session summaries from the latest event", async () => {
     const database = await openDatabase();
     await database.appendEvent(

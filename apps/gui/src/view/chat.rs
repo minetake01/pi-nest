@@ -151,7 +151,7 @@ fn empty_state(state: &AppState, k: &Kit) -> El {
         .child(
             Button::new("新規セッション")
                 .variant(ButtonVariant::Submit)
-                .on_press(|s: &mut AppState| s.open_new_session())
+                .on_press(|s: &mut AppState| s.open_new_session(None))
                 .build(k),
         )
 }

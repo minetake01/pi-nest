@@ -47,11 +47,14 @@ export const ACP_EXTENSION_METHODS = {
   nodesStatus: "_hub/nodes.status",
   sessionsList: "_hub/sessions.list",
   sessionsCreate: "_hub/sessions.create",
+  sessionsBind: "_hub/sessions.bind",
   sessionsClaim: "_hub/sessions.claim",
   sessionsSubscribe: "_hub/sessions.subscribe",
   sessionsOwnership: "_hub/sessions.ownership",
   nodesChanged: "_hub/nodes.changed",
   sessionSteering: "_session/steering",
+  sessionSetWorkspace: "_session/set_workspace",
+  sessionSetTitle: "_session/set_title",
   proxyEvent: "_proxy/event",
   proxyNeedsHuman: "_proxy/needs_human",
   sessionEvent: "_hub/event",
@@ -64,10 +67,13 @@ export const ACP_EXTENSION_REQUESTS = [
   ACP_EXTENSION_METHODS.nodesStatus,
   ACP_EXTENSION_METHODS.sessionsList,
   ACP_EXTENSION_METHODS.sessionsCreate,
+  ACP_EXTENSION_METHODS.sessionsBind,
   ACP_EXTENSION_METHODS.sessionsClaim,
   ACP_EXTENSION_METHODS.sessionsSubscribe,
   ACP_EXTENSION_METHODS.sessionsOwnership,
   ACP_EXTENSION_METHODS.sessionSteering,
+  ACP_EXTENSION_METHODS.sessionSetWorkspace,
+  ACP_EXTENSION_METHODS.sessionSetTitle,
 ] as const;
 
 export const ACP_EXTENSION_NOTIFICATIONS = [
@@ -185,6 +191,12 @@ export interface SessionsOwnershipResult {
   ownership: SessionOwnership | null;
 }
 
+/**
+ * A session starts either in a project (existing or by path) or unattached.
+ * `project_id` and `local_path` are both absent for an unattached start: the
+ * node mints a fresh scratch workspace and the session runs with
+ * `project_id: null` until `session_set_workspace` promotes it.
+ */
 export interface SessionsCreateParams {
   node_id: string;
   local_path?: string;
@@ -195,7 +207,26 @@ export interface SessionsCreateResult {
   session_id: string;
   node_id: string;
   project_id: string | null;
+  /** The directory the node actually runs the session in. */
+  cwd: string;
   generation: number;
+}
+
+/**
+ * A node's report that a live session moved to a project workspace. Only the
+ * unattached → project and same-project directory moves exist; the Hub rejects
+ * everything else so a session can never silently change projects.
+ */
+export interface SessionsBindParams {
+  session_id: string;
+  node_id: string;
+  project_id: string;
+  local_path: string;
+}
+
+export interface SessionsBindResult {
+  session_id: string;
+  project_id: string;
 }
 
 export interface SessionsSubscribeParams {
@@ -692,10 +723,10 @@ export function parseSessionsCreateParams(
   const localPath = record["local_path"];
   const projectId = record["project_id"];
 
-  if ((localPath === undefined) === (projectId === undefined)) {
+  if (localPath !== undefined && projectId !== undefined) {
     throw new ValidationError(
       path,
-      "exactly one of local_path or project_id is required",
+      "at most one of local_path or project_id is allowed",
     );
   }
 
@@ -722,11 +753,36 @@ export function parseSessionsCreateResult(
       record["project_id"],
       `${path}.project_id`,
     ),
+    cwd: expectString(record["cwd"], `${path}.cwd`),
     generation: expectInteger(
       record["generation"],
       `${path}.generation`,
       { min: 1 },
     ),
+  };
+}
+
+export function parseSessionsBindParams(
+  value: unknown,
+  path = "params",
+): SessionsBindParams {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    project_id: expectString(record["project_id"], `${path}.project_id`),
+    local_path: expectString(record["local_path"], `${path}.local_path`),
+  };
+}
+
+export function parseSessionsBindResult(
+  value: unknown,
+  path = "result",
+): SessionsBindResult {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+    project_id: expectString(record["project_id"], `${path}.project_id`),
   };
 }
 
@@ -785,6 +841,52 @@ export function parseSessionSteeringParams(
       record["evidence"],
       `${path}.evidence`,
     ),
+  };
+}
+
+/** The node-side `session_set_workspace` tool call, relayed by the Hub. */
+export interface SessionSetWorkspaceParams {
+  sessionId: string;
+  cwd: string;
+}
+
+export interface SessionSetWorkspaceResult {
+  project_id: string;
+  cwd: string;
+  previous_cwd: string;
+  /** Present when the old scratch directory still holds files. */
+  leftover_files?: string[];
+}
+
+export function parseSessionSetWorkspaceParams(
+  value: unknown,
+  path = "params",
+): SessionSetWorkspaceParams {
+  const record = expectRecord(value, path);
+  return {
+    sessionId: expectString(record["sessionId"], `${path}.sessionId`),
+    cwd: expectString(record["cwd"], `${path}.cwd`),
+  };
+}
+
+/** The node-side `session_set_title` tool call, relayed by the Hub. */
+export interface SessionSetTitleParams {
+  sessionId: string;
+  title: string;
+}
+
+export interface SessionSetTitleResult {
+  title: string;
+}
+
+export function parseSessionSetTitleParams(
+  value: unknown,
+  path = "params",
+): SessionSetTitleParams {
+  const record = expectRecord(value, path);
+  return {
+    sessionId: expectString(record["sessionId"], `${path}.sessionId`),
+    title: parseNonBlankText(record["title"], `${path}.title`),
   };
 }
 

@@ -20,6 +20,8 @@ export interface PiNodeConfig extends SessionHostConfig {
   heartbeatIntervalMs: number;
   memoryBlobPrefix: string;
   treatTmpAsEphemeral: boolean;
+  /** Parent of the scratch workspaces unattached sessions start in. */
+  scratchDir: string;
   observerMode: "shadow" | "active";
   observerMaxSteers: number;
   observerTimeoutMs: number;
@@ -201,6 +203,9 @@ export function loadNodeConfig(
     epoch: positiveInteger(env, "PI_NEST_NODE_EPOCH", 1),
     hostOs: hostOs(),
     stateDir,
+    scratchDir: resolve(
+      env["PI_NEST_NODE_SCRATCH_DIR"] ?? join(stateDir, "workspaces"),
+    ),
     agentDir: resolve(
       env["PI_NEST_NODE_AGENT_DIR"] ?? defaultAgentDir(),
     ),

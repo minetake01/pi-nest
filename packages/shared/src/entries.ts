@@ -59,6 +59,19 @@ export interface SessionMetaPayload {
   generation: number;
 }
 
+/**
+ * A workspace change a session recorded about itself. `project_id` is null for
+ * the scratch workspace an unattached start minted; the Hub's project read
+ * treats those pre-bind events as part of whatever project the session later
+ * joined.
+ */
+export interface SessionWorkspacePayload {
+  cwd: string;
+  project_id: string | null;
+  git_branch: string | null;
+  generation: number;
+}
+
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 export function parsePiSessionEntry(
@@ -194,6 +207,28 @@ export function parseSessionMetaPayload(
       title === undefined
         ? null
         : expectNullableString(title, `${path}.title`),
+    git_branch:
+      gitBranch === undefined
+        ? null
+        : expectNullableString(gitBranch, `${path}.git_branch`),
+    generation: expectInteger(record["generation"], `${path}.generation`, {
+      min: 1,
+    }),
+  };
+}
+
+export function parseSessionWorkspacePayload(
+  value: unknown,
+  path = "payload",
+): SessionWorkspacePayload {
+  const record = expectRecord(value, path);
+  const gitBranch = record["git_branch"];
+  return {
+    cwd: expectString(record["cwd"], `${path}.cwd`),
+    project_id: expectNullableString(
+      record["project_id"],
+      `${path}.project_id`,
+    ),
     git_branch:
       gitBranch === undefined
         ? null

@@ -39,7 +39,7 @@ export function normalizeLocalPath(value: string): string {
   return value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
-function isEphemeralPath(cwd: string, extra: readonly string[]): boolean {
+export function isEphemeralPath(cwd: string, extra: readonly string[]): boolean {
   const normalized = normalizeLocalPath(cwd);
   const roots = [tmpdir(), ...extra].map(normalizeLocalPath);
   return roots.some(
@@ -94,6 +94,8 @@ export interface ProjectResolverOptions {
 export interface ProjectResolverLike {
   resolve(cwd: string): Promise<ResolvedProject>;
   projectForPath(cwd: string): Promise<string | null>;
+  /** The project a normalized git remote alias belongs to, or null. */
+  projectForRemote(remote: string): Promise<string | null>;
   remember(cwd: string, projectId: string): Promise<void>;
 }
 
@@ -202,6 +204,12 @@ export class ProjectResolver implements ProjectResolverLike {
   async projectForPath(cwd: string): Promise<string | null> {
     const map = await this.loadMap();
     return map.paths[normalizeLocalPath(cwd)]?.project_id ?? null;
+  }
+
+  async projectForRemote(remote: string): Promise<string | null> {
+    const alias = normalizeGitRemoteUrl(remote);
+    const project = await this.client.findProjectByAlias(alias);
+    return project?.project_id ?? null;
   }
 
   async remember(cwd: string, projectId: string): Promise<void> {

@@ -365,4 +365,90 @@ describe("WebSocket transport", () => {
       await node.close();
     }
   });
+
+  it("binds an unattached session to a project once and refuses a second project", async () => {
+    const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+          node_id: "node-a",
+          host_os: "linux",
+          epoch: 1,
+          projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+
+      // An unattached create: no local_path and no project_id.
+      ui.send(
+        jsonRpcRequest(10, ACP_EXTENSION_METHODS.sessionsCreate, {
+          node_id: "node-a",
+        }),
+      );
+      const newSession = await node.next(isNodeRequest("session/new"));
+      if (!("id" in newSession)) {
+        throw new Error("session/new must be a request");
+      }
+      expect(
+        (newSession as { params?: { cwd?: unknown } }).params?.cwd,
+      ).toBe("");
+      node.send(
+        jsonRpcResultResponse(newSession.id, {
+          sessionId: "session-scratch",
+          cwd: "/home/node/.pi-nest/node/workspaces/session-scratch",
+        }),
+      );
+      const created = resultOf(await ui.next(isResponseWithId(10))) as {
+        session_id: string;
+        project_id: string | null;
+        cwd: string;
+      };
+      expect(created.project_id).toBeNull();
+      expect(created.cwd).toBe(
+        "/home/node/.pi-nest/node/workspaces/session-scratch",
+      );
+
+      // The node reports the promotion; the Hub records the project.
+      node.send(
+        jsonRpcRequest(2, ACP_EXTENSION_METHODS.sessionsBind, {
+          session_id: created.session_id,
+          node_id: "node-a",
+          project_id: "p1",
+          local_path: "/work",
+        }),
+      );
+      expect(resultOf(await node.next(isResponseWithId(2)))).toMatchObject({
+        session_id: created.session_id,
+        project_id: "p1",
+      });
+
+      ui.send(
+        jsonRpcRequest(11, ACP_EXTENSION_METHODS.sessionsOwnership, {
+          session_id: created.session_id,
+        }),
+      );
+      expect(resultOf(await ui.next(isResponseWithId(11)))).toMatchObject({
+        ownership: { session_id: created.session_id, node_id: "node-a" },
+      });
+
+      // A second bind to another project is refused.
+      node.send(
+        jsonRpcRequest(3, ACP_EXTENSION_METHODS.sessionsBind, {
+          session_id: created.session_id,
+          node_id: "node-a",
+          project_id: "p2",
+          local_path: "/elsewhere",
+        }),
+      );
+      const refused = (await node.next(isResponseWithId(3))) as {
+        error?: { code?: number; message?: string };
+      };
+      expect(refused.error?.code).toBe(-32602);
+      expect(refused.error?.message).toContain("never changes projects");
+    } finally {
+      await ui.close();
+      await node.close();
+    }
+  });
 });

@@ -18,6 +18,7 @@ import {
   type ProxyNeedsHumanPayload,
   type SessionEndPayload,
   type SessionEndReason,
+  type SessionWorkspacePayload,
   type TurnUsagePayload,
   type SteeringActor,
   type SteeringEvidence,
@@ -116,6 +117,23 @@ export class EventRecorder {
     await this.enqueueEvent({
       actor: "system",
       kind: "session_meta",
+      payload,
+      ts: nowRfc3339(),
+    });
+    if (this.fatalError !== null) {
+      throw this.fatalError;
+    }
+  }
+
+  /**
+   * Records a workspace change. It is a fact the session states about itself,
+   * so it stays on the same durable tail as everything else the session
+   * writes, and carries the binding that was true after the move.
+   */
+  async recordSessionWorkspace(payload: SessionWorkspacePayload): Promise<void> {
+    await this.enqueueEvent({
+      actor: "system",
+      kind: "session_workspace",
       payload,
       ts: nowRfc3339(),
     });

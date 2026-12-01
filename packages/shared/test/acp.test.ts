@@ -5,7 +5,9 @@ import {
   parseProxyEventNotification,
   parseProxyNeedsHumanNotification,
   parseSessionSteeringParams,
+  parseSessionsBindParams,
   parseSessionsCreateParams,
+  parseSessionsCreateResult,
   parseSessionsSubscribeParams,
 } from "../src/index.js";
 
@@ -27,20 +29,60 @@ describe("ACP extension validators", () => {
     ).toMatchObject({ sessions: [{ session_id: "s1", project_id: "p1" }] });
   });
 
-  it("requires exactly one of local_path and project_id for session creation", () => {
+  it("allows an unattached start and rejects conflicting location fields", () => {
     expect(
       parseSessionsCreateParams({ node_id: "n1", local_path: "/work" }),
     ).toEqual({ node_id: "n1", local_path: "/work" });
     expect(
       parseSessionsCreateParams({ node_id: "n1", project_id: "p1" }),
     ).toEqual({ node_id: "n1", project_id: "p1" });
+    expect(parseSessionsCreateParams({ node_id: "n1" })).toEqual({
+      node_id: "n1",
+    });
 
-    for (const params of [
-      { node_id: "n1" },
-      { node_id: "n1", local_path: "/work", project_id: "p1" },
-    ]) {
-      expect(() => parseSessionsCreateParams(params)).toThrow(ValidationError);
-    }
+    expect(() =>
+      parseSessionsCreateParams({
+        node_id: "n1",
+        local_path: "/work",
+        project_id: "p1",
+      }),
+    ).toThrow(ValidationError);
+  });
+
+  it("parses session bind parameters", () => {
+    expect(
+      parseSessionsBindParams({
+        session_id: "s1",
+        node_id: "n1",
+        project_id: "p1",
+        local_path: "/work",
+      }),
+    ).toEqual({
+      session_id: "s1",
+      node_id: "n1",
+      project_id: "p1",
+      local_path: "/work",
+    });
+    expect(() =>
+      parseSessionsBindParams({
+        session_id: "s1",
+        node_id: "n1",
+        local_path: "/work",
+      }),
+    ).toThrow(ValidationError);
+    expect(parseSessionsCreateResult({
+      session_id: "s1",
+      node_id: "n1",
+      project_id: null,
+      cwd: "/tmp/scratch",
+      generation: 1,
+    })).toEqual({
+      session_id: "s1",
+      node_id: "n1",
+      project_id: null,
+      cwd: "/tmp/scratch",
+      generation: 1,
+    });
   });
 
   it("parses subscription parameters", () => {

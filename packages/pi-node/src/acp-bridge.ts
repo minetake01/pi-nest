@@ -10,7 +10,10 @@ import {
 } from "@agentclientprotocol/sdk";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
+  ACP_EXTENSION_METHODS,
   newUuidv7,
+  parseSessionSetWorkspaceParams,
+  parseSessionSetTitleParams,
   parseSessionSteeringParams,
 } from "@pi-nest/shared";
 import type { SessionRuntime, PromptBlock } from "./sessions.js";
@@ -228,12 +231,16 @@ export class AcpBridge {
           : 1;
       try {
         const session = await this.runtime.create({
-          cwd: params.cwd,
+          // ACP types `cwd` as required, but pi-nest treats an absent or empty
+          // cwd as an unattached start: the node mints a scratch workspace and
+          // resolves no project.
+          ...(params.cwd ? { cwd: params.cwd } : {}),
           projectId,
           generation,
         });
         return {
           sessionId: session.sessionId,
+          cwd: session.cwd,
           _meta: {
             "pi-nest/project_id": session.projectId,
             "pi-nest/generation": session.generation,
@@ -280,6 +287,60 @@ export class AcpBridge {
             context.params.evidence,
           );
           return { accepted: true as const };
+        } catch (error) {
+          throw requestError(error);
+        }
+      },
+    );
+
+    this.app.onRequest("session/load", async (context) => {
+      return this.load(context.params, true, context.client);
+    });
+
+    this.app.onRequest("session/resume", async (context) => {
+      return this.load(context.params, false, context.client);
+    });
+
+    this.app.onRequest("session/close", async (context) => {
+      await this.runtime.close(context.params.sessionId);
+      return {};
+    });
+
+    this.app.onRequest(
+      ACP_EXTENSION_METHODS.sessionSetWorkspace,
+      parseSessionSetWorkspaceParams,
+      async (context) => {
+        try {
+          const outcome = await this.runtime.setWorkspace({
+            sessionId: context.params.sessionId,
+            cwd: context.params.cwd,
+          });
+          return {
+            project_id: outcome.projectId,
+            cwd: context.params.cwd,
+            previous_cwd: outcome.previousCwd,
+            // Present only when the old scratch directory still holds files
+            // the operator may want to carry into the new workspace.
+            ...(outcome.leftoverFiles.length === 0
+              ? {}
+              : { leftover_files: outcome.leftoverFiles }),
+          };
+        } catch (error) {
+          throw requestError(error);
+        }
+      },
+    );
+
+    this.app.onRequest(
+      ACP_EXTENSION_METHODS.sessionSetTitle,
+      parseSessionSetTitleParams,
+      async (context) => {
+        try {
+          await this.runtime.setTitle(
+            context.params.sessionId,
+            context.params.title,
+          );
+          return { title: context.params.title };
         } catch (error) {
           throw requestError(error);
         }

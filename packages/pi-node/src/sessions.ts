@@ -26,6 +26,7 @@ import {
 } from "@pi-nest/shared";
 import { GUARD_PROBE_COMMAND } from "@pi-nest/guard";
 import { verifySteeringEvidence } from "@pi-nest/hub-sync";
+import { SessionBinding } from "./binding.js";
 import type { SessionHostConfig } from "./host-config.js";
 import { EventRecorder } from "./recorder.js";
 import {
@@ -33,6 +34,7 @@ import {
   type ProjectResolverLike,
   type ResolvedProject,
 } from "./project-resolver.js";
+import { ScratchWorkspaces } from "./scratch.js";
 import { replayEntries, restoreSession } from "./restore.js";
 import { createTurnUsageExtension } from "./turn-usage.js";
 
@@ -42,9 +44,30 @@ interface PiImage {
   mimeType: string;
 }
 
+/** A workspace or title change the session refuses instead of half-applying. */
+export class WorkspaceChangeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkspaceChangeError";
+  }
+}
+
+async function statPath(
+  path: string,
+): Promise<{ isDirectory(): boolean } | null> {
+  try {
+    const { stat } = await import("node:fs/promises");
+    return await stat(path);
+  } catch {
+    return null;
+  }
+}
+
 export interface CreateSessionInput {
-  cwd: string;
-  projectId: string | null;
+  /** Absolute path on this node. Absent means an unattached start. */
+  cwd?: string;
+  /** Explicit project binding; absent means resolve (or stay unattached). */
+  projectId?: string | null;
   generation: number;
   title?: string | null;
 }
@@ -68,6 +91,17 @@ export interface SessionDependencies {
   notify: ProxyNotifier;
   /** Tool allowlist passed to Pi. Undefined keeps Pi's default tools. */
   tools?: readonly string[];
+  /**
+   * Publishes a promotion to the Hub's node inventory. Failing fast keeps the
+   * node and the Hub from disagreeing about which project a session serves.
+   */
+  bindSessionToProject: (
+    sessionId: string,
+    projectId: string,
+    localPath: string,
+  ) => Promise<void>;
+  /** Extra directory roots treated as ephemeral by project resolution. */
+  ephemeralPaths?: readonly string[];
   logger?: (message: string) => void;
 }
 
@@ -266,6 +300,7 @@ function findPersistedEntry(
 export class SessionRuntime {
   private readonly deps: SessionDependencies;
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly bindings = new Map<string, SessionBinding>();
   private pluginFactoryFor: (context: SessionPluginContext) => ExtensionFactory;
 
   constructor(deps: SessionDependencies) {
@@ -293,10 +328,10 @@ export class SessionRuntime {
     const probeId = newUuidv7();
     const context: SessionPluginContext = {
       session_id: probeId,
-      cwd,
-      project_id: null,
-      generation: 1,
-      git_head: null,
+      cwd: () => cwd,
+      project_id: () => null,
+      generation: () => 1,
+      git_head: () => null,
       reader: this.deps.reader,
       memory,
       proxy: {
@@ -409,20 +444,33 @@ export class SessionRuntime {
     return session;
   }
 
+  private bindingOf(sessionId: string): SessionBinding {
+    const binding = this.bindings.get(sessionId);
+    if (binding === undefined) {
+      throw new Error(`Session ${sessionId} has no live binding on this node`);
+    }
+    return binding;
+  }
+
   registrations(): NodeSessionRegistration[] {
     return [...this.sessions.values()].map((session) => ({
       session_id: session.sessionId,
-      project_id: session.projectId,
+      project_id: this.bindingOf(session.sessionId).projectId,
       generation: session.generation,
     }));
   }
 
   async create(input: CreateSessionInput): Promise<ManagedSession> {
-    const resolved = await this.resolveProject(input.cwd, input.projectId);
+    const scratch = new ScratchWorkspaces(this.deps.config.scratchDir);
+    const cwd = input.cwd ?? (await scratch.create(newUuidv7()));
+    const resolved =
+      input.projectId === undefined
+        ? await this.resolveProject(cwd, null)
+        : { projectId: input.projectId, projectName: null, git: await readGitInfo(cwd) };
     const sessionId = newUuidv7();
     const { agent, recorder } = await this.createAgent({
       sessionId,
-      cwd: input.cwd,
+      cwd,
       projectId: resolved.projectId,
       generation: input.generation,
       reason: "startup",
@@ -434,7 +482,7 @@ export class SessionRuntime {
     });
     const managed: ManagedSession = {
       sessionId,
-      cwd: input.cwd,
+      cwd,
       projectId: resolved.projectId,
       generation: input.generation,
       agent,
@@ -443,6 +491,129 @@ export class SessionRuntime {
     };
     this.sessions.set(sessionId, managed);
     return managed;
+  }
+
+  /**
+   * Moves a live session to a workspace directory. Only two moves exist: an
+   * unattached session promoting into a project (its first and only binding),
+   * and a bound session moving inside the project it already belongs to. The
+   * resolver never runs for a bound session, so no move can create a project
+   * as a side effect.
+   */
+  async setWorkspace(input: {
+    sessionId: string;
+    cwd: string;
+  }): Promise<{
+    projectId: string;
+    previousCwd: string;
+    leftoverFiles: string[];
+  }> {
+    const session = this.get(input.sessionId);
+    if (session.running) {
+      throw new WorkspaceChangeError(
+        "cannot change the workspace while a turn is running",
+      );
+    }
+    const binding = this.bindingOf(input.sessionId);
+    const stat = await statPath(input.cwd);
+    if (stat === null || !stat.isDirectory()) {
+      throw new WorkspaceChangeError(
+        `workspace ${input.cwd} does not exist or is not a directory`,
+      );
+    }
+    const scratch = new ScratchWorkspaces(this.deps.config.scratchDir);
+    if (scratch.owns(input.cwd)) {
+      throw new WorkspaceChangeError(
+        "a scratch workspace cannot become a project workspace",
+      );
+    }
+
+    const previousCwd = binding.cwd;
+    if (binding.projectId !== null) {
+      // Already bound: the destination must resolve to the same project with
+      // no side effects. A remote that belongs to the project, or a path the
+      // local map already ties to it, is proof; anything else is refused.
+      const mapped = await this.deps.projects.projectForPath(input.cwd);
+      if (mapped !== null) {
+        if (mapped !== binding.projectId) {
+          throw new WorkspaceChangeError(
+            `workspace ${input.cwd} belongs to project ${mapped}, not ${binding.projectId}`,
+          );
+        }
+      } else {
+        const git = await readGitInfo(input.cwd);
+        if (git.remote === null) {
+          throw new WorkspaceChangeError(
+            `workspace ${input.cwd} is not tied to project ${binding.projectId}; add a remote or map the path first`,
+          );
+        }
+        const owner = await this.deps.projects.projectForRemote(git.remote);
+        if (owner !== binding.projectId) {
+          throw new WorkspaceChangeError(
+            git.remote === null
+              ? `workspace ${input.cwd} has no project owner`
+              : `remote ${git.remote} belongs to ${String(owner)}, not ${binding.projectId}`,
+          );
+        }
+      }
+      binding.cwd = input.cwd;
+      binding.git = await readGitInfo(input.cwd);
+    } else {
+      // Unattached: resolve the destination. This is the one promotion a
+      // session gets, and it may create a project, as a plain start would.
+      const resolved = await this.deps.projects.resolve(input.cwd);
+      if (resolved.projectId === null) {
+        throw new WorkspaceChangeError(
+          `workspace ${input.cwd} resolved to no project; it sits in an ephemeral root`,
+        );
+      }
+      binding.cwd = input.cwd;
+      binding.projectId = resolved.projectId;
+      binding.git = resolved.git;
+      binding.bound = true;
+    }
+
+    session.cwd = input.cwd;
+    session.projectId = binding.projectId;
+    await session.agent.setCwd(input.cwd);
+    const leftoverFiles = await scratch.release(input.sessionId, previousCwd);
+    await session.recorder.recordSessionWorkspace({
+      cwd: input.cwd,
+      project_id: binding.projectId,
+      git_branch: binding.git.branch,
+      generation: session.generation,
+    });
+    await session.recorder.flush();
+    if (binding.projectId !== null) {
+      await this.deps.bindSessionToProject(
+        input.sessionId,
+        binding.projectId,
+        input.cwd,
+      );
+    }
+    return {
+      projectId: binding.projectId,
+      previousCwd,
+      leftoverFiles,
+    };
+  }
+
+  /** Renames the session in its own record; the title lives in session_meta. */
+  async setTitle(sessionId: string, title: string): Promise<void> {
+    const session = this.get(sessionId);
+    const binding = this.bindingOf(sessionId);
+    if (session.running) {
+      throw new WorkspaceChangeError(
+        "cannot change the title while a turn is running",
+      );
+    }
+    const trimmed = title.trim();
+    if (trimmed.length === 0) {
+      throw new WorkspaceChangeError("title must not be blank");
+    }
+    binding.title = trimmed;
+    await session.recorder.recordSessionMeta(binding.cwd, trimmed);
+    await session.recorder.flush();
   }
 
   async load(input: RestoreSessionInput): Promise<ManagedSession> {
@@ -602,9 +773,7 @@ export class SessionRuntime {
       return { projectId: requestedProjectId, projectName: null, git };
     }
     return this.deps.projects.resolve(cwd);
-  }
-
-  private async createAgent(input: {
+  }  private async createAgent(input: {
     sessionId: string;
     cwd: string;
     projectId: string | null;
@@ -618,6 +787,16 @@ export class SessionRuntime {
   }): Promise<{ agent: AgentSession; recorder: EventRecorder }> {
     const memory = this.deps.memoryForSession(input.projectId);
     let agent: AgentSession | null = null;
+    // The binding holder is the one mutable truth a session's tools and plugins
+    // read: a promotion updates it once and every later getter sees the move.
+    const binding = new SessionBinding({
+      cwd: input.cwd,
+      projectId: input.projectId,
+      git: { head: input.gitHead, branch: input.gitBranch, remote: null },
+      title: input.title,
+      bound: false,
+    });
+    this.bindings.set(input.sessionId, binding);
     const recorder = new EventRecorder({
       writer: this.deps.writer,
       blobs: this.deps.blobs,
@@ -639,10 +818,10 @@ export class SessionRuntime {
     });
     const context: SessionPluginContext = {
       session_id: input.sessionId,
-      cwd: input.cwd,
-      project_id: input.projectId,
-      generation: input.generation,
-      git_head: input.gitHead,
+      cwd: () => this.bindingOf(input.sessionId).cwd,
+      project_id: () => this.bindingOf(input.sessionId).projectId,
+      generation: () => input.generation,
+      git_head: () => this.bindingOf(input.sessionId).git.head,
       reader: this.deps.reader,
       memory,
       proxy: {

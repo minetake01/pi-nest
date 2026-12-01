@@ -64,7 +64,9 @@ export function createHarnessExtension(
   context: SessionPluginContext,
   options: HarnessOptions,
 ): ExtensionFactory {
-  const scopes = memoryScopesForProject(context.project_id);
+  // Resolved per read, so a promotion from an unattached start widens the
+  // scopes the same session's next judgment or memory search sees.
+  const scopes = () => memoryScopesForProject(context.project_id());
   const logger = options.logger;
   const judge =
     options.judge ??
@@ -91,7 +93,7 @@ export function createHarnessExtension(
     scopes,
     session_id: context.session_id,
     current_event_id: context.current_event_id,
-    project_id: context.project_id,
+    project_id: () => context.project_id(),
     max_consecutive_steers: options.observerMaxSteers,
     timeout_ms: options.observerTimeoutMs,
     history_limit: options.observerHistoryLimit,

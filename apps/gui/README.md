@@ -14,7 +14,9 @@ node directly.
   (a project folds shut and then shows its count), one 28-point line per
   session, a search field that narrows the list as you type, and the 運用
   entry. The list is virtualised, so a thousand sessions cost the rows on
-  screen. The footer's nodes open the ops screen's node list.
+  screen. The footer's nodes open the ops screen's node list. A project row
+  shows a `+` at its right edge on hover; it opens the composer with that
+  project preselected. `＋ 新規` opens it unattached.
 - Window: no native title bar. The 44-point headers are the title bar (they
   move the window), and Windows' caption buttons sit over their right end.
   Everything pressable shows the pointing hand.
@@ -41,6 +43,11 @@ node directly.
 - Composer: `session/prompt` while idle, `_session/steering` while a turn is
   running, `session/cancel` via the Stop button. Enter sends, Shift+Enter adds a
   newline, and IME composition is respected.
+- New sessions have no modal: with no session open the main pane is the
+  composer screen itself. It picks the node, then the project — プロジェクトなし
+  (the node mints a scratch workspace and the session may promote itself into a
+  project later via `session_set_workspace`), an existing project, or a path —
+  and the first message creates the session and goes out as its first turn.
 - Closed sessions are read-only in this version.
 - `needs_human` is both said and delivered: an OS notification (Windows toast,
   macOS notification) when the window is not in front, and a click brings that

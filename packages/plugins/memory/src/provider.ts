@@ -90,6 +90,8 @@ export class BlobMemoryProvider implements MemoryProvider {
   private readonly prefix: string;
   private readonly readScopes: MemoryScope[];
   private readonly now: () => string;
+  /** Session → project resolutions; a null means "does not belong". */
+  private readonly sessionProjectCache = new Map<string, string | null>();
 
   constructor(options: BlobMemoryProviderOptions) {
     this.options = options;
@@ -496,11 +498,45 @@ export class BlobMemoryProvider implements MemoryProvider {
     }
     const projectId = projectIdOfScope(scope);
     if (projectId !== null && event.meta.project_id !== projectId) {
-      throw new MemoryEvidenceError(
-        eventId,
-        `Evidence ${eventId} belongs to project ${String(event.meta.project_id)}, not ${projectId}`,
+      // A session may bind to a project mid-life; its pre-bind events carry
+      // `project_id: null` but belong to the project through the session.
+      const ownsSession = await this.eventSessionBelongsToProject(
+        event.session_id,
+        projectId,
       );
+      if (!ownsSession) {
+        throw new MemoryEvidenceError(
+          eventId,
+          `Evidence ${eventId} belongs to project ${String(event.meta.project_id)}, not ${projectId}`,
+        );
+      }
     }
+  }
+
+  /**
+   * True when the event's session belongs to the project: it bound to it at
+   * some point, with no later project taking the session over. A session that
+   * never bound, or that the Hub lists under another project, is refused.
+   */
+  private async eventSessionBelongsToProject(
+    sessionId: string,
+    projectId: string,
+  ): Promise<boolean> {
+    if (this.sessionProjectCache.get(sessionId) === projectId) {
+      return true;
+    }
+    if (this.sessionProjectCache.has(sessionId)) {
+      return false;
+    }
+    const sessions = await this.options.reader.listSessions({
+      project_id: projectId,
+      limit: 1000,
+    });
+    const known = sessions.find(
+      (session) => session.session_id === sessionId,
+    );
+    this.sessionProjectCache.set(sessionId, known?.project_id ?? null);
+    return known !== undefined;
   }
 
   private async readState(scope: MemoryScope): Promise<MemoryScopeState> {
