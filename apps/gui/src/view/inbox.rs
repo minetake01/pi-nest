@@ -194,13 +194,13 @@ fn build_row(state: &AppState, index: usize) -> El {
                     .key(format!("proj-add:{name}"))
                     .role("button")
                     .label(format!("{name} の新規セッション"))
-                    .w(size::ROW)
-                    .h(size::ROW)
+                    .w(20.0)
+                    .h(20.0)
                     .center()
                     .radius(radius::R1)
-                    .hover_fill(k.c.hover)
+                    .hover_fill(k.c.layer_04)
                     .on_press(move |s: &mut AppState| s.open_new_session(Some(project_id.clone())))
-                    .child(text("+").font(k.ty.ui).color(k.c.text_muted))
+                    .child(rune::icon(&icons::PLUS, 12.0).color(k.c.text_muted))
                     // A member of the row's hover group: visible only while the
                     // pointer is on the row itself.
                     .group_opacity(0.0, 1.0)

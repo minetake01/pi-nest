@@ -64,3 +64,24 @@ pub static ARROW_RIGHT: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M3.6 8H12.2M9 4.8L12.4 8L9 11.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+/// + — start a new session in a project.
+pub static PLUS: Icon = Icon {
+    name: "pinest-plus",
+    view: 16.0,
+    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+/// A folder mark for the project picker above the composer.
+pub static FOLDER: Icon = Icon {
+    name: "pinest-folder",
+    view: 16.0,
+    body: r#"<path d="M2.4 4.8C2.4 4.03 3.03 3.4 3.8 3.4H6.5L7.8 4.8H12.2C12.97 4.8 13.6 5.43 13.6 6.2V11.2C13.6 11.97 12.97 12.6 12.2 12.6H3.8C3.03 12.6 2.4 11.97 2.4 11.2V4.8Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>"#,
+};
+
+/// A small downward chevron on menu triggers.
+pub static CHEVRON_DOWN: Icon = Icon {
+    name: "pinest-chevron-down",
+    view: 16.0,
+    body: r#"<path d="M4.5 6.4L8 9.9L11.5 6.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};

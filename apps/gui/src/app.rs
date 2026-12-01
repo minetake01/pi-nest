@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, TextEdit, Tray, Tx, Waker};
+use rune::{AppHandle, FileDialogOptions, TextEdit, Tray, Tx, Waker};
 use serde_json::{Value, json};
 
 use crate::config::{self, HubEndpoints, StartupConfig};
@@ -213,15 +213,31 @@ struct HttpPendingEntry {
 pub enum ComposerTarget {
     None,
     Project(String),
-    Path(String),
+    Path,
 }
 
 pub struct NewSessionComposer {
     pub node_id: Option<String>,
     pub target: ComposerTarget,
     pub path_input: TextEdit,
+    pub project_menu_open: bool,
+    pub node_menu_open: bool,
     pub error: Option<String>,
     pub creating: bool,
+}
+
+impl NewSessionComposer {
+    pub fn unattached(node_id: Option<String>) -> Self {
+        Self {
+            node_id,
+            target: ComposerTarget::None,
+            path_input: TextEdit::new(""),
+            project_menu_open: false,
+            node_menu_open: false,
+            error: None,
+            creating: false,
+        }
+    }
 }
 
 pub struct EvidenceDetail {
@@ -415,7 +431,7 @@ impl AppState {
             expanded: std::collections::HashSet::new(),
             traj_query: TextEdit::new(""),
             ops_selected: None,
-            new_session: None,
+            new_session: Some(NewSessionComposer::unattached(None)),
             evidence: None,
             last_error: tray_error,
             memory: Vec::new(),
@@ -882,6 +898,7 @@ impl AppState {
                             .iter()
                             .filter_map(|node| serde_json::from_value(node.clone()).ok())
                             .collect();
+                        self.reconcile_composer_node();
                         true
                     }
                     None => {
@@ -2174,30 +2191,199 @@ impl AppState {
     /// Opens the composer screen. `project` preselects a project row (`+` on a
     /// sidebar project); plain `＋ 新規` passes none and starts unattached.
     pub fn open_new_session(&mut self, project: Option<String>) {
-        let node = self
-            .nodes
-            .iter()
-            .find(|node| {
-                node.online
-                    && node
-                        .projects
-                        .iter()
-                        .any(|project| project.local_path.is_some())
-            })
-            .or_else(|| self.nodes.iter().find(|node| node.online));
-        let node_id = node.map(|node| node.node_id.clone());
+        let node_id = self.pick_online_node_for(project.as_deref());
         let target = match project {
             Some(project_id) => ComposerTarget::Project(project_id),
             None => ComposerTarget::None,
         };
-        self.new_session = Some(NewSessionComposer {
-            node_id,
-            target,
-            path_input: TextEdit::new(""),
-            error: None,
-            creating: false,
-        });
+        let mut composer = NewSessionComposer::unattached(node_id);
+        composer.target = target;
+        self.new_session = Some(composer);
+        self.reconcile_composer_node();
         self.screen = Screen::Composer;
+        self.draft.focused = true;
+    }
+
+    fn pick_online_node_for(&self, project_id: Option<&str>) -> Option<String> {
+        if let Some(project_id) = project_id
+            && let Some(node) = self.nodes.iter().find(|node| {
+                node.online
+                    && node
+                        .projects
+                        .iter()
+                        .any(|p| p.project_id == project_id && p.local_path.is_some())
+            })
+        {
+            return Some(node.node_id.clone());
+        }
+        self.nodes
+            .iter()
+            .find(|node| node.online && node.projects.iter().any(|p| p.local_path.is_some()))
+            .or_else(|| self.nodes.iter().find(|node| node.online))
+            .map(|node| node.node_id.clone())
+    }
+
+    fn node_has_project(&self, node_id: &str, project_id: &str) -> bool {
+        self.node(node_id).is_some_and(|node| {
+            node.projects
+                .iter()
+                .any(|p| p.project_id == project_id && p.local_path.is_some())
+        })
+    }
+
+    fn reconcile_composer_node(&mut self) {
+        let Some(composer) = self.new_session.as_ref() else {
+            return;
+        };
+        let current_online = composer
+            .node_id
+            .as_deref()
+            .and_then(|id| self.node(id))
+            .is_some_and(|node| node.online);
+        let wanted_project = match &composer.target {
+            ComposerTarget::Project(project_id) => Some(project_id.clone()),
+            _ => None,
+        };
+        let next_node = if current_online {
+            composer.node_id.clone()
+        } else {
+            self.pick_online_node_for(wanted_project.as_deref())
+        };
+        let project_valid = match (&next_node, &wanted_project) {
+            (Some(node_id), Some(project_id)) => self.node_has_project(node_id, project_id),
+            (_, None) => true,
+            (None, Some(_)) => true,
+        };
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.node_id = next_node;
+            if !project_valid {
+                composer.target = ComposerTarget::None;
+            }
+        }
+    }
+
+    pub fn set_composer_node(&mut self, node_id: String) {
+        let project_id = self
+            .new_session
+            .as_ref()
+            .and_then(|composer| match &composer.target {
+                ComposerTarget::Project(project_id) => Some(project_id.clone()),
+                _ => None,
+            });
+        let keep_project = project_id
+            .as_deref()
+            .is_none_or(|pid| self.node_has_project(&node_id, pid));
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.node_id = Some(node_id);
+            composer.node_menu_open = false;
+            composer.project_menu_open = false;
+            composer.error = None;
+            if !keep_project {
+                composer.target = ComposerTarget::None;
+            }
+        }
+    }
+
+    pub fn set_composer_target(&mut self, target: ComposerTarget) {
+        let focus_path = matches!(target, ComposerTarget::Path);
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.target = target;
+            composer.project_menu_open = false;
+            composer.node_menu_open = false;
+            composer.error = None;
+            if focus_path {
+                composer.path_input.focused = true;
+            }
+        }
+    }
+
+    pub fn toggle_composer_project_menu(&mut self) {
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.project_menu_open = !composer.project_menu_open;
+            composer.node_menu_open = false;
+        }
+    }
+
+    pub fn toggle_composer_node_menu(&mut self) {
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.node_menu_open = !composer.node_menu_open;
+            composer.project_menu_open = false;
+        }
+    }
+
+    pub fn close_composer_menus(&mut self) {
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.project_menu_open = false;
+            composer.node_menu_open = false;
+        }
+    }
+
+    /// True when the composer's selected node runs on the same OS as this GUI,
+    /// so the local OS folder picker produces paths that node can open.
+    pub fn composer_can_pick_local_folder(&self) -> bool {
+        let host_os = if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        };
+        let Some(node_id) = self
+            .new_session
+            .as_ref()
+            .and_then(|composer| composer.node_id.as_deref())
+        else {
+            return true;
+        };
+        self.node(node_id)
+            .is_none_or(|node| node.host_os == host_os)
+    }
+
+    pub fn choose_composer_path(&mut self, tx: &mut Tx) {
+        self.close_composer_menus();
+        if self.composer_can_pick_local_folder() {
+            self.pick_composer_folder(tx);
+        } else {
+            self.set_composer_target(ComposerTarget::Path);
+        }
+    }
+
+    pub fn pick_composer_folder(&mut self, tx: &mut Tx) {
+        let initial_dir = self.new_session.as_ref().and_then(|composer| {
+            let trimmed = composer.path_input.text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let path = std::path::PathBuf::from(trimmed);
+                path.is_dir().then_some(path)
+            }
+        });
+        tx.open_folder(
+            FileDialogOptions {
+                title: "作業フォルダを選択".to_owned(),
+                directory: initial_dir,
+                ..FileDialogOptions::default()
+            },
+            |s: &mut AppState, result, _tx| match result {
+                Ok(Some(path)) => {
+                    if let Some(composer) = s.new_session.as_mut() {
+                        composer.target = ComposerTarget::Path;
+                        composer.path_input = TextEdit::new(path.display().to_string());
+                        composer.project_menu_open = false;
+                        composer.node_menu_open = false;
+                        composer.error = None;
+                    }
+                    s.draft.focused = true;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if let Some(composer) = s.new_session.as_mut() {
+                        composer.error =
+                            Some(format!("フォルダ選択を開けませんでした: {}", error.0));
+                    }
+                }
+            },
+        );
     }
 
     /// Sends the composer's draft as the first message of a new session. The
@@ -2221,12 +2407,13 @@ impl AppState {
             ComposerTarget::Project(project_id) => {
                 params["project_id"] = Value::String(project_id);
             }
-            ComposerTarget::Path(path) => {
-                if path.trim().is_empty() {
+            ComposerTarget::Path => {
+                let path = dialog.path_input.text.trim().to_owned();
+                if path.is_empty() {
                     dialog.error = Some("ノード上の絶対パスを入力してください".to_owned());
                     return;
                 }
-                params["local_path"] = Value::String(path.trim().to_owned());
+                params["local_path"] = Value::String(path);
             }
             ComposerTarget::None => {
                 // The node mints a scratch workspace.

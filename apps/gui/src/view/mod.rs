@@ -122,7 +122,7 @@ fn shell(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
             .fill(k.c.page)
             .child(connection_banner(state, k))
             .child(last_error_banner(state, k))
-            .child(composer::body(state, k))
+            .child(composer::body(state, caption, k, layer))
     } else {
         col()
             .key("main-pane")

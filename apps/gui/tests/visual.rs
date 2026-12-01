@@ -163,12 +163,12 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(!has(&closed, "指示を入力…"));
     assert!(!has(&closed, "入力待ち"));
 
-    // The composer screen replaced the new-session dialog: the main pane asks
-    // for node, project (or none, or a path), and the first message itself.
+    // The composer screen replaced the new-session dialog: the main pane picks
+    // project (or none, or a path) and node above the message box itself.
     let new_session = run_scene(&dir, "new-session");
     assert!(has(&new_session, "新規セッション"));
     assert!(has(&new_session, "プロジェクトなし"));
-    assert!(has(&new_session, "最初のメッセージ"));
+    assert!(has(&new_session, "node-win"));
     assert!(has(&new_session, "送信"));
 
     // Settings are a dialog of sections; the first one is the connection,
