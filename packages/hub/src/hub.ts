@@ -53,9 +53,12 @@ const DEFAULT_SESSION_LIMIT = 100;
 const MAX_SESSION_LIMIT = 1000;
 
 /**
- * Thin Hub composition root. It owns storage, blob access, node inventory,
- * writer leases, and the live event stream. It contains no agent reasoning and
- * no provider-specific policy.
+ * The Hub owns the domain policy: fencing on append, durable ownership, the
+ * writer lease, node inventory, and what a session listing shows. It contains
+ * no agent reasoning and no provider-specific policy. The transports (the HTTP
+ * routes and the WebSocket relay) project requests onto these methods; the
+ * relay additionally reaches into the stores for its live reads, which is what
+ * makes it an internal transport layer of this Hub rather than a second Hub.
  */
 export class Hub {
   readonly database: HubDatabase;
