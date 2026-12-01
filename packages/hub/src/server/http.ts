@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  InvalidGitRemoteUrlError,
   SESSION_STATUSES,
   ValidationError,
   expectArray,
@@ -18,30 +17,12 @@ import {
   type SessionStatus,
 } from "@pi-nest/shared";
 import {
-  AuthenticationError,
-  AuthorizationError,
   authenticateBearer,
   requireAnyScope,
 } from "../auth/index.js";
 import type { AuthPrincipal, TokenVerifier } from "../auth/index.js";
-import {
-  BlobNotFoundError,
-  CursorConflictError,
-  CursorEventNotFoundError,
-  CursorRegressionError,
-  DuplicateEventError,
-  InvalidCursorError,
-  NodeProjectPathUnavailableError,
-  ProjectAliasConflictError,
-  ProjectNotFoundError,
-  SessionClosedError,
-  SessionGenerationConflictError,
-  SessionNotFoundError,
-  SessionOwnerOnlineError,
-  StaleNodeEpochError,
-  StaleSessionGenerationError,
-  WriterLockConflictError,
-} from "../errors.js";
+import { BlobNotFoundError } from "../errors.js";
+import { HttpError, toHttpFailure } from "./errors.js";
 import type { Hub } from "../hub.js";
 import type { HubInfo } from "./info.js";
 import type { SessionListQuery } from "../db/interfaces.js";
@@ -56,18 +37,6 @@ export interface HttpHandlerOptions {
   verifier: TokenVerifier;
   logger: Logger;
   info: HubInfo;
-}
-
-class HttpError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.name = "HttpError";
-    this.status = status;
-    this.code = code;
-  }
 }
 
 function methodNotAllowed(response: ServerResponse, allow: readonly string[]): void {
@@ -776,98 +745,14 @@ function handleError(
   error: unknown,
   logger: Logger,
 ): void {
-  if (error instanceof HttpError) {
-    sendJson(response, error.status, errorBody(error.code, error.message));
-    return;
-  }
-  if (error instanceof AuthenticationError) {
-    response.setHeader("WWW-Authenticate", "Bearer");
-    sendJson(response, 401, errorBody("unauthorized", error.message));
-    return;
-  }
-  if (error instanceof AuthorizationError) {
-    sendJson(
-      response,
-      403,
-      errorBody("forbidden", error.message, {
-        required_scopes: [...error.requiredScopes],
-      }),
-    );
-    return;
-  }
-  if (error instanceof ValidationError) {
-    sendJson(
-      response,
-      400,
-      errorBody("invalid_request", error.message, { path: error.path }),
-    );
-    return;
-  }
-  if (error instanceof InvalidGitRemoteUrlError) {
-    sendJson(response, 400, errorBody("invalid_git_remote", error.message));
-    return;
-  }
-  if (
-    error instanceof SessionNotFoundError ||
-    error instanceof BlobNotFoundError
-  ) {
-    sendJson(response, 404, errorBody("not_found", error.message));
-    return;
-  }
-  if (error instanceof ProjectNotFoundError) {
-    sendJson(response, 404, errorBody("project_not_found", error.message));
-    return;
-  }
-  if (error instanceof DuplicateEventError) {
-    sendJson(response, 409, errorBody("duplicate_event", error.message));
-    return;
-  }
-  if (error instanceof ProjectAliasConflictError) {
-    sendJson(response, 409, errorBody("project_alias_conflict", error.message));
-    return;
-  }
-  if (error instanceof WriterLockConflictError) {
-    sendJson(response, 409, errorBody("writer_lock_conflict", error.message));
-    return;
-  }
-  if (error instanceof InvalidCursorError) {
-    sendJson(response, 409, errorBody("invalid_cursor", error.message));
-    return;
-  }
-  if (error instanceof CursorConflictError) {
-    sendJson(response, 409, errorBody("cursor_conflict", error.message));
-    return;
-  }
-  if (error instanceof CursorRegressionError) {
-    sendJson(response, 409, errorBody("cursor_regression", error.message));
-    return;
-  }
-  if (error instanceof CursorEventNotFoundError) {
-    sendJson(response, 409, errorBody("cursor_event_not_found", error.message));
-    return;
-  }
-  if (error instanceof NodeProjectPathUnavailableError) {
-    sendJson(response, 409, errorBody("project_path_unavailable", error.message));
-    return;
-  }
-  if (error instanceof SessionGenerationConflictError) {
-    sendJson(response, 409, errorBody("session_generation_conflict", error.message));
-    return;
-  }
-  if (error instanceof SessionClosedError) {
-    sendJson(response, 409, errorBody("session_closed", error.message));
-    return;
-  }
-  if (error instanceof SessionOwnerOnlineError) {
-    sendJson(response, 409, errorBody("session_owner_online", error.message));
-    return;
-  }
-  if (error instanceof StaleSessionGenerationError) {
-    sendJson(response, 409, errorBody("stale_session_generation", error.message));
-    return;
-  }
-  if (error instanceof StaleNodeEpochError) {
-    sendJson(response, 409, errorBody("stale_node_epoch", error.message));
+  // One catalog classifies the failure by what went wrong; this transport
+  // only projects it (status + envelope). See server/errors.ts.
+  const failure = toHttpFailure(error);
+  if (failure !== null) {
+    if (failure.code === "unauthorized") {
+      response.setHeader("WWW-Authenticate", "Bearer");
+    }
+    sendJson(response, failure.status, errorBody(failure.code, failure.message, failure.data));
     return;
   }
 
