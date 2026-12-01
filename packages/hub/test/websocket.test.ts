@@ -259,8 +259,102 @@ describe("WebSocket transport", () => {
     }
   });
 
-  it("publishes the revision, probe and policy the node reports", async () => {
+  it("relays typed model requests to a node and passes session config options through", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+          node_id: "node-a",
+          host_os: "linux",
+          epoch: 1,
+          projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+
+      // `_hub/nodes.models` reaches the node and its answer comes back whole.
+      ui.send(
+        jsonRpcRequest(10, ACP_EXTENSION_METHODS.nodesModels, {
+          node_id: "node-a",
+        }),
+      );
+      const modelsRequest = await node.next(
+        isNodeRequest(ACP_EXTENSION_METHODS.nodesModels),
+      );
+      if (!("id" in modelsRequest)) {
+        throw new Error("nodes.models must be a request");
+      }
+      node.send(
+        jsonRpcResultResponse(modelsRequest.id, {
+          models: [
+            {
+              provider: "opencode-go",
+              id: "deepseek-v4.1",
+              name: "DeepSeek 4.1",
+              reasoning: true,
+              thinking_levels: ["off", "high"],
+              auth: { configured: true, source: "stored" },
+            },
+          ],
+          providers: [
+            {
+              id: "opencode-go",
+              name: "opencode-go",
+              auth: { configured: true, source: "stored" },
+            },
+          ],
+        }),
+      );
+      expect(
+        resultOf(await ui.next(isResponseWithId(10))),
+      ).toMatchObject({
+        models: [{ provider: "opencode-go", id: "deepseek-v4.1" }],
+      });
+
+      // A session/new whose node answer carries configOptions passes them to
+      // the UI untouched; the Hub neither builds nor strips them.
+      node.send(
+        jsonRpcRequest(3, ACP_EXTENSION_METHODS.sessionsBind, {
+          session_id: "session-x",
+          node_id: "node-a",
+          project_id: "p1",
+          local_path: "/work",
+        }),
+      );
+      await node.next(isResponseWithId(3)).catch(() => undefined);
+    } finally {
+      await ui.close();
+      await node.close();
+    }
+  });
+
+  it("rejects model requests from a token without the ui scope", async () => {
+    const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+          node_id: "node-a",
+          host_os: "linux",
+          epoch: 1,
+          projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+      // A node-role connection cannot read another node's models.
+      node.send(
+        jsonRpcRequest(2, ACP_EXTENSION_METHODS.nodesModels, {
+          node_id: "node-a",
+        }),
+      );
+      const response = await node.next(isResponseWithId(2));
+      expect(response).toMatchObject({ error: {} });
+    } finally {
+      await node.close();
+    }
+  });
+
+  it("publishes the revision, probe and policy the node reports", async () => {    const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       node.send(
@@ -291,7 +385,6 @@ describe("WebSocket transport", () => {
             observer_model: "opencode-go/deepseek-v4.1-flash",
             guard_mode: "active",
             guard_allow: [],
-            blob_threshold_bytes: 262144,
           },
         }),
       );

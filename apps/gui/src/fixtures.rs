@@ -108,7 +108,6 @@ fn node(
             observer_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
             guard_mode: "active".to_owned(),
             guard_allow: Vec::new(),
-            blob_threshold_bytes: 256 * 1024,
         }),
         sessions: Vec::new(),
         projects: projects
@@ -1084,20 +1083,23 @@ fn ops(state: &mut AppState) {
             scope: "project:p-pinest".to_owned(),
             revision: 21,
             updated_at: Some(T4.to_owned()),
-            units: vec![crate::model::MemoryUnitRow {
-                id: "pinest-wiring-gaps-audit".to_owned(),
-                content: "pi-nest は Phase 4 まで動くが実装の穴が残る".to_owned(),
-                evidence_count: 5,
-                superseded_by: None,
-                unit_time: T4.to_owned(),
-            },
-            crate::model::MemoryUnitRow {
-                id: "pinest-observer-judge-fallback".to_owned(),
-                content: "observer の判定失敗はセッションを跨いで一つにまとめて報告する".to_owned(),
-                evidence_count: 2,
-                superseded_by: None,
-                unit_time: T3.to_owned(),
-            }],
+            units: vec![
+                crate::model::MemoryUnitRow {
+                    id: "pinest-wiring-gaps-audit".to_owned(),
+                    content: "pi-nest は Phase 4 まで動くが実装の穴が残る".to_owned(),
+                    evidence_count: 5,
+                    superseded_by: None,
+                    unit_time: T4.to_owned(),
+                },
+                crate::model::MemoryUnitRow {
+                    id: "pinest-observer-judge-fallback".to_owned(),
+                    content: "observer の判定失敗はセッションを跨いで一つにまとめて報告する"
+                        .to_owned(),
+                    evidence_count: 2,
+                    superseded_by: None,
+                    unit_time: T3.to_owned(),
+                },
+            ],
             tombstones: Vec::new(),
             applied_patches: 9,
         },

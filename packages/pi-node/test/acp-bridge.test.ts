@@ -58,6 +58,9 @@ function fakeRuntime(): SessionRuntime {
         running: false,
       };
     },
+    sessionConfigOptions() {
+      return [];
+    },
     async prompt() {
       return "end_turn";
     },

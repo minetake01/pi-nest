@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 pub const INITIALIZE: &str = "initialize";
 pub const NODES_LIST: &str = "_hub/nodes.list";
+pub const NODES_MODELS: &str = "_hub/nodes.models";
+pub const NODES_SET_DEFAULTS: &str = "_hub/nodes.set_defaults";
 pub const SESSIONS_LIST: &str = "_hub/sessions.list";
 pub const SESSIONS_CREATE: &str = "_hub/sessions.create";
 pub const SESSIONS_SUBSCRIBE: &str = "_hub/sessions.subscribe";
@@ -16,6 +18,7 @@ pub const SESSION_STEERING: &str = "_session/steering";
 pub const SESSION_PROMPT: &str = "session/prompt";
 pub const SESSION_CANCEL: &str = "session/cancel";
 pub const SESSION_RESUME: &str = "session/resume";
+pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
 
 pub const EVENT_NOTIFICATION: &str = "_hub/event";
 pub const SESSION_UPDATE: &str = "session/update";

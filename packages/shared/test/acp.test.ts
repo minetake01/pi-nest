@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   ValidationError,
   parseNodeRegisterParams,
+  parseNodesModelsParams,
+  parseNodesModelsResult,
+  parseNodesSetDefaultsParams,
   parseProxyEventNotification,
   parseProxyNeedsHumanNotification,
   parseSessionSteeringParams,
@@ -132,5 +135,89 @@ describe("ACP extension validators", () => {
       options: ["sqlite", "postgres"],
     };
     expect(parseProxyNeedsHumanNotification(needsHuman)).toEqual(needsHuman);
+  });
+
+  it("parses session creation with a model and its result with config options", () => {
+    expect(
+      parseSessionsCreateParams({ node_id: "n1", model: "opencode-go/deepseek-v4.1" }),
+    ).toEqual({
+      node_id: "n1",
+      model: "opencode-go/deepseek-v4.1",
+    });
+    expect(() =>
+      parseSessionsCreateParams({ node_id: "n1", model: "no-slash" }),
+    ).toThrow(ValidationError);
+
+    const result = {
+      session_id: "s1",
+      node_id: "n1",
+      project_id: null,
+      cwd: "/tmp/scratch",
+      generation: 1,
+      config_options: [
+        {
+          id: "pi-nest/model",
+          type: "select",
+          category: "model",
+          name: "Model",
+          currentValue: "opencode-go/deepseek-v4.1",
+          options: [{ value: "opencode-go/deepseek-v4.1", name: "DeepSeek" }],
+        },
+      ],
+    };
+    expect(parseSessionsCreateResult(result)).toEqual(result);
+  });
+
+  it("parses node model listings and default changes", () => {
+    const params = { node_id: "n1" };
+    expect(parseNodesModelsParams(params)).toEqual(params);
+
+    const result = {
+      models: [
+        {
+          provider: "opencode-go",
+          id: "deepseek-v4.1",
+          name: "DeepSeek 4.1",
+          reasoning: true,
+          thinking_levels: ["off", "low", "medium", "high"],
+          auth: { configured: true, source: "stored" },
+        },
+      ],
+      providers: [
+        {
+          id: "opencode-go",
+          name: "opencode-go",
+          auth: { configured: true, source: "stored" },
+        },
+      ],
+    };
+    expect(parseNodesModelsResult(result)).toEqual(result);
+    expect(() =>
+      parseNodesModelsResult({
+        models: [
+          { ...result.models[0], thinking_levels: ["unheard-of"] },
+        ],
+        providers: [],
+      }),
+    ).toThrow(ValidationError);
+
+    expect(
+      parseNodesSetDefaultsParams({
+        node_id: "n1",
+        model: "opencode-go/deepseek-v4.1",
+        thinking_level: "high",
+      }),
+    ).toEqual({
+      node_id: "n1",
+      model: "opencode-go/deepseek-v4.1",
+      thinking_level: "high",
+    });
+    expect(() =>
+      parseNodesSetDefaultsParams({
+        node_id: "n1",
+        model: "opencode-go/deepseek-v4.1",
+        thinking_level: "loud",
+      }),
+    ).toThrow(ValidationError);
   });
 });

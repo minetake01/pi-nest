@@ -1,5 +1,4 @@
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { BlobMemoryProvider } from "@pi-nest/memory";
 import {
   SessionRuntime,
@@ -120,6 +119,12 @@ const NOOP_WRITER = {
   },
 };
 
+/**
+ * A model runtime that owns nothing. The meta profile runs a fake agent, so
+ * the type is satisfied without touching the real model files.
+ */
+const EMPTY_MODEL_RUNTIME = {} as never;
+
 function buildPrompt(
   runId: string,
   events: readonly CanonicalEvent[],
@@ -193,15 +198,31 @@ export class MetaRunner {
       nodeId: "meta-runner",
       hostOs: hostOs(),
       agentDir: this.config.agentDir,
-      blobThresholdBytes: 256 * 1024,
-      outboxMaxAttempts: 1,
-      outboxBaseDelayMs: 1,
-      // The meta profile never starts an unattached session; the scratch root
-      // only names where one would live if a probe asked for it.
-      scratchDir: join(this.config.stateDir, "workspaces"),
+      // The meta profile never starts an unattached session, so it needs no
+      // scratch root; everything else comes from the node's constants.
     };
     const runtime = new SessionRuntime({
       config: hostConfig,
+      // The meta profile loads no observer; the values never reach a plugin.
+      hostOptions: { observerMode: "shadow", observerModel: null },
+      // The meta profile pins its tools and runs no model of its own: the fake
+      // agent answers turns, so the model surface stays empty and closed.
+      modelRuntime: EMPTY_MODEL_RUNTIME,
+      resolveModel: (provider, modelId) => {
+        throw new Error(
+          `the meta profile cannot resolve model ${provider}/${modelId}`,
+        );
+      },
+      nodeModels: async () => ({ models: [], providers: [] }),
+      nodeDefaults: () => ({
+        provider: null,
+        model: null,
+        thinking_level: null,
+      }),
+      setNodeDefaults: async () => {
+        throw new Error("the meta profile has no model defaults to set");
+      },
+      availableModels: () => [],
       reader: this.hub,
       writer: NOOP_WRITER,
       blobs: this.hub,

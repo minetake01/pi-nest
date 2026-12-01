@@ -12,6 +12,9 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
   ACP_EXTENSION_METHODS,
   newUuidv7,
+  parseModelReference,
+  parseNodesModelsParams,
+  parseNodesSetDefaultsParams,
   parseSessionSetWorkspaceParams,
   parseSessionSetTitleParams,
   parseSessionSteeringParams,
@@ -229,6 +232,12 @@ export class AcpBridge {
         typeof meta["pi-nest/generation"] === "number"
           ? meta["pi-nest/generation"]
           : 1;
+      // A model named at creation applies to the empty session, so the
+      // canonical log records one selection instead of two.
+      const model =
+        typeof meta["pi-nest/model"] === "string"
+          ? parseModelReference(meta["pi-nest/model"], "_meta[pi-nest/model]")
+          : null;
       try {
         const session = await this.runtime.create({
           // ACP types `cwd` as required, but pi-nest treats an absent or empty
@@ -237,10 +246,19 @@ export class AcpBridge {
           ...(params.cwd ? { cwd: params.cwd } : {}),
           projectId,
           generation,
+          ...(model === null
+            ? {}
+            : {
+                initialModel: {
+                  provider: model.provider,
+                  modelId: model.modelId,
+                },
+              }),
         });
         return {
           sessionId: session.sessionId,
           cwd: session.cwd,
+          configOptions: this.runtime.sessionConfigOptions(session.sessionId),
           _meta: {
             "pi-nest/project_id": session.projectId,
             "pi-nest/generation": session.generation,
@@ -360,6 +378,70 @@ export class AcpBridge {
       return {};
     });
 
+    // Standard ACP session configuration: the model and thinking-level pickers
+    // ride the protocol instead of a PiNest-only method, so any ACP client
+    // sees the same selectors.
+    this.app.onRequest("session/set_config_option", async (context) => {
+      const params = context.params;
+      if (typeof params.sessionId !== "string") {
+        throw RequestError.invalidParams({ reason: "sessionId is required" });
+      }
+      if (typeof params.configId !== "string") {
+        throw RequestError.invalidParams({ reason: "configId is required" });
+      }
+      if (typeof params.value !== "string") {
+        throw RequestError.invalidParams({ reason: "value must be a string" });
+      }
+      try {
+        const configOptions = await this.runtime.setSessionConfigOption({
+          sessionId: params.sessionId,
+          configId: params.configId,
+          value: params.value,
+        });
+        await context.client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "config_option_update", configOptions },
+        });
+        return { configOptions };
+      } catch (error) {
+        throw requestError(error);
+      }
+    });
+
+    this.app.onRequest(
+      ACP_EXTENSION_METHODS.nodesModels,
+      parseNodesModelsParams,
+      async () => {
+        try {
+          return await this.runtime.nodeModels();
+        } catch (error) {
+          throw requestError(error);
+        }
+      },
+    );
+
+    this.app.onRequest(
+      ACP_EXTENSION_METHODS.nodesSetDefaults,
+      parseNodesSetDefaultsParams,
+      async (context) => {
+        try {
+          const reference = parseModelReference(
+            context.params.model,
+            "params.model",
+          );
+          return await this.runtime.setNodeDefaults({
+            provider: reference.provider,
+            modelId: reference.modelId,
+            ...(context.params.thinking_level === undefined
+              ? {}
+              : { thinkingLevel: context.params.thinking_level }),
+          });
+        } catch (error) {
+          throw requestError(error);
+        }
+      },
+    );
+
     this.app.onNotification("session/cancel", async (context) => {
       await this.runtime.cancel(context.params.sessionId);
     });
@@ -402,6 +484,7 @@ export class AcpBridge {
           "pi-nest/project_id": session.projectId,
           "pi-nest/generation": session.generation,
         },
+        configOptions: this.runtime.sessionConfigOptions(session.sessionId),
       };
     } catch (error) {
       throw requestError(error);

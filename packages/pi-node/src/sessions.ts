@@ -4,20 +4,27 @@ import {
   SessionManager,
   SettingsManager,
   type AgentSession,
-  type ExtensionFactory,
   type FileEntry,
+  type ModelRuntime,
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import type { Model, Api } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   newUuidv7,
   nowRfc3339,
+  parseModelReference,
+  SESSION_CONFIG_MODEL_ID,
+  SESSION_CONFIG_THOUGHT_LEVEL_ID,
   type HubBlobStore,
   type HubEventWriter,
   type HubReader,
   type MemoryProvider,
   type NodeProbeReport,
+  type NodesModelsResult,
   type NodeSessionRegistration,
   type ProxyNotifier,
+  type SessionConfigOption,
   type SessionEndReason,
   type SessionPluginContext,
   type SessionStatus,
@@ -26,8 +33,17 @@ import {
 } from "@pi-nest/shared";
 import { GUARD_PROBE_COMMAND } from "@pi-nest/guard";
 import { verifySteeringEvidence } from "@pi-nest/hub-sync";
+import {
+  NODE_BLOB_THRESHOLD_BYTES,
+  NODE_OUTBOX_ATTEMPTS,
+  NODE_OUTBOX_DELAY_MS,
+} from "./defaults.js";
 import { SessionBinding } from "./binding.js";
 import type { SessionHostConfig } from "./host-config.js";
+import type {
+  HarnessFactoryForContext,
+  HarnessHostOptions,
+} from "./health.js";
 import { EventRecorder } from "./recorder.js";
 import {
   readGitInfo,
@@ -70,6 +86,8 @@ export interface CreateSessionInput {
   projectId?: string | null;
   generation: number;
   title?: string | null;
+  /** Model for the session's first turn, named at creation. */
+  initialModel?: { provider: string; modelId: string };
 }
 
 export interface RestoreSessionInput {
@@ -86,7 +104,12 @@ export interface SessionDependencies {
   writer: HubEventWriter;
   blobs: HubBlobStore;
   projects: ProjectResolverLike;
-  pluginFactoryFor: (context: SessionPluginContext) => ExtensionFactory;
+  pluginFactoryFor: HarnessFactoryForContext;
+  /**
+   * The host's observer policy, passed through to every harness composition.
+   * The probe uses the same values; they never create canonical events there.
+   */
+  hostOptions: HarnessHostOptions;
   memoryForSession: (projectId: string | null) => MemoryProvider;
   notify: ProxyNotifier;
   /** Tool allowlist passed to Pi. Undefined keeps Pi's default tools. */
@@ -102,6 +125,41 @@ export interface SessionDependencies {
   ) => Promise<void>;
   /** Extra directory roots treated as ephemeral by project resolution. */
   ephemeralPaths?: readonly string[];
+  /** The node's shared model/auth runtime; one per agent dir. */
+  modelRuntime: ModelRuntime;
+  /**
+   * Resolves `provider/model-id` against the shared runtime. A model the
+   * runtime does not know fails fast instead of silently falling back.
+   */
+  resolveModel: (provider: string, modelId: string) => Model<Api>;
+  /**
+   * Models the node can run right now, with each provider's auth state. The
+   * caller refreshes the runtime first, so a credential added after startup
+   * appears without a node restart.
+   */
+  nodeModels: () => Promise<NodesModelsResult>;
+  /** The agent settings' default selection. */
+  nodeDefaults: () => {
+    provider: string | null;
+    model: string | null;
+    thinking_level: string | null;
+  };
+  /** Writes the default selection to the agent settings. */
+  setNodeDefaults: (input: {
+    provider: string;
+    modelId: string;
+    thinkingLevel?: string;
+  }) => Promise<{
+    provider: string;
+    model: string;
+    thinking_level: string | null;
+  }>;
+  /** Chat models currently available (auth OK), as the runtime's snapshot sees. */
+  availableModels: () => ReadonlyArray<{
+    provider: string;
+    id: string;
+    name: string;
+  }>;
   logger?: (message: string) => void;
 }
 
@@ -297,20 +355,60 @@ function findPersistedEntry(
   return null;
 }
 
+/**
+ * The latest model and thinking level a branch records, regardless of whether
+ * any message exists yet. Pi's own restore skips a message-less session, which
+ * would drop a selection made before the first turn.
+ */
+export function selectionOf(
+  entries: readonly SessionEntry[],
+): { provider: string; modelId: string; thinkingLevel?: string } | undefined {
+  let model: { provider: string; modelId: string } | undefined;
+  let thinkingLevel: string | undefined;
+  for (const entry of entries) {
+    if (entry.type === "model_change") {
+      model = { provider: entry.provider, modelId: entry.modelId };
+    } else if (entry.type === "thinking_level_change") {
+      thinkingLevel = entry.thinkingLevel;
+    }
+  }
+  return model === undefined
+    ? undefined
+    : thinkingLevel === undefined
+      ? { ...model }
+      : { ...model, thinkingLevel };
+}
+
 export class SessionRuntime {
   private readonly deps: SessionDependencies;
+  /**
+   * The host's config with the constants filled in: a host only overrides what
+   * it needs to differ from production, so every read below sees a number.
+   */
+  private readonly config: SessionHostConfig & {
+    blobThresholdBytes: number;
+    outboxMaxAttempts: number;
+    outboxBaseDelayMs: number;
+    scratchDir: string;
+  };
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly bindings = new Map<string, SessionBinding>();
-  private pluginFactoryFor: (context: SessionPluginContext) => ExtensionFactory;
+  private pluginFactoryFor: HarnessFactoryForContext;
 
   constructor(deps: SessionDependencies) {
     this.deps = deps;
+    this.config = {
+      ...deps.config,
+      blobThresholdBytes:
+        deps.config.blobThresholdBytes ?? NODE_BLOB_THRESHOLD_BYTES,
+      outboxMaxAttempts: deps.config.outboxMaxAttempts ?? NODE_OUTBOX_ATTEMPTS,
+      outboxBaseDelayMs: deps.config.outboxBaseDelayMs ?? NODE_OUTBOX_DELAY_MS,
+      scratchDir: deps.config.scratchDir ?? "",
+    };
     this.pluginFactoryFor = deps.pluginFactoryFor;
   }
 
-  setPluginFactoryFor(
-    factory: (context: SessionPluginContext) => ExtensionFactory,
-  ): void {
+  setPluginFactoryFor(factory: HarnessFactoryForContext): void {
     this.pluginFactoryFor = factory;
   }
 
@@ -357,7 +455,7 @@ export class SessionRuntime {
         ? {}
         : { logger: this.deps.logger }),
     };
-    const pluginFactory = this.pluginFactoryFor(context);
+    const pluginFactory = this.pluginFactoryFor(context, this.deps.hostOptions);
     const settingsManager = SettingsManager.create(cwd, this.deps.config.agentDir);
     settingsManager.setProjectTrusted(false);
     const resourceLoader = new DefaultResourceLoader({
@@ -461,7 +559,14 @@ export class SessionRuntime {
   }
 
   async create(input: CreateSessionInput): Promise<ManagedSession> {
-    const scratch = new ScratchWorkspaces(this.deps.config.scratchDir);
+    if (input.cwd === undefined && this.config.scratchDir === "") {
+      // Only a host that cannot host unattached sessions (meta-runner) lacks a
+      // scratch root; failing here beats writing into an undefined directory.
+      throw new WorkspaceChangeError(
+        "this host has no scratch workspace root for unattached sessions",
+      );
+    }
+    const scratch = new ScratchWorkspaces(this.config.scratchDir);
     const cwd = input.cwd ?? (await scratch.create(newUuidv7()));
     const resolved =
       input.projectId === undefined
@@ -479,6 +584,9 @@ export class SessionRuntime {
       title: input.title ?? null,
       gitHead: resolved.git.head,
       gitBranch: resolved.git.branch,
+      ...(input.initialModel === undefined
+        ? {}
+        : { initialModel: input.initialModel }),
     });
     const managed: ManagedSession = {
       sessionId,
@@ -521,7 +629,7 @@ export class SessionRuntime {
         `workspace ${input.cwd} does not exist or is not a directory`,
       );
     }
-    const scratch = new ScratchWorkspaces(this.deps.config.scratchDir);
+    const scratch = new ScratchWorkspaces(this.config.scratchDir);
     if (scratch.owns(input.cwd)) {
       throw new WorkspaceChangeError(
         "a scratch workspace cannot become a project workspace",
@@ -616,6 +724,111 @@ export class SessionRuntime {
     await session.recorder.flush();
   }
 
+  /**
+   * The session's model and thought level, as the ACP config options the UI
+   * renders. Values come from the live agent, so a mid-session switch shows.
+   */
+  sessionConfigOptions(sessionId: string): SessionConfigOption[] {
+    const session = this.get(sessionId);
+    const agent = session.agent;
+    const model = agent.model;
+    const currentModel =
+      model === undefined ? "" : `${model.provider}/${model.id}`;
+    const available = this.deps.availableModels();
+    return [
+      {
+        id: SESSION_CONFIG_MODEL_ID,
+        type: "select",
+        category: "model",
+        name: "Model",
+        currentValue: currentModel,
+        options: available.map((entry) => ({
+          value: `${entry.provider}/${entry.id}`,
+          name: entry.name,
+        })),
+      },
+      {
+        id: SESSION_CONFIG_THOUGHT_LEVEL_ID,
+        type: "select",
+        category: "thought_level",
+        name: "Thinking level",
+        currentValue: agent.thinkingLevel,
+        options: agent.getAvailableThinkingLevels().map((level) => ({
+          value: level,
+          name: level,
+        })),
+      },
+    ];
+  }
+
+  /**
+   * Switches a session's model or thinking level. Idle only — Pi's setters
+   * have no streaming guard of their own, so the same fail-fast as a workspace
+   * change applies. Pi records the change on the branch but emits no
+   * `entry_appended`; the recorder walks the branch explicitly so the canonical
+   * log gains the selection immediately, not at the end of the next turn.
+   */
+  async setSessionConfigOption(input: {
+    sessionId: string;
+    configId: string;
+    value: string;
+  }): Promise<SessionConfigOption[]> {
+    const session = this.get(input.sessionId);
+    if (session.running) {
+      throw new WorkspaceChangeError(
+        "cannot change the model while a turn is running",
+      );
+    }
+    if (input.configId === SESSION_CONFIG_MODEL_ID) {
+      const reference = parseModelReference(
+        input.value,
+        "value",
+      );
+      const model = this.deps.resolveModel(
+        reference.provider,
+        reference.modelId,
+      );
+      await session.agent.setModel(model);
+    } else if (input.configId === SESSION_CONFIG_THOUGHT_LEVEL_ID) {
+      session.agent.setThinkingLevel(input.value as ThinkingLevel);
+    } else {
+      throw new WorkspaceChangeError(
+        `unknown config option "${input.configId}"`,
+      );
+    }
+    // `setModel` / `setThinkingLevel` append entries without announcing them;
+    // walking the branch now is what makes the change durable before the next
+    // turn's `recordBranch` would run.
+    session.recorder.recordBranch(session.agent.sessionManager.getBranch());
+    await session.recorder.flush();
+    return this.sessionConfigOptions(input.sessionId);
+  }
+
+  /** The node's default model and thinking level, from the agent settings. */
+  nodeDefaults(): { provider: string | null; model: string | null; thinking_level: string | null } {
+    const defaults = this.deps.nodeDefaults();
+    return defaults;
+  }
+
+  /**
+   * Writes the node's default model and thinking level to the agent settings.
+   * The settings file is the one source of truth; no restart is needed because
+   * each new session reads it at creation.
+   */
+  async setNodeDefaults(input: {
+    provider: string;
+    modelId: string;
+    thinkingLevel?: string;
+  }): Promise<{ provider: string; model: string; thinking_level: string | null }> {
+    const applied = await this.deps.setNodeDefaults(input);
+    return applied;
+  }
+
+  /** Models the node can run right now, and each provider's auth state. */
+  async nodeModels(): Promise<NodesModelsResult> {
+    return this.deps.nodeModels();
+  }
+
   async load(input: RestoreSessionInput): Promise<ManagedSession> {
     const restored = await restoreSession(
       this.deps.reader,
@@ -640,6 +853,15 @@ export class SessionRuntime {
     const knownEntryIds = restored.entries.flatMap((entry) =>
       entry.type === "session" ? [] : [entry.id],
     );
+    // A session with messages restores its model from the transcript by
+    // itself. A message-less one would silently fall back to the defaults even
+    // when its branch carries a model_change, so the selection is passed
+    // explicitly; this mirrors what the SDK does for non-empty sessions.
+    const entries = restored.entries.filter(
+      (entry) => entry.type !== "session",
+    );
+    const hasMessages = entries.some((entry) => entry.type === "message");
+    const selection = hasMessages ? undefined : selectionOf(entries);
     const { agent, recorder } = await this.createAgent({
       sessionId: input.sessionId,
       cwd: input.cwd,
@@ -651,6 +873,7 @@ export class SessionRuntime {
       title: restored.meta?.title ?? null,
       gitHead: git.head,
       gitBranch: git.branch,
+      ...(selection === undefined ? {} : { initialModel: selection }),
     });
     if (input.replay) {
       await replayEntries(restored.entries, input.notify);
@@ -784,6 +1007,12 @@ export class SessionRuntime {
     title: string | null;
     gitHead: string | null;
     gitBranch: string | null;
+    /**
+     * Initial model and thinking level. Only for sessions with no messages:
+     * passing a model for a resumed session would override what its transcript
+     * restores.
+     */
+    initialModel?: { provider: string; modelId: string; thinkingLevel?: string };
   }): Promise<{ agent: AgentSession; recorder: EventRecorder }> {
     const memory = this.deps.memoryForSession(input.projectId);
     let agent: AgentSession | null = null;
@@ -807,9 +1036,9 @@ export class SessionRuntime {
       generation: input.generation,
       gitHead: input.gitHead,
       gitBranch: input.gitBranch,
-      blobThresholdBytes: this.deps.config.blobThresholdBytes,
-      maxAttempts: this.deps.config.outboxMaxAttempts,
-      baseDelayMs: this.deps.config.outboxBaseDelayMs,
+      blobThresholdBytes: this.config.blobThresholdBytes,
+      maxAttempts: this.config.outboxMaxAttempts,
+      baseDelayMs: this.config.outboxBaseDelayMs,
       knownEntryIds: input.knownEntryIds,
       lookupEntry: (id) => agent?.sessionManager.getEntry(id),
       onFatal: () => {
@@ -843,9 +1072,8 @@ export class SessionRuntime {
         ? {}
         : { logger: this.deps.logger }),
     };
-    const pluginFactory = this.pluginFactoryFor(context);
+    const pluginFactory = this.pluginFactoryFor(context, this.deps.hostOptions);
     const turnUsage = createTurnUsageExtension(recorder, input.sessionId);
-
     const settingsManager = SettingsManager.create(
       input.cwd,
       this.deps.config.agentDir,
@@ -876,15 +1104,32 @@ export class SessionRuntime {
       { id: input.sessionId },
       input.entries,
     );
+    const initialModel =
+      input.initialModel === undefined
+        ? {}
+        : {
+            model: this.deps.resolveModel(
+              input.initialModel.provider,
+              input.initialModel.modelId,
+            ),
+            ...(input.initialModel.thinkingLevel === undefined
+              ? {}
+              : {
+                  thinkingLevel: input.initialModel
+                    .thinkingLevel as ThinkingLevel,
+                }),
+          };
     const { session, extensionsResult } = await createAgentSession({
       cwd: input.cwd,
       agentDir: this.deps.config.agentDir,
       sessionManager,
       settingsManager,
       resourceLoader,
+      modelRuntime: this.deps.modelRuntime,
       ...(this.deps.tools === undefined
         ? {}
         : { tools: [...this.deps.tools] }),
+      ...initialModel,
       sessionStartEvent: {
         type: "session_start",
         reason: input.reason,

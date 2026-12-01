@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { runAuthCommand } from "./auth-cli.js";
 import { PiNodeRuntime } from "./runtime.js";
 
 export async function main(): Promise<void> {
@@ -49,11 +50,26 @@ const isMain =
   pathToFileURL(invokedPath).href === import.meta.url;
 
 if (isMain) {
-  void main().catch((error: unknown) => {
-    process.stderr.write(`[pi-node] failed to start: ${String(error)}\n`);
-    // A failed startup has no clean shutdown path; the transport may still own
-    // a live socket until this process exits. Letting the event loop drain
-    // would leave the supervisor's child alive while it is not registered.
-    process.exit(1);
-  });
+  const [command, ...rest] = process.argv.slice(2);
+  if (command === "auth") {
+    // One-shot credential management against the agent dir: it never starts
+    // the transport, so it is safe to run while a node is up.
+    runAuthCommand(rest)
+      .then((code) => process.exit(code))
+      .catch((error: unknown) => {
+        process.stderr.write(`[pi-node] auth failed: ${String(error)}\n`);
+        process.exit(1);
+      });
+  } else if (command === undefined) {
+    void main().catch((error: unknown) => {
+      process.stderr.write(`[pi-node] failed to start: ${String(error)}\n`);
+      // A failed startup has no clean shutdown path; the transport may still own
+      // a live socket until this process exits. Letting the event loop drain
+      // would leave the supervisor's child alive while it is not registered.
+      process.exit(1);
+    });
+  } else {
+    process.stderr.write(`[pi-node] unknown command "${command}"\n`);
+    process.exit(2);
+  }
 }

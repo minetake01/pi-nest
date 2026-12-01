@@ -25,6 +25,8 @@ import {
   parseNodeRegisterParams,
   parseNodeStatusParams,
   parseNodesListParams,
+  parseNodesModelsParams,
+  parseNodesSetDefaultsParams,
   parseProxyEventNotification,
   parseProxyNeedsHumanNotification,
   parseSessionClaimParams,
@@ -187,6 +189,20 @@ function projectIdOfMeta(params: unknown): string | null {
 function nodeIdOfMeta(params: unknown): string | null {
   const value = metaOf(params)["pi-nest/node_id"];
   return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * The model/thought-level selectors a node returned with a session response.
+ * The Hub passes them through verbatim; their contract lives in the node.
+ */
+function sessionConfigOptionsOf(
+  result: Record<string, unknown>,
+): Array<Record<string, unknown>> | null {
+  const value = result["configOptions"];
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value.filter(isRecord) as Array<Record<string, unknown>>;
 }
 
 /**
@@ -746,9 +762,64 @@ export class WebSocketRelay {
         await this.subscribe(client, request.id, params);
         return;
       }
+      case ACP_EXTENSION_METHODS.nodesModels: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        const params = parseNodesModelsParams(request.params);
+        await this.relayToNode(
+          client,
+          request,
+          params.node_id,
+          ACP_EXTENSION_METHODS.nodesModels,
+          request.params,
+        );
+        return;
+      }
+      case ACP_EXTENSION_METHODS.nodesSetDefaults: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        const params = parseNodesSetDefaultsParams(request.params);
+        await this.relayToNode(
+          client,
+          request,
+          params.node_id,
+          ACP_EXTENSION_METHODS.nodesSetDefaults,
+          request.params,
+        );
+        return;
+      }
       default:
         throw JsonRpcCallError.methodNotFound(request.method);
     }
+  }
+
+  /**
+   * Forwards a typed `_hub/nodes.*` request to one node and relays the
+   * response. The Hub validates the envelope (scopes, node existence, epoch)
+   * and passes the payload through; the node owns the answer's contract.
+   */
+  private async relayToNode(
+    client: ClientState,
+    request: AnyRequest,
+    nodeId: string,
+    method: string,
+    params: unknown,
+  ): Promise<void> {
+    if (!this.hub.nodes.has(nodeId)) {
+      throw new NodeNotFoundError(nodeId);
+    }
+    if (!this.hub.nodes.isOnline(nodeId)) {
+      throw new JsonRpcCallError(
+        HUB_ERROR_CODES.nodeOffline,
+        `Node ${nodeId} is offline`,
+      );
+    }
+    const outcome = await this.sendNodeRequest(nodeId, method, params, {
+      timeoutMs: this.nodeRequestTimeoutMs,
+    });
+    if (!outcome.ok) {
+      this.send(client, jsonRpcErrorResponse(request.id, outcome.error));
+      return;
+    }
+    this.send(client, jsonRpcResultResponse(request.id, outcome.result));
   }
 
   private async createSession(
@@ -788,6 +859,7 @@ export class WebSocketRelay {
       cwd,
       projectId,
       1,
+      params.model ?? null,
     );
     await this.hub.bindSession(
       created.sessionId,
@@ -804,6 +876,9 @@ export class WebSocketRelay {
         project_id: created.projectId,
         cwd: created.cwd,
         generation: created.generation,
+        ...(created.configOptions === null
+          ? {}
+          : { config_options: created.configOptions }),
       }),
     );
   }
@@ -905,6 +980,7 @@ export class WebSocketRelay {
       cwd,
       projectId,
       1,
+      null,
     );
     await this.hub.bindSession(
       created.sessionId,
@@ -921,6 +997,9 @@ export class WebSocketRelay {
           "pi-nest/project_id": created.projectId,
           "pi-nest/generation": 1,
         },
+        ...(created.configOptions === null
+          ? {}
+          : { configOptions: created.configOptions }),
       }),
     );
   }
@@ -1140,12 +1219,15 @@ export class WebSocketRelay {
     cwd: string,
     projectId: string | null,
     generation: number,
+    model: string | null,
   ): Promise<{
     sessionId: string;
     projectId: string | null;
     /** The directory the node actually runs the session in. */
     cwd: string;
     generation: number;
+    /** The node's model and thought-level selectors, when it advertises them. */
+    configOptions: Array<Record<string, unknown>> | null;
   }> {
     const outcome = await this.sendNodeRequest(
       nodeId,
@@ -1156,6 +1238,7 @@ export class WebSocketRelay {
         _meta: {
           ...(projectId === null ? {} : { "pi-nest/project_id": projectId }),
           "pi-nest/generation": generation,
+          ...(model === null ? {} : { "pi-nest/model": model }),
         },
       },
     );
@@ -1178,11 +1261,13 @@ export class WebSocketRelay {
     if (resolvedProjectId !== null) {
       this.hub.nodes.rememberProject(nodeId, resolvedProjectId, resolvedCwd);
     }
+    const configOptions = sessionConfigOptionsOf(result);
     return {
       sessionId,
       projectId: resolvedProjectId,
       cwd: resolvedCwd,
       generation,
+      configOptions,
     };
   }
 

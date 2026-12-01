@@ -195,14 +195,14 @@ pi-node の解決順:
    別プロジェクトが所有する alias だった場合は Fail-Fast。
 
 `local_path` は表示用に元のパスを保持し、照合キーは OS 非依存に正規化します。
-OS の一時ディレクトリ配下は既定で単発ワークスペースとして `project_id: null` に
-なります。`PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL=false` で無効化できます。
+OS の一時ディレクトリ配下は常に単発ワークスペースとして `project_id: null` に
+なります（無効化する設定はありません。例外が必要ならコードで変えるべき性質です）。
 
 ### 未所属セッションと昇格
 
 `_hub/sessions.create` で `local_path` も `project_id` も指定しないと、ノードは
-`<PI_NEST_NODE_SCRATCH_DIR>`（既定 `<state>/workspaces`）配下にセッション専用の
-空ディレクトリを作り、`project_id: null` で開始します。実行中のセッションは
+`<state>/workspaces` 配下にセッション専用の空ディレクトリを作り、
+`project_id: null` で開始します。実行中のセッションは
 `session_set_workspace` ツールで既存プロジェクトのディレクトリへ昇格できます。
 
 - 遷移は「未所属 → プロジェクト」と「同一プロジェクト内の別ディレクトリ」のみ。
@@ -290,8 +290,14 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 ### revision とヘルスチェック
 
 `<PI_NEST_NODE_HARNESS_DIR>/revisions/<revision>/harness.js` を動的 import し、
-`createHarnessExtension(context)` を組み立てます。revision はプラグイン構成
-（observer の有無や mode を含む）を自分で所有します。
+`createHarnessExtension(context, hostOptions)` を組み立てます。revision は
+プラグイン構成（observer の有無など）を自分で所有し、host は operator の
+方針（observer の mode / model）を所有します。hostOptions は
+`observerMode` と `observerModel` を持ち、revision はそれを自分の構成に
+適用する責任があります。observer の数値パラメータ（連続 steer 上限、判定
+タイムアウト、履歴・根拠の件数上限）は host が渡さず、composition 側の
+定数です。この第二引数は破壊的な契約変更で、旧契約（第一引数のみ）の
+revision は起動時に拒否されるため、再発行が必要です。
 
 - `RevisionStore` は `<state>/harness-revisions.json` に `active`、
   `lastKnownGood`、`failed` を保存します。起動時に要求 revision が `failed`
@@ -601,31 +607,67 @@ fake agent でオーケストレーションを検証します。
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub の HTTP URL |
-| `PI_NEST_HUB_WS_URL` | 自動導出 | Hub の WS URL |
+| `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub の HTTP URL（WS URL はこれから導出する。サブパスは保持される） |
 | `PI_NEST_HUB_TOKEN` | 必須 | node 用 Bearer |
 | `PI_NEST_NODE_ID` | 必須 | 永続的な node 識別子 |
-| `PI_NEST_NODE_EPOCH` | `1` | 初期 epoch（永続状態が優先） |
 | `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | project map / epoch / revision 状態 |
-| `PI_NEST_NODE_SCRATCH_DIR` | `<STATE_DIR>/workspaces` | 未所属セッションの専用一時ディレクトリの親 |
-| `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | harness 専用 Pi agent dir |
+| `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | harness 専用 Pi agent dir（モデル既定・認証はここ） |
 | `PI_NEST_NODE_HARNESS_DIR` | - | revision を置く harness ディレクトリ |
 | `PI_NEST_NODE_HARNESS_REVISION` | - | 起動する revision（HARNESS_DIR 指定時は必須） |
-| `PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL` | `true` | OS tmp 配下を `project_id: null` にする |
-| `PI_NEST_NODE_HEARTBEAT_MS` | `5000` | node heartbeat 間隔 |
-| `PI_NEST_NODE_BLOB_THRESHOLD_BYTES` | `262144` | Blob 退避の閾値 |
-| `PI_NEST_NODE_OUTBOX_ATTEMPTS` | `6` | outbox 最大試行回数 |
-| `PI_NEST_NODE_OUTBOX_DELAY_MS` | `250` | outbox 初回バックオフ |
-| `PI_NEST_NODE_MEMORY_PREFIX` | `memory/v1` | Memory 状態 Blob の接頭辞 |
 | `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
-| `PI_NEST_NODE_OBSERVER_MAX_STEERS` | `3` | 人間入力なしで連続注入できる上限 |
-| `PI_NEST_NODE_OBSERVER_TIMEOUT_MS` | `8000` | Stage 1 / Stage 2 の判定タイムアウト |
-| `PI_NEST_NODE_OBSERVER_HISTORY_LIMIT` | `20` | Stage 2 に渡す前半履歴の件数 |
-| `PI_NEST_NODE_OBSERVER_MAX_UNITS` | `10` | Stage 2 に渡す Memory ユニット数 |
-| `PI_NEST_NODE_OBSERVER_MAX_EVENTS` | `10` | Stage 2 に渡す他セッションイベント数 |
 | `PI_NEST_NODE_OBSERVER_MODEL` | - | 判定に使う `provider/model-id`（未指定はセッションモデル） |
 | `PI_NEST_NODE_GUARD_MODE` | `active` | `active` または `shadow`。shadow は block せずログのみ |
 | `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する action id のカンマ区切り（例 `git.push,gh.pr.create`） |
+
+以前あった `PI_NEST_NODE_EPOCH`、`PI_NEST_NODE_HEARTBEAT_MS`、
+`PI_NEST_NODE_BLOB_THRESHOLD_BYTES`、`PI_NEST_NODE_OUTBOX_ATTEMPTS`、
+`PI_NEST_NODE_OUTBOX_DELAY_MS`、`PI_NEST_NODE_MEMORY_PREFIX`、
+`PI_NEST_NODE_TREAT_TMP_AS_EPHEMERAL`、`PI_NEST_NODE_SCRATCH_DIR`、
+`PI_NEST_HUB_WS_URL`、`PI_NEST_NODE_OBSERVER_MAX_STEERS`、
+`PI_NEST_NODE_OBSERVER_TIMEOUT_MS`、`PI_NEST_NODE_OBSERVER_HISTORY_LIMIT`、
+`PI_NEST_NODE_OBSERVER_MAX_UNITS`、`PI_NEST_NODE_OBSERVER_MAX_EVENTS` は
+設定ではなく実装の詳細として、コード内の定数に移りました。epoch は
+`<STATE_DIR>/node-identity.json` の永続状態だけが持ち、同一 node_id の
+多重起動による `node_epoch_conflict` は Fail-Fast です（自動で epoch を
+進めて再登録すると、二重起動が互いを追い出すため）。
+
+## モデルとプロバイダ
+
+セッションモデルの正本は、ノードの agent dir にある Pi の settings.json
+（`defaultProvider` / `defaultModel` / `defaultThinkingLevel`）です。
+
+- 新しいセッションは settings の既定で始まります。`_hub/sessions.create` に
+  `model`（`provider/model-id`）を渡すと、作成時に 1 回だけ指定され、既定 →
+  指定の 2 段階の変更能跡は残りません。
+- 実行中セッションの変更は標準 ACP の `session/set_config_option` です
+  （category `model` / `thought_level`）。node は `session/new` /
+  `session/load` / `session/resume` の応答で使える選択肢を `configOptions`
+  として広告します。ターン実行中の変更は Fail-Fast です。
+- 変更は Pi が branch に `model_change` / `thinking_level_change` として
+  記録し、node が直ちに canonical log へ追記します。履歴があるセッションの
+  resume では transcript から復元されます。メッセージがまだないセッション
+  でも、Pi が復元しない選択を node が明示的に復元します。
+- 既定の変更は `_hub/nodes.set_defaults` で行います（GUI の設定画面 →
+  ローカルノード、または ops 画面のノードパネル）。再起動は不要です。
+- 使えるモデルと各プロバイダの認証状態は `_hub/nodes.models` で読みます。
+  応答に秘密情報は含まれません。
+
+### プロバイダ認証
+
+API キーの登録・削除は、キーが保存されるノード（ローカル agent dir）でのみ
+行います。Hub を経由してキーを流す経路はありません。
+
+```sh
+node packages/pi-node/dist/main.js auth list
+node packages/pi-node/dist/main.js auth set opencode-go   # キーは stdin
+node packages/pi-node/dist/main.js auth remove opencode-go
+```
+
+`auth set` はキーを標準入力から読み、Pi の `AuthStorage`（プロセス間ロック
+付きの `auth.json`、0600）に書きます。argv や環境変数にキーを置けません。
+稼働中の node は次回のモデル一覧読み取り時に認証状態を読み直すため、
+再起動なしで反映されます。OAuth ログインは未対応です（pi 本体の auth
+フローを agent dir に対して使ってください）。
 
 ### meta-runner
 
@@ -639,7 +681,6 @@ fake agent でオーケストレーションを検証します。
 | `PI_NEST_META_INTERVAL_MS` | `300000` | 定期実行間隔 |
 | `PI_NEST_META_BATCH_SIZE` | `500` | 1 回に読むイベント数 |
 | `PI_NEST_META_TURN_TIMEOUT_MS` | `600000` | meta ターンの上限。超過時は abort して cursor を進めない |
-| `PI_NEST_META_MEMORY_PREFIX` | `memory/v1` | Memory 状態 Blob の接頭辞 |
 | `PI_NEST_META_EVENT_KINDS` | 全 kind | 対象 kind のカンマ区切り |
 | `PI_NEST_META_HARNESS_REPO` | - | Harness Git Repo のパス |
 | `PI_NEST_META_BASE_BRANCH` | `main` | 分岐元ブランチ |
@@ -648,6 +689,8 @@ fake agent でオーケストレーションを検証します。
 | `PI_NEST_META_WORKTREE_DIR` | `<STATE_DIR>/worktrees` | 専用 worktree の親 |
 | `PI_NEST_META_REPORT_DIR` | `<STATE_DIR>/reports` | 検証レポートの出力先 |
 | `PI_NEST_META_COMMAND_TIMEOUT_MS` | `300000` | test / shadow コマンドの timeout |
+
+`PI_NEST_META_MEMORY_PREFIX` は `memory/v1` 固定（コード内定数）になりました。
 
 ## セキュリティ境界
 
@@ -676,6 +719,11 @@ fake agent でオーケストレーションを検証します。
   agent です。実運用では meta 用 agent dir にモデル認証を設定してください。
 - OIDC はインターフェースのみです。ACP permission、MCP、
   `additionalDirectories`、サブエージェントは未対応です。
+- プロバイダ認証の OAuth ログインは未対応です（API キー型のみ）。リモート
+  ノードの認証は状態表示のみで、キーの登録はそのノードの PC で行います。
+- harness revision の契約は `createHarnessExtension(context, hostOptions)`
+  です。旧契約（第一引数のみ）の revision は起動時に拒否されるため、
+  再発行してください。
 - Memory の patch は 1 スコープ単位です。複数スコープの原子性はありません。
   cursor CAS は複数 runner の lost update を防ぎますが、同一 cursor を複数の
   meta-runner プロセスで同時に回す運用は避けてください。

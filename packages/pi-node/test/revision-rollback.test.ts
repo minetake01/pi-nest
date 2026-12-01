@@ -69,35 +69,25 @@ const BAD_REVISION = [
 
 function config(options: {
   hubUrl: string;
-  wsUrl: string;
   stateDir: string;
   agentDir: string;
   harnessDir: string;
 }): PiNodeConfig {
   return {
     hubUrl: options.hubUrl,
-    wsUrl: options.wsUrl,
     token: "node-token",
     nodeId: "node-a",
-    epoch: 1,
     hostOs: "linux",
     stateDir: options.stateDir,
     agentDir: options.agentDir,
     harnessDir: options.harnessDir,
     harnessRevision: "rev-bad",
-    treatTmpAsEphemeral: false,
     scratchDir: join(options.stateDir, "workspaces"),
-    heartbeatIntervalMs: 500,
     blobThresholdBytes: 256 * 1024,
     outboxMaxAttempts: 3,
     outboxBaseDelayMs: 10,
     memoryBlobPrefix: "memory/v1",
     observerMode: "shadow",
-    observerMaxSteers: 3,
-    observerTimeoutMs: 8000,
-    observerHistoryLimit: 20,
-    observerMaxUnits: 10,
-    observerMaxEvents: 10,
     observerModel: null,
     guardMode: "active",
     guardAllow: [],
@@ -131,7 +121,6 @@ describe("harness revision rollback", () => {
 
     const nodeConfig = config({
       hubUrl: testHub.baseUrl,
-      wsUrl: testHub.wsUrl,
       stateDir: nodeDirectory,
       agentDir: join(nodeDirectory, "agent"),
       harnessDir,
@@ -200,7 +189,6 @@ describe("harness revision rollback", () => {
     const runtime = await PiNodeRuntime.create({
       config: config({
         hubUrl: testHub.baseUrl,
-        wsUrl: testHub.wsUrl,
         stateDir: nodeDirectory,
         agentDir: join(nodeDirectory, "agent"),
         harnessDir,

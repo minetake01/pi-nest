@@ -17,13 +17,14 @@ const DEFAULT_HUB_URL: &str = "http://127.0.0.1:8080";
 #[derive(Clone, Default)]
 pub struct StartupConfig {
     pub hub_url: Option<String>,
-    pub ws_url: Option<String>,
     pub token: Option<String>,
     pub node_token: Option<String>,
     pub node_id: Option<String>,
     pub node_state_dir: Option<String>,
     pub observer_mode: Option<String>,
     pub observer_model: Option<String>,
+    pub guard_mode: Option<String>,
+    pub guard_allow: Option<String>,
     pub repo_root: Option<String>,
     pub node_bin: Option<String>,
     pub session_id: Option<String>,
@@ -128,11 +129,6 @@ pub fn load_startup() -> StartupConfig {
         (runtime_hub_url(&runtime), Source::RuntimeEnv),
         (settings.hub_url.clone(), Source::Saved),
     ]);
-    let ws_url = cli
-        .ws_url
-        .clone()
-        .or_else(|| env_string("PI_NEST_HUB_WS_URL"))
-        .or_else(|| runtime_string(&runtime, &["ws_url", "wsUrl", "PI_NEST_HUB_WS_URL"]));
     let (stored_token, token_store_warning) = read_stored_token();
     let (token, token_source) = first_of([
         (cli.token.clone(), Source::Cli),
@@ -141,23 +137,15 @@ pub fn load_startup() -> StartupConfig {
         (stored_token, Source::Saved),
     ]);
 
-    // A WS-only source still tells us where the Hub is; derive the HTTP base
-    // from it instead of silently pairing it with the loopback default.
-    let hub_url = match (hub_url, ws_url.as_ref()) {
-        (Some(url), _) => Some(url),
-        (None, Some(ws)) => Some(ws.clone()),
-        (None, None) => None,
-    };
-
+    // Only an HTTP URL is a connection source now. A `ws_url` left in an old
+    // runtime-env.json is ignored; the Hub URL alone decides both endpoints.
     StartupConfig {
         hub_url: hub_url.or_else(|| Some(DEFAULT_HUB_URL.to_owned())),
-        ws_url,
         token,
         node_token: cli
             .node_token
             .clone()
             .or_else(|| env_string("PI_NEST_NODE_TOKEN"))
-            .or_else(|| env_string("PI_NEST_HUB_TOKEN"))
             .or_else(|| runtime_node_token(&runtime)),
         node_id: cli
             .node_id
@@ -175,6 +163,10 @@ pub fn load_startup() -> StartupConfig {
             .observer_model
             .clone()
             .or_else(|| runtime_string(&runtime, &["observerModel", "observer_model"])),
+        guard_mode: env_string("PI_NEST_NODE_GUARD_MODE")
+            .or_else(|| runtime_string(&runtime, &["guardMode", "guard_mode"])),
+        guard_allow: env_string("PI_NEST_NODE_GUARD_ALLOW")
+            .or_else(|| runtime_string(&runtime, &["guardAllow", "guard_allow"])),
         repo_root: cli
             .repo_root
             .clone()
@@ -215,7 +207,6 @@ fn first_of<const N: usize>(sources: [(Option<String>, Source); N]) -> (Option<S
 #[derive(Default)]
 struct CliArgs {
     hub_url: Option<String>,
-    ws_url: Option<String>,
     token: Option<String>,
     node_token: Option<String>,
     node_id: Option<String>,
@@ -238,7 +229,6 @@ fn cli_args() -> CliArgs {
         };
         match item {
             "--hub-url" => args.hub_url = next().map(str::to_owned),
-            "--ws-url" => args.ws_url = next().map(str::to_owned),
             "--token" => args.token = next().map(str::to_owned),
             "--node-token" => args.node_token = next().map(str::to_owned),
             "--node-id" => args.node_id = next().map(str::to_owned),
@@ -271,10 +261,6 @@ fn home_dir() -> Option<PathBuf> {
     env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(PathBuf::from))
-}
-
-fn runtime_env_path() -> Option<PathBuf> {
-    home_dir().map(|home| home.join(".pi-nest").join("runtime-env.json"))
 }
 
 fn saved_config_path() -> Option<PathBuf> {
@@ -333,16 +319,10 @@ fn runtime_ui_token(value: &Value) -> Option<String> {
 }
 
 fn runtime_node_token(value: &Value) -> Option<String> {
-    runtime_string(
-        value,
-        &[
-            "nodeToken",
-            "node_token",
-            "PI_NEST_NODE_TOKEN",
-            "PI_NEST_HUB_TOKEN",
-        ],
-    )
-    .or_else(|| {
+    // `PI_NEST_HUB_TOKEN` is deliberately not a fallback: that name is the
+    // Hub's server-side token list, and reading it here once sent the wrong
+    // credential to the node.
+    runtime_string(value, &["nodeToken", "node_token", "PI_NEST_NODE_TOKEN"]).or_else(|| {
         value
             .get("tokens")
             .and_then(Value::as_object)
@@ -386,6 +366,28 @@ pub fn settings_path() -> Option<PathBuf> {
     saved_config_path()
 }
 
+/// Where the node's bootstrap settings live; the guard policy is saved here.
+pub fn runtime_env_path() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(".pi-nest").join("runtime-env.json"))
+}
+
+/// The agent dir the local node should use, as the auth CLI reads it. The
+/// runtime-env file may name one; otherwise the node's default applies.
+pub fn agent_dir_override() -> Option<String> {
+    let runtime = read_runtime_env();
+    runtime_string(
+        &runtime,
+        &["agentDir", "agent_dir", "PI_NEST_NODE_AGENT_DIR"],
+    )
+}
+
+/// This machine's short name, for the local node's default id display.
+pub fn hostname_or_local() -> String {
+    env::var("COMPUTERNAME")
+        .or_else(|_| env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "local".to_owned())
+}
+
 fn read_stored_token() -> (Option<String>, Option<String>) {
     let credentials = rune::credentials::Credentials::system();
     match credentials.read(SERVICE) {
@@ -426,7 +428,7 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
     fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoints, String> {
+pub fn endpoints(hub_url: &str) -> Result<HubEndpoints, String> {
     let trimmed = hub_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("Hub URL が空です".to_owned());
@@ -439,7 +441,7 @@ pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoint
     let url =
         url::Url::parse(&with_scheme).map_err(|error| format!("Hub URL が不正です: {error}"))?;
     let scheme = url.scheme();
-    let (http_base, ws_default) = match scheme {
+    let (http_base, ws_url) = match scheme {
         "http" | "https" => {
             let mut base = url.clone();
             let path = base.path().trim_end_matches('/');
@@ -476,11 +478,6 @@ pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoint
         }
         other => return Err(format!("対応していない Hub URL のスキームです: {other}")),
     };
-    let ws_url = ws_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .unwrap_or(ws_default);
     Ok(HubEndpoints { http_base, ws_url })
 }
 
@@ -590,21 +587,21 @@ mod tests {
 
     #[test]
     fn derives_ws_from_http_with_a_prefix() {
-        let endpoints = endpoints("http://127.0.0.1:8080/pinest", None).unwrap();
+        let endpoints = endpoints("http://127.0.0.1:8080/pinest").unwrap();
         assert_eq!(endpoints.http_base, "http://127.0.0.1:8080/pinest");
         assert_eq!(endpoints.ws_url, "ws://127.0.0.1:8080/pinest/ws");
     }
 
     #[test]
     fn derives_http_from_ws() {
-        let endpoints = endpoints("wss://hub.example/ws", None).unwrap();
+        let endpoints = endpoints("wss://hub.example/ws").unwrap();
         assert_eq!(endpoints.http_base, "https://hub.example");
         assert_eq!(endpoints.ws_url, "wss://hub.example/ws");
     }
 
     #[test]
-    fn override_wins() {
-        let endpoints = endpoints("http://127.0.0.1:8080", Some("ws://127.0.0.1:9999/ws")).unwrap();
-        assert_eq!(endpoints.ws_url, "ws://127.0.0.1:9999/ws");
+    fn ws_suffix_is_not_duplicated() {
+        let endpoints = endpoints("http://127.0.0.1:8080").unwrap();
+        assert_eq!(endpoints.ws_url, "ws://127.0.0.1:8080/ws");
     }
 }

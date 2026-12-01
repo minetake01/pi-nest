@@ -815,17 +815,41 @@ fn composer(state: &AppState, k: &Kit) -> El {
     } else {
         "指示を入力…"
     };
-    // The model is chosen by the pi-node that runs the session; the bar says
-    // which one answered and offers no picker it could not honour.
+    // The model the session runs on. Pressing it opens the picker; the list
+    // comes from the owning node's `_hub/nodes.models`, and a switch rides the
+    // standard `session/set_config_option`. While a turn runs, the node would
+    // refuse it, so the picker does not open.
     let model = data
         .model
         .clone()
         .unwrap_or_else(|| "モデル不明".to_owned());
+    let session_id = data.summary.session_id.clone();
+    let picker_open = state.model_picker_open.as_deref() == Some(session_id.as_str());
+    let model_button = row()
+        .key("model-picker-button")
+        .role("button")
+        .label("モデルを選択")
+        .gap(space::S1)
+        .center_y()
+        .hit()
+        .disabled(running || closed || !state.ws_ready())
+        .on_press(move |s: &mut AppState| {
+            // Toggle; reopening for the same session re-fetches the list, so a
+            // credential added meanwhile shows without a restart.
+            if s.model_picker_open.as_deref() == Some(session_id.as_str()) {
+                s.model_picker_open = None;
+            } else {
+                s.model_picker_open = Some(session_id.clone());
+                s.request_models_for_picker();
+            }
+        })
+        .child(text(model.clone()).font(k.ty.small).color(k.c.text_muted))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.text_muted));
 
-    let box_ = col()
+    let mut box_ = col()
         .key("composer")
         .w(state.chat_width)
-        // ox-sizing: border-box with a 1pt border: the padding sits inside it.
+        // ox-sizing: border-box with a 1pt border: the padding sits inside it.
         .py(space::S3 + size::HAIRLINE)
         .px(space::S4 + size::HAIRLINE)
         .gap(0.0)
@@ -853,10 +877,13 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .h(26.0)
                 .gap(space::S3)
                 .center_y()
-                .child(text(model).font(k.ty.small).color(k.c.text_muted))
+                .child(model_button)
                 .child(spacer())
                 .child(button),
         );
+    if picker_open {
+        box_ = box_.child(crate::view::composer::model_picker(state, k));
+    }
     // A send that could not go says why right under the box it came from,
     // and when the Hub could not pick a node to resume on, offers the ones
     // that are online.

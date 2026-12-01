@@ -1213,16 +1213,9 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
                     if config.guard_allow.is_empty() {
                         "なし".to_owned()
                     } else {
-                        format!("{} 件", config.guard_allow.len())
+                        config.guard_allow.join(", ")
                     }
                 ),
-                measure::KV_KEY_OPS,
-                false,
-                k,
-            ))
-            .child(kv(
-                "blob 退避",
-                &format!("{} KiB 超", config.blob_threshold_bytes / 1024),
                 measure::KV_KEY_OPS,
                 false,
                 k,
@@ -1239,7 +1232,9 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
                 .unwrap_or(false)
         })
         .collect();
-    body = body.child(detail_head("実行中のセッション", None, k));
+    body =
+        body.child(models_panel(state, node, k))
+            .child(detail_head("実行中のセッション", None, k));
     if running.is_empty() {
         body = body.child(muted("実行中のセッションはありません".to_owned(), k));
     }
@@ -1333,9 +1328,101 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
     body
 }
 
-/// The drawing's Memory patch block: a heading with the scope and count, then
-/// each unit with what it replaces and the statement it rests on, whose
-/// source opens the session it was said in.
+/// The node's model and provider-auth panel. Read-only here: a credential is
+/// managed on the machine that stores it, so a remote node's list says what
+/// runs and never how to change it.
+fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
+    let mut block = col().w_full().gap(space::S1);
+    let open = state.node_models_open.as_deref() == Some(node.node_id.as_str());
+    let button_label = if open {
+        "閉じる"
+    } else {
+        "モデルと認証を読む"
+    };
+    let mut head = row().w_full().gap(space::S3).center_y();
+    head = head.child(
+        Button::new(button_label)
+            .variant(ButtonVariant::Outline)
+            .disabled(!node.online)
+            .on_press_tx({
+                let node_id = node.node_id.clone();
+                move |s: &mut AppState, tx| {
+                    if s.node_models_open.as_deref() == Some(node_id.as_str()) {
+                        s.node_models_open = None;
+                        return;
+                    }
+                    s.node_models_open = Some(node_id.clone());
+                    s.node_models = Err("読み込み中…".to_owned());
+                    s.request_node_models(node_id.clone());
+                    let _ = tx;
+                }
+            })
+            .build(k),
+    );
+    block = block
+        .child(detail_head("モデルと認証", None, k))
+        .child(head);
+    if !open {
+        return block;
+    }
+    match &state.node_models {
+        Err(error) => {
+            block = block.child(
+                text(error.clone())
+                    .font(k.ty.small)
+                    .color(k.c.warning.fg)
+                    .wrap_anywhere(),
+            );
+        }
+        Ok((models, providers)) => {
+            if providers.is_empty() {
+                block = block.child(muted(
+                    "利用できるモデルがありません。認証を設定してください。".to_owned(),
+                    k,
+                ));
+            }
+            for provider in providers {
+                let state_text = if provider.auth.configured {
+                    "接続済み"
+                } else {
+                    "未接続"
+                };
+                let source = provider
+                    .auth
+                    .source
+                    .clone()
+                    .unwrap_or_else(|| "—".to_owned());
+                block = block.child(kv(
+                    &format!("provider {}", provider.name),
+                    &format!("{state_text} · {source}"),
+                    measure::KV_KEY_OPS,
+                    false,
+                    k,
+                ));
+            }
+            for model in models.iter().take(12) {
+                let auth = if model.auth.configured {
+                    ""
+                } else {
+                    "（未接続）"
+                };
+                let thinking = if model.reasoning && !model.thinking_levels.is_empty() {
+                    format!(" · {}", model.thinking_levels.join("/"))
+                } else {
+                    String::new()
+                };
+                block = block.child(kv(
+                    &format!("model {}", model.id),
+                    &format!("{}{auth}{thinking}", model.name),
+                    measure::KV_KEY_OPS,
+                    false,
+                    k,
+                ));
+            }
+        }
+    }
+    block
+}
 fn memory_patch_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
     let puts: Vec<_> = run
         .memory_ops

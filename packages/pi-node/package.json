@@ -17,14 +17,18 @@
   "bin": {
     "pi-nest-node": "./dist/main.js"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.0",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@pi-nest/guard": "workspace:*",
     "@pi-nest/hub-sync": "workspace:*",
     "@pi-nest/memory": "workspace:*",
     "@pi-nest/observer": "workspace:*",
-    "@pi-nest/guard": "workspace:*",
     "@pi-nest/shared": "workspace:*",
     "ws": "^8.23.1"
   },

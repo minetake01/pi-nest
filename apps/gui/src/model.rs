@@ -116,8 +116,73 @@ pub struct NodeRuntime {
     pub guard_mode: String,
     #[serde(default)]
     pub guard_allow: Vec<String>,
+}
+
+/// One model a node can run, as `_hub/nodes.models` answered.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NodeModelInfo {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
     #[serde(default)]
-    pub blob_threshold_bytes: u64,
+    pub reasoning: bool,
+    #[serde(default)]
+    pub thinking_levels: Vec<String>,
+    #[serde(default)]
+    pub auth: NodeAuthInfo,
+}
+
+/// A provider's credential state. No secret ever reaches the client.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct NodeAuthInfo {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// Reads the `_hub/nodes.models` answer: the picker shows what the node can
+/// run right now, and the auth page shows the providers behind it.
+pub fn parse_nodes_models(
+    body: &[u8],
+) -> Result<(Vec<NodeModelInfo>, Vec<NodeProviderInfo>), String> {
+    let value: Value = serde_json::from_slice(body).map_err(|e| format!("models: {e}"))?;
+    let record = value
+        .as_object()
+        .ok_or_else(|| "models: result is not an object".to_owned())?;
+    let models = record
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|item| {
+                    serde_json::from_value::<NodeModelInfo>(item.clone())
+                        .map_err(|e| format!("models: {e}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))?;
+    let providers = record
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|item| {
+                    serde_json::from_value::<NodeProviderInfo>(item.clone())
+                        .map_err(|e| format!("providers: {e}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))?;
+    Ok((models, providers))
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct NodeProviderInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub auth: NodeAuthInfo,
 }
 
 /// Who may write a session right now, and with which fencing token.
@@ -1591,9 +1656,26 @@ impl SessionData {
                     },
                 );
             }
+            // The selection is a first-class part of the record: the chat bar
+            // and the trajectory both read it, and hiding it would make a
+            // thinking-level switch invisible next to the model switches.
+            "thinking_level_change" => {
+                let level = entry
+                    .get("thinkingLevel")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.push(
+                    event,
+                    "thinking-level",
+                    ItemKind::System {
+                        kind: "thinking_level_change".to_owned(),
+                        text: format!("Thinking: {level}"),
+                    },
+                );
+            }
             // These carry no conversation, but a silent drop is how the memory
             // core went missing; they are recorded as one faint line each.
-            "thinking_level_change" | "usage" | "label" | "context_edit" | "custom" => {
+            "usage" | "label" | "context_edit" | "custom" => {
                 self.push(
                     event,
                     "entry-record",

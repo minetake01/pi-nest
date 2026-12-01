@@ -385,3 +385,69 @@ fn composer_box(state: &AppState, composer: &NewSessionComposer, k: &Kit) -> El 
                 .child(send_button),
         )
 }
+
+/// The model list under the chat composer: one row per model the owning node
+/// reported, with the session's current selection checked. A press switches
+/// the session's model; the switch rides the standard `session/
+/// set_config_option`, so the change lands in the record like any other.
+pub fn model_picker(state: &AppState, k: &Kit) -> El {
+    let mut list = col()
+        .key("model-picker")
+        .w_full()
+        .pt(space::S1)
+        .gap(0.0)
+        .max_h(240.0);
+    match &state.model_picker_models {
+        Err(error) => {
+            list = list.child(
+                text(error.clone())
+                    .font(k.ty.small)
+                    .color(k.c.danger.fg)
+                    .wrap_anywhere(),
+            );
+        }
+        Ok(models) if models.is_empty() => {
+            list = list.child(
+                text("このノードが使えるモデルがありません。認証を設定してください。")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
+        Ok(models) => {
+            for model in models {
+                let value = format!("{}/{}", model.provider, model.id);
+                let on = model.auth.configured;
+                list = list.child(
+                    row()
+                        .key(format!("model-picker:{}", value))
+                        .role("button")
+                        .label(format!("モデル {value}"))
+                        .w_full()
+                        .h(size::ROW)
+                        .px(space::S3)
+                        .gap(space::S2)
+                        .center_y()
+                        .radius(radius::R1)
+                        .hover_fill(k.c.hover)
+                        .hit()
+                        .disabled(!on)
+                        .on_press(move |s: &mut AppState| {
+                            s.set_session_model(value.clone());
+                        })
+                        .child(text(model.name.clone()).font(k.ty.ui).color(if on {
+                            k.c.text_base
+                        } else {
+                            k.c.text_faint
+                        }))
+                        .child(spacer())
+                        .child(
+                            text(model.provider.clone())
+                                .font(k.ty.small)
+                                .color(k.c.text_faint),
+                        ),
+                );
+            }
+        }
+    }
+    list
+}

@@ -141,8 +141,21 @@ export class RevisionStore {
   }
 }
 
+/**
+ * What the host owns and passes to every harness composition, in-process or
+ * revision. The revision owns *which* plugins run; the host owns the operator's
+ * policy that applies across revisions.
+ */
+export interface HarnessHostOptions {
+  observerMode: "shadow" | "active";
+  /** `provider/model-id`; null uses the session model. */
+  observerModel: string | null;
+  logger?: (message: string) => void;
+}
+
 export type HarnessFactoryForContext = (
   context: SessionPluginContext,
+  hostOptions: HarnessHostOptions,
 ) => ExtensionFactory;
 
 function validateRevision(revision: string): void {
@@ -157,8 +170,8 @@ function validateRevision(revision: string): void {
 
 /**
  * A harness revision is a directory that owns the composition of its plugins,
- * not a single `hub-sync.js`. The host supplies the per-session context and the
- * revision decides which plugins to load from it.
+ * not a single `hub-sync.js`. The host supplies the per-session context plus
+ * its policy options and the revision decides which plugins to load from them.
  */
 export async function loadRevisionFactory(options: {
   harnessDir: string;
@@ -185,3 +198,4 @@ export async function loadRevisionFactory(options: {
   }
   return module.createHarnessExtension;
 }
+

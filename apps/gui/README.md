@@ -43,12 +43,25 @@ node directly.
 - Composer: `session/prompt` while idle, `_session/steering` while a turn is
   running, `session/cancel` via the Stop button. Enter sends, Shift+Enter adds a
   newline, and IME composition is respected.
+- Model picker: the model line under the composer opens the owning node's
+  model list, fetched through `_hub/nodes.models`; a choice rides the standard
+  `session/set_config_option` and applies to that session only. A running turn
+  disables it — the node would refuse the switch. The node's default model is
+  edited in the settings dialog's モデル page (`_hub/nodes.set_defaults`, no
+  restart), and the 認証 page shows each provider's credential state and can
+  add or remove a key on the local node: the key is typed into a dialog and
+  passed to the node's `auth set` child on stdin, so it never lands in a file
+  the GUI writes or a message the Hub sees.
+- The trajectory shows a thinking-level switch as its own record, next to the
+  model switches.
 - New sessions have no modal: with no session open the main pane is the
   composer screen itself. It picks the node, then the project — プロジェクトなし
   (the node mints a scratch workspace and the session may promote itself into a
   project later via `session_set_workspace`), an existing project, or a path —
   and the first message creates the session and goes out as its first turn.
 - Closed sessions are read-only in this version.
+- A guard or observer setting change restarts the local node; when sessions are
+  running on it, the dialog says how many and asks before it kills them.
 - `needs_human` is both said and delivered: an OS notification (Windows toast,
   macOS notification) when the window is not in front, and a click brings that
   session up. The notification carries the session id; the click reaches the app
@@ -62,17 +75,18 @@ node directly.
 
 Precedence:
 
-1. CLI: `--hub-url`, `--ws-url`, `--token`, `--session`, `--show-silent`,
+1. CLI: `--hub-url`, `--token`, `--session`, `--show-silent`,
    `--no-connect`, `--minimized`, `--no-local-node`, `--node-token`,
    `--node-id`, `--repo-root`, `--node-bin`
-2. Environment: `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_UI_TOKEN`,
+2. Environment: `PI_NEST_HUB_URL`, `PI_NEST_UI_TOKEN`,
    `PI_NEST_SHOW_SILENT`, `PI_NEST_NO_CONNECT`, `PI_NEST_NO_LOCAL_NODE`,
-   `PI_NEST_NODE_TOKEN`, `PI_NEST_HUB_TOKEN` (node token fallback),
+   `PI_NEST_NODE_TOKEN`,
    `PI_NEST_NODE_ID`, `PI_NEST_REPO_ROOT`, `PI_NEST_NODE_BIN`,
    `PI_NEST_NODE_STATE_DIR`, `PI_NEST_LOG_DIR`
 3. `~/.pi-nest/runtime-env.json` (`hubUrl` / `hub_url` / `PI_NEST_HUB_URL`,
-   `tokens.ui`, `tokens.node`, `ws_url`, `token`, `session_id`, `nodeId`,
-   `observerMode`, `observerModel`, `nodeStateDir`, `repoRoot`, `nodeBin`).
+   `tokens.ui`, `tokens.node`, `token`, `session_id`, `nodeId`,
+   `observerMode`, `observerModel`, `guardMode`, `guardAllow`,
+   `nodeStateDir`, `repoRoot`, `nodeBin`, `agentDir`).
    If no URL is present, a numeric `port` becomes
    `http://127.0.0.1:<port>`:
 
@@ -91,7 +105,8 @@ Precedence:
    `nodeId` is required when the node token carries a `node_id` binding and the
    Hub predates `GET /api/nodes/identity`. A current Hub reports the binding and
    the node adopts it before registration, so a matching config is still the
-   safest default but is no longer the only source.
+   safest default but is no longer the only source. A `ws_url` left by an older
+   build is ignored: both endpoints derive from the Hub URL.
 4. The settings dialog (⚙ in the sidebar footer): `%APPDATA%\PiNest\gui-config.json`
    holds the URL, the last session, whether to run the local node, the observer
    mode and model, step folding, the silent display, and notifications with or
@@ -105,9 +120,11 @@ The saved UI token is never written to the JSON file. In headless runs Rune's
 credential store is in-memory, so snapshots cannot expose it.
 
 The Hub UI token must have the `hub:ui` scope; the local node token
-(`tokens.node` / `PI_NEST_NODE_TOKEN` / `PI_NEST_HUB_TOKEN`) is kept separate
-and is never substituted with the UI token. The WS handshake uses
-`Authorization: Bearer <token>`; there is no query-string token.
+(`tokens.node` / `PI_NEST_NODE_TOKEN`) is kept separate
+and is never substituted with the UI token. `PI_NEST_HUB_TOKEN` is not a
+fallback for the node token — that name belongs to the Hub's server-side token
+list, and reading it here once sent the wrong credential to the node. The WS
+handshake uses `Authorization: Bearer <token>`; there is no query-string token.
 
 ## Requirements
 
@@ -164,10 +181,12 @@ it off. The GUI:
   `gui-<sanitized hostname>`. The fallback only works for unbound node tokens.
   A bound token is resolved through `GET /api/nodes/identity`; a Hub without
   that endpoint still requires the config to name the bound `node_id`.
-- Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_HUB_TOKEN`,
-  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, and the observer mode /
+- Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_TOKEN`,
+  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, the observer mode /
   model (the settings dialog's, else runtime-env `observerMode` / `observerModel`) as `PI_NEST_NODE_OBSERVER_MODE` /
-  `PI_NEST_NODE_OBSERVER_MODEL`. Other `PI_NEST_NODE_*` variables are inherited.
+  `PI_NEST_NODE_OBSERVER_MODEL`, and the guard policy (runtime-env `guardMode` /
+  `guardAllow`, editable in the settings dialog) as `PI_NEST_NODE_GUARD_MODE` /
+  `PI_NEST_NODE_GUARD_ALLOW`. Other `PI_NEST_NODE_*` variables are inherited.
 - Starts the child with `CREATE_NO_WINDOW` and immediately assigns it to a
   Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the job
   cannot be created or assigned, the child is killed and the local node does not

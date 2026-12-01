@@ -95,7 +95,6 @@ async function createHarnessRepo(): Promise<{
 
 function nodeConfig(options: {
   hubUrl: string;
-  wsUrl: string;
   stateDir: string;
   agentDir: string;
   harnessDir?: string;
@@ -103,28 +102,19 @@ function nodeConfig(options: {
 }): PiNodeConfig {
   return {
     hubUrl: options.hubUrl,
-    wsUrl: options.wsUrl,
     token: "node-token",
     nodeId: "node-a",
-    epoch: 1,
     hostOs: "linux",
     stateDir: options.stateDir,
     agentDir: options.agentDir,
     harnessDir: options.harnessDir ?? null,
     harnessRevision: options.harnessRevision ?? null,
-    treatTmpAsEphemeral: false,
     scratchDir: join(options.stateDir, "workspaces"),
-    heartbeatIntervalMs: 500,
     blobThresholdBytes: 256 * 1024,
     outboxMaxAttempts: 3,
     outboxBaseDelayMs: 10,
     memoryBlobPrefix: "memory/v1",
     observerMode: "shadow",
-    observerMaxSteers: 3,
-    observerTimeoutMs: 8000,
-    observerHistoryLimit: 20,
-    observerMaxUnits: 10,
-    observerMaxEvents: 10,
     observerModel: null,
     guardMode: "active",
     guardAllow: [],
@@ -252,7 +242,6 @@ describe("Phase 4 end-to-end", () => {
     const runtime = await PiNodeRuntime.create({
       config: nodeConfig({
         hubUrl: testHub.baseUrl,
-        wsUrl: testHub.wsUrl,
         stateDir: nodeDirectory,
         agentDir: join(nodeDirectory, "agent"),
       }),

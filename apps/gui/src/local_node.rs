@@ -126,12 +126,13 @@ pub struct NodeConfig {
     pub script: PathBuf,
     pub node_bin: String,
     pub hub_url: String,
-    pub ws_url: String,
     pub token: String,
     pub node_id: String,
     pub state_dir: Option<PathBuf>,
     pub observer_mode: Option<String>,
     pub observer_model: Option<String>,
+    pub guard_mode: Option<String>,
+    pub guard_allow: Option<String>,
     pub log_path: PathBuf,
 }
 
@@ -165,12 +166,13 @@ impl NodeConfig {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "node".to_owned()),
             hub_url: endpoints.http_base.clone(),
-            ws_url: endpoints.ws_url.clone(),
             token,
             node_id: node_id(startup.node_id.as_deref()),
             state_dir: startup.node_state_dir.clone().map(PathBuf::from),
             observer_mode: startup.observer_mode.clone(),
             observer_model: startup.observer_model.clone(),
+            guard_mode: startup.guard_mode.clone(),
+            guard_allow: startup.guard_allow.clone(),
             log_path: log_path(),
         })
     }
@@ -178,7 +180,6 @@ impl NodeConfig {
     pub fn env(&self) -> Vec<(String, String)> {
         let mut env = vec![
             ("PI_NEST_HUB_URL".to_owned(), self.hub_url.clone()),
-            ("PI_NEST_HUB_WS_URL".to_owned(), self.ws_url.clone()),
             ("PI_NEST_HUB_TOKEN".to_owned(), self.token.clone()),
             ("PI_NEST_NODE_ID".to_owned(), self.node_id.clone()),
         ];
@@ -193,6 +194,12 @@ impl NodeConfig {
         }
         if let Some(model) = &self.observer_model {
             env.push(("PI_NEST_NODE_OBSERVER_MODEL".to_owned(), model.clone()));
+        }
+        if let Some(mode) = &self.guard_mode {
+            env.push(("PI_NEST_NODE_GUARD_MODE".to_owned(), mode.clone()));
+        }
+        if let Some(allow) = &self.guard_allow {
+            env.push(("PI_NEST_NODE_GUARD_ALLOW".to_owned(), allow.clone()));
         }
         env
     }
@@ -474,6 +481,113 @@ pub fn log_path() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("pinest-gui").join("pi-node.log"))
 }
 
+/// The node binary and script the auth commands run against. The same
+/// resolution as the supervised node, so the credential lands in the dir the
+/// running node reads.
+fn auth_command(startup: &StartupConfig) -> Result<(PathBuf, PathBuf), String> {
+    let repo_root = repo_root(startup.repo_root.as_deref());
+    let script = repo_root
+        .join("packages")
+        .join("pi-node")
+        .join("dist")
+        .join("main.js");
+    if !script.is_file() {
+        return Err(format!(
+            "pi-node が見つかりません: {} (pnpm build が必要です)",
+            script.display()
+        ));
+    }
+    let node_bin = startup
+        .node_bin
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "node".to_owned());
+    Ok((PathBuf::from(node_bin), script))
+}
+
+impl crate::config::StartupConfig {
+    fn agent_dir_override(&self) -> Option<String> {
+        crate::config::agent_dir_override()
+    }
+}
+
+fn auth_env(startup: &crate::config::StartupConfig) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(dir) = &startup.node_state_dir {
+        env.push(("PI_NEST_NODE_STATE_DIR".to_owned(), dir.clone()));
+    }
+    if let Some(dir) = startup.agent_dir_override() {
+        env.push(("PI_NEST_NODE_AGENT_DIR".to_owned(), dir));
+    }
+    env
+}
+
+/**
+ * Runs `pi-nest-node auth set <provider>` with the key on stdin. The key
+ * never touches argv, the environment, or a file this app writes; the node's
+ * own credential storage locks and persists it.
+ */
+pub fn run_auth_set(provider: &str, key: &str) -> Result<(), String> {
+    let startup = startup_snapshot();
+    let (node_bin, script) = auth_command(&startup)?;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(&node_bin)
+        .arg(&script)
+        .arg("auth")
+        .arg("set")
+        .arg(provider)
+        .envs(auth_env(&startup))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("auth: {error}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(key.as_bytes())
+            .map_err(|error| format!("auth: {error}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("auth: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// Runs `pi-nest-node auth remove <provider>`.
+pub fn run_auth_remove(provider: &str) -> Result<(), String> {
+    let startup = startup_snapshot();
+    let (node_bin, script) = auth_command(&startup)?;
+    use std::process::{Command, Stdio};
+    let output = Command::new(&node_bin)
+        .arg(&script)
+        .arg("auth")
+        .arg("remove")
+        .arg(provider)
+        .envs(auth_env(&startup))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("auth: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// The startup config the auth commands need, re-read from the same sources
+/// the app started with. `StartupConfig` is not cloneable into a static, so a
+/// fresh read is simpler than threading it through.
+fn startup_snapshot() -> StartupConfig {
+    crate::config::load_startup()
+}
+
 pub fn backoff_seconds(attempt: u32) -> u64 {
     let index = attempt
         .saturating_sub(1)
@@ -577,12 +691,13 @@ mod tests {
             script: PathBuf::from("C:/repo/packages/pi-node/dist/main.js"),
             node_bin: "node".to_owned(),
             hub_url: "http://127.0.0.1:8080".to_owned(),
-            ws_url: "ws://127.0.0.1:8080/ws".to_owned(),
             token: "node-token".to_owned(),
             node_id: "gui-test".to_owned(),
             state_dir: Some(PathBuf::from("C:/state")),
             observer_mode: Some("active".to_owned()),
             observer_model: Some("provider/model".to_owned()),
+            guard_mode: Some("active".to_owned()),
+            guard_allow: Some("git.push".to_owned()),
             log_path: PathBuf::from("C:/logs/pi-node.log"),
         }
     }
@@ -599,22 +714,28 @@ mod tests {
             "provider/model".to_owned()
         )));
         assert!(!env.iter().any(|(key, _)| key == "PI_NEST_UI_TOKEN"));
+        assert!(!env.iter().any(|(key, _)| key == "PI_NEST_HUB_WS_URL"));
     }
 
     #[test]
-    fn observer_env_is_inherited_when_absent() {
+    fn observer_and_guard_env_is_inherited_when_absent() {
         let mut node = test_node();
         node.observer_mode = None;
         node.observer_model = None;
+        node.guard_mode = None;
+        node.guard_allow = None;
         let env = node.env();
-        assert!(
-            !env.iter()
-                .any(|(key, _)| key == "PI_NEST_NODE_OBSERVER_MODE")
-        );
-        assert!(
-            !env.iter()
-                .any(|(key, _)| key == "PI_NEST_NODE_OBSERVER_MODEL")
-        );
+        for key in [
+            "PI_NEST_NODE_OBSERVER_MODE",
+            "PI_NEST_NODE_OBSERVER_MODEL",
+            "PI_NEST_NODE_GUARD_MODE",
+            "PI_NEST_NODE_GUARD_ALLOW",
+        ] {
+            assert!(
+                !env.iter().any(|(name, _)| name == key),
+                "{key} should be inherited"
+            );
+        }
     }
 
     #[test]

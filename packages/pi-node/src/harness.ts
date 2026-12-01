@@ -14,6 +14,16 @@ import {
   createObserverExtension,
   type ObserverJudge,
 } from "@pi-nest/observer";
+import {
+  OBSERVER_HISTORY_LIMIT,
+  OBSERVER_MAX_EVENTS,
+  OBSERVER_MAX_STEERS,
+  OBSERVER_MAX_UNITS,
+  OBSERVER_TIMEOUT_MS,
+} from "./defaults.js";
+import type { HarnessHostOptions } from "./health.js";
+
+export type { HarnessHostOptions };
 
 export interface HarnessOptions {
   observerMode: "shadow" | "active";
@@ -52,6 +62,28 @@ export function withGuardExtension(
   return async (pi) => {
     await guard(pi);
     await factory(pi);
+  };
+}
+
+/**
+ * Turns the host's two operator-owned observer settings into a full option
+ * set. The numeric tuning lives here: the host owns the policy, the harness
+ * owns the heuristics.
+ */
+export function harnessOptionsFor(
+  host: { observerMode: "shadow" | "active"; observerModel: string | null },
+  extra?: { logger?: (message: string) => void; judge?: ObserverJudge },
+): HarnessOptions {
+  return {
+    observerMode: host.observerMode,
+    observerModel: host.observerModel,
+    observerMaxSteers: OBSERVER_MAX_STEERS,
+    observerTimeoutMs: OBSERVER_TIMEOUT_MS,
+    observerHistoryLimit: OBSERVER_HISTORY_LIMIT,
+    observerMaxUnits: OBSERVER_MAX_UNITS,
+    observerMaxEvents: OBSERVER_MAX_EVENTS,
+    ...(extra?.logger === undefined ? {} : { logger: extra.logger }),
+    ...(extra?.judge === undefined ? {} : { judge: extra.judge }),
   };
 }
 

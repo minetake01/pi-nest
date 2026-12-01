@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { INITIAL_EPOCH } from "./defaults.js";
 
 interface IdentityFile {
   version: 1;
@@ -20,9 +21,9 @@ export class NodeIdentityStore {
     this.epoch = epoch;
   }
 
-  static async open(stateDir: string, configuredEpoch: number): Promise<NodeIdentityStore> {
+  static async open(stateDir: string): Promise<NodeIdentityStore> {
     const path = join(stateDir, "node-identity.json");
-    let epoch = configuredEpoch;
+    let epoch = INITIAL_EPOCH;
     try {
       const raw = await readFile(path, "utf8");
       const parsed = JSON.parse(raw) as IdentityFile;
@@ -34,7 +35,7 @@ export class NodeIdentityStore {
         epoch = parsed.epoch;
       }
     } catch {
-      // First start or unreadable state: fall back to configuration.
+      // First start or unreadable state: start from the initial epoch.
     }
     const store = new NodeIdentityStore(path, epoch);
     await store.persist();

@@ -11,6 +11,8 @@ use rune::{AppHandle, FileDialogOptions, TextEdit, Tray, Tx, Waker};
 use serde_json::{Value, json};
 
 use crate::config::{self, HubEndpoints, StartupConfig};
+
+use crate::config::hostname_or_local;
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
     CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeSummary, Project, SessionData, SessionSummary,
@@ -92,15 +94,19 @@ pub enum OpsTab {
 pub enum SettingsSection {
     Connection,
     LocalNode,
+    Models,
+    Auth,
     Display,
     Notifications,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 5] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Connection,
         SettingsSection::LocalNode,
+        SettingsSection::Models,
+        SettingsSection::Auth,
         SettingsSection::Display,
         SettingsSection::Notifications,
         SettingsSection::About,
@@ -110,6 +116,8 @@ impl SettingsSection {
         match self {
             SettingsSection::Connection => "接続",
             SettingsSection::LocalNode => "ローカル pi-node",
+            SettingsSection::Models => "モデル",
+            SettingsSection::Auth => "プロバイダ認証",
             SettingsSection::Display => "表示",
             SettingsSection::Notifications => "通知",
             SettingsSection::About => "情報",
@@ -169,6 +177,18 @@ enum Pending {
     },
     Ownership {
         session_id: String,
+    },
+    /// `_hub/nodes.models` for the open picker or the ops panel.
+    NodeModels {
+        node_id: String,
+    },
+    /// `session/set_config_option`; the response carries the full option set.
+    SetConfigOption {
+        session_id: String,
+    },
+    /// `_hub/nodes.set_defaults`.
+    SetDefaults {
+        node_id: String,
     },
 }
 
@@ -264,6 +284,15 @@ pub struct AppState {
     pub settings: config::Settings,
     pub settings_error: Option<String>,
     pub observer_model_input: TextEdit,
+    pub guard_allow_input: TextEdit,
+    /// The default-model editor's text, as `provider/model-id`.
+    pub defaults_model_input: TextEdit,
+    /// The auth page's provider id field.
+    pub auth_provider_input: TextEdit,
+    /// The credential entry dialog's key field. Never saved, never logged.
+    pub credential_input: TextEdit,
+    /// The provider the credential dialog is entering a key for.
+    pub credential_provider: Option<String>,
     pub hub_url_input: TextEdit,
     pub token_input: TextEdit,
     pub token_warning: Option<String>,
@@ -342,6 +371,26 @@ pub struct AppState {
     next_ops_poll: f64,
     auto_select: Option<String>,
     explicit_session_missing: bool,
+    /// The session whose model picker is open, when one is.
+    pub model_picker_open: Option<String>,
+    /// The owning node's model list for the open picker, or why it could not
+    /// be read.
+    pub model_picker_models: Result<Vec<crate::model::NodeModelInfo>, String>,
+    /// Providers of the open picker's node, for the auth display.
+    pub model_picker_providers: Vec<crate::model::NodeProviderInfo>,
+    /// The ops node whose model/auth panel is open.
+    pub node_models_open: Option<String>,
+    pub node_models: Result<
+        (
+            Vec<crate::model::NodeModelInfo>,
+            Vec<crate::model::NodeProviderInfo>,
+        ),
+        String,
+    >,
+    /// The restart a settings change asked for, waiting for the operator to
+    /// agree to kill the sessions running on the local node.
+    pub restart_confirm: Option<String>,
+    pub node_models_inflight: bool,
     pub fixture: bool,
     pub settled: bool,
 }
@@ -358,7 +407,7 @@ impl AppState {
             .hub_url
             .clone()
             .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
-        let endpoints = config::endpoints(&hub_url, startup.ws_url.as_deref()).ok();
+        let endpoints = config::endpoints(&hub_url).ok();
         let token = startup.token.clone().unwrap_or_default();
         let show_settings = token.trim().is_empty();
         let local_node_status = if mode.verification {
@@ -391,6 +440,11 @@ impl AppState {
             observer_model_input: TextEdit::new(
                 startup.settings.observer_model.clone().unwrap_or_default(),
             ),
+            guard_allow_input: TextEdit::new(startup.guard_allow.clone().unwrap_or_default()),
+            defaults_model_input: TextEdit::new(""),
+            auth_provider_input: TextEdit::new(""),
+            credential_input: TextEdit::new("").secure(),
+            credential_provider: None,
             settings: startup.settings.clone(),
             settings_error: None,
             token,
@@ -453,6 +507,13 @@ impl AppState {
             next_ops_poll: 0.0,
             auto_select: startup.session_id.clone(),
             explicit_session_missing: false,
+            model_picker_open: None,
+            model_picker_models: Ok(Vec::new()),
+            model_picker_providers: Vec::new(),
+            node_models_open: None,
+            node_models: Ok((Vec::new(), Vec::new())),
+            restart_confirm: None,
+            node_models_inflight: false,
             fixture: false,
             settled: false,
         }
@@ -504,7 +565,7 @@ impl AppState {
 
     fn connect_now(&mut self) -> bool {
         let hub_url = self.hub_url_input.text.trim().to_owned();
-        let endpoints = match config::endpoints(&hub_url, self.startup.ws_url.as_deref()) {
+        let endpoints = match config::endpoints(&hub_url) {
             Ok(endpoints) => endpoints,
             Err(error) => {
                 self.connect_error = Some(error);
@@ -692,7 +753,7 @@ impl AppState {
         self.settings.observer_mode = mode.clone();
         self.startup.observer_mode = mode;
         self.save_settings();
-        self.rebuild_local_node();
+        self.confirm_restart_with_running("observer 設定の変更");
     }
 
     pub fn apply_observer_model(&mut self) {
@@ -701,7 +762,107 @@ impl AppState {
         self.settings.observer_model = model.clone();
         self.startup.observer_model = model;
         self.save_settings();
-        self.rebuild_local_node();
+        self.confirm_restart_with_running("observer モデルの変更");
+    }
+
+    /// The guard's policy for the local node: what it blocks and what the
+    /// operator explicitly allows. A change restarts the node; guard is a
+    /// safety control, so the restart asks first and the new policy shows in
+    /// the ops screen the moment the node reports it.
+    pub fn set_guard_mode(&mut self, mode: String) {
+        self.startup.guard_mode = Some(mode);
+        if let Err(error) = self.save_guard_to_runtime_env() {
+            self.settings_error = Some(error);
+            return;
+        }
+        self.confirm_restart_with_running("guard モードの変更");
+    }
+
+    pub fn apply_guard_allow(&mut self) {
+        let allow =
+            Some(self.guard_allow_input.text.trim().to_owned()).filter(|value| !value.is_empty());
+        self.startup.guard_allow = allow;
+        if let Err(error) = self.save_guard_to_runtime_env() {
+            self.settings_error = Some(error);
+            return;
+        }
+        self.confirm_restart_with_running("guard 許可一覧の変更");
+    }
+
+    /// Persists the guard settings to the runtime-env file the node reads at
+    /// start. They are policy, not display preference, so they live beside the
+    /// node's other bootstrap settings rather than in this window's config.
+    fn save_guard_to_runtime_env(&mut self) -> Result<(), String> {
+        let Some(path) = crate::config::runtime_env_path() else {
+            return Err("保存先 (home) が決まりません".to_owned());
+        };
+        let mut value: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !value.is_object() {
+            value = serde_json::json!({});
+        }
+        match &self.startup.guard_mode {
+            Some(mode) => value["guardMode"] = serde_json::json!(mode),
+            None => {
+                value.as_object_mut().map(|o| o.remove("guardMode"));
+            }
+        }
+        match &self.startup.guard_allow {
+            Some(allow) => value["guardAllow"] = serde_json::json!(allow),
+            None => {
+                value.as_object_mut().map(|o| o.remove("guardAllow"));
+            }
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&value).unwrap_or_default(),
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// A settings change needs a node restart. Sessions running on the local
+    /// node die with it, so the person agrees first; with none, it is silent.
+    fn confirm_restart_with_running(&mut self, reason: &str) {
+        let running = self.local_node_running_sessions();
+        if running == 0 {
+            self.restart_local_node();
+            return;
+        }
+        self.restart_confirm = Some(format!(
+            "{reason}にはローカル pi-node の再起動が必要です。このノードで実行中のセッション {running} 件が強制終了されます。再起動しますか？"
+        ));
+    }
+
+    /// Sessions the local node owns, from the last sessions poll.
+    fn local_node_running_sessions(&self) -> usize {
+        let Some(node_id) = self.startup.node_id.as_deref().map(str::to_owned) else {
+            return 0;
+        };
+        self.sessions
+            .iter()
+            .filter(|session| session.node_id == node_id)
+            .filter(|session| {
+                self.data
+                    .get(&session.session_id)
+                    .map(|data| data.running || data.summary.status == "active")
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    /// The operator agreed: kill the sessions and restart.
+    pub fn confirm_restart(&mut self) {
+        self.restart_confirm = None;
+        self.restart_local_node();
+    }
+
+    pub fn cancel_restart(&mut self) {
+        self.restart_confirm = None;
     }
 
     pub fn set_notify(&mut self, on: bool) {
@@ -1003,6 +1164,52 @@ impl AppState {
                 }
                 true
             }
+            Pending::NodeModels { node_id } => {
+                self.node_models_inflight = false;
+                match crate::model::parse_nodes_models(result.to_string().as_bytes()) {
+                    Ok((models, providers)) => {
+                        // The chat picker and the ops panel read different
+                        // slots, whichever asked.
+                        if self.model_picker_open.is_some() {
+                            self.model_picker_models = Ok(models.clone());
+                            self.model_picker_providers = providers.clone();
+                        }
+                        if self.node_models_open.as_deref() == Some(node_id.as_str()) {
+                            self.node_models = Ok((models, providers));
+                        }
+                    }
+                    Err(error) => {
+                        if self.model_picker_open.is_some() {
+                            self.model_picker_models = Err(error.clone());
+                        }
+                        if self.node_models_open.as_deref() == Some(node_id.as_str()) {
+                            self.node_models = Err(error);
+                        }
+                    }
+                }
+                true
+            }
+            Pending::SetConfigOption { session_id } => {
+                // The response carries the full option set; the picker's
+                // current value follows it rather than a local guess.
+                if let Some(options) = result.get("configOptions")
+                    && let Some(current) = options
+                        .as_array()
+                        .and_then(|list| list.first())
+                        .and_then(|first| first.get("currentValue"))
+                        .and_then(|v| v.as_str())
+                    && let Some(data) = self.data.get_mut(&session_id)
+                {
+                    data.model = Some(current.to_owned());
+                }
+                self.composer_error = None;
+                true
+            }
+            Pending::SetDefaults { node_id } => {
+                self.last_error = None;
+                let _ = node_id;
+                true
+            }
         }
     }
 
@@ -1117,6 +1324,22 @@ impl AppState {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.error = Some(format!("実行権を確認できませんでした: {message}"));
                 }
+            }
+            Pending::NodeModels { node_id } => {
+                self.node_models_inflight = false;
+                if self.model_picker_open.is_some() {
+                    self.model_picker_models = Err(message.clone());
+                }
+                if self.node_models_open.as_deref() == Some(node_id.as_str()) {
+                    self.node_models = Err(message);
+                }
+            }
+            Pending::SetConfigOption { session_id } => {
+                self.composer_error = Some(format!("モデルを変えられませんでした: {message}"));
+                let _ = session_id;
+            }
+            Pending::SetDefaults { .. } => {
+                self.last_error = Some(format!("既定モデルを保存できませんでした: {message}"));
             }
         }
         true
@@ -1761,6 +1984,23 @@ impl AppState {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.error = Some("実行権の確認がタイムアウトしました".to_owned());
                 }
+            }
+            Pending::NodeModels { .. } => {
+                self.node_models_inflight = false;
+                if self.model_picker_open.is_some() {
+                    self.model_picker_models =
+                        Err("モデル一覧の取得がタイムアウトしました".to_owned());
+                }
+                if let Some(node) = self.node_models_open.clone() {
+                    self.node_models = Err("モデル一覧の取得がタイムアウトしました".to_owned());
+                    let _ = node;
+                }
+            }
+            Pending::SetConfigOption { .. } => {
+                self.composer_error = Some("モデルの変更がタイムアウトしました".to_owned());
+            }
+            Pending::SetDefaults { .. } => {
+                self.last_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
             }
         }
     }
@@ -3006,6 +3246,155 @@ impl AppState {
         if id.is_some() {
             self.mark_inbox_dirty();
         }
+    }
+
+    /// Fetches the owning node's models for the open chat picker.
+    pub fn request_models_for_picker(&mut self) {
+        let Some(session_id) = self.model_picker_open.clone() else {
+            return;
+        };
+        let Some(node_id) = self
+            .data
+            .get(&session_id)
+            .map(|data| data.summary.node_id.clone())
+        else {
+            self.model_picker_models = Err("このセッションのノードが分かりません".to_owned());
+            return;
+        };
+        self.request_node_models(node_id);
+    }
+
+    /// Fetches one node's models and provider auth states.
+    pub fn request_node_models(&mut self, node_id: String) {
+        if self.node_models_inflight {
+            return;
+        }
+        self.node_models_inflight = true;
+        let id = self.send_request(
+            protocol::NODES_MODELS,
+            json!({ "node_id": node_id }),
+            Pending::NodeModels {
+                node_id: node_id.clone(),
+            },
+            Some(Duration::from_secs(20)),
+        );
+        if id.is_none() {
+            self.node_models_inflight = false;
+        }
+    }
+
+    /// Switches the open session's model. Session-scoped on purpose: the
+    /// default lives in the node's settings, edited from the settings screen.
+    pub fn set_session_model(&mut self, model: String) {
+        let Some(session_id) = self.model_picker_open.clone() else {
+            return;
+        };
+        self.model_picker_open = None;
+        self.send_request(
+            protocol::SESSION_SET_CONFIG_OPTION,
+            json!({
+                "sessionId": session_id,
+                "configId": "pi-nest/model",
+                "value": model,
+            }),
+            Pending::SetConfigOption { session_id },
+            Some(Duration::from_secs(30)),
+        );
+    }
+
+    /// Saves the node's default model and thinking level.
+    pub fn set_node_defaults(
+        &mut self,
+        node_id: String,
+        model: String,
+        thinking_level: Option<String>,
+    ) {
+        let mut params = json!({ "node_id": node_id, "model": model });
+        if let Some(level) = thinking_level {
+            params["thinking_level"] = json!(level);
+        }
+        self.send_request(
+            protocol::NODES_SET_DEFAULTS,
+            params,
+            Pending::SetDefaults { node_id },
+            Some(Duration::from_secs(20)),
+        );
+    }
+
+    /// Applies the models page's default-model field to the local node.
+    pub fn apply_default_model(&mut self) {
+        let model = self.defaults_model_input.text.trim().to_owned();
+        if model.is_empty() {
+            self.settings_error = Some("provider/model の形で入力してください".to_owned());
+            return;
+        }
+        let node_id = self
+            .startup
+            .node_id
+            .clone()
+            .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
+        self.set_node_defaults(node_id, model, None);
+    }
+
+    /// Opens the key-entry dialog for one provider. The key goes to the child
+    /// process's stdin and nowhere else.
+    pub fn open_credential_prompt(&mut self, _tx: &mut Tx) {
+        let provider = self.auth_provider_input.text.trim().to_owned();
+        if provider.is_empty() {
+            self.settings_error = Some("プロバイダ id を入力してください".to_owned());
+            return;
+        }
+        self.credential_provider = Some(provider);
+        self.credential_input = TextEdit::new("").secure();
+        self.settings_error = None;
+    }
+
+    /// Runs the node's `auth set` with the typed key on stdin. The child runs
+    /// against the local agent dir; the key is not written to any file here.
+    pub fn submit_credential(&mut self) {
+        let Some(provider) = self.credential_provider.take() else {
+            return;
+        };
+        let key = self.credential_input.text.clone();
+        self.credential_input = TextEdit::new("").secure();
+        if key.trim().is_empty() {
+            self.settings_error = Some("キーが空です".to_owned());
+            return;
+        }
+        if let Err(error) = crate::local_node::run_auth_set(&provider, &key) {
+            self.settings_error = Some(format!("認証を保存できませんでした: {error}"));
+            return;
+        }
+        // The running node (if any) refreshes from disk on its next listing;
+        // ask for it now so the page reflects the new credential.
+        self.auth_provider_input = TextEdit::new("");
+        let node_id = self
+            .startup
+            .node_id
+            .clone()
+            .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
+        self.node_models = Err("読み込み中…".to_owned());
+        self.request_node_models(node_id);
+    }
+
+    pub fn cancel_credential(&mut self) {
+        self.credential_provider = None;
+        self.credential_input = TextEdit::new("").secure();
+    }
+
+    /// Removes a local provider's stored credential through the auth CLI.
+    pub fn remove_provider_credential(&mut self, provider: String, _tx: &mut Tx) {
+        if let Err(error) = crate::local_node::run_auth_remove(&provider) {
+            self.settings_error = Some(format!("認証を削除できませんでした: {error}"));
+            return;
+        }
+        let node_id = self
+            .startup
+            .node_id
+            .clone()
+            .unwrap_or_else(|| format!("gui-{}", hostname_or_local()));
+        self.node_models = Err("読み込み中…".to_owned());
+        self.request_node_models(node_id);
     }
 
     /// A notification click brings the session it was about to the front.

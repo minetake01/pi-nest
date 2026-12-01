@@ -52,6 +52,8 @@ export const ACP_EXTENSION_METHODS = {
   sessionsSubscribe: "_hub/sessions.subscribe",
   sessionsOwnership: "_hub/sessions.ownership",
   nodesChanged: "_hub/nodes.changed",
+  nodesModels: "_hub/nodes.models",
+  nodesSetDefaults: "_hub/nodes.set_defaults",
   sessionSteering: "_session/steering",
   sessionSetWorkspace: "_session/set_workspace",
   sessionSetTitle: "_session/set_title",
@@ -71,6 +73,8 @@ export const ACP_EXTENSION_REQUESTS = [
   ACP_EXTENSION_METHODS.sessionsClaim,
   ACP_EXTENSION_METHODS.sessionsSubscribe,
   ACP_EXTENSION_METHODS.sessionsOwnership,
+  ACP_EXTENSION_METHODS.nodesModels,
+  ACP_EXTENSION_METHODS.nodesSetDefaults,
   ACP_EXTENSION_METHODS.sessionSteering,
   ACP_EXTENSION_METHODS.sessionSetWorkspace,
   ACP_EXTENSION_METHODS.sessionSetTitle,
@@ -111,7 +115,6 @@ export interface NodeRuntimeConfig {
   observer_model: string | null;
   guard_mode: "active" | "shadow";
   guard_allow: string[];
-  blob_threshold_bytes: number;
 }
 
 export interface NodeRegisterParams {
@@ -201,6 +204,11 @@ export interface SessionsCreateParams {
   node_id: string;
   local_path?: string;
   project_id?: string;
+  /**
+   * `provider/model-id` for the session's first turn. Applied at creation, so
+   * the canonical log records one selection instead of two.
+   */
+  model?: string;
 }
 
 export interface SessionsCreateResult {
@@ -210,6 +218,8 @@ export interface SessionsCreateResult {
   /** The directory the node actually runs the session in. */
   cwd: string;
   generation: number;
+  /** The session's model and thought level, as the node advertises them. */
+  config_options?: SessionConfigOption[];
 }
 
 /**
@@ -518,11 +528,6 @@ function parseRuntimeConfig(
       "shadow",
     ]),
     guard_allow: expectStringArray(record["guard_allow"], `${path}.guard_allow`),
-    blob_threshold_bytes: expectInteger(
-      record["blob_threshold_bytes"],
-      `${path}.blob_threshold_bytes`,
-      { min: 0 },
-    ),
   };
 }
 
@@ -730,6 +735,7 @@ export function parseSessionsCreateParams(
     );
   }
 
+  const model = record["model"];
   return {
     node_id: nodeId,
     ...(localPath === undefined
@@ -738,6 +744,9 @@ export function parseSessionsCreateParams(
     ...(projectId === undefined
       ? {}
       : { project_id: expectString(projectId, `${path}.project_id`) }),
+    ...(model === undefined
+      ? {}
+      : { model: expectModelReference(model, `${path}.model`) }),
   };
 }
 
@@ -746,6 +755,7 @@ export function parseSessionsCreateResult(
   path = "result",
 ): SessionsCreateResult {
   const record = expectRecord(value, path);
+  const configOptions = record["config_options"];
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
     node_id: expectString(record["node_id"], `${path}.node_id`),
@@ -759,6 +769,50 @@ export function parseSessionsCreateResult(
       `${path}.generation`,
       { min: 1 },
     ),
+    ...(configOptions === undefined
+      ? {}
+      : {
+          config_options: expectArray(
+            configOptions,
+            `${path}.config_options`,
+          ).map((option, index) =>
+            parseSessionConfigOption(
+              option,
+              `${path}.config_options[${index}]`,
+            ),
+          ),
+        }),
+  };
+}
+
+/** Validates one `SessionConfigOption` as the node advertises it. */
+export function parseSessionConfigOption(
+  value: unknown,
+  path = "config_option",
+): SessionConfigOption {
+  const record = expectRecord(value, path);
+  const options = expectArray(record["options"], `${path}.options`).map(
+    (option, index) => {
+      const entry = expectRecord(option, `${path}.options[${index}]`);
+      return {
+        value: expectString(entry["value"], `${path}.options[${index}].value`),
+        name: expectString(entry["name"], `${path}.options[${index}].name`),
+      };
+    },
+  );
+  return {
+    id: expectString(record["id"], `${path}.id`),
+    type: "select",
+    category: expectEnum(record["category"], `${path}.category`, [
+      "model",
+      "thought_level",
+    ]) as SessionConfigOption["category"],
+    name: expectString(record["name"], `${path}.name`),
+    currentValue: expectString(
+      record["currentValue"],
+      `${path}.currentValue`,
+    ),
+    options,
   };
 }
 
@@ -943,6 +997,220 @@ export function parseProxyNeedsHumanNotification(
     ...(options === undefined
       ? {}
       : { options: expectStringArray(options, `${path}.options`) }),
+  };
+}
+
+/**
+ * One model a node can run, with its thinking levels and whether the provider
+ * has working credentials. No secret ever crosses the Hub; `auth.source` only
+ * names where the credential lives.
+ */
+export interface NodeModelInfo {
+  provider: string;
+  id: string;
+  name: string;
+  reasoning: boolean;
+  thinking_levels: string[];
+  auth: NodeProviderAuthInfo;
+}
+
+export interface NodeProviderAuthInfo {
+  configured: boolean;
+  /** `stored` / `runtime` / `environment` / `models_json_key` / … */
+  source: string | null;
+}
+
+export interface NodeProviderInfo {
+  id: string;
+  name: string;
+  auth: NodeProviderAuthInfo;
+}
+
+/** The session's own config options, in the ACP `SessionConfigOption` shape. */
+export interface SessionConfigOption {
+  id: string;
+  type: "select";
+  category: "model" | "thought_level";
+  name: string;
+  description?: string;
+  currentValue: string;
+  options: Array<{ value: string; name: string }>;
+}
+
+export interface NodesModelsParams {
+  node_id: string;
+}
+
+export interface NodesModelsResult {
+  models: NodeModelInfo[];
+  providers: NodeProviderInfo[];
+}
+
+export interface NodesSetDefaultsParams {
+  node_id: string;
+  /** `provider/model-id`. */
+  model: string;
+  thinking_level?: string;
+}
+
+export interface NodesSetDefaultsResult {
+  provider: string;
+  model: string;
+  thinking_level: string | null;
+}
+
+/** `pi-nest/model` / `pi-nest/thought_level` — the two config option ids the
+ * node advertises. A select `session/set_config_option` dispatches on them. */
+export const SESSION_CONFIG_MODEL_ID = "pi-nest/model";
+export const SESSION_CONFIG_THOUGHT_LEVEL_ID = "pi-nest/thought_level";
+
+const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+/**
+ * Parses `provider/model-id`. A bare id without a slash is rejected, so a
+ * model can never be confused with a provider.
+ */
+export function parseModelReference(
+  value: string,
+  path: string,
+): { provider: string; modelId: string } {
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash === value.length - 1) {
+    throw new ValidationError(path, 'must be "provider/model-id"');
+  }
+  return {
+    provider: value.slice(0, slash),
+    modelId: value.slice(slash + 1),
+  };
+}
+
+/** A string that must be a `provider/model-id` reference. */
+function expectModelReference(value: unknown, path: string): string {
+  const text = expectString(value, path);
+  parseModelReference(text, path);
+  return text;
+}
+
+function parseAuthInfo(
+  value: unknown,
+  path: string,
+): NodeProviderAuthInfo {
+  const record = expectRecord(value, path);
+  const source = record["source"];
+  return {
+    configured: expectBoolean(record["configured"], `${path}.configured`),
+    ...(source === undefined || source === null
+      ? { source: null }
+      : { source: expectString(source, `${path}.source`) }),
+  };
+}
+
+export function parseNodeModelInfo(
+  value: unknown,
+  path = "model",
+): NodeModelInfo {
+  const record = expectRecord(value, path);
+  const thinking = expectStringArray(
+    record["thinking_levels"],
+    `${path}.thinking_levels`,
+  );
+  for (const level of thinking) {
+    if (!(THINKING_LEVELS as readonly string[]).includes(level)) {
+      throw new ValidationError(
+        `${path}.thinking_levels`,
+        `unknown thinking level "${level}"`,
+      );
+    }
+  }
+  return {
+    provider: expectString(record["provider"], `${path}.provider`),
+    id: expectString(record["id"], `${path}.id`),
+    name: expectString(record["name"], `${path}.name`),
+    reasoning: expectBoolean(record["reasoning"], `${path}.reasoning`),
+    thinking_levels: thinking,
+    auth: parseAuthInfo(record["auth"], `${path}.auth`),
+  };
+}
+
+export function parseNodesModelsParams(
+  value: unknown,
+  path = "params",
+): NodesModelsParams {
+  const record = expectRecord(value, path);
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+  };
+}
+
+export function parseNodesModelsResult(
+  value: unknown,
+  path = "result",
+): NodesModelsResult {
+  const record = expectRecord(value, path);
+  return {
+    models: expectArray(record["models"], `${path}.models`).map(
+      (model, index) => parseNodeModelInfo(model, `${path}.models[${index}]`),
+    ),
+    providers: expectArray(record["providers"], `${path}.providers`).map(
+      (provider, index) => {
+        const entry = expectRecord(provider, `${path}.providers[${index}]`);
+        return {
+          id: expectString(entry["id"], `${path}.providers[${index}].id`),
+          name: expectString(entry["name"], `${path}.providers[${index}].name`),
+          auth: parseAuthInfo(
+            entry["auth"],
+            `${path}.providers[${index}].auth`,
+          ),
+        };
+      },
+    ),
+  };
+}
+
+export function parseNodesSetDefaultsParams(
+  value: unknown,
+  path = "params",
+): NodesSetDefaultsParams {
+  const record = expectRecord(value, path);
+  const model = expectString(record["model"], `${path}.model`);
+  parseModelReference(model, `${path}.model`);
+  const thinkingLevel = record["thinking_level"];
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    model,
+    ...(thinkingLevel === undefined
+      ? {}
+      : {
+          thinking_level: expectEnum(
+            thinkingLevel,
+            `${path}.thinking_level`,
+            THINKING_LEVELS,
+          ),
+        }),
+  };
+}
+
+export function parseNodesSetDefaultsResult(
+  value: unknown,
+  path = "result",
+): NodesSetDefaultsResult {
+  const record = expectRecord(value, path);
+  const model = expectString(record["model"], `${path}.model`);
+  const thinkingLevel = record["thinking_level"];
+  return {
+    provider: expectString(record["provider"], `${path}.provider`),
+    model,
+    ...(thinkingLevel === null || thinkingLevel === undefined
+      ? { thinking_level: null }
+      : { thinking_level: expectString(thinkingLevel, `${path}.thinking_level`) }),
   };
 }
 

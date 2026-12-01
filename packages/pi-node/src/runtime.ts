@@ -1,18 +1,29 @@
 import { join } from "node:path";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import {
+  ModelRuntime,
+  SettingsManager,
+  type ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
+import type { Api } from "@earendil-works/pi-ai";
 import type { GuardExtensionOptions } from "@pi-nest/guard";
 import {
   ACP_EXTENSION_METHODS,
   HubHttpClient,
   type MemoryProvider,
   type NodeProbeReport,
+  type NodesModelsResult,
   type ProxyNotifier,
   type SessionPluginContext,
 } from "@pi-nest/shared";
 import { BlobMemoryProvider } from "@pi-nest/memory";
 import type { ObserverJudge } from "@pi-nest/observer";
 import { AcpBridge } from "./acp-bridge.js";
-import { loadNodeConfig, type PiNodeConfig } from "./config.js";
+import { loadNodeConfig, deriveWsUrl, type PiNodeConfig } from "./config.js";
+import {
+  NODE_HEARTBEAT_INTERVAL_MS,
+  TREAT_TMP_AS_EPHEMERAL,
+} from "./defaults.js";
 import {
   loadRevisionFactory,
   RevisionStore,
@@ -21,8 +32,9 @@ import {
 import { NodeIdentityStore } from "./identity.js";
 import {
   createHarnessExtension,
+  harnessOptionsFor,
   withGuardExtension,
-  type HarnessOptions,
+  type HarnessHostOptions,
 } from "./harness.js";
 import {
   ProjectResolver,
@@ -30,6 +42,14 @@ import {
 } from "./project-resolver.js";
 import { SessionRuntime } from "./sessions.js";
 import { NodeTransport } from "./ws-client.js";
+
+/**
+ * Global-scope view of the agent settings file. Project settings are beside
+ * the point for a node-wide default, and project trust is off in harness dirs.
+ */
+function defaultSettings(agentDir: string): SettingsManager {
+  return SettingsManager.create(process.cwd(), agentDir);
+}
 
 export interface PiNodeRuntimeOptions {
   config?: PiNodeConfig;
@@ -122,12 +142,16 @@ export class PiNodeRuntime {
     const resolver = new ProjectResolver({
       client,
       mapPath: join(config.stateDir, "projects.json"),
-      treatTmpAsEphemeral: config.treatTmpAsEphemeral,
+      treatTmpAsEphemeral: TREAT_TMP_AS_EPHEMERAL,
     });
-    const identity = await NodeIdentityStore.open(
-      config.stateDir,
-      config.epoch,
-    );
+    const identity = await NodeIdentityStore.open(config.stateDir);
+    // One model/auth runtime per agent dir, shared by every session. Sessions
+    // would otherwise each snapshot the credentials at their own creation, and
+    // a credential added later would not reach the older ones.
+    const modelRuntime = await ModelRuntime.create({
+      authPath: join(config.agentDir, "auth.json"),
+    });
+    await modelRuntime.refresh({ allowNetwork: false });
     const revisions =
       config.harnessDir === null || options.pluginFactory !== undefined
         ? null
@@ -136,22 +160,111 @@ export class PiNodeRuntime {
             config.harnessRevision!,
           );
 
-    const harnessOptions: HarnessOptions = {
+    /**
+     * Rebuilds the provider composition from the files on disk. Called before
+     * a model listing and after an `auth` CLI run, so a credential written
+     * while the node is up appears without a restart.
+     */
+    const refreshModels = async (): Promise<void> => {
+      await modelRuntime.refresh({ allowNetwork: false });
+    };
+    const resolveModel = (provider: string, modelId: string): Model<Api> => {
+      const model = modelRuntime.getModel(provider, modelId);
+      if (model === undefined) {
+        throw new Error(`Unknown model ${provider}/${modelId}`);
+      }
+      if (!modelRuntime.hasConfiguredAuth(provider)) {
+        throw new Error(`No credentials for provider ${provider}`);
+      }
+      return model;
+    };
+    const nodeModels = async (): Promise<NodesModelsResult> => {
+      await refreshModels();
+      const models = modelRuntime.getAvailableSnapshot();
+      const providers = new Map<
+        string,
+        NodesModelsResult["providers"][number]
+      >();
+      for (const model of models) {
+        if (!providers.has(model.provider)) {
+          const status = modelRuntime.getProviderAuthStatus(model.provider);
+          providers.set(model.provider, {
+            id: model.provider,
+            name: model.provider,
+            auth: {
+              configured: status.configured,
+              source: status.source ?? null,
+            },
+          });
+        }
+      }
+      return {
+        models: models.map((model) => ({
+          provider: model.provider,
+          id: model.id,
+          name: model.name,
+          reasoning: model.reasoning === true,
+          thinking_levels: [...getSupportedThinkingLevels(model)],
+          auth: {
+            configured: modelRuntime.hasConfiguredAuth(model.provider),
+            source:
+              modelRuntime.getProviderAuthStatus(model.provider).source ?? null,
+          },
+        })),
+        providers: [...providers.values()],
+      };
+    };
+    const availableModels = () =>
+      modelRuntime.getAvailableSnapshot().map((model) => ({
+        provider: model.provider,
+        id: model.id,
+        name: model.name,
+      }));
+    const nodeDefaults = () => {
+      const settings = defaultSettings(config.agentDir);
+      return {
+        provider: settings.getDefaultProvider() ?? null,
+        model: settings.getDefaultModel() ?? null,
+        thinking_level: settings.getDefaultThinkingLevel() ?? null,
+      };
+    };
+    const setNodeDefaults = async (input: {
+      provider: string;
+      modelId: string;
+      thinkingLevel?: string;
+    }) => {
+      const settings = defaultSettings(config.agentDir);
+      settings.setDefaultModelAndProvider(input.provider, input.modelId);
+      if (input.thinkingLevel !== undefined) {
+        settings.setDefaultThinkingLevel(input.thinkingLevel as never);
+      }
+      await settings.flush();
+      return {
+        provider: input.provider,
+        model: input.modelId,
+        thinking_level: input.thinkingLevel ?? null,
+      };
+    };
+
+    // The host owns the observer's policy; every composition (in-process or a
+    // disk revision) receives the same values, so what reportStatus claims is
+    // what actually runs.
+    const hostOptions: HarnessHostOptions = {
       observerMode: config.observerMode,
-      observerMaxSteers: config.observerMaxSteers,
-      observerTimeoutMs: config.observerTimeoutMs,
-      observerHistoryLimit: config.observerHistoryLimit,
-      observerMaxUnits: config.observerMaxUnits,
-      observerMaxEvents: config.observerMaxEvents,
       observerModel: config.observerModel,
       ...(logger === undefined ? {} : { logger }),
-      ...(options.observerJudge === undefined
-        ? {}
-        : { judge: options.observerJudge }),
     };
 
     const inProcessFactoryFor: HarnessFactoryForContext = (context) =>
-      createHarnessExtension(context, harnessOptions);
+      createHarnessExtension(
+        context,
+        harnessOptionsFor(hostOptions, {
+          ...(logger === undefined ? {} : { logger }),
+          ...(options.observerJudge === undefined
+            ? {}
+            : { judge: options.observerJudge }),
+        }),
+      );
     const guardOptions: GuardExtensionOptions = {
       mode: config.guardMode,
       allow: config.guardAllow,
@@ -168,7 +281,7 @@ export class PiNodeRuntime {
     const guardedFactoryFor = (
       factoryFor: HarnessFactoryForContext,
     ): HarnessFactoryForContext => {
-      return (context) => guarded(factoryFor(context), context);
+      return (context, host) => guarded(factoryFor(context, host), context);
     };
     const factoryLoader = async (
       revision: string | null,
@@ -208,6 +321,13 @@ export class PiNodeRuntime {
       blobs: client,
       projects: resolver,
       pluginFactoryFor: unavailableFactoryFor,
+      hostOptions,
+      modelRuntime,
+      resolveModel,
+      nodeModels,
+      nodeDefaults,
+      setNodeDefaults,
+      availableModels,
       memoryForSession,
       notify: notifier,
       bindSessionToProject: (sessionId, projectId, localPath) =>
@@ -223,11 +343,11 @@ export class PiNodeRuntime {
     });
     const bridge = new AcpBridge(sessions);
     const nodeTransport = new NodeTransport({
-      wsUrl: config.wsUrl,
+      wsUrl: deriveWsUrl(config.hubUrl),
       token: config.token,
       nodeId: config.nodeId,
       hostOs: config.hostOs,
-      heartbeatIntervalMs: config.heartbeatIntervalMs,
+      heartbeatIntervalMs: NODE_HEARTBEAT_INTERVAL_MS,
       nextEpoch: () => identity.nextEpoch(),
       onRegistered: (epoch) => {
         client.setNodeEpoch(epoch);
@@ -300,7 +420,6 @@ export class PiNodeRuntime {
         observer_model: this.config.observerModel,
         guard_mode: this.config.guardMode,
         guard_allow: [...this.config.guardAllow],
-        blob_threshold_bytes: this.config.blobThresholdBytes,
       },
     });
   }
