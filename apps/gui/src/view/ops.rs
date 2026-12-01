@@ -1276,11 +1276,16 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
     ) {
         body = body
             .child(detail_head("ローカル pi-node（この PC）", None, k))
-            .child(kv(
+            .child(kv_el(
                 "プロセス",
-                &state.local_node_status.summary(),
+                text(state.local_node_status.summary())
+                    .font(k.ty.small)
+                    .color(if state.local_node_status.is_failing() {
+                        k.c.danger.fg
+                    } else {
+                        k.c.text_base
+                    }),
                 measure::KV_KEY_OPS,
-                false,
                 k,
             ))
             // A path cut short points nowhere, so it wraps; the button

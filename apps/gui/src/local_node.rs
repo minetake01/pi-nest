@@ -50,10 +50,24 @@ impl LocalNodeStatus {
                 "稼働中 · pid {pid} · 再起動 {} 回",
                 restarts.saturating_sub(1)
             ),
-            Self::Backoff { seconds, .. } => format!("再試行待ち ({seconds}s)"),
+            Self::Backoff {
+                attempt,
+                seconds,
+                last_exit,
+            } => match last_exit {
+                Some(code) => format!("起動失敗 {attempt} 回目 (exit {code}) · 再試行 {seconds}s"),
+                None => format!("起動失敗 {attempt} 回目 · 再試行 {seconds}s"),
+            },
             Self::Failed(message) => format!("停止: {message}"),
             Self::Stopping => "停止中".to_owned(),
         }
+    }
+
+    /// A node that refused to start, or keeps failing: the status is drawn in
+    /// the warning ink, so "the node is not running" is said where a person
+    /// looks, not only in the log file.
+    pub fn is_failing(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::Backoff { .. })
     }
 
     pub fn can_restart(&self) -> bool {
@@ -774,14 +788,41 @@ mod tests {
                 .summary()
                 .contains("無効")
         );
-        assert!(
+        assert_eq!(
             LocalNodeStatus::Backoff {
                 attempt: 2,
                 seconds: 2,
                 last_exit: Some(1)
             }
+            .summary(),
+            "起動失敗 2 回目 (exit 1) · 再試行 2s"
+        );
+        assert!(
+            LocalNodeStatus::Backoff {
+                attempt: 2,
+                seconds: 2,
+                last_exit: None
+            }
             .summary()
             .contains("2s")
+        );
+        // A failing status is drawn in the warning ink, so a node that keeps
+        // dying is said where a person looks.
+        assert!(
+            LocalNodeStatus::Backoff {
+                attempt: 1,
+                seconds: 1,
+                last_exit: None
+            }
+            .is_failing()
+        );
+        assert!(LocalNodeStatus::Failed("Hub rejected nodes.status".to_owned()).is_failing());
+        assert!(
+            !LocalNodeStatus::Running {
+                pid: 1,
+                restarts: 1
+            }
+            .is_failing()
         );
     }
 }

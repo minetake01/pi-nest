@@ -724,6 +724,12 @@ node packages/pi-node/dist/main.js auth remove opencode-go
 - harness revision の契約は `createHarnessExtension(context, hostOptions)`
   です。旧契約（第一引数のみ）の revision は起動時に拒否されるため、
   再発行してください。
+- node と Hub は**必ず同時に更新してください**。`nodes.status` の payload
+  （`NodeRuntimeConfig`）を片方だけが新しいと、もう片方が検証で拒否し、
+  node はスーパーバイザに再起動されて起動を繰り返します（クラッシュ
+  ループ）。失敗の理由は GUI のローカルノード状態と
+  `~/.pi-nest/logs/pi-node.log` に出ます。開発中は Hub の SQLite や
+  Blob を作り直す想定のため移行はなく、新旧混在はサポートしません。
 - Memory の patch は 1 スコープ単位です。複数スコープの原子性はありません。
   cursor CAS は複数 runner の lost update を防ぎますが、同一 cursor を複数の
   meta-runner プロセスで同時に回す運用は避けてください。

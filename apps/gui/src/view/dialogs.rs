@@ -295,7 +295,11 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
             "状態",
             text(state.local_node_status.summary())
                 .font(k.ty.small)
-                .color(k.c.text_base),
+                .color(if state.local_node_status.is_failing() {
+                    k.c.danger.fg
+                } else {
+                    k.c.text_base
+                }),
             k,
         ),
         field(
