@@ -540,7 +540,11 @@ fn auth_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
             .iter()
             .filter(|model| model.provider == provider.id)
             .count();
-        let source = provider.auth.source.clone().unwrap_or_else(|| "—".to_owned());
+        let source = provider
+            .auth
+            .source
+            .clone()
+            .unwrap_or_else(|| "—".to_owned());
         let mut line = row()
             .key(format!("auth-provider:{}", provider.id))
             .w_full()
