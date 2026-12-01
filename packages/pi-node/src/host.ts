@@ -3,6 +3,7 @@
  * deliberately does not import `harness.ts`, so a clean profile does not load
  * the observer or any other experimental plugin at module-evaluation time.
  */
+export * from "./assemble.js";
 export * from "./binding.js";
 export * from "./config.js";
 export * from "./health.js";

@@ -1,8 +1,4 @@
 import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
   type AgentSession,
   type FileEntry,
   type ModelRuntime,
@@ -39,6 +35,7 @@ import {
   NODE_OUTBOX_DELAY_MS,
 } from "./defaults.js";
 import { SessionBinding } from "./binding.js";
+import { assembleSession, extensionLoadError } from "./assemble.js";
 import type { SessionHostConfig } from "./host-config.js";
 import type {
   HarnessFactoryForContext,
@@ -456,41 +453,19 @@ export class SessionRuntime {
         : { logger: this.deps.logger }),
     };
     const pluginFactory = this.pluginFactoryFor(context, this.deps.hostOptions);
-    const settingsManager = SettingsManager.create(cwd, this.deps.config.agentDir);
-    settingsManager.setProjectTrusted(false);
-    const resourceLoader = new DefaultResourceLoader({
+    const { session, extensionHandlers, extensionErrors } = await assembleSession({
       cwd,
       agentDir: this.deps.config.agentDir,
-      settingsManager,
-      noExtensions: true,
-      noContextFiles: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
+      sessionId: probeId,
       extensionFactories: [pluginFactory],
-    });
-    await resourceLoader.reload();
-    const sessionManager = SessionManager.inMemory(cwd, {
-      id: probeId,
-    });
-    const { session, extensionsResult } = await createAgentSession({
-      cwd,
-      agentDir: this.deps.config.agentDir,
-      sessionManager,
-      settingsManager,
-      resourceLoader,
       ...(this.deps.tools === undefined
         ? {}
-        : { tools: [...this.deps.tools] }),
-      sessionStartEvent: { type: "session_start", reason: "startup" },
+        : { tools: this.deps.tools }),
+      sessionStartReason: "startup",
     });
     try {
-      if (extensionsResult.errors.length > 0) {
-        throw new Error(
-          extensionsResult.errors
-            .map((error) => `${error.path}: ${error.error}`)
-            .join("\n"),
-        );
+      if (extensionErrors.length > 0) {
+        throw new Error(extensionLoadError(extensionErrors));
       }
       await session.bindExtensions({ mode: "rpc" });
       const core = await memory.getGlobalCore();
@@ -503,11 +478,7 @@ export class SessionRuntime {
           throw new Error(`Harness plugin did not register ${name}`);
         }
       }
-      const handlers = new Set(
-        extensionsResult.extensions.flatMap((extension) => [
-          ...extension.handlers.keys(),
-        ]),
-      );
+      const handlers = new Set(extensionHandlers);
       for (const handler of expectations.hooks ?? DEFAULT_PROBE_HOOKS) {
         if (!handlers.has(handler)) {
           throw new Error(`Harness plugin did not register ${handler}`);
@@ -1074,39 +1045,9 @@ export class SessionRuntime {
     };
     const pluginFactory = this.pluginFactoryFor(context, this.deps.hostOptions);
     const turnUsage = createTurnUsageExtension(recorder, input.sessionId);
-    const settingsManager = SettingsManager.create(
-      input.cwd,
-      this.deps.config.agentDir,
-    );
-    settingsManager.setProjectTrusted(false);
-    const resourceLoader = new DefaultResourceLoader({
-      cwd: input.cwd,
-      agentDir: this.deps.config.agentDir,
-      settingsManager,
-      noExtensions: true,
-      noContextFiles: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      extensionFactories: [
-        // The harness runs first so an observer turn_end judgment anchors on the
-        // turn's entry event; usage is accounting that must trail the judgment.
-        async (pi) => {
-          await pluginFactory(pi);
-          await turnUsage(pi);
-        },
-      ],
-    });
-    await resourceLoader.reload();
-
-    const sessionManager = SessionManager.inMemory(
-      input.cwd,
-      { id: input.sessionId },
-      input.entries,
-    );
     const initialModel =
       input.initialModel === undefined
-        ? {}
+        ? undefined
         : {
             model: this.deps.resolveModel(
               input.initialModel.provider,
@@ -1114,34 +1055,32 @@ export class SessionRuntime {
             ),
             ...(input.initialModel.thinkingLevel === undefined
               ? {}
-              : {
-                  thinkingLevel: input.initialModel
-                    .thinkingLevel as ThinkingLevel,
-                }),
+              : { thinkingLevel: input.initialModel.thinkingLevel }),
           };
-    const { session, extensionsResult } = await createAgentSession({
+    const { session, extensionErrors } = await assembleSession({
       cwd: input.cwd,
       agentDir: this.deps.config.agentDir,
-      sessionManager,
-      settingsManager,
-      resourceLoader,
-      modelRuntime: this.deps.modelRuntime,
+      sessionId: input.sessionId,
+      // The harness runs first so an observer turn_end judgment anchors on the
+      // turn's entry event; usage is accounting that must trail the judgment.
+      extensionFactories: [
+        async (pi) => {
+          await pluginFactory(pi);
+          await turnUsage(pi);
+        },
+      ],
       ...(this.deps.tools === undefined
         ? {}
-        : { tools: [...this.deps.tools] }),
-      ...initialModel,
-      sessionStartEvent: {
-        type: "session_start",
-        reason: input.reason,
-      },
+        : { tools: this.deps.tools }),
+      ...(input.entries === undefined ? {} : { entries: input.entries }),
+      modelRuntime: this.deps.modelRuntime,
+      ...(initialModel === undefined ? {} : { initialModel }),
+      sessionStartReason: input.reason,
     });
     agent = session;
-    if (extensionsResult.errors.length > 0) {
-      const message = extensionsResult.errors
-        .map((error) => `${error.path}: ${error.error}`)
-        .join("\n");
+    if (extensionErrors.length > 0) {
       session.dispose();
-      throw new Error(`Harness plugin failed to load:\n${message}`);
+      throw new Error(extensionLoadError(extensionErrors));
     }
 
     session.subscribe((event) => {

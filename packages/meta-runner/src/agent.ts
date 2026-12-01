@@ -1,10 +1,5 @@
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
 import type { MetaTurnSummary } from "@pi-nest/shared";
+import { assembleSession, extensionLoadError } from "@pi-nest/pi-node/host";
 import { createMetaToolsExtension, META_TOOL_NAMES } from "./tools.js";
 import type { MetaAgent, MetaAgentInput } from "./types.js";
 
@@ -95,20 +90,10 @@ export class PiMetaAgent implements MetaAgent {
   }
 
   async run(input: MetaAgentInput): Promise<MetaTurnSummary> {
-    const settingsManager = SettingsManager.create(
-      this.options.cwd,
-      this.options.agentDir,
-    );
-    settingsManager.setProjectTrusted(false);
-    const resourceLoader = new DefaultResourceLoader({
+    const { session, extensionErrors } = await assembleSession({
       cwd: this.options.cwd,
       agentDir: this.options.agentDir,
-      settingsManager,
-      noExtensions: true,
-      noContextFiles: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
+      sessionId: `meta-${input.run_id}`,
       extensionFactories: [
         createMetaToolsExtension({
           toolset: input.toolset,
@@ -117,27 +102,12 @@ export class PiMetaAgent implements MetaAgent {
             : { logger: this.options.logger }),
         }),
       ],
-    });
-    await resourceLoader.reload();
-    const sessionManager = SessionManager.inMemory(this.options.cwd, {
-      id: `meta-${input.run_id}`,
-    });
-    const { session, extensionsResult } = await createAgentSession({
-      cwd: this.options.cwd,
-      agentDir: this.options.agentDir,
-      sessionManager,
-      settingsManager,
-      resourceLoader,
-      tools: [...META_TOOL_NAMES],
-      sessionStartEvent: { type: "session_start", reason: "startup" },
+      tools: META_TOOL_NAMES,
+      sessionStartReason: "startup",
     });
     try {
-      if (extensionsResult.errors.length > 0) {
-        throw new Error(
-          extensionsResult.errors
-            .map((error) => `${error.path}: ${error.error}`)
-            .join("\n"),
-        );
+      if (extensionErrors.length > 0) {
+        throw new Error(extensionLoadError(extensionErrors));
       }
       await session.bindExtensions({ mode: "rpc" });
       let timedOut = false;
