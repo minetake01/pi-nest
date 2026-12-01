@@ -878,9 +878,9 @@ pub struct SessionData {
 }
 
 /// What the trajectory's inspector shows of the event behind a row: where it
-/// came from, and the record itself as the drawing's 生イベント block does,
-/// cut to a readable length. Kept per event instead of the whole event, so a
-/// long session does not hold every payload twice.
+/// came from, and the record itself as the drawing's 生イベント block does.
+/// The whole record is kept: the inspector opens it short and expands it on
+/// request, and a record that cannot be read in full is no record.
 #[derive(Clone, Debug)]
 pub struct RawEvent {
     pub node_id: String,
@@ -889,9 +889,6 @@ pub struct RawEvent {
 }
 
 impl RawEvent {
-    /// Beyond this many characters the block says it was cut.
-    const LIMIT: usize = 600;
-
     fn of(event: &CanonicalEvent) -> RawEvent {
         // In the drawing's order — what, who, the record, where — which a
         // sorted map would lose.
@@ -911,7 +908,7 @@ impl RawEvent {
         RawEvent {
             node_id: event.meta.node_id.clone(),
             generation: event.meta.generation,
-            json: truncate(&pretty, Self::LIMIT),
+            json: pretty,
         }
     }
 }
@@ -1785,6 +1782,29 @@ impl SessionData {
         self.tool_finished
             .get(tool_call_id)
             .map(|result| result.event_id.as_str())
+    }
+
+    /// Where each recorded item falls on the session's working clock: seconds
+    /// since it began, counting only the time its turns ran. The wait between
+    /// one turn's last record and the next turn's first is the person's, not
+    /// the work's, so it is left out: a session picked up again a day later
+    /// reads as one stretch of work.
+    pub fn working_clock(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.items.len());
+        let mut elapsed = 0.0f64;
+        let mut last: Option<(u32, chrono::DateTime<chrono::FixedOffset>)> = None;
+        for item in &self.items {
+            if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&item.ts) {
+                if let Some((turn, previous)) = last
+                    && turn == item.turn
+                {
+                    elapsed += ((at - previous).num_milliseconds() as f64 / 1000.0).max(0.0);
+                }
+                last = Some((item.turn, at));
+            }
+            out.push(elapsed);
+        }
+        out
     }
 
     /// How long the calls `first..first + count` took together.
@@ -2705,6 +2725,29 @@ mod tests {
             },
             seq: None,
         }
+    }
+
+    #[test]
+    fn the_working_clock_leaves_out_the_wait_between_turns() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        let item = |turn: u32, ts: &str| TimelineItem {
+            id: ts.to_owned(),
+            event_id: None,
+            ts: ts.to_owned(),
+            turn,
+            kind: ItemKind::Error {
+                text: String::new(),
+            },
+        };
+        data.items = vec![
+            item(1, "2026-01-01T10:00:00Z"),
+            item(1, "2026-01-01T10:00:30Z"),
+            // A day passes before the person asks again.
+            item(2, "2026-01-02T10:00:00Z"),
+            item(2, "2026-01-02T10:01:00Z"),
+            item(2, "not a time"),
+        ];
+        assert_eq!(data.working_clock(), vec![0.0, 30.0, 30.0, 90.0, 90.0]);
     }
 
     #[test]

@@ -11,7 +11,8 @@
 # The window draws no band of its own above the content, so the drawing's
 # positions are the window's: where a part has an X or Y below, the app's is
 # compared too. The positions were read from the drawings in a browser at
-# 1440x900 (`getBoundingClientRect`).
+# 1440x900 (`getBoundingClientRect`). The drawing's node filter chips were
+# dropped from the sidebar, so the inbox below them sits one 28pt block higher.
 #
 # Usage: pwsh -File scripts/verify-layout.ps1 [-Out <dir>]
 
@@ -32,11 +33,10 @@ $checks = @(
     @{ Scene = "design"; Key = "sidebar-brand"; X = 0; Y = 0; Width = 272; Height = 44; Part = "brand row (44)" }
     @{ Scene = "design"; Key = "sidebar-search"; X = 0; Y = 44; Width = 272; Height = 34; Part = "search block (26 + 8)" }
     @{ Scene = "design"; Key = "inbox-ops"; X = 0; Y = 78; Width = 272; Height = 28; Part = "nav row (28)" }
-    @{ Scene = "design"; Key = "filter-all"; X = 12; Y = 110; Width = $null; Height = 20; Part = "filter chip (20)" }
-    @{ Scene = "design"; Key = "sec:要対応"; X = 0; Y = 138; Width = 272; Height = 26; Part = "section label (26)" }
-    @{ Scene = "design"; Key = "sec:実行中"; X = 0; Y = 192; Width = 272; Height = 26; Part = "section label (26)" }
-    @{ Scene = "design"; Key = "sec:最近"; X = 0; Y = 302; Width = 272; Height = 26; Part = "section label (26)" }
-    @{ Scene = "design"; Key = "proj:pi-nest"; X = 0; Y = 328; Width = 272; Height = 24; Part = "project label (24)" }
+    @{ Scene = "design"; Key = "sec:要対応"; X = 0; Y = 110; Width = 272; Height = 26; Part = "section label (26)" }
+    @{ Scene = "design"; Key = "sec:実行中"; X = 0; Y = 164; Width = 272; Height = 26; Part = "section label (26)" }
+    @{ Scene = "design"; Key = "sec:最近"; X = 0; Y = 274; Width = 272; Height = 26; Part = "section label (26)" }
+    @{ Scene = "design"; Key = "proj:pi-nest"; X = 0; Y = 300; Width = 272; Height = 24; Part = "project label (24)" }
     @{ Scene = "design"; Key = "sidebar-footer"; X = 0; Y = 870; Width = 272; Height = 30; Part = "sidebar footer (30)" }
     @{ Scene = "design"; Key = "main-header"; X = 272; Y = 0; Width = 1168; Height = 44; Part = "title bar (44)" }
     @{ Scene = "design"; Key = "session-tabs"; X = 272; Y = 44; Width = 1168; Height = 30; Part = "tab strip (30)" }

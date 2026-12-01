@@ -19,7 +19,6 @@ pub mod space {
     pub const S3: f32 = 8.0;
     pub const S4: f32 = 12.0;
     pub const S5: f32 = 16.0;
-    pub const S6: f32 = 24.0;
 }
 
 /// Corner radii the design uses directly (the theme's own scale is separate).

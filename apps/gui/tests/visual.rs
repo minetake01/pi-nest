@@ -165,12 +165,16 @@ fn scenes_have_the_expected_structure_and_text() {
 
     let new_session = run_scene(&dir, "new-session");
     assert!(has(&new_session, "新規セッション"));
-    assert!(has(&new_session, "ノードを選択"));
+    assert!(has(&new_session, "作業ディレクトリ"));
     assert!(has(&new_session, "セッションを作成"));
 
+    // Settings are a dialog of sections; the first one is the connection,
+    // and it says where each value it shows came from.
     let settings = run_scene(&dir, "settings");
-    assert!(has(&settings, "PiNest に接続"));
-    assert!(has(&settings, "UI token"));
+    for section in ["接続", "ローカル pi-node", "表示", "通知", "情報"] {
+        assert!(has(&settings, section), "settings section {section}");
+    }
+    assert!(has(&settings, "UI トークン"));
     assert!(has(&settings, "runtime-env.json"));
 
     let long = run_scene(&dir, "long");

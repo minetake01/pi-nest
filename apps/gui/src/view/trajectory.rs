@@ -17,9 +17,7 @@ use crate::app::{AppState, Lens};
 use crate::model::{GuardInfo, ItemKind, ProxyInfo, SessionData, tool_summary, truncate};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
-use crate::view::widgets::{
-    Tone, badge, chip, clock, evidence_chips, kv, kv_el, quote, short_duration, stamp,
-};
+use crate::view::widgets::{Tone, badge, chip, evidence_chips, kv, kv_el, quote, short_duration};
 
 const FOLD_FROM: usize = 6;
 
@@ -59,6 +57,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
     };
     let rows = Rc::new(build_rows(data, state));
     let turns = Rc::new(build_turns(data));
+    let clock = Rc::new(data.working_clock());
     let version = data.structure_version ^ (state.lens as u64);
     let key_rows = rows.clone();
     let build_rows_ = rows.clone();
@@ -78,8 +77,9 @@ pub fn body(state: &AppState, k: &Kit) -> El {
                     rows.len(),
                     size::E,
                     move |state: &AppState, index| state.traj_key(&key_rows, index).into(),
+                    // A trajectory row is a record, whole when it appears.
                     move |state: &AppState, index| {
-                        render_row(state, &build_rows_, &build_turns, index)
+                        render_row(state, &build_rows_, &build_turns, &clock, index).arrives_whole()
                     },
                 )
                 .virtual_rows_version(version),
@@ -261,7 +261,6 @@ fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
                 .plain()
                 .placeholder("軌跡を検索")
                 .on_edit(|s: &mut AppState| &mut s.traj_query)
-                .on_submit(|s: &mut AppState, tx| s.set_traj_query(tx))
                 .build(k)
                 .key("traj-search")
                 .grow(1.0),
@@ -280,8 +279,7 @@ fn lens_count(data: &SessionData, lens: Lens) -> usize {
 /// The time ribbon: one 16-point lane per actor, with a segment where it was
 /// busy and a tick where it spoke.
 fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
-    let _ = state;
-    let span = lane_span(data);
+    let clock = Clock::of(data);
     let mut wrap = col()
         .key("traj-lanes")
         .w_full()
@@ -292,16 +290,14 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
         .fill(k.c.bg_base);
     wrap = wrap.child(lane(
         "人間",
-        ticks(data, |kind| matches!(kind, ItemKind::User { .. })),
-        span,
+        ticks(data, &clock, |kind| matches!(kind, ItemKind::User { .. })),
         k.c.text_base,
         false,
         k,
     ));
     wrap = wrap.child(lane(
         "エージェント",
-        turn_spans(data),
-        span,
+        turn_spans(data, &clock),
         color::lane_agent(),
         false,
         k,
@@ -309,8 +305,7 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
     let observer_failed = systematic(state, data).is_some();
     wrap = wrap.child(lane(
         "observer",
-        turn_spans_by(data, |kind| matches!(kind, ItemKind::Proxy { .. })),
-        span,
+        turn_spans_by(data, &clock, |kind| matches!(kind, ItemKind::Proxy { .. })),
         if observer_failed {
             color::lane_observer_failed()
         } else {
@@ -321,21 +316,19 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
     ));
     wrap = wrap.child(lane(
         "guard",
-        ticks(data, |kind| matches!(kind, ItemKind::Guard { .. })),
-        span,
+        ticks(data, &clock, |kind| matches!(kind, ItemKind::Guard { .. })),
         k.c.danger.fg,
         false,
         k,
     ));
     wrap = wrap.child(lane(
         "ハーネス",
-        ticks(data, |kind| matches!(kind, ItemKind::System { .. })),
-        span,
+        ticks(data, &clock, |kind| matches!(kind, ItemKind::System { .. })),
         k.c.warning.fg,
         false,
         k,
     ));
-    wrap.child(axis(data, span, k))
+    wrap.child(axis(&clock, k))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -344,55 +337,49 @@ struct Span {
     len: f32,
 }
 
-fn lane_span(data: &SessionData) -> (i64, i64) {
-    let first = data
-        .items
-        .first()
-        .and_then(|item| parse_ts(&item.ts))
-        .map(|time| time.timestamp())
-        .unwrap_or(0);
-    let last = data
-        .items
-        .last()
-        .and_then(|item| parse_ts(&item.ts))
-        .map(|time| time.timestamp())
-        .unwrap_or(first + 1);
-    (first, (last - first).max(1))
+/// The ribbon's scale: each item's place on the working clock, and the
+/// clock's length. The ribbon runs over working time, so a session resumed
+/// days later still fits its width.
+struct Clock {
+    at: Vec<f64>,
+    len: f64,
 }
 
-fn parse_ts(ts: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|time| time.with_timezone(&chrono::Utc))
+impl Clock {
+    fn of(data: &SessionData) -> Clock {
+        let at = data.working_clock();
+        let len = at.last().copied().unwrap_or(0.0).max(1.0);
+        Clock { at, len }
+    }
+
+    fn fraction(&self, index: usize) -> Option<f32> {
+        self.at
+            .get(index)
+            .map(|seconds| (seconds / self.len).clamp(0.0, 1.0) as f32)
+    }
 }
 
-fn offset(ts: &str, span: (i64, i64)) -> Option<f32> {
-    let time = parse_ts(ts)?;
-    Some((((time.timestamp() - span.0) as f32) / span.1 as f32).clamp(0.0, 1.0))
-}
-
-fn ticks(data: &SessionData, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
-    let span = lane_span(data);
+fn ticks(data: &SessionData, clock: &Clock, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
     data.items
         .iter()
-        .filter(|item| pick(&item.kind))
-        .filter_map(|item| offset(&item.ts, span))
+        .enumerate()
+        .filter(|(_, item)| pick(&item.kind))
+        .filter_map(|(index, _)| clock.fraction(index))
         .map(|start| Span { start, len: 0.004 })
         .collect()
 }
 
 /// A turn is a span: from its first recorded row to its last.
-fn turn_spans(data: &SessionData) -> Vec<Span> {
-    turn_spans_by(data, |_| true)
+fn turn_spans(data: &SessionData, clock: &Clock) -> Vec<Span> {
+    turn_spans_by(data, clock, |_| true)
 }
 
-fn turn_spans_by(data: &SessionData, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
-    let span = lane_span(data);
+fn turn_spans_by(data: &SessionData, clock: &Clock, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
     let mut turn = u32::MAX;
     let mut start: Option<f32> = None;
     let mut end: Option<f32> = None;
-    for item in &data.items {
+    for (index, item) in data.items.iter().enumerate() {
         if !pick(&item.kind) {
             continue;
         }
@@ -404,11 +391,11 @@ fn turn_spans_by(data: &SessionData, pick: impl Fn(&ItemKind) -> bool) -> Vec<Sp
                 });
             }
             turn = item.turn;
-            start = offset(&item.ts, span);
+            start = clock.fraction(index);
             end = start;
             continue;
         }
-        end = offset(&item.ts, span).or(end);
+        end = clock.fraction(index).or(end);
     }
     if let (Some(start), Some(end)) = (start, end) {
         out.push(Span {
@@ -419,14 +406,7 @@ fn turn_spans_by(data: &SessionData, pick: impl Fn(&ItemKind) -> bool) -> Vec<Sp
     out
 }
 
-fn lane(
-    label: &str,
-    spans: Vec<Span>,
-    _span: (i64, i64),
-    tint: Color,
-    dashed: bool,
-    k: &Kit,
-) -> El {
+fn lane(label: &str, spans: Vec<Span>, tint: Color, dashed: bool, k: &Kit) -> El {
     let mut track = row().key("track").grow(1.0).h(10.0).gap(0.0).pr(space::S3);
     let mut cursor = 0.0f32;
     for segment in spans {
@@ -478,7 +458,7 @@ fn lane(
         .child(track)
 }
 
-fn axis(data: &SessionData, span: (i64, i64), k: &Kit) -> El {
+fn axis(clock: &Clock, k: &Kit) -> El {
     // The drawing's `.axis .tr`: the labels sit inside the track that follows
     // the label column, at 0/25/50/75% left-aligned and the last flush right.
     // Four quarter cells hold the first four; the last ends the track.
@@ -489,16 +469,11 @@ fn axis(data: &SessionData, span: (i64, i64), k: &Kit) -> El {
         .min_w(0.0)
         .mr(space::S3);
     let mut marks: Vec<El> = Vec::new();
+    // The marks are working time since the session began, not the clock on
+    // the wall: how far into the work each point is.
     for index in 0..labels {
-        let fraction = index as f32 / (labels - 1) as f32;
-        let seconds = span.0 as f32 + span.1 as f32 * fraction;
-        let label = chrono::DateTime::from_timestamp(seconds as i64, 0)
-            .map(|time| {
-                time.with_timezone(&chrono::Local)
-                    .format("%H:%M")
-                    .to_string()
-            })
-            .unwrap_or_else(|| "—".to_owned());
+        let fraction = index as f64 / (labels - 1) as f64;
+        let label = short_duration((clock.len * fraction).round() as i64);
         marks.push(text(label).font(k.ty.small).color(k.c.text_faint));
     }
     // Quarters 1–3 hold one label each; the last quarter holds the 75% label
@@ -516,7 +491,6 @@ fn axis(data: &SessionData, span: (i64, i64), k: &Kit) -> El {
             .child(spacer())
             .child(last),
     );
-    let _ = data;
     row()
         .key("traj-axis")
         .w_full()
@@ -707,7 +681,7 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
                 false,
                 k,
             ));
-            out.push(kv("時刻", &stamp(&item.ts), measure::KV_KEY, true, k));
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
             if let Some(event_id) = &item.event_id {
                 out.push(kv(
                     "イベント",
@@ -717,12 +691,20 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
                     k,
                 ));
             }
-            if *is_error && !output.is_empty() {
-                out.push(quote(
-                    &truncate(output, 600),
-                    None,
-                    k.c.danger.fg,
-                    color::guard_fill(),
+            if !output.is_empty() {
+                out.push(heading("出力", None, k));
+                out.push(expandable(
+                    state,
+                    &format!("{}:output", item.id),
+                    output,
+                    if *is_error {
+                        Body::Quote {
+                            tint: k.c.danger.fg,
+                            fill: color::guard_fill(),
+                        }
+                    } else {
+                        Body::Code
+                    },
                     k,
                 ));
             }
@@ -731,21 +713,42 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
             text: body, steer, ..
         } => {
             out.push(heading(if *steer { "介入" } else { "人間" }, None, k));
-            out.push(quote(body, None, color::observer(), k.c.layer_02, k));
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
+            out.push(expandable(
+                state,
+                &format!("{}:body", item.id),
+                body,
+                Body::Quote {
+                    tint: color::observer(),
+                    fill: k.c.layer_02,
+                },
+                k,
+            ));
         }
         ItemKind::AssistantText { text: body, .. } => {
             out.push(heading("エージェント", None, k));
-            out.push(quote(
-                &truncate(body, 600),
-                None,
-                k.c.text_faint,
-                k.c.layer_02,
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
+            out.push(expandable(
+                state,
+                &format!("{}:body", item.id),
+                body,
+                Body::Quote {
+                    tint: k.c.text_faint,
+                    fill: k.c.layer_02,
+                },
                 k,
             ));
         }
         ItemKind::System { kind, text: body } => {
             out.push(heading(kind, None, k));
-            out.push(text(body).font(k.ty.small).color(k.c.text_muted).w_full());
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
+            out.push(expandable(
+                state,
+                &format!("{}:body", item.id),
+                body,
+                Body::Plain,
+                k,
+            ));
         }
         ItemKind::NeedsHuman { info } => {
             out.push(heading(
@@ -753,26 +756,42 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
                 Some(badge(&info.mode, Tone::Warn, k)),
                 k,
             ));
-            out.push(quote(
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
+            out.push(expandable(
+                state,
+                &format!("{}:body", item.id),
                 &info.summary,
-                None,
-                k.c.warning.fg,
-                k.c.warning.bg,
+                Body::Quote {
+                    tint: k.c.warning.fg,
+                    fill: k.c.warning.bg,
+                },
                 k,
             ));
         }
         ItemKind::Thinking { text: body, .. } => {
             out.push(heading("思考", None, k));
-            out.push(
-                text(truncate(body, 600))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .w_full(),
-            );
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
+            out.push(expandable(
+                state,
+                &format!("{}:body", item.id),
+                body,
+                Body::Plain,
+                k,
+            ));
         }
         ItemKind::Error { text: body } => {
-            out.push(heading("Error", None, k));
-            out.push(quote(body, None, k.c.danger.fg, color::guard_fill(), k));
+            out.push(heading("エラー", None, k));
+            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
+            out.push(expandable(
+                state,
+                &format!("{}:body", item.id),
+                body,
+                Body::Quote {
+                    tint: k.c.danger.fg,
+                    fill: color::guard_fill(),
+                },
+                k,
+            ));
         }
     }
     // The drawing's 生イベント: the record itself, for when the summary above
@@ -783,28 +802,13 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
         .and_then(|event_id| data.raw_event(event_id))
     {
         out.push(heading("生イベント", None, k));
-        out.push(
-            col()
-                .w_full()
-                .padding(space::S3)
-                .radius(radius::R1)
-                .border(size::HAIRLINE, k.c.border_base)
-                .fill(k.c.layer_01)
-                .child(
-                    text(raw.json.clone())
-                        // The drawing's `pre`: 11/16 mono.
-                        .font(
-                            rune::TextStyle {
-                                size: 11.0,
-                                ..k.ty.mono
-                            }
-                            .lh(16.0),
-                        )
-                        .color(k.c.text_muted)
-                        .w_full()
-                        .wrap_anywhere(),
-                ),
-        );
+        out.push(expandable(
+            state,
+            &format!("{}:raw", item.id),
+            &raw.json,
+            Body::Code,
+            k,
+        ));
     }
     out
 }
@@ -865,7 +869,7 @@ fn guard_detail(
             false,
             k,
         ))
-        .child(kv("時刻", &stamp(&item.ts), measure::KV_KEY, true, k))
+        .child(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k))
         .child(kv(
             "イベント",
             &crate::view::widgets::event_label(&info.event_id),
@@ -972,7 +976,7 @@ fn next_step_after(state: &AppState, data: &SessionData, item_id: &str) -> Optio
             ItemKind::Tool { name, args, .. } => {
                 Some(format!("{name} {}", tool_summary(name, args)))
             }
-            ItemKind::AssistantText { text, .. } => Some(truncate(text, 60)),
+            ItemKind::AssistantText { text, .. } => Some(one_line(text)),
             _ => None,
         })
 }
@@ -1012,7 +1016,7 @@ fn observer_detail(
             k,
         ))
         .child(kv("mode", &info.mode, measure::KV_KEY, false, k))
-        .child(kv("時刻", &stamp(&item.ts), measure::KV_KEY, true, k));
+        .child(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
     if let Some(duration) = info.duration_ms {
         kv_col = kv_col.child(kv(
             "所要",
@@ -1091,7 +1095,13 @@ pub fn row_key(data: &SessionData, row: TrajRow) -> String {
     }
 }
 
-fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: usize) -> El {
+fn render_row(
+    state: &AppState,
+    rows: &[TrajRow],
+    turns: &[TurnSummary],
+    clock: &[f64],
+    index: usize,
+) -> El {
     let Some(row_entry) = rows.get(index) else {
         return el().h(0.0);
     };
@@ -1129,7 +1139,7 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
                         .color(k.c.text_base),
                 )
                 .child(
-                    text(truncate(&summary.question, 60))
+                    text(one_line(&summary.question))
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .grow(1.0)
@@ -1231,7 +1241,7 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
                 )
                 .child(el().grow(1.0).h(1.0).fill(k.c.border_base))
         }
-        TrajRow::Item(item_index) => step_row(state, item_index),
+        TrajRow::Item(item_index) => step_row(state, clock, item_index),
         TrajRow::Empty => col().key("traj-empty").w_full().padding(space::S5).child(
             text("このレンズに当てはまる行はありません。")
                 .font(k.ty.small)
@@ -1240,7 +1250,7 @@ fn render_row(state: &AppState, rows: &[TrajRow], turns: &[TurnSummary], index: 
     }
 }
 
-fn step_row(state: &AppState, index: usize) -> El {
+fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
     let Some(data) = state.selected_data() else {
         return el().h(0.0);
     };
@@ -1265,20 +1275,19 @@ fn step_row(state: &AppState, index: usize) -> El {
         } => (
             "ツール".to_owned(),
             k.c.text_faint,
-            format!("{name}  {}", tool_summary(name, args)),
+            one_line(&format!("{name}  {}", tool_summary(name, args))),
             if *is_error {
                 color::failure_text()
             } else {
                 k.c.text_base
             },
-            // The drawing's right column: how long the call took, after its
-            // exit when it failed; the clock only while nothing else is known.
+            // The drawing's right column: how long the call took.
             match status {
                 crate::model::ToolStatus::Running => "実行中".to_owned(),
-                _ => match data.tool_duration(index) {
-                    Some(seconds) => crate::view::widgets::call_duration(seconds),
-                    None => clock(&item.ts),
-                },
+                _ => data
+                    .tool_duration(index)
+                    .map(crate::view::widgets::call_duration)
+                    .unwrap_or_else(|| step_took(data, clock, index)),
             },
             *is_error,
             false,
@@ -1286,18 +1295,18 @@ fn step_row(state: &AppState, index: usize) -> El {
         ItemKind::Proxy { info } => {
             let failed = info.error.is_some();
             let text_ = if failed {
-                format!(
+                one_line(&format!(
                     "判定失敗 · stage {} {} · {}",
                     info.stage,
                     info.error.clone().unwrap_or_default(),
-                    truncate(&info.summary.clone().unwrap_or_default(), 60)
-                )
+                    info.summary.clone().unwrap_or_default()
+                ))
             } else {
-                format!(
+                one_line(&format!(
                     "{} · {}",
                     decision_word(&info.decision),
-                    truncate(&info.summary.clone().unwrap_or_default(), 60)
-                )
+                    info.summary.clone().unwrap_or_default()
+                ))
             };
             (
                 "observer".to_owned(),
@@ -1320,7 +1329,7 @@ fn step_row(state: &AppState, index: usize) -> El {
         ItemKind::Guard { info } => (
             "guard".to_owned(),
             k.c.danger.fg,
-            format!(
+            one_line(&format!(
                 "{} · {} · {}",
                 if info.outcome == "block" {
                     "停止"
@@ -1331,7 +1340,7 @@ fn step_row(state: &AppState, index: usize) -> El {
                     .clone()
                     .unwrap_or_else(|| info.tool_name.clone()),
                 info.detail
-            ),
+            )),
             color::failure_text(),
             info.mode.clone(),
             true,
@@ -1343,9 +1352,9 @@ fn step_row(state: &AppState, index: usize) -> El {
         } => (
             "ハーネス".to_owned(),
             k.c.text_faint,
-            truncate(body, 120),
+            one_line(body),
             k.c.text_muted,
-            clock(&item.ts),
+            step_took(data, clock, index),
             false,
             false,
         ),
@@ -1354,45 +1363,52 @@ fn step_row(state: &AppState, index: usize) -> El {
         } => (
             if *steer { "介入" } else { "人間" }.to_owned(),
             k.c.text_faint,
-            truncate(body, 120),
+            one_line(body),
             k.c.text_base,
-            clock(&item.ts),
+            step_took(data, clock, index),
             false,
             false,
         ),
         ItemKind::AssistantText { text: body, .. } => (
             "エージェント".to_owned(),
             k.c.text_faint,
-            truncate(body, 140),
+            one_line(body),
             k.c.text_base,
-            clock(&item.ts),
+            step_took(data, clock, index),
             false,
             false,
         ),
         ItemKind::NeedsHuman { info } => (
             "要対応".to_owned(),
             k.c.warning.fg,
-            truncate(&info.summary, 140),
+            one_line(&info.summary),
             k.c.warning.fg,
-            clock(&item.ts),
+            step_took(data, clock, index),
             true,
             false,
         ),
-        ItemKind::Thinking { .. } => (
+        ItemKind::Thinking {
+            text: body,
+            redacted,
+        } => (
             "思考".to_owned(),
             k.c.text_faint,
-            String::new(),
+            if *redacted {
+                "（伏せられた思考）".to_owned()
+            } else {
+                one_line(body)
+            },
             k.c.text_muted,
-            clock(&item.ts),
+            step_took(data, clock, index),
             false,
             false,
         ),
         ItemKind::Error { text: body } => (
             "エラー".to_owned(),
             k.c.danger.fg,
-            truncate(body, 140),
+            one_line(body),
             color::failure_text(),
-            clock(&item.ts),
+            step_took(data, clock, index),
             true,
             false,
         ),
@@ -1421,6 +1437,129 @@ fn step_row(state: &AppState, index: usize) -> El {
         } else {
             k.c.text_faint
         }))
+}
+
+/// When something happened, in full: the list says how long a step took, and
+/// the inspector is where its date and time are read.
+fn when(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "—".to_owned())
+}
+
+/// How an inspector block draws its text.
+#[derive(Clone, Copy)]
+enum Body {
+    /// A statement, with a rail in the colour of who said it.
+    Quote { tint: Color, fill: Color },
+    /// Prose the harness wrote.
+    Plain,
+    /// A record or an output: mono, boxed.
+    Code,
+}
+
+/// Lines an inspector block shows before it asks to be opened.
+const BLOCK_LINES: usize = 12;
+/// Characters likewise, for text that runs long without breaking.
+const BLOCK_CHARS: usize = 1200;
+
+/// A block of text the inspector shows whole when it is short, and the start
+/// of with a press to read the rest when it is not.
+fn expandable(state: &AppState, key: &str, body: &str, look: Body, k: &Kit) -> El {
+    let open = state.is_expanded(key);
+    let lines = body.lines().count();
+    let chars = body.chars().count();
+    let long = lines > BLOCK_LINES || chars > BLOCK_CHARS;
+    let shown = if long && !open {
+        let head: String = body
+            .lines()
+            .take(BLOCK_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut head: String = head.chars().take(BLOCK_CHARS).collect();
+        head.push('…');
+        head
+    } else {
+        body.to_owned()
+    };
+    let content = match look {
+        Body::Quote { tint, fill } => quote(&shown, None, tint, fill, k).mb(0.0),
+        Body::Plain => text(shown)
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .w_full()
+            .wrap_anywhere()
+            .selectable(true),
+        Body::Code => col()
+            .w_full()
+            .padding(space::S3)
+            .radius(radius::R1)
+            .border(size::HAIRLINE, k.c.border_base)
+            .fill(k.c.layer_01)
+            .child(
+                text(shown)
+                    // The drawing's `pre`: 11/16 mono.
+                    .font(
+                        rune::TextStyle {
+                            size: 11.0,
+                            ..k.ty.mono
+                        }
+                        .lh(16.0),
+                    )
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap_anywhere()
+                    .selectable(true),
+            ),
+    };
+    let mut block = col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(space::S1)
+        .child(content);
+    if long {
+        let toggle_key = key.to_owned();
+        block = block.child(
+            text(if open {
+                "折りたたむ".to_owned()
+            } else {
+                format!("すべて表示（{lines} 行 · {chars} 文字）")
+            })
+            .key(format!("{key}:toggle"))
+            .role("button")
+            .font(k.ty.small)
+            .color(k.c.text_accent)
+            .on_press(move |s: &mut AppState| s.toggle_expanded(toggle_key.clone())),
+        );
+    }
+    block.mb(space::S2)
+}
+
+/// A row's text on one line: line breaks and runs of space become one
+/// space, so the row's ellipsis is the only cut and nothing spills below it.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How long a step took, on the working clock: until the next record of the
+/// same turn. The last record of a turn ended it, so it took nothing more.
+fn step_took(data: &SessionData, clock: &[f64], index: usize) -> String {
+    let Some(item) = data.items.get(index) else {
+        return String::new();
+    };
+    let next = data
+        .items
+        .get(index + 1)
+        .filter(|next| next.turn == item.turn)
+        .and(clock.get(index + 1));
+    match (clock.get(index), next) {
+        (Some(start), Some(end)) => crate::view::widgets::call_duration((end - start).max(0.0)),
+        _ => "—".to_owned(),
+    }
 }
 
 fn decision_word(decision: &str) -> String {

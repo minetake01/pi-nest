@@ -161,7 +161,20 @@ fn render_row(state: &AppState, rows: &[SessionRow], index: usize) -> El {
     };
     match entry {
         SessionRow::Fold { first, count } => fold_line(state, *first, *count),
-        SessionRow::Item(item_index) => render_item(state, *item_index),
+        SessionRow::Item(item_index) => {
+            // Only the reply being typed out grows into view; every recorded
+            // row is already whole and appears as it is.
+            let live = state
+                .selected_data()
+                .and_then(|data| data.render_item(*item_index))
+                .is_some_and(|item| item.event_id.is_none());
+            let row_ = render_item(state, *item_index);
+            if live {
+                row_.streaming(true)
+            } else {
+                row_.arrives_whole()
+            }
+        }
     }
 }
 
@@ -455,7 +468,7 @@ fn tool_line(
     if open {
         let args_text = serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string());
         block = block.child(
-            text(truncate(&args_text, 4000))
+            text(args_text)
                 .font(k.ty.mono)
                 .color(k.c.text_muted)
                 .w_full()
@@ -465,7 +478,7 @@ fn tool_line(
         );
         if !output.is_empty() {
             block = block.child(
-                text(truncate(output, 16_000))
+                text(output.to_owned())
                     .font(k.ty.mono)
                     .color(if is_error {
                         color::failure_text()
@@ -525,11 +538,11 @@ fn observer_line(
                     color::observer()
                 }))
                 .child(
-                    text(truncate(&body, 140))
+                    text(body)
                         .font(k.ty.small)
                         .color(ink)
                         .grow(1.0)
-                        .truncate(),
+                        .wrap_anywhere(),
                 )
                 .child(
                     text(info.mode.clone())
@@ -556,6 +569,7 @@ fn observer_line(
             let option = option.clone();
             options = options.child(
                 Button::new(truncate(option.as_str(), 48))
+                    .help(option.clone())
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut AppState| s.insert_composer_text(&option))
                     .build(k)
@@ -587,7 +601,7 @@ fn guard_line(info: &crate::model::GuardInfo, item: &crate::model::TimelineItem,
             .font(k.ty.small)
             .color(color::failure_text())
             .grow(1.0)
-            .truncate(),
+            .wrap_anywhere(),
         )
         .child(
             text(info.mode.clone())
@@ -627,11 +641,11 @@ fn needs_human_card(
                 .center_y()
                 .child(badge("needs_human", Tone::Warn, k))
                 .child(
-                    text(truncate(&info.summary, 90))
+                    text(info.summary.clone())
                         .font(k.ty.small)
                         .color(k.c.text_base)
                         .grow(1.0)
-                        .truncate(),
+                        .wrap_anywhere(),
                 ),
         );
     if !info.unit_ids.is_empty() {
@@ -647,6 +661,7 @@ fn needs_human_card(
             let option = option.clone();
             options = options.child(
                 Button::new(truncate(option.as_str(), 56))
+                    .help(option.clone())
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut AppState| s.insert_composer_text(&option))
                     .build(k)
@@ -681,11 +696,11 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
                 .w(measure::WHO),
             )
             .child(
-                text(truncate(body, 120))
+                text(body.to_owned())
                     .font(k.ty.small)
                     .color(k.c.text_faint)
                     .grow(1.0)
-                    .truncate(),
+                    .wrap_anywhere(),
             );
     }
     if kind == "compaction" || kind == "branch_summary" {
@@ -772,7 +787,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
         .clone()
         .unwrap_or_else(|| "deepseek-v4.1-flash".to_owned());
 
-    let mut box_ = col()
+    let box_ = col()
         .key("composer")
         .w(measure::CHAT)
         // ox-sizing: border-box with a 1pt border: the padding sits inside it.
@@ -809,11 +824,39 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .child(spacer())
                 .child(button),
         );
-    box_ = row().w_full().px(space::S5).justify_center().child(box_);
+    // A send that could not go says why right under the box it came from,
+    // and when the Hub could not pick a node to resume on, offers the ones
+    // that are online.
+    let mut column = col().w(measure::CHAT).gap(space::S2).child(box_);
     if let Some(error) = &state.composer_error {
-        box_ = box_.child(text(error).font(k.ty.small).color(k.c.danger.fg));
+        let mut line = row()
+            .key("composer-error")
+            .w_full()
+            .gap(space::S3)
+            .center_y()
+            .flex_wrap()
+            .child(
+                text(error)
+                    .font(k.ty.small)
+                    .color(k.c.danger.fg)
+                    .wrap_anywhere(),
+            );
+        if state.resume_needs_node {
+            for node in state.nodes.iter().filter(|node| node.online) {
+                let node_id = node.node_id.clone();
+                line = line.child(
+                    Button::new(format!("{node_id} で再開"))
+                        .variant(ButtonVariant::Neutral)
+                        .on_press_tx(move |s: &mut AppState, tx| {
+                            s.resume_selected_on(node_id.clone(), tx)
+                        })
+                        .build(k),
+                );
+            }
+        }
+        column = column.child(line);
     }
-    box_
+    row().w_full().px(space::S5).justify_center().child(column)
 }
 
 /// One line of numbers under the composer, as the design draws it: turns and

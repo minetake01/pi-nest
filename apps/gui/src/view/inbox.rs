@@ -13,7 +13,7 @@ use crate::app::{AppState, InboxRow, OpsTab, Screen};
 use crate::model::truncate;
 use crate::tokens::{radius, size, space};
 use crate::view::icons;
-use crate::view::widgets::{Tone, badge_small, chip, dot, relative_time, section, spinner};
+use crate::view::widgets::{Tone, badge_small, dot, relative_time, section, spinner};
 
 pub fn sidebar(state: &AppState, k: &Kit) -> El {
     let header = col()
@@ -22,8 +22,7 @@ pub fn sidebar(state: &AppState, k: &Kit) -> El {
         .gap(0.0)
         .child(brand(state, k))
         .child(search(state, k))
-        .child(nav_ops(state, k))
-        .child(filters(state, k));
+        .child(nav_ops(state, k));
 
     // The design draws the sidebar edge-to-edge: the rows carry their own 12pt
     // padding, so the list adds none.
@@ -112,7 +111,7 @@ fn search(state: &AppState, k: &Kit) -> El {
                         .plain()
                         .placeholder("セッションを検索")
                         .on_edit(|s: &mut AppState| &mut s.inbox_query)
-                        .on_submit(|s: &mut AppState, tx| s.set_inbox_query(tx))
+                        .on_change(|s: &mut AppState, _tx| s.query_changed())
                         .build(k)
                         .key("inbox-search")
                         .grow(1.0),
@@ -161,59 +160,6 @@ fn nav_ops(state: &AppState, k: &Kit) -> El {
     } else {
         line
     }
-}
-
-fn filters(state: &AppState, k: &Kit) -> El {
-    let mut chips = row()
-        .w_full()
-        .gap(space::S2)
-        .px(space::S4)
-        .pb(space::S3)
-        .flex_wrap();
-    let total = state.node_session_count(None);
-    let all_selected = state.node_filter.is_none();
-    let all = chip(
-        format!("すべて {total}"),
-        all_selected,
-        false,
-        k,
-        "filter-all",
-    )
-    .on_press_tx(|s: &mut AppState, tx| {
-        s.set_node_filter(None, tx);
-        s.select_first_visible(tx);
-    });
-    chips = chips.child(all);
-    let mut node_ids: Vec<String> = state
-        .nodes
-        .iter()
-        .map(|node| node.node_id.clone())
-        .collect();
-    for session in &state.sessions {
-        if !session.node_id.is_empty() && !node_ids.contains(&session.node_id) {
-            node_ids.push(session.node_id.clone());
-        }
-    }
-    node_ids.sort();
-    for node_id in node_ids {
-        let selected = state.node_filter.as_deref() == Some(node_id.as_str());
-        let id = node_id.clone();
-        let label = truncate(&node_id, 14);
-        chips = chips.child(
-            chip(label, selected, false, k, &format!("filter-{node_id}")).on_press_tx(
-                move |s: &mut AppState, tx| {
-                    let next = if s.node_filter.as_deref() == Some(id.as_str()) {
-                        None
-                    } else {
-                        Some(id.clone())
-                    };
-                    s.set_node_filter(next, tx);
-                    s.select_first_visible(tx);
-                },
-            ),
-        );
-    }
-    chips
 }
 
 fn build_row(state: &AppState, index: usize) -> El {
@@ -374,15 +320,20 @@ fn footer(state: &AppState, k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(text("·").font(k.ty.small).color(k.c.text_faint));
-    // The nodes give way before the gear: they truncate, it stays at the edge.
+    // The nodes give way before the gear: they truncate, it stays at the edge,
+    // and the whole list is one press away on the ops screen.
     let mut nodes = row()
+        .key("footer-nodes")
+        .role("button")
+        .label("ノードを運用で見る")
+        .on_press_tx(|s: &mut AppState, tx| s.open_ops(OpsTab::Nodes, tx))
         .gap(space::S3)
         .center_y()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .clip_rounded(0.0);
-    for node in state.nodes.iter().take(2) {
+    for node in &state.nodes {
         nodes = nodes
             .child(dot(if online(&node.node_id) {
                 k.c.success.fg

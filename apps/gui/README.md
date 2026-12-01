@@ -12,18 +12,28 @@ node directly.
 
 - Sidebar (272 pt): the inbox. 要対応, 実行中, then 最近 grouped by project
   (a project folds shut and then shows its count), one 28-point line per
-  session, a search field, a node filter, and the 運用 entry. The list is
-  virtualised, so a thousand sessions cost the rows on screen.
-- Session screens: `チャット` and `軌跡`.
+  session, a search field that narrows the list as you type, and the 運用
+  entry. The list is virtualised, so a thousand sessions cost the rows on
+  screen. The footer's nodes open the ops screen's node list.
+- Window: no native title bar. The 44-point headers are the title bar (they
+  move the window), and Windows' caption buttons sit over their right end.
+  Everything pressable shows the pointing hand.
+- Session screens: `チャット` and `軌跡`. The header holds the title, the state and
+  where the session runs; ⋯ copies the session id, opens its node on the ops
+  screen, or closes the session. An idle session resumes on send; when the Hub
+  cannot tell which node should run it, the composer offers the online nodes.
   - The chat is a 760-point reading column with a drag rail on each edge: the
     transcript, runs of tool calls folded after six, a guard stop as a red rail
     under the call it stopped, compaction as a boundary, and one line of numbers
     (turns, steps, tokens, cache, cost) under the composer.
   - The trajectory lays the same record out by turn — health line with badges,
     lens chips (異常 / 介入 / 文脈 / すべて, counts included, すべて by
-    default), a five-lane time ribbon with its axis, and an inspector that shows
-    the selected row's record: the guard's reply, the judgments about the same
-    step, the stage and latency of each.
+    default), a five-lane time ribbon, and an inspector that shows the selected
+    row's record: the guard's reply, the judgments about the same step, the
+    stage and latency of each, and the raw event. Time is working time: the
+    ribbon's axis and every row's right column count only the time turns ran,
+    so a session resumed a day later still fits one ribbon; the date and time
+    of a record are in the inspector. Long blocks there open with すべて表示.
 - 運用 (a place, not a tab): node epochs, revisions and start-up probes, the
   writer lock and fencing generation of running sessions, the Memory each scope
   holds with its units and retirements, and the meta runs with their cursor.
@@ -75,9 +85,13 @@ Precedence:
    Hub predates `GET /api/nodes/identity`. A current Hub reports the binding and
    the node adopts it before registration, so a matching config is still the
    safest default but is no longer the only source.
-4. Saved settings: `%APPDATA%\PiNest\gui-config.json` for the URL/session, and
-   the token in the OS credential store (`rune::Credentials`, service
-   `dev.pinest.gui`).
+4. The settings dialog (⚙ in the sidebar footer): `%APPDATA%\PiNest\gui-config.json`
+   holds the URL, the last session, whether to run the local node, the observer
+   mode and model, the silent display and notifications; the token goes to the
+   OS credential store (`rune::Credentials`, service `dev.pinest.gui`). The
+   dialog says which source each connection value came from, since a higher
+   source wins over what it saves. A file that is not that shape is ignored with
+   a message on stderr; the defaults stand until the dialog saves.
 
 The saved UI token is never written to the JSON file. In headless runs Rune's
 credential store is in-memory, so snapshots cannot expose it.
@@ -114,7 +128,7 @@ $env:PI_NEST_UI_TOKEN = "<hub:ui token>"
 cargo run
 ```
 
-Or use the settings screen and let it store the token in Windows Credential
+Or use the settings dialog and let it store the token in Windows Credential
 Manager.
 
 ## Desktop lifecycle, tray and the local node
@@ -134,7 +148,8 @@ If the tray cannot be created, the window stays visible and close really quits;
 keep-running process without a tray would be unreachable.
 
 A normal launch starts `node <repo>/packages/pi-node/dist/main.js` unless
-`--no-local-node` / `PI_NEST_NO_LOCAL_NODE` is set. The GUI:
+`--no-local-node` / `PI_NEST_NO_LOCAL_NODE` is set or the settings dialog turned
+it off. The GUI:
 
 - Maps the UI and node tokens separately.
 - Uses `PI_NEST_NODE_ID` → runtime-env `nodeId` / `node_id` →
@@ -142,8 +157,8 @@ A normal launch starts `node <repo>/packages/pi-node/dist/main.js` unless
   A bound token is resolved through `GET /api/nodes/identity`; a Hub without
   that endpoint still requires the config to name the bound `node_id`.
 - Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_WS_URL`, `PI_NEST_HUB_TOKEN`,
-  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, and runtime-env
-  `observerMode` / `observerModel` as `PI_NEST_NODE_OBSERVER_MODE` /
+  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, and the observer mode /
+  model (the settings dialog's, else runtime-env `observerMode` / `observerModel`) as `PI_NEST_NODE_OBSERVER_MODE` /
   `PI_NEST_NODE_OBSERVER_MODEL`. Other `PI_NEST_NODE_*` variables are inherited.
 - Starts the child with `CREATE_NO_WINDOW` and immediately assigns it to a
   Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the job

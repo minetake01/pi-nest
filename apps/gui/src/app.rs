@@ -81,12 +81,44 @@ pub enum OpsTab {
     Memory,
 }
 
-/// What the ops inspector shows: the node a table row selected, or the meta run
-/// whose record the detail pane holds.
+/// The settings screen's sections, in the order the list shows them. A new
+/// setting joins one of these, or adds a section; the list grows, not the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    Connection,
+    LocalNode,
+    Display,
+    Notifications,
+    About,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 5] = [
+        SettingsSection::Connection,
+        SettingsSection::LocalNode,
+        SettingsSection::Display,
+        SettingsSection::Notifications,
+        SettingsSection::About,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsSection::Connection => "接続",
+            SettingsSection::LocalNode => "ローカル pi-node",
+            SettingsSection::Display => "表示",
+            SettingsSection::Notifications => "通知",
+            SettingsSection::About => "情報",
+        }
+    }
+}
+
+/// What the ops inspector shows: the node a table row selected, the meta run
+/// whose record the detail pane holds, or a Memory unit read in full.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpsSelection {
     Node(String),
     MetaRun(String),
+    MemoryUnit { scope: String, id: String },
 }
 
 /// What the trajectory shows. The default is everything: a lens that hides
@@ -196,6 +228,11 @@ pub struct AppState {
     pub connection: Connection,
     pub connect_error: Option<String>,
     pub show_settings: bool,
+    /// The settings screen's section, and what is saved between launches.
+    pub settings_section: SettingsSection,
+    pub settings: config::Settings,
+    pub settings_error: Option<String>,
+    pub observer_model_input: TextEdit,
     pub hub_url_input: TextEdit,
     pub token_input: TextEdit,
     pub token_warning: Option<String>,
@@ -213,9 +250,14 @@ pub struct AppState {
     pub projects: Vec<Project>,
     pub data: HashMap<String, SessionData>,
     pub selected: Option<String>,
-    pub node_filter: Option<String>,
     pub draft: TextEdit,
     pub composer_error: Option<String>,
+    /// The session header's ⋯ menu.
+    pub session_menu_open: bool,
+    /// A resume the Hub could not place: the composer offers the online
+    /// nodes, and what was sent waits here to go on the chosen one.
+    pub resume_needs_node: bool,
+    resume_prompt: Option<String>,
     /// The sidebar's width; its right edge is a grip.
     pub sidebar_width: f32,
     sidebar_drag_base: f32,
@@ -236,6 +278,8 @@ pub struct AppState {
     /// Projects folded shut in 最近, and turns folded shut in the trajectory.
     pub collapsed_projects: std::collections::HashSet<String>,
     pub collapsed_turns: std::collections::HashSet<u32>,
+    /// Inspector blocks opened to their full length.
+    expanded: std::collections::HashSet<String>,
     pub traj_query: TextEdit,
     /// What the ops inspector shows.
     pub ops_selected: Option<OpsSelection>,
@@ -287,6 +331,8 @@ impl AppState {
             LocalNodeStatus::Disabled("検証モード".to_owned())
         } else if mode.no_local_node {
             LocalNodeStatus::Disabled("--no-local-node".to_owned())
+        } else if !startup.settings.local_node {
+            LocalNodeStatus::Disabled("設定でオフ".to_owned())
         } else {
             LocalNodeStatus::Waiting("起動待ち".to_owned())
         };
@@ -307,6 +353,12 @@ impl AppState {
             connection: Connection::Disconnected,
             connect_error: None,
             show_settings,
+            settings_section: SettingsSection::Connection,
+            observer_model_input: TextEdit::new(
+                startup.settings.observer_model.clone().unwrap_or_default(),
+            ),
+            settings: startup.settings.clone(),
+            settings_error: None,
             token,
             ws_open: false,
             net: NetHandle::new(),
@@ -321,9 +373,11 @@ impl AppState {
             projects: Vec::new(),
             data: HashMap::new(),
             selected: None,
-            node_filter: None,
             draft: TextEdit::new(""),
             composer_error: None,
+            session_menu_open: false,
+            resume_needs_node: false,
+            resume_prompt: None,
             sidebar_width: crate::tokens::measure::SIDEBAR,
             sidebar_drag_base: crate::tokens::measure::SIDEBAR,
             screen: Screen::Session,
@@ -338,6 +392,7 @@ impl AppState {
             show_silent: startup.show_silent,
             collapsed_projects: std::collections::HashSet::new(),
             collapsed_turns: std::collections::HashSet::new(),
+            expanded: std::collections::HashSet::new(),
             traj_query: TextEdit::new(""),
             ops_selected: None,
             new_session: None,
@@ -455,11 +510,13 @@ impl AppState {
     }
 
     fn start_local_node(&mut self) {
-        if !self.mode.local_node() {
+        if !self.mode.local_node() || !self.settings.local_node {
             self.local_node_status = if self.mode.verification {
                 LocalNodeStatus::Disabled("検証モード".to_owned())
-            } else {
+            } else if self.mode.no_local_node {
                 LocalNodeStatus::Disabled("--no-local-node".to_owned())
+            } else {
+                LocalNodeStatus::Disabled("設定でオフ".to_owned())
             };
             self.refresh_tray();
             return;
@@ -487,7 +544,7 @@ impl AppState {
     }
 
     pub fn restart_local_node(&mut self) {
-        if !self.mode.local_node() {
+        if !self.mode.local_node() || !self.settings.local_node {
             return;
         }
         if let Some(node) = &self.local_node {
@@ -529,7 +586,8 @@ impl AppState {
             Ok(()) => self.token_warning = None,
             Err(error) => self.token_warning = Some(error),
         }
-        config::save_settings(&hub_url, self.selected.as_deref());
+        self.settings.hub_url = Some(hub_url);
+        self.save_settings();
         self.token = token;
         self.start_connection(tx);
         self.rebuild_local_node();
@@ -549,12 +607,66 @@ impl AppState {
     pub fn open_settings(&mut self) {
         self.show_settings = true;
         self.connect_error = None;
+        self.settings_error = None;
     }
 
+    /// The settings close like any dialog, except while there is no token:
+    /// then there is nothing behind them to go back to.
     pub fn close_settings(&mut self) {
         if !self.token.trim().is_empty() {
             self.show_settings = false;
         }
+    }
+
+    pub fn can_close_settings(&self) -> bool {
+        !self.token.trim().is_empty()
+    }
+
+    pub fn set_settings_section(&mut self, section: SettingsSection) {
+        self.settings_section = section;
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_error = config::save_settings(&self.settings).err();
+    }
+
+    /// Whether this app runs a pi-node of its own. Takes effect at once: the
+    /// child starts or stops with the switch.
+    pub fn set_local_node_enabled(&mut self, on: bool) {
+        self.settings.local_node = on;
+        self.save_settings();
+        if on {
+            self.rebuild_local_node();
+        } else {
+            if let Some(node) = self.local_node.take() {
+                node.stop();
+            }
+            self.local_node_status = LocalNodeStatus::Disabled("設定でオフ".to_owned());
+            self.refresh_tray();
+        }
+    }
+
+    /// The observer's mode and model for the local node; the node reads them
+    /// at start, so it restarts on them.
+    pub fn set_observer_mode(&mut self, mode: Option<String>) {
+        self.settings.observer_mode = mode.clone();
+        self.startup.observer_mode = mode;
+        self.save_settings();
+        self.rebuild_local_node();
+    }
+
+    pub fn apply_observer_model(&mut self) {
+        let model = Some(self.observer_model_input.text.trim().to_owned())
+            .filter(|model| !model.is_empty());
+        self.settings.observer_model = model.clone();
+        self.startup.observer_model = model;
+        self.save_settings();
+        self.rebuild_local_node();
+    }
+
+    pub fn set_notify(&mut self, on: bool) {
+        self.settings.notify = on;
+        self.save_settings();
     }
 
     pub fn ws_ready(&self) -> bool {
@@ -908,7 +1020,7 @@ impl AppState {
                         );
                     }
                     -32002 | -32011 => {
-                        self.start_resume(&session_id, Some(text), tx);
+                        self.start_resume(&session_id, Some(text), None, tx);
                     }
                     -32022..=-32020 => {
                         self.composer_error = Some(
@@ -933,11 +1045,27 @@ impl AppState {
                 self.composer_error = Some(format!("Steering failed: {message}"));
                 self.restore_draft(&text);
             }
-            Pending::Resume { session_id, .. } => {
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some(format!("Resume failed: {message}"));
+            Pending::Resume {
+                session_id,
+                retry_prompt,
+            } => {
+                // The text that asked for the resume goes back into the box, so
+                // nothing typed is lost to a failure.
+                if let Some(text) = &retry_prompt {
+                    self.restore_draft(text);
                 }
-                self.composer_error = Some(format!("Resume failed: {message}"));
+                // The Hub names what it lacks; the person can supply it.
+                if message.contains("pi-nest/node_id") {
+                    self.resume_needs_node = true;
+                    self.resume_prompt = retry_prompt;
+                    self.composer_error = Some(
+                        "このセッションを再開するノードを決められませんでした。選んでください:"
+                            .to_owned(),
+                    );
+                } else {
+                    self.composer_error = Some(format!("再開できませんでした: {message}"));
+                }
+                let _ = session_id;
             }
             Pending::Initialize => {
                 self.connection = Connection::Error(message.clone());
@@ -970,10 +1098,11 @@ impl AppState {
                 }
                 self.restore_draft(&text);
             }
-            Pending::Resume { session_id, .. } => {
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some("Connection lost while resuming".to_owned());
+            Pending::Resume { retry_prompt, .. } => {
+                if let Some(text) = &retry_prompt {
+                    self.restore_draft(text);
                 }
+                self.composer_error = Some("再開中に Hub との接続が切れました".to_owned());
             }
             _ => {}
         }
@@ -1160,11 +1289,19 @@ impl AppState {
         self.mark_inbox_dirty();
         self.ensure_data(&session_id);
         self.sync_title(tx);
-        if let Some(endpoints) = self.endpoints.clone() {
-            config::save_settings(&endpoints.http_base, Some(&session_id));
+        // The session reopens on the next launch; a fixture leaves the
+        // person's own file alone.
+        if !self.fixture {
+            self.settings.session_id = Some(session_id.clone());
+            self.save_settings();
         }
         self.ensure_loaded(&session_id);
         self.draft.focused = true;
+        self.resume_needs_node = false;
+        self.resume_prompt = None;
+        self.session_menu_open = false;
+        // Another session replaces the page; nothing in it is arriving.
+        tx.instant();
         tx.request_poll();
     }
 
@@ -1552,10 +1689,11 @@ impl AppState {
                 }
                 self.last_error = Some("Steering timed out".to_owned());
             }
-            Pending::Resume { session_id, .. } => {
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some("Resume timed out".to_owned());
+            Pending::Resume { retry_prompt, .. } => {
+                if let Some(text) = &retry_prompt {
+                    self.restore_draft(text);
                 }
+                self.composer_error = Some("再開が時間内に終わりませんでした".to_owned());
             }
             Pending::Subscribe { session_id } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
@@ -1621,6 +1759,8 @@ impl AppState {
                     return false;
                 };
                 let rendered = data.resolve_blob(&event_id, &entry);
+                // A recorded entry fetched late is still a whole one.
+                tx.instant();
                 if rendered && self.selected.as_deref() == Some(session_id.as_str()) {
                     self.sync_title(tx);
                 }
@@ -1749,6 +1889,9 @@ impl AppState {
                 for event in events {
                     data.apply_event(&event, self.show_silent);
                 }
+                // History is already whole: it lands as it is, without the
+                // glide that shows a reply growing as it streams.
+                tx.instant();
                 if count >= PAGE_SIZE {
                     let after = data.last_event_id.clone();
                     let Some(endpoints) = self.endpoints.clone() else {
@@ -1896,7 +2039,14 @@ impl AppState {
         }
     }
 
-    fn start_resume(&mut self, session_id: &str, retry_prompt: Option<String>, tx: &mut Tx) {
+    fn start_resume(
+        &mut self,
+        session_id: &str,
+        retry_prompt: Option<String>,
+        chosen_node: Option<String>,
+        tx: &mut Tx,
+    ) {
+        self.resume_needs_node = false;
         let Some(data) = self.data.get(session_id) else {
             return;
         };
@@ -1913,7 +2063,8 @@ impl AppState {
             self.composer_error = Some("Session has no cwd; cannot resume".to_owned());
             return;
         };
-        let node_hint = self.choose_node_for_cwd(session_id, &cwd);
+        let node_hint = chosen_node.or_else(|| self.choose_node_for_cwd(session_id, &cwd));
+        self.resume_prompt = retry_prompt.clone();
         let mut params = json!({
             "sessionId": session_id,
             "cwd": cwd,
@@ -1931,10 +2082,8 @@ impl AppState {
             },
             Some(Duration::from_secs(180)),
         );
-        if id.is_none()
-            && let Some(data) = self.data.get_mut(session_id)
-        {
-            data.error = Some("Could not send resume".to_owned());
+        if id.is_none() {
+            self.composer_error = Some("再開を Hub に送れませんでした".to_owned());
         }
         let _ = tx;
     }
@@ -1963,11 +2112,15 @@ impl AppState {
             .filter(|node_id| candidates.iter().any(|node| node.node_id == *node_id))
     }
 
-    pub fn resume_selected(&mut self, tx: &mut Tx) {
+    /// The Hub could not tell which node should run the session: the person
+    /// picked one under the composer, and what they sent goes on it.
+    pub fn resume_selected_on(&mut self, node_id: String, tx: &mut Tx) {
         let Some(session_id) = self.selected.clone() else {
             return;
         };
-        self.start_resume(&session_id, None, tx);
+        self.composer_error = None;
+        let prompt = self.resume_prompt.take();
+        self.start_resume(&session_id, prompt, Some(node_id), tx);
     }
 
     pub fn retry_selected(&mut self, tx: &mut Tx) {
@@ -2041,14 +2194,10 @@ impl AppState {
         }
     }
 
-    pub fn set_node_filter(&mut self, node_id: Option<String>, tx: &mut Tx) {
-        self.node_filter = node_id;
-        self.mark_inbox_dirty();
-        tx.request_poll();
-    }
-
     pub fn set_show_silent(&mut self, on: bool, tx: &mut Tx) {
         self.show_silent = on;
+        self.settings.show_silent = on;
+        self.save_settings();
         for data in self.data.values_mut() {
             data.structure_version = data.structure_version.wrapping_add(1);
         }
@@ -2127,6 +2276,17 @@ impl AppState {
     pub fn select_ops_node(&mut self, node_id: String, tx: &mut Tx) {
         self.ops_node = Some(node_id.clone());
         self.ops_selected = Some(OpsSelection::Node(node_id));
+        tx.request_poll();
+    }
+
+    /// A session's node, as the ops screen shows it.
+    pub fn open_node_in_ops(&mut self, node_id: String, tx: &mut Tx) {
+        self.open_ops(OpsTab::Nodes, tx);
+        self.select_ops_node(node_id, tx);
+    }
+
+    pub fn select_memory_unit(&mut self, scope: String, id: String, tx: &mut Tx) {
+        self.ops_selected = Some(OpsSelection::MemoryUnit { scope, id });
         tx.request_poll();
     }
 
@@ -2238,7 +2398,8 @@ impl AppState {
         tx.request_poll();
     }
 
-    pub fn set_inbox_query(&mut self, _tx: &mut Tx) {
+    /// The inbox narrows as the person types; no key confirms a search.
+    pub fn query_changed(&mut self) {
         self.inbox_dirty = true;
     }
 
@@ -2257,13 +2418,6 @@ impl AppState {
         let mut running: Vec<usize> = Vec::new();
         let mut recent: Vec<usize> = Vec::new();
         for (index, session) in self.sessions.iter().enumerate() {
-            if self
-                .node_filter
-                .as_deref()
-                .is_some_and(|node_id| session.node_id != node_id)
-            {
-                continue;
-            }
             if !query.is_empty() && !self.session_title(session).to_lowercase().contains(&query) {
                 continue;
             }
@@ -2359,6 +2513,16 @@ impl AppState {
         tx.request_poll();
     }
 
+    pub fn toggle_expanded(&mut self, key: String) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+    }
+
+    pub fn is_expanded(&self, key: &str) -> bool {
+        self.expanded.contains(key)
+    }
+
     pub fn toggle_turn(&mut self, turn: u32, tx: &mut Tx) {
         if !self.collapsed_turns.remove(&turn) {
             self.collapsed_turns.insert(turn);
@@ -2369,8 +2533,6 @@ impl AppState {
     pub fn is_turn_collapsed(&self, turn: u32) -> bool {
         self.collapsed_turns.contains(&turn)
     }
-
-    pub fn set_traj_query(&mut self, _tx: &mut Tx) {}
 
     pub fn traj_query(&self) -> &str {
         self.traj_query.text.trim()
@@ -2384,13 +2546,6 @@ impl AppState {
                     .map(|data| data.summary.needs_human)
                     .unwrap_or(session.needs_human)
             })
-            .count()
-    }
-
-    pub fn node_session_count(&self, node_id: Option<&str>) -> usize {
-        self.sessions
-            .iter()
-            .filter(|session| node_id.is_none_or(|wanted| session.node_id == wanted))
             .count()
     }
 
@@ -2549,7 +2704,7 @@ impl AppState {
     /// window is not in front: a notification for something already on screen
     /// is noise.
     pub fn notify_needs_human(&self, session_id: &str, summary: &str) {
-        if rune_notify::app_focused() {
+        if !self.settings.notify || rune_notify::app_focused() {
             return;
         }
         let title = self
@@ -2592,33 +2747,6 @@ impl AppState {
             .map(SessionData::display_title)
             .or_else(|| session.cwd.as_deref().and_then(crate::model::cwd_basename))
             .unwrap_or_else(|| short_id(&session.session_id))
-    }
-
-    /// Moving the node filter should not leave the window pointing at a session
-    /// the filter hides.
-    pub fn select_first_visible(&mut self, tx: &mut Tx) {
-        if self.inbox_dirty {
-            self.rebuild_inbox();
-        }
-        let visible = self
-            .inbox
-            .iter()
-            .find_map(|row| match row {
-                InboxRow::Session { index, .. } => self.sessions.get(*index),
-                _ => None,
-            })
-            .map(|session| session.session_id.clone());
-        match visible {
-            Some(session_id) => {
-                if self.selected.as_deref() != Some(session_id.as_str()) {
-                    self.select_session(session_id, tx);
-                }
-            }
-            None => {
-                self.selected = None;
-                self.sync_title(tx);
-            }
-        }
     }
 
     pub fn toggle_fold(&mut self, first_item_id: String) {
@@ -2695,7 +2823,6 @@ impl AppState {
         self.projects.clear();
         self.data.clear();
         self.selected = None;
-        self.node_filter = None;
         self.auto_select = None;
         self.draft = TextEdit::new("");
         self.composer_error = None;

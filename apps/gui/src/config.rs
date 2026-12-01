@@ -30,6 +30,66 @@ pub struct StartupConfig {
     pub show_silent: bool,
     pub no_connect: bool,
     pub token_store_warning: Option<String>,
+    /// Which source gave the Hub URL and the UI token: the settings screen
+    /// says where a value it shows came from, since a higher source wins over
+    /// what is saved there.
+    pub hub_url_source: Source,
+    pub token_source: Source,
+    /// What the settings screen saves, as it was at launch.
+    pub settings: Settings,
+}
+
+/// Where a setting's value came from, highest precedence first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    Cli,
+    Env,
+    RuntimeEnv,
+    Saved,
+    #[default]
+    Default,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Cli => "起動オプション",
+            Source::Env => "環境変数",
+            Source::RuntimeEnv => "~/.pi-nest/runtime-env.json",
+            Source::Saved => "この設定画面",
+            Source::Default => "既定値",
+        }
+    }
+}
+
+/// What the settings screen keeps between launches, in `gui-config.json`.
+/// Every field is written each time, so a file is always the whole of it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    pub hub_url: Option<String>,
+    pub session_id: Option<String>,
+    /// The local pi-node: whether the app runs one, and how its observer
+    /// judges; an unset mode or model leaves it to runtime-env.json.
+    pub local_node: bool,
+    pub observer_mode: Option<String>,
+    pub observer_model: Option<String>,
+    /// Display and notification preferences.
+    pub show_silent: bool,
+    pub notify: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            hub_url: None,
+            session_id: None,
+            local_node: true,
+            observer_mode: None,
+            observer_model: None,
+            show_silent: false,
+            notify: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -47,28 +107,26 @@ impl HubEndpoints {
 pub fn load_startup() -> StartupConfig {
     let cli = cli_args();
     let runtime = read_runtime_env();
-    let saved_url = read_saved_config();
+    let settings = read_settings();
 
-    let hub_url = cli
-        .hub_url
-        .clone()
-        .or_else(|| env_string("PI_NEST_HUB_URL"))
-        .or_else(|| runtime_hub_url(&runtime))
-        .or(saved_url);
+    let (hub_url, hub_url_source) = first_of([
+        (cli.hub_url.clone(), Source::Cli),
+        (env_string("PI_NEST_HUB_URL"), Source::Env),
+        (runtime_hub_url(&runtime), Source::RuntimeEnv),
+        (settings.hub_url.clone(), Source::Saved),
+    ]);
     let ws_url = cli
         .ws_url
         .clone()
         .or_else(|| env_string("PI_NEST_HUB_WS_URL"))
         .or_else(|| runtime_string(&runtime, &["ws_url", "wsUrl", "PI_NEST_HUB_WS_URL"]));
-    let env_token = env_string("PI_NEST_UI_TOKEN");
-    let runtime_token = runtime_ui_token(&runtime);
     let (stored_token, token_store_warning) = read_stored_token();
-    let token = cli
-        .token
-        .clone()
-        .or(env_token)
-        .or(runtime_token)
-        .or(stored_token);
+    let (token, token_source) = first_of([
+        (cli.token.clone(), Source::Cli),
+        (env_string("PI_NEST_UI_TOKEN"), Source::Env),
+        (runtime_ui_token(&runtime), Source::RuntimeEnv),
+        (stored_token, Source::Saved),
+    ]);
 
     // A WS-only source still tells us where the Hub is; derive the HTTP base
     // from it instead of silently pairing it with the loopback default.
@@ -95,8 +153,15 @@ pub fn load_startup() -> StartupConfig {
             .or_else(|| runtime_string(&runtime, &["nodeId", "node_id"])),
         node_state_dir: env_string("PI_NEST_NODE_STATE_DIR")
             .or_else(|| runtime_string(&runtime, &["nodeStateDir", "node_state_dir"])),
-        observer_mode: runtime_string(&runtime, &["observerMode", "observer_mode"]),
-        observer_model: runtime_string(&runtime, &["observerModel", "observer_model"]),
+        // What the settings screen chose wins over the file it was seeded from.
+        observer_mode: settings
+            .observer_mode
+            .clone()
+            .or_else(|| runtime_string(&runtime, &["observerMode", "observer_mode"])),
+        observer_model: settings
+            .observer_model
+            .clone()
+            .or_else(|| runtime_string(&runtime, &["observerModel", "observer_model"])),
         repo_root: cli
             .repo_root
             .clone()
@@ -111,13 +176,25 @@ pub fn load_startup() -> StartupConfig {
             .session_id
             .clone()
             .or_else(|| runtime_string(&runtime, &["session_id", "sessionId"]))
-            .or_else(read_saved_session),
+            .or_else(|| settings.session_id.clone()),
         show_silent: cli.show_silent
             || env_flag("PI_NEST_SHOW_SILENT")
-            || runtime_bool(&runtime, &["show_silent", "showSilent"]),
+            || runtime_bool(&runtime, &["show_silent", "showSilent"])
+            || settings.show_silent,
         no_connect: cli.no_connect || env_flag("PI_NEST_NO_CONNECT"),
         token_store_warning,
+        hub_url_source,
+        token_source,
+        settings,
     }
+}
+
+/// The first value present, and which source gave it.
+fn first_of<const N: usize>(sources: [(Option<String>, Source); N]) -> (Option<String>, Source) {
+    sources
+        .into_iter()
+        .find_map(|(value, source)| value.map(|value| (Some(value), source)))
+        .unwrap_or((None, Source::Default))
 }
 
 #[derive(Default)]
@@ -268,24 +345,30 @@ fn runtime_bool(value: &Value, names: &[&str]) -> bool {
         .any(|name| value.get(*name).and_then(Value::as_bool).unwrap_or(false))
 }
 
-fn read_saved_config() -> Option<String> {
-    let value = read_json(&saved_config_path()?)?;
-    value
-        .get("hub_url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+/// The saved settings, or the defaults when there are none yet. A file that
+/// exists but does not parse is set aside rather than half-read, and the
+/// defaults stand until the screen saves again.
+fn read_settings() -> Settings {
+    let Some(path) = saved_config_path() else {
+        return Settings::default();
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Settings::default();
+    };
+    match serde_json::from_str::<Settings>(&text) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!(
+                "pinest-gui: {} is not the settings shape ({error}); using defaults",
+                path.display()
+            );
+            Settings::default()
+        }
+    }
 }
 
-fn read_saved_session() -> Option<String> {
-    let value = read_json(&saved_config_path()?)?;
-    value
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+pub fn settings_path() -> Option<PathBuf> {
+    saved_config_path()
 }
 
 fn read_stored_token() -> (Option<String>, Option<String>) {
@@ -322,20 +405,13 @@ pub fn forget_token() -> Result<(), String> {
         .map_err(|error| format!("Could not delete the token: {error}"))
 }
 
-pub fn save_settings(hub_url: &str, session_id: Option<&str>) {
-    let Some(path) = saved_config_path() else {
-        return;
-    };
+pub fn save_settings(settings: &Settings) -> Result<(), String> {
+    let path = saved_config_path().ok_or_else(|| "設定の保存先がありません".to_owned())?;
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
-    let body = serde_json::json!({
-        "hub_url": hub_url,
-        "session_id": session_id,
-    });
-    if let Ok(text) = serde_json::to_string_pretty(&body) {
-        let _ = fs::write(path, text);
-    }
+    let text = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
+    fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoints, String> {

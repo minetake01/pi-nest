@@ -17,13 +17,13 @@ use crate::view::widgets::{
     Tone, badge, dot, kv, kv_el, quote, relative_time, short_duration, stamp,
 };
 
-pub fn body(state: &AppState, k: &Kit) -> El {
+pub fn body(state: &AppState, caption: f32, k: &Kit) -> El {
     col()
         .key("ops")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(state, k))
+        .child(header(state, caption, k))
         .child(tabs(state, k))
         .child(
             row()
@@ -35,7 +35,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
         )
 }
 
-fn header(state: &AppState, k: &Kit) -> El {
+fn header(state: &AppState, caption: f32, k: &Kit) -> El {
     let hub = state
         .endpoints
         .as_ref()
@@ -51,7 +51,8 @@ fn header(state: &AppState, k: &Kit) -> El {
         .window_drag()
         .w_full()
         .h(size::HEAD)
-        .px(space::S5)
+        .pl(space::S5)
+        .pr(space::S5 + caption)
         .gap(space::S4)
         .center_y()
         .child(text("運用").font(k.ty.body_medium).color(k.c.text_base))
@@ -716,6 +717,11 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         for unit in scope.units.iter().take(4) {
             shown += 1;
             let unit_id = unit.id.clone();
+            let unit_scope = scope.scope.clone();
+            let selected = matches!(
+                &state.ops_selected,
+                Some(OpsSelection::MemoryUnit { scope, id }) if scope == &unit_scope && id == &unit_id
+            );
             section = section.child(
                 table_row(
                     MEMORY_COLUMNS,
@@ -730,10 +736,9 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
                             k,
                         ),
                     ],
-                    false,
+                    selected,
                     move |s: &mut AppState, tx| {
-                        let _ = &unit_id;
-                        s.set_ops_tab(OpsTab::Memory, tx)
+                        s.select_memory_unit(unit_scope.clone(), unit_id.clone(), tx)
                     },
                 )
                 .key(format!("memory-unit-{}", unit.id)),
@@ -771,7 +776,7 @@ fn memory_units_table(state: &AppState, k: &Kit) -> El {
         k,
     ));
     for scope in &state.memory {
-        section = section.child(scope_units(scope, k));
+        section = section.child(scope_units(state, scope, k));
     }
     if state.memory.iter().all(|scope| scope.units.is_empty()) {
         section = section.child(empty_row("ユニットはありません", 12, k));
@@ -779,7 +784,7 @@ fn memory_units_table(state: &AppState, k: &Kit) -> El {
     section
 }
 
-fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
+fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
     let mut rows = col().w_full().child(
         row()
             .w_full()
@@ -796,41 +801,48 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
             .child(muted(format!("patch {}", scope.applied_patches), k)),
     );
     for unit in &scope.units {
-        rows = rows
-            .child(
-                row()
-                    .key(format!("memory-unit-full-{}", unit.id))
-                    .w_full()
-                    .min_h(size::ROW)
-                    .px(space::S3)
-                    .gap(space::S3)
-                    .center_y()
-                    .child(mono_cell(&truncate(&unit.id, 34), k.c.text_base, k).w(260.0))
-                    .child(
-                        text(truncate(&unit.content, 90))
-                            .font(k.ty.small)
-                            .color(k.c.text_muted)
-                            .grow(1.0)
-                            .truncate(),
+        let unit_id = unit.id.clone();
+        let unit_scope = scope.scope.clone();
+        let selected = matches!(
+            &state.ops_selected,
+            Some(OpsSelection::MemoryUnit { scope, id }) if scope == &unit_scope && id == &unit_id
+        );
+        rows = rows.child(
+            row()
+                .key(format!("memory-unit-full-{}", unit.id))
+                .w_full()
+                .min_h(size::ROW)
+                .px(space::S3)
+                .gap(space::S3)
+                .center_y()
+                .fill(if selected { k.c.pressed } else { k.c.page })
+                .hover_fill(k.c.hover)
+                .on_press_tx(move |s: &mut AppState, tx| {
+                    s.select_memory_unit(unit_scope.clone(), unit_id.clone(), tx)
+                })
+                .child(mono_cell(&unit.id, k.c.text_base, k).w(260.0))
+                .child(
+                    text(
+                        unit.content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" "),
                     )
-                    .child(muted(format!("根拠 {}", unit.evidence_count), k))
-                    .child(muted(
-                        if unit.superseded_by.is_some() {
-                            "退役".to_owned()
-                        } else {
-                            crate::view::widgets::local_time(&unit.unit_time)
-                        },
-                        k,
-                    )),
-            )
-            .child(
-                col().w_full().px(space::S3).pb(space::S2).child(
-                    text(truncate(&unit.content, 200))
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .w_full(),
-                ),
-            );
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .truncate(),
+                )
+                .child(muted(format!("根拠 {}", unit.evidence_count), k))
+                .child(muted(
+                    if unit.superseded_by.is_some() {
+                        "退役".to_owned()
+                    } else {
+                        crate::view::widgets::local_time(&unit.unit_time)
+                    },
+                    k,
+                )),
+        );
     }
     for tombstone in &scope.tombstones {
         rows = rows.child(
@@ -841,12 +853,13 @@ fn scope_units(scope: &MemoryScope, k: &Kit) -> El {
                 .px(space::S3)
                 .gap(space::S3)
                 .center_y()
-                .child(mono_cell(&truncate(&tombstone.id, 34), k.c.text_faint, k).w(260.0))
+                .child(mono_cell(&tombstone.id, k.c.text_faint, k).w(260.0))
                 .child(
-                    text(truncate(&tombstone.reason, 60))
+                    text(tombstone.reason.clone())
                         .font(k.ty.small)
                         .color(k.c.text_faint)
-                        .grow(1.0),
+                        .grow(1.0)
+                        .wrap_anywhere(),
                 )
                 .child(muted(
                     crate::view::widgets::local_time(&tombstone.retired_at),
@@ -970,6 +983,63 @@ fn cell(value: impl Into<String>, ink: rune::Color, k: &Kit) -> El {
     text(value.into()).font(k.ty.small).color(ink).truncate()
 }
 
+/// A Memory unit read whole: its id, scope, what it says, and what it rests
+/// on. The tables give one line to each; this is where the rest is.
+fn memory_unit_detail(state: &AppState, scope: &str, id: &str, k: &Kit) -> El {
+    let found = state
+        .memory
+        .iter()
+        .find(|candidate| candidate.scope == scope)
+        .and_then(|found| found.units.iter().find(|unit| unit.id == id));
+    let mut body = col().w_full().gap(space::S1);
+    let Some(unit) = found else {
+        return body.child(muted(
+            "このユニットは Memory にもうありません".to_owned(),
+            k,
+        ));
+    };
+    body = body
+        .child(
+            text(unit.id.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .selectable(true)
+                .wrap_anywhere(),
+        )
+        .child(kv(
+            "スコープ",
+            &scope_label(state, scope),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ))
+        .child(kv(
+            "根拠",
+            &format!("{} 件", unit.evidence_count),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ))
+        .child(kv(
+            "更新",
+            &crate::view::widgets::local_date_time(&unit.unit_time),
+            measure::KV_KEY_OPS,
+            false,
+            k,
+        ));
+    if let Some(by) = &unit.superseded_by {
+        body = body.child(kv("置換先", by, measure::KV_KEY_OPS, true, k));
+    }
+    body.child(detail_head("内容", None, k)).child(
+        text(unit.content.clone())
+            .font(k.ty.small.lh(size::KV_LINE))
+            .color(k.c.text_base)
+            .w_full()
+            .selectable(true)
+            .wrap_anywhere(),
+    )
+}
+
 fn mono_cell(value: &str, ink: rune::Color, k: &Kit) -> El {
     text(value).font(k.ty.mono).color(ink).truncate()
 }
@@ -987,6 +1057,9 @@ fn inspector(state: &AppState, k: &Kit) -> El {
                         .color(k.c.text_faint),
                 ),
             };
+        }
+        Some(OpsSelection::MemoryUnit { scope, id }) => {
+            body = memory_unit_detail(state, scope, id, k);
         }
         Some(OpsSelection::Node(_)) | None => body = node_detail(state, k),
     }

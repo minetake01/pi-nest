@@ -17,7 +17,7 @@ mod view;
 
 use std::time::Duration;
 
-use rune::{App, AppSpec, ColorScheme, WindowOptions};
+use rune::{App, AppSpec, ColorScheme, Titlebar, WindowOptions};
 
 const INSTANCE_ID: &str = "dev.pinest.gui";
 
@@ -148,7 +148,11 @@ fn main() {
     spec.setup = Some(|state, waker| state.setup(waker));
     spec.poll = Some(|state, now, tx| state.poll(now, tx));
 
+    // The window has no title bar of its own: the drawing's 44pt headers are
+    // the band that holds it, and Windows' caption buttons sit over their
+    // right end (`chrome_insets` says how far).
     let app = App::new(spec)
+        .titlebar(Titlebar::new(tokens::size::HEAD))
         .color_scheme(ColorScheme::Dark)
         .window_options(WindowOptions {
             min_size: Some((980.0, 640.0)),

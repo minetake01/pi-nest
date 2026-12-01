@@ -81,19 +81,23 @@ pub fn kit() -> Kit {
     built
 }
 
-pub fn view(state: &AppState, _cx: &mut Cx<AppState>) -> El {
+pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    // Whatever can be pressed shows the hand, as a link on a page does.
+    cx.press_cursor(Cursor::Pointer);
     let kit = kit();
     let k = &kit;
     let mut layer: Vec<El> = Vec::new();
-    let body = if state.show_settings {
-        dialogs::settings_view(state, k)
-    } else {
-        shell(state, k, &mut layer)
-    };
+    // The headers are the title bar: their right end makes room for the
+    // window's caption buttons.
+    let caption = cx.chrome_insets().trailing;
+    let body = shell(state, caption, k, &mut layer);
+    if state.show_settings {
+        dialogs::settings(state, k, &mut layer);
+    }
     rune_kit::root(body, layer)
 }
 
-fn shell(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
+fn shell(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(dialog) = &state.new_session {
         dialogs::new_session(state, dialog, k, layer);
     }
@@ -110,7 +114,7 @@ fn shell(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             .fill(k.c.page)
             .child(connection_banner(state, k))
             .child(last_error_banner(state, k))
-            .child(ops::body(state, k))
+            .child(ops::body(state, caption, k))
     } else {
         col()
             .key("main-pane")
@@ -118,7 +122,7 @@ fn shell(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             .h_full()
             .min_h(0.0)
             .fill(k.c.page)
-            .child(main_header(state, k))
+            .child(main_header(state, caption, k, layer))
             .child(if state.selected_data().is_some() {
                 tab_strip(state, k)
             } else {
@@ -186,7 +190,7 @@ pub fn connection_text(state: &AppState) -> String {
     }
 }
 
-fn main_header(state: &AppState, k: &Kit) -> El {
+fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
     let data = state.selected_data();
     let summary = state.selected_summary();
     // The same name the sidebar row shows, so the two never disagree.
@@ -208,31 +212,12 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         subtitle = format!("{project} · {node}");
     }
 
-    // The drawing's actions are quiet text links: 再開先 ▾, 閉じる, ⋯.
+    // What a session needs while it is read is nothing: resuming happens on
+    // send, and the rarer acts (closing it, copying its id) wait behind ⋯.
     let mut actions = row().gap(space::S4).center_y();
     let status_source = data.map(|data| &data.summary).or(summary);
-    if let Some(data) = data
-        && !data.closed
-        && data.cwd.is_some()
-    {
-        let enabled = !(data.running || data.summary.status == "active");
-        let mut resume = header_action("resume", "再開先", Some(&icons::TRIANGLE_DOWN), enabled, k);
-        if enabled {
-            resume = resume.on_press_tx(|s: &mut AppState, tx| s.resume_selected(tx));
-        }
-        actions = actions.child(resume);
-    }
-    if data.is_some() {
-        actions = actions
-            .child(
-                header_action("close-session", "閉じる", None, true, k)
-                    .on_press_tx(|s: &mut AppState, tx| s.close_session(tx)),
-            )
-            .child(
-                header_action("session-menu", "⋯", None, true, k)
-                    .label("このセッションの操作")
-                    .on_press(|s: &mut AppState| s.open_settings()),
-            );
+    if let Some(data) = data {
+        actions = actions.child(session_menu(state, data, k, layer));
     }
     if data.is_none() {
         actions = actions.child(
@@ -252,7 +237,8 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         .window_drag()
         .w_full()
         .h(size::HEAD)
-        .px(space::S5)
+        .pl(space::S5)
+        .pr(space::S5 + caption)
         .gap(space::S3)
         .center_y()
         .fill(k.c.bg_base)
@@ -277,33 +263,62 @@ fn main_header(state: &AppState, k: &Kit) -> El {
         .child(spacer())
         .child(actions)
 }
-/// One of the header's text actions: 12pt muted text, an optional trailing
-/// mark, faint when it cannot be pressed.
-fn header_action(
-    key: &str,
-    label: &str,
-    mark: Option<&'static rune::Icon>,
-    enabled: bool,
+/// The session's ⋯ menu: what a person does to a session rather than in it.
+fn session_menu(
+    state: &AppState,
+    data: &crate::model::SessionData,
     k: &Kit,
+    layer: &mut Vec<El>,
 ) -> El {
-    let ink = if enabled {
-        k.c.text_muted
-    } else {
-        k.c.text_faint
-    };
-    let mut action = row()
-        .key(key.to_owned())
+    let session_id = data.summary.session_id.clone();
+    let trigger = row()
+        .key("session-menu")
         .role("button")
-        .label(label.to_owned())
+        .label("このセッションの操作")
+        .w(size::ROW)
         .h(size::ROW)
-        .gap(space::S1)
-        .center_y()
-        .hit()
-        .child(text(label.to_owned()).font(k.ty.small).color(ink));
-    if let Some(mark) = mark {
-        action = action.child(rune::icon(mark, 10.0).color(ink));
+        .center()
+        .radius(crate::tokens::radius::R1)
+        .hover_fill(k.c.hover)
+        .on_press(|s: &mut AppState| s.session_menu_open = !s.session_menu_open)
+        .child(text("⋯").font(k.ty.ui).color(k.c.text_muted));
+    let copy_id = session_id.clone();
+    let node_id = data.summary.node_id.clone();
+    let mut menu = rune_kit::Menu::new("session-actions")
+        .label("このセッションの操作")
+        .trigger(trigger)
+        .placement(rune_kit::Placement::BottomEnd)
+        .min_width(200.0)
+        .open(state.session_menu_open)
+        .on_close(|s: &mut AppState| s.session_menu_open = false)
+        .item(
+            rune_kit::MenuItem::new("セッション ID をコピー")
+                .key("copy-session-id")
+                .on_select_tx(move |s: &mut AppState, tx| {
+                    tx.copy(copy_id.clone());
+                    s.session_menu_open = false;
+                }),
+        )
+        .item(
+            rune_kit::MenuItem::new("ノードを運用で見る")
+                .key("open-node")
+                .on_select_tx(move |s: &mut AppState, tx| {
+                    s.session_menu_open = false;
+                    s.open_node_in_ops(node_id.clone(), tx);
+                }),
+        );
+    if !data.closed {
+        menu = menu.separator().item(
+            rune_kit::MenuItem::new("セッションを閉じる")
+                .key("close-session")
+                .danger(true)
+                .on_select_tx(|s: &mut AppState, tx| {
+                    s.session_menu_open = false;
+                    s.close_session(tx);
+                }),
+        );
     }
-    action.disabled(!enabled)
+    menu.build(k, layer)
 }
 
 fn tab_strip(state: &AppState, k: &Kit) -> El {
@@ -453,6 +468,7 @@ fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
             let option = option.clone();
             options = options.child(
                 Button::new(truncate(option.as_str(), 56))
+                    .help(option.clone())
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut AppState| s.insert_composer_text(&option))
                     .build(k)
