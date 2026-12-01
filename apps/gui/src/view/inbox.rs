@@ -1,5 +1,5 @@
-//! The sidebar, as the design draws it: brand, search, 運用, node filters, then
-//! the inbox — 要対応, 実行中, 最近 by project.
+//! The sidebar, as the design draws it: brand, search, 運用, then the inbox —
+//! 要対応, 実行中, 最近 by project.
 //!
 //! Rows are 28 points and every one is a single line, which is what lets an
 //! 820-point window hold about twenty-five sessions. The list is virtualised,
@@ -14,6 +14,9 @@ use crate::model::truncate;
 use crate::tokens::{radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{Tone, badge_small, dot, relative_time, section, spinner};
+
+const GEAR: f32 = 12.0;
+const GEAR_HIT: f32 = 24.0;
 
 pub fn sidebar(state: &AppState, k: &Kit) -> El {
     let header = col()
@@ -333,30 +336,52 @@ fn footer(state: &AppState, k: &Kit) -> El {
         .shrink()
         .min_w(0.0)
         .clip_rounded(0.0);
-    for node in &state.nodes {
-        nodes = nodes
-            .child(dot(if online(&node.node_id) {
-                k.c.success.fg
-            } else {
-                k.c.text_faint
-            }))
-            .child(
-                text(node.node_id.clone())
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            );
+    // One line that ends in an ellipsis: the nodes that can run a session by
+    // name, the rest as a count.
+    let up: Vec<&str> = state
+        .nodes
+        .iter()
+        .filter(|node| online(&node.node_id))
+        .map(|node| node.node_id.as_str())
+        .collect();
+    let down = state.nodes.len() - up.len();
+    let mut summary = if up.is_empty() {
+        "オンラインのノードなし".to_owned()
+    } else {
+        up.join(", ")
+    };
+    if down > 0 {
+        summary.push_str(&format!(" · オフライン {down}"));
     }
+    nodes = nodes
+        .child(dot(if up.is_empty() {
+            k.c.text_faint
+        } else {
+            k.c.success.fg
+        }))
+        .child(
+            text(summary)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
     line = line.child(nodes);
-    line.child(
+    // The gear is drawn 12pt but pressed as a 24pt square; the bar's right
+    // padding gives back the difference so the icon stays where it was drawn.
+    line.pr(space::S4 - (GEAR_HIT - GEAR) / 2.0).child(
         row()
             .key("settings")
             .role("button")
             .label("設定")
-            .w(14.0)
-            .h(14.0)
+            .w(GEAR_HIT)
+            .h(GEAR_HIT)
             .center()
+            .radius(radius::R1)
+            .hover_fill(k.c.hover)
             .hit()
             .on_press(|s: &mut AppState| s.open_settings())
-            .child(rune::icon(&icons::GEAR, 12.0).color(k.c.text_muted)),
+            .child(rune::icon(&icons::GEAR, GEAR).color(k.c.text_muted)),
     )
 }

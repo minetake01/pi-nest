@@ -1145,7 +1145,7 @@ impl SessionData {
                     "end",
                     ItemKind::System {
                         kind: "session_end".to_owned(),
-                        text: format!("Session ended ({reason})"),
+                        text: format!("セッション終了（{reason}）"),
                     },
                 );
             }
@@ -1212,7 +1212,7 @@ impl SessionData {
                     "unknown",
                     ItemKind::System {
                         kind: other.to_owned(),
-                        text: format!("Unsupported event kind: {other}"),
+                        text: format!("未対応のイベント種別: {other}"),
                     },
                 );
             }
@@ -1227,7 +1227,7 @@ impl SessionData {
                     event,
                     "bad-entry",
                     ItemKind::Error {
-                        text: format!("Malformed entry payload: {error}"),
+                        text: format!("記録の payload が不正です: {error}"),
                     },
                 );
                 return;
@@ -1489,7 +1489,7 @@ impl SessionData {
                             "role",
                             ItemKind::System {
                                 kind: other.to_owned(),
-                                text: format!("Unsupported message role: {other}"),
+                                text: format!("未対応のメッセージ role: {other}"),
                             },
                         );
                     }
@@ -1600,7 +1600,7 @@ impl SessionData {
                     "entry-type",
                     ItemKind::System {
                         kind: other.to_owned(),
-                        text: format!("Unsupported entry type: {other}"),
+                        text: format!("未対応の記録種別: {other}"),
                     },
                 );
             }

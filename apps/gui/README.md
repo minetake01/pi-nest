@@ -87,7 +87,8 @@ Precedence:
    safest default but is no longer the only source.
 4. The settings dialog (⚙ in the sidebar footer): `%APPDATA%\PiNest\gui-config.json`
    holds the URL, the last session, whether to run the local node, the observer
-   mode and model, the silent display and notifications; the token goes to the
+   mode and model, step folding, the silent display, and notifications with or
+   without sound; a field the file lacks takes its default. The token goes to the
    OS credential store (`rune::Credentials`, service `dev.pinest.gui`). The
    dialog says which source each connection value came from, since a higher
    source wins over what it saves. A file that is not that shape is ignored with

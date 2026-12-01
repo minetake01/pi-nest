@@ -307,11 +307,7 @@ export class SessionRuntime {
           throw new Error("proxy events are unavailable during the startup probe");
         },
       },
-      guard: {
-        async appendGuardDecision(): Promise<never> {
-          throw new Error("guard events are unavailable during the startup probe");
-        },
-      },
+      guard: null,
       current_event_id: () => null,
       steer: {
         async steer(): Promise<never> {

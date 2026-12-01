@@ -281,44 +281,77 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
 
 fn display_page(state: &AppState, k: &Kit) -> Vec<El> {
     let silent = state.show_silent;
-    vec![field(
-        "silent 判定",
-        col()
-            .gap(space::S1)
-            .child(
-                Switch::new(silent)
-                    .label("observer の silent 判定を一件ずつ表示する")
-                    .on_toggle_tx(move |s: &mut AppState, tx| s.set_show_silent(!silent, tx))
-                    .build(k),
-            )
-            .child(
-                text("オフのときは、続いた silent 判定を一行にまとめます。")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
-        k,
-    )]
+    let fold = state.settings.fold_steps;
+    vec![
+        field(
+            "ステップの折りたたみ",
+            col()
+                .gap(space::S1)
+                .child(
+                    Switch::new(fold)
+                        .label("平凡なツール呼び出しが続いたら一行にまとめる")
+                        .on_toggle_tx(move |s: &mut AppState, tx| s.set_fold_steps(!fold, tx))
+                        .build(k),
+                )
+                .child(
+                    text("チャットと軌跡の両方に効きます。まとめた行は押すと開きます。")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                ),
+            k,
+        ),
+        field(
+            "silent 判定",
+            col()
+                .gap(space::S1)
+                .child(
+                    Switch::new(silent)
+                        .label("observer の silent 判定を一件ずつ表示する")
+                        .on_toggle_tx(move |s: &mut AppState, tx| s.set_show_silent(!silent, tx))
+                        .build(k),
+                )
+                .child(
+                    text("オフのときは、続いた silent 判定を一行にまとめます。")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                ),
+            k,
+        ),
+    ]
 }
 
 fn notifications_page(state: &AppState, k: &Kit) -> Vec<El> {
     let notify = state.settings.notify;
-    vec![field(
-        "OS 通知",
-        col()
-            .gap(space::S1)
-            .child(
-                Switch::new(notify)
-                    .label("人間の判断待ちになったら通知する")
-                    .on_toggle(move |s: &mut AppState| s.set_notify(!notify))
-                    .build(k),
-            )
-            .child(
-                text("ウィンドウが前面にあるときは通知しません。")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
-        k,
-    )]
+    let sound = state.settings.notify_sound;
+    vec![
+        field(
+            "OS 通知",
+            col()
+                .gap(space::S1)
+                .child(
+                    Switch::new(notify)
+                        .label("人間の判断待ちになったら通知する")
+                        .on_toggle(move |s: &mut AppState| s.set_notify(!notify))
+                        .build(k),
+                )
+                .child(
+                    text("ウィンドウが前面にあるときは通知しません。通知を押すと、そのセッションを開きます。")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .wrap_anywhere(),
+                ),
+            k,
+        ),
+        field(
+            "通知音",
+            Switch::new(sound)
+                .label("通知と一緒に音を鳴らす")
+                .disabled(!notify)
+                .on_toggle(move |s: &mut AppState| s.set_notify_sound(!sound))
+                .build(k),
+            k,
+        ),
+    ]
 }
 
 fn about_page(state: &AppState, k: &Kit) -> Vec<El> {

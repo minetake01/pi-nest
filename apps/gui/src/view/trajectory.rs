@@ -19,8 +19,6 @@ use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{Tone, badge, chip, evidence_chips, kv, kv_el, quote, short_duration};
 
-const FOLD_FROM: usize = 6;
-
 /// One row of the trajectory.
 #[derive(Clone, Copy, Debug)]
 pub enum TrajRow {
@@ -1075,6 +1073,11 @@ fn find_row(data: &SessionData, rows: &[TrajRow], key: &str) -> Option<TrajRow> 
     rows.iter().copied().find(|row| row_key(data, *row) == key)
 }
 
+/// The row a compaction or branch summary takes in the trajectory.
+pub fn boundary_key(item_id: &str) -> String {
+    format!("{item_id}:boundary")
+}
+
 pub fn row_key(data: &SessionData, row: TrajRow) -> String {
     match row {
         TrajRow::Turn(turn) => format!("turn:{turn}"),
@@ -1090,7 +1093,7 @@ pub fn row_key(data: &SessionData, row: TrajRow) -> String {
         TrajRow::Boundary(index) => data
             .items
             .get(index)
-            .map(|item| format!("{}:boundary", item.id))
+            .map(|item| boundary_key(&item.id))
             .unwrap_or_else(|| format!("boundary:{index}")),
         TrajRow::Empty => "empty".to_owned(),
     }
@@ -1224,29 +1227,49 @@ fn render_row(
             let Some(item) = data.render_item(index) else {
                 return el().h(0.0);
             };
-            let body = match &item.kind {
-                ItemKind::System { text: body, .. } => body.clone(),
-                _ => String::new(),
+            let (kind, body) = match &item.kind {
+                ItemKind::System { kind, text: body } => (kind.as_str(), one_line(body)),
+                _ => ("", String::new()),
             };
+            let label = if kind == "branch_summary" {
+                "branch summary"
+            } else {
+                "compaction"
+            };
+            let key = crate::view::trajectory::row_key(data, *row_entry);
+            let selected = state.traj_selected.as_deref() == Some(key.as_str());
+            let select = key.clone();
             row()
-                .key(crate::view::trajectory::row_key(data, *row_entry))
+                .key(key)
                 .w_full()
                 .h(size::BOUNDARY)
                 .pl(measure::WHO)
+                .pr(space::S5)
                 .gap(space::S3)
                 .center_y()
+                .role("button")
+                .fill(if selected { k.c.pressed } else { k.c.page })
+                .on_press_tx(move |s: &mut AppState, tx| s.select_traj_row(select.clone(), tx))
                 .child(
-                    text(format!("compaction · {body} · 要約"))
+                    text(format!("{label} · {body}"))
                         .font(k.ty.small)
-                        .color(k.c.text_faint),
+                        .color(k.c.text_faint)
+                        .shrink()
+                        .min_w(0.0)
+                        .max_w(measure::TRAJ_BOUNDARY_TEXT)
+                        .truncate(),
                 )
                 .child(el().grow(1.0).h(1.0).fill(k.c.border_base))
         }
         TrajRow::Item(item_index) => step_row(state, clock, item_index),
         TrajRow::Empty => col().key("traj-empty").w_full().padding(space::S5).child(
-            text("このレンズに当てはまる行はありません。")
-                .font(k.ty.small)
-                .color(k.c.text_faint),
+            text(if state.traj_query().is_empty() {
+                "このレンズに当てはまる行はありません。".to_owned()
+            } else {
+                format!("「{}」に当てはまる行はありません。", state.traj_query())
+            })
+            .font(k.ty.small)
+            .color(k.c.text_faint),
         ),
     }
 }
@@ -1268,15 +1291,11 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
     };
     let (who, who_tint, body, body_tint, right, bad, child) = match &item.kind {
         ItemKind::Tool {
-            name,
-            args,
-            status,
-            is_error,
-            ..
+            status, is_error, ..
         } => (
             "ツール".to_owned(),
             k.c.text_faint,
-            one_line(&format!("{name}  {}", tool_summary(name, args))),
+            row_text(&item.kind),
             if *is_error {
                 color::failure_text()
             } else {
@@ -1295,20 +1314,7 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
         ),
         ItemKind::Proxy { info } => {
             let failed = info.error.is_some();
-            let text_ = if failed {
-                one_line(&format!(
-                    "判定失敗 · stage {} {} · {}",
-                    info.stage,
-                    info.error.clone().unwrap_or_default(),
-                    info.summary.clone().unwrap_or_default()
-                ))
-            } else {
-                one_line(&format!(
-                    "{} · {}",
-                    decision_word(&info.decision),
-                    info.summary.clone().unwrap_or_default()
-                ))
-            };
+            let text_ = row_text(&item.kind);
             (
                 "observer".to_owned(),
                 if failed {
@@ -1330,84 +1336,61 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
         ItemKind::Guard { info } => (
             "guard".to_owned(),
             k.c.danger.fg,
-            one_line(&format!(
-                "{} · {} · {}",
-                if info.outcome == "block" {
-                    "停止"
-                } else {
-                    "警告"
-                },
-                info.action
-                    .clone()
-                    .unwrap_or_else(|| info.tool_name.clone()),
-                info.detail
-            )),
+            row_text(&item.kind),
             color::failure_text(),
             info.mode.clone(),
             true,
             true,
         ),
-        ItemKind::System {
-            kind: _,
-            text: body,
-        } => (
+        ItemKind::System { .. } => (
             "ハーネス".to_owned(),
             k.c.text_faint,
-            one_line(body),
+            row_text(&item.kind),
             k.c.text_muted,
             step_took(data, clock, index),
             false,
             false,
         ),
-        ItemKind::User {
-            text: body, steer, ..
-        } => (
+        ItemKind::User { steer, .. } => (
             if *steer { "介入" } else { "人間" }.to_owned(),
             k.c.text_faint,
-            one_line(body),
+            row_text(&item.kind),
             k.c.text_base,
             step_took(data, clock, index),
             false,
             false,
         ),
-        ItemKind::AssistantText { text: body, .. } => (
+        ItemKind::AssistantText { .. } => (
             "エージェント".to_owned(),
             k.c.text_faint,
-            one_line(body),
+            row_text(&item.kind),
             k.c.text_base,
             step_took(data, clock, index),
             false,
             false,
         ),
-        ItemKind::NeedsHuman { info } => (
+        ItemKind::NeedsHuman { .. } => (
             "要対応".to_owned(),
             k.c.warning.fg,
-            one_line(&info.summary),
+            row_text(&item.kind),
             k.c.warning.fg,
             step_took(data, clock, index),
             true,
             false,
         ),
-        ItemKind::Thinking {
-            text: body,
-            redacted,
-        } => (
+        ItemKind::Thinking { .. } => (
             "思考".to_owned(),
             k.c.text_faint,
-            if *redacted {
-                "（伏せられた思考）".to_owned()
-            } else {
-                one_line(body)
-            },
+            row_text(&item.kind),
             k.c.text_muted,
             step_took(data, clock, index),
             false,
             false,
         ),
-        ItemKind::Error { text: body } => (
+        ItemKind::Error { .. } => (
             "エラー".to_owned(),
             k.c.danger.fg,
-            one_line(body),
+            row_text(&item.kind),
             color::failure_text(),
             step_took(data, clock, index),
             true,
@@ -1612,8 +1595,9 @@ fn visible(item: &ItemKind, lens: Lens) -> bool {
 /// boundary, not a row with a who-column.
 fn build_rows(data: &SessionData, state: &AppState) -> Vec<TrajRow> {
     let query = state.traj_query();
+    let filtered = state.lens != Lens::All || !query.is_empty();
     let mut per_turn: Vec<(u32, Vec<TrajRow>)> = Vec::new();
-    for row in data.rows(FOLD_FROM) {
+    for row in state.rows_of(data) {
         let turn = match row {
             crate::model::SessionRow::Fold { first, .. } => {
                 data.items.get(first).map(|item| item.turn).unwrap_or(0)
@@ -1668,7 +1652,7 @@ fn build_rows(data: &SessionData, state: &AppState) -> Vec<TrajRow> {
             Some(index) => per_turn.remove(index).1,
             None => Vec::new(),
         };
-        if items.is_empty() && state.lens != Lens::All && query.is_empty() {
+        if items.is_empty() && filtered {
             continue;
         }
         rows.push(TrajRow::Turn(turn));
@@ -1677,9 +1661,7 @@ fn build_rows(data: &SessionData, state: &AppState) -> Vec<TrajRow> {
         }
         rows.extend(items);
     }
-    if rows.is_empty()
-        || (state.lens != Lens::All && !rows.iter().any(|row| !matches!(row, TrajRow::Turn(_))))
-    {
+    if rows.is_empty() || (filtered && !rows.iter().any(|row| !matches!(row, TrajRow::Turn(_)))) {
         rows.push(TrajRow::Empty);
     }
     rows
@@ -1693,22 +1675,68 @@ fn matches_query(data: &SessionData, index: usize, query: &str) -> bool {
     let Some(item) = data.render_item(index) else {
         return false;
     };
-    let hay = match &item.kind {
-        ItemKind::Tool { name, args, .. } => format!("{name} {}", tool_summary(name, args)),
-        ItemKind::Proxy { info } => format!(
-            "{} {}",
-            info.decision,
-            info.summary.clone().unwrap_or_default()
-        ),
-        ItemKind::Guard { info } => format!("{} {}", info.tool_name, info.detail),
-        ItemKind::User { text, .. } => text.clone(),
-        ItemKind::AssistantText { text, .. } => text.clone(),
-        ItemKind::System { text, .. } => text.clone(),
-        ItemKind::NeedsHuman { info } => info.summary.clone(),
-        ItemKind::Thinking { text, .. } => text.clone(),
-        ItemKind::Error { text } => text.clone(),
+    // What the row shows is what a search finds; the full bodies too, since a
+    // row only shows their first line.
+    let full = match &item.kind {
+        ItemKind::User { text, .. }
+        | ItemKind::AssistantText { text, .. }
+        | ItemKind::System { text, .. }
+        | ItemKind::Thinking { text, .. }
+        | ItemKind::Error { text } => text.as_str(),
+        ItemKind::NeedsHuman { info } => info.summary.as_str(),
+        ItemKind::Guard { info } => info.detail.as_str(),
+        ItemKind::Tool { .. } | ItemKind::Proxy { .. } => "",
     };
-    hay.to_lowercase().contains(&needle)
+    row_text(&item.kind).to_lowercase().contains(&needle) || full.to_lowercase().contains(&needle)
+}
+
+/// The one line a step row shows in the trajectory.
+fn row_text(kind: &ItemKind) -> String {
+    let joined = |parts: &[&str]| {
+        parts
+            .iter()
+            .filter(|part| !part.trim().is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    match kind {
+        ItemKind::Tool { name, args, .. } => {
+            one_line(&format!("{name}  {}", tool_summary(name, args)))
+        }
+        ItemKind::Proxy { info } => {
+            let summary = info.summary.clone().unwrap_or_default();
+            match &info.error {
+                Some(error) => one_line(&joined(&[
+                    &format!("判定失敗 · stage {} {error}", info.stage),
+                    &summary,
+                ])),
+                None => one_line(&joined(&[&decision_word(&info.decision), &summary])),
+            }
+        }
+        ItemKind::Guard { info } => {
+            let action = info
+                .action
+                .clone()
+                .unwrap_or_else(|| info.tool_name.clone());
+            one_line(&joined(&[
+                if info.outcome == "block" {
+                    "停止"
+                } else {
+                    "警告"
+                },
+                &action,
+                &info.detail,
+            ]))
+        }
+        ItemKind::Thinking { redacted: true, .. } => "（伏せられた思考）".to_owned(),
+        ItemKind::User { text, .. }
+        | ItemKind::AssistantText { text, .. }
+        | ItemKind::System { text, .. }
+        | ItemKind::Thinking { text, .. }
+        | ItemKind::Error { text } => one_line(text),
+        ItemKind::NeedsHuman { info } => one_line(&info.summary),
+    }
 }
 
 /// One summary per turn, indexed by the turn number.

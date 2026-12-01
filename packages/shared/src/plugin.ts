@@ -63,7 +63,11 @@ export interface SessionPluginContext {
   reader: HubReader;
   memory: MemoryProvider;
   proxy: ProxyEventSink;
-  guard: GuardDecisionSink;
+  /**
+   * Null in the startup probe: it exercises the guard on a throwaway session
+   * whose decisions belong to no record.
+   */
+  guard: GuardDecisionSink | null;
   /**
    * The newest canonical event this session made durable. A judgment uses it to
    * name the step it was about, which is what anchors it in a trajectory.

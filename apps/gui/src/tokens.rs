@@ -86,6 +86,8 @@ pub mod measure {
     pub const GRIP_BAR: f32 = 2.0;
     pub const GRIP_BAR_LEN: f32 = 36.0;
     pub const TRAJ_DETAIL: f32 = 380.0;
+    /// A compaction line keeps room for its rule even in a narrow window.
+    pub const TRAJ_BOUNDARY_TEXT: f32 = 520.0;
     pub const OPS_DETAIL: f32 = 400.0;
     pub const TRAJ_SEARCH: f32 = 200.0;
     /// The widest a lane track gets (a 2560pt window less the sidebar, the

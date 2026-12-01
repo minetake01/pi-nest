@@ -1273,20 +1273,46 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
                 false,
                 k,
             ))
-            .child(kv(
-                "ログ",
-                &crate::local_node::log_path().display().to_string(),
-                measure::KV_KEY_OPS,
-                true,
-                k,
-            ))
+            // A path cut short points nowhere, so it wraps; the button
+            // carries it to a terminal or an editor.
             .child(
-                row().w_full().mt(space::S4).child(
-                    Button::new("ローカル pi-node を再起動")
-                        .variant(ButtonVariant::Outline)
-                        .on_press(|s: &mut AppState| s.restart_local_node())
-                        .build(k),
-                ),
+                row()
+                    .w_full()
+                    .gap(space::S3)
+                    .child(
+                        text("ログ")
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .w(measure::KV_KEY_OPS),
+                    )
+                    .child(
+                        text(crate::local_node::log_path().display().to_string())
+                            .font(k.ty.mono)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .mt(space::S4)
+                    .gap(space::S3)
+                    .child(
+                        Button::new("ローカル pi-node を再起動")
+                            .variant(ButtonVariant::Outline)
+                            .on_press(|s: &mut AppState| s.restart_local_node())
+                            .build(k),
+                    )
+                    .child(
+                        Button::new("ログのパスをコピー")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press_tx(|_: &mut AppState, tx| {
+                                tx.copy(crate::local_node::log_path().display().to_string())
+                            })
+                            .build(k),
+                    ),
             );
     }
     body

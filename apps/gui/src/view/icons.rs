@@ -50,13 +50,6 @@ pub static ARROW_UP: Icon = Icon {
     body: r#"<path d="M8 12.6V4.2M4.6 7.5L8 4.1L11.4 7.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-/// ＋ — the composer's add mark.
-pub static PLUS: Icon = Icon {
-    name: "pinest-plus",
-    view: 16.0,
-    body: r#"<path d="M8 4.4V11.6M4.4 8H11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
-};
-
 /// The running mark: the drawing's `.spin`, a 10pt ring with a 2pt stroke and
 /// its right quarter open. In a 10-unit box so the stroke stays 2.
 pub static SPIN: Icon = Icon {

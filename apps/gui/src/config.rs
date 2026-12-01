@@ -27,6 +27,10 @@ pub struct StartupConfig {
     pub repo_root: Option<String>,
     pub node_bin: Option<String>,
     pub session_id: Option<String>,
+    /// The session was named at launch, not remembered from the last one: a
+    /// named session that is missing is an error to say, a remembered one is
+    /// simply gone.
+    pub session_requested: bool,
     pub show_silent: bool,
     pub no_connect: bool,
     pub token_store_warning: Option<String>,
@@ -63,8 +67,12 @@ impl Source {
 }
 
 /// What the settings screen keeps between launches, in `gui-config.json`.
-/// Every field is written each time, so a file is always the whole of it.
+/// Every field is written each time; a field the file does not have yet (one
+/// a newer build added) takes its default, so a new setting never costs the
+/// person the ones they already chose. A field of the wrong type still fails
+/// the read.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub hub_url: Option<String>,
     pub session_id: Option<String>,
@@ -75,7 +83,10 @@ pub struct Settings {
     pub observer_model: Option<String>,
     /// Display and notification preferences.
     pub show_silent: bool,
+    /// Runs of uneventful tool calls collapse into one row.
+    pub fold_steps: bool,
     pub notify: bool,
+    pub notify_sound: bool,
 }
 
 impl Default for Settings {
@@ -87,7 +98,9 @@ impl Default for Settings {
             observer_mode: None,
             observer_model: None,
             show_silent: false,
+            fold_steps: true,
             notify: true,
+            notify_sound: true,
         }
     }
 }
@@ -172,6 +185,8 @@ pub fn load_startup() -> StartupConfig {
             .clone()
             .or_else(|| env_string("PI_NEST_NODE_BIN"))
             .or_else(|| runtime_string(&runtime, &["nodeBin", "node_bin"])),
+        session_requested: cli.session_id.is_some()
+            || runtime_string(&runtime, &["session_id", "sessionId"]).is_some(),
         session_id: cli
             .session_id
             .clone()
@@ -384,10 +399,7 @@ fn read_stored_token() -> (Option<String>, Option<String>) {
             None,
         ),
         Ok(None) => (None, None),
-        Err(error) => (
-            None,
-            Some(format!("Credential store is unavailable: {error}")),
-        ),
+        Err(error) => (None, Some(format!("資格情報ストアを使えません: {error}"))),
     }
 }
 
@@ -395,14 +407,14 @@ pub fn store_token(token: &str) -> Result<(), String> {
     let credentials = rune::credentials::Credentials::system();
     credentials
         .write(SERVICE, TOKEN_ACCOUNT, token.as_bytes())
-        .map_err(|error| format!("Could not save the token: {error}"))
+        .map_err(|error| format!("トークンを保存できませんでした: {error}"))
 }
 
 pub fn forget_token() -> Result<(), String> {
     let credentials = rune::credentials::Credentials::system();
     credentials
         .delete(SERVICE)
-        .map_err(|error| format!("Could not delete the token: {error}"))
+        .map_err(|error| format!("トークンを削除できませんでした: {error}"))
 }
 
 pub fn save_settings(settings: &Settings) -> Result<(), String> {
@@ -417,14 +429,15 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
 pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoints, String> {
     let trimmed = hub_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("Hub URL is empty".to_owned());
+        return Err("Hub URL が空です".to_owned());
     }
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_owned()
     } else {
         format!("http://{trimmed}")
     };
-    let url = url::Url::parse(&with_scheme).map_err(|error| format!("Invalid Hub URL: {error}"))?;
+    let url =
+        url::Url::parse(&with_scheme).map_err(|error| format!("Hub URL が不正です: {error}"))?;
     let scheme = url.scheme();
     let (http_base, ws_default) = match scheme {
         "http" | "https" => {
@@ -441,7 +454,7 @@ pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoint
             let mut ws = base.clone();
             let ws_scheme = if scheme == "https" { "wss" } else { "ws" };
             ws.set_scheme(ws_scheme)
-                .map_err(|_| "Could not derive the WebSocket URL".to_owned())?;
+                .map_err(|_| "WebSocket の URL を作れませんでした".to_owned())?;
             let base_path = ws.path().trim_end_matches('/').to_owned();
             ws.set_path(&format!("{base_path}/ws"));
             (trim_base(base), ws.to_string())
@@ -449,7 +462,7 @@ pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoint
         "ws" | "wss" => {
             let mut http = url.clone();
             http.set_scheme(if scheme == "wss" { "https" } else { "http" })
-                .map_err(|_| "Could not derive the HTTP URL".to_owned())?;
+                .map_err(|_| "HTTP の URL を作れませんでした".to_owned())?;
             let path = http.path().trim_end_matches('/').to_owned();
             if path.ends_with("/ws") {
                 let trimmed_path = path.trim_end_matches("/ws").to_owned();
@@ -461,7 +474,7 @@ pub fn endpoints(hub_url: &str, ws_override: Option<&str>) -> Result<HubEndpoint
             }
             (trim_base(http), url.to_string())
         }
-        other => return Err(format!("Unsupported Hub URL scheme: {other}")),
+        other => return Err(format!("対応していない Hub URL のスキームです: {other}")),
     };
     let ws_url = ws_override
         .map(str::trim)
@@ -482,6 +495,19 @@ fn trim_base(mut url: url::Url) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_settings_file_from_an_older_build_keeps_what_it_has() {
+        let older = json!({ "hub_url": "http://hub:8080", "local_node": false });
+        let settings: Settings = serde_json::from_value(older).expect("reads");
+        assert_eq!(settings.hub_url.as_deref(), Some("http://hub:8080"));
+        assert!(!settings.local_node);
+        assert!(
+            settings.notify,
+            "a setting the file lacks takes its default"
+        );
+        assert!(serde_json::from_value::<Settings>(json!({ "notify": "yes" })).is_err());
+    }
 
     #[test]
     fn runtime_env_reads_nested_ui_token_and_numeric_port() {

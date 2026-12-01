@@ -20,6 +20,8 @@ use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
 use crate::run_mode::RunMode;
 
+/// How many uneventful tool calls in a row are worth reading one by one.
+const FOLD_FROM: usize = 6;
 const PAGE_SIZE: usize = 500;
 const SESSION_POLL: f64 = 3.0;
 const NODE_POLL: f64 = 10.0;
@@ -779,10 +781,10 @@ impl AppState {
                     data.subscribing = false;
                 }
                 if auth_failed {
-                    self.connection = Connection::Error(format!("Authentication failed: {reason}"));
+                    self.connection = Connection::Error(format!("認証に失敗しました: {reason}"));
                     self.show_settings = true;
                     self.connect_error = Some(
-                        "The Hub rejected this token. Check the token or use a hub:ui token."
+                        "Hub がこのトークンを拒否しました。hub:ui スコープのトークンを設定してください。"
                             .to_owned(),
                     );
                 } else {
@@ -818,7 +820,7 @@ impl AppState {
                 let response = protocol::error_response(
                     id,
                     -32601,
-                    &format!("Method not supported by this UI: {method}"),
+                    &format!("この UI が扱わないメソッドです: {method}"),
                 );
                 let _ = self.net.send_ws(&response);
                 false
@@ -834,7 +836,8 @@ impl AppState {
         match kind {
             Pending::Initialize => {
                 if !result.is_object() {
-                    self.connection = Connection::Error("Invalid initialize response".to_owned());
+                    self.connection =
+                        Connection::Error("Hub の initialize 応答が不正です".to_owned());
                     self.show_settings = true;
                     return true;
                 }
@@ -890,7 +893,7 @@ impl AppState {
                 let Some(session_id) = result.get("session_id").and_then(Value::as_str) else {
                     if let Some(dialog) = self.new_session.as_mut() {
                         dialog.creating = false;
-                        dialog.error = Some("Hub returned no session_id".to_owned());
+                        dialog.error = Some("Hub が session_id を返しませんでした".to_owned());
                     }
                     return true;
                 };
@@ -975,7 +978,8 @@ impl AppState {
     fn handle_rpc_error(&mut self, kind: Pending, error: protocol::RpcError, tx: &mut Tx) -> bool {
         let message = error.message.clone();
         if error.is_auth() {
-            self.connection = Connection::Error("Token lacks hub:ui scope".to_owned());
+            self.connection =
+                Connection::Error("トークンに hub:ui スコープがありません".to_owned());
             self.show_settings = true;
             self.connect_error = Some(message);
             return true;
@@ -1003,7 +1007,7 @@ impl AppState {
                     }
                 } else if let Some(data) = self.data.get_mut(&session_id) {
                     data.subscribing = false;
-                    data.error = Some(format!("Could not subscribe: {message}"));
+                    data.error = Some(format!("購読できませんでした: {message}"));
                 }
             }
             Pending::Prompt { session_id, text } => {
@@ -1023,7 +1027,7 @@ impl AppState {
                             data.running = true;
                         }
                         self.composer_error = Some(
-                            "Another client is running this session; steering is available."
+                            "別のクライアントがこのセッションを実行中です。介入として送れます。"
                                 .to_owned(),
                         );
                     }
@@ -1032,7 +1036,7 @@ impl AppState {
                     }
                     -32022..=-32020 => {
                         self.composer_error = Some(
-                            "The session was taken over by another node. Refresh and try again."
+                            "セッションは別のノードに引き継がれました。更新してからもう一度送ってください。"
                                 .to_owned(),
                         );
                         self.next_sessions_poll = self.now;
@@ -1050,7 +1054,7 @@ impl AppState {
                     data.remove_pending_user(&text, true);
                     data.running = true;
                 }
-                self.composer_error = Some(format!("Steering failed: {message}"));
+                self.composer_error = Some(format!("介入を送れませんでした: {message}"));
                 self.restore_draft(&text);
             }
             Pending::Resume {
@@ -1066,10 +1070,8 @@ impl AppState {
                 if message.contains("pi-nest/node_id") {
                     self.resume_needs_node = true;
                     self.resume_prompt = retry_prompt;
-                    self.composer_error = Some(
-                        "このセッションを再開するノードを決められませんでした。選んでください:"
-                            .to_owned(),
-                    );
+                    self.composer_error =
+                        Some("このセッションを再開するノードを決められませんでした。".to_owned());
                 } else {
                     self.composer_error = Some(format!("再開できませんでした: {message}"));
                 }
@@ -1082,7 +1084,7 @@ impl AppState {
             }
             Pending::Ownership { session_id } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some(format!("Ownership failed: {message}"));
+                    data.error = Some(format!("実行権を確認できませんでした: {message}"));
                 }
             }
         }
@@ -1124,7 +1126,7 @@ impl AppState {
                 };
                 let Ok(event) = serde_json::from_value::<CanonicalEvent>(event_value.clone())
                 else {
-                    self.last_error = Some("Malformed _hub/event payload".to_owned());
+                    self.last_error = Some("_hub/event の payload が不正です".to_owned());
                     return true;
                 };
                 self.apply_event(event, tx)
@@ -1260,7 +1262,13 @@ impl AppState {
                     self.auto_select = Some(wanted);
                 } else if !self.explicit_session_missing {
                     self.explicit_session_missing = true;
-                    self.last_error = Some(format!("Session {wanted} was not found"));
+                    if self.startup.session_requested {
+                        self.last_error =
+                            Some(format!("指定されたセッション {wanted} は Hub にありません"));
+                    } else {
+                        self.settings.session_id = None;
+                        self.save_settings();
+                    }
                     if let Some(first) = self.sessions.first() {
                         self.auto_select = Some(first.session_id.clone());
                     }
@@ -1339,11 +1347,11 @@ impl AppState {
             return;
         }
         let Some(endpoints) = self.endpoints.clone() else {
-            data.error = Some("Hub URL is not configured".to_owned());
+            data.error = Some("Hub URL が設定されていません".to_owned());
             return;
         };
         if self.token.trim().is_empty() {
-            data.error = Some("Hub token is not configured".to_owned());
+            data.error = Some("Hub トークンが設定されていません".to_owned());
             return;
         }
         data.loading = true;
@@ -1367,7 +1375,7 @@ impl AppState {
             Err(error) => {
                 if let Some(data) = self.data.get_mut(session_id) {
                     data.loading = false;
-                    data.error = Some(format!("Invalid Hub URL: {error}"));
+                    data.error = Some(format!("Hub URL が不正です: {error}"));
                 }
                 return;
             }
@@ -1453,7 +1461,7 @@ impl AppState {
         if let Some(data) = self.data.get_mut(session_id)
             && data.drop_blob(event_id)
         {
-            data.error = Some(format!("Offloaded entry could not be loaded: {error}"));
+            data.error = Some(format!("外部保存された記録を読めませんでした: {error}"));
         }
     }
 
@@ -1565,9 +1573,9 @@ impl AppState {
             )
             .is_none()
         {
-            self.connection = Connection::Error("Could not send initialize".to_owned());
+            self.connection = Connection::Error("initialize を送れませんでした".to_owned());
             self.show_settings = true;
-            self.connect_error = Some("The WebSocket closed before initialize".to_owned());
+            self.connect_error = Some("initialize の前に WebSocket が閉じました".to_owned());
         }
     }
 
@@ -1579,7 +1587,7 @@ impl AppState {
         timeout: Option<Duration>,
     ) -> Option<u64> {
         if !self.ws_open {
-            self.last_error = Some(format!("{method}: WebSocket is not connected"));
+            self.last_error = Some(format!("{method}: WebSocket が未接続です"));
             return None;
         }
         let id = self.next_id;
@@ -1634,33 +1642,35 @@ impl AppState {
                 HttpPending::HistoryPage { session_id, .. } => {
                     if let Some(data) = self.data.get_mut(&session_id) {
                         data.loading = false;
-                        data.error = Some("Event history timed out".to_owned());
+                        data.error = Some("履歴の取得がタイムアウトしました".to_owned());
                     }
                 }
                 HttpPending::Projects => {
                     self.projects_inflight = false;
-                    self.last_error = Some("projects request timed out".to_owned());
+                    self.last_error =
+                        Some("プロジェクト一覧の取得がタイムアウトしました".to_owned());
                 }
                 HttpPending::Memory => {
                     self.memory_inflight = false;
-                    self.memory_error = Some("Memory request timed out".to_owned());
+                    self.memory_error = Some("メモリの取得がタイムアウトしました".to_owned());
                 }
                 HttpPending::MetaCursor => {
-                    self.meta_cursor = MetaCursor::Failed("cursor request timed out".to_owned());
+                    self.meta_cursor =
+                        MetaCursor::Failed("カーソルの取得がタイムアウトしました".to_owned());
                 }
                 HttpPending::MetaRuns { .. } => {
                     self.meta_inflight = false;
-                    self.meta_error = Some("meta runs request timed out".to_owned());
+                    self.meta_error = Some("メタ実行の取得がタイムアウトしました".to_owned());
                 }
                 HttpPending::HubInfo => {
-                    self.hub_info = Err("hub request timed out".to_owned());
+                    self.hub_info = Err("Hub 情報の取得がタイムアウトしました".to_owned());
                 }
                 HttpPending::Blob {
                     session_id,
                     event_id,
                     ..
                 } => {
-                    self.fail_blob(&session_id, &event_id, "timed out".to_owned());
+                    self.fail_blob(&session_id, &event_id, "タイムアウトしました".to_owned());
                 }
             }
         }
@@ -1670,17 +1680,17 @@ impl AppState {
         match kind {
             Pending::Sessions => {
                 self.sessions_inflight = false;
-                self.last_error = Some("sessions.list timed out".to_owned());
+                self.last_error = Some("セッション一覧の取得がタイムアウトしました".to_owned());
             }
             Pending::Nodes => {
                 self.nodes_inflight = false;
-                self.last_error = Some("nodes.list timed out".to_owned());
+                self.last_error = Some("ノード一覧の取得がタイムアウトしました".to_owned());
             }
             Pending::Create => {
                 if let Some(dialog) = self.new_session.as_mut() {
                     dialog.creating = false;
                     dialog.error =
-                        Some("Session creation timed out; refresh before retrying.".to_owned());
+                        Some("セッション作成がタイムアウトしました。一覧を更新してから再試行してください。".to_owned());
                 }
             }
             Pending::Prompt { session_id, .. } => {
@@ -1688,14 +1698,16 @@ impl AppState {
                     data.pending_prompt = None;
                     data.running = true;
                 }
-                self.last_error =
-                    Some("The prompt timed out. Cancel or wait for the turn.".to_owned());
+                self.last_error = Some(
+                    "送信がタイムアウトしました。ターンを停止するか、終わるまで待ってください。"
+                        .to_owned(),
+                );
             }
             Pending::Steering { session_id, .. } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.pending_steer = None;
                 }
-                self.last_error = Some("Steering timed out".to_owned());
+                self.last_error = Some("介入の送信がタイムアウトしました".to_owned());
             }
             Pending::Resume { retry_prompt, .. } => {
                 if let Some(text) = &retry_prompt {
@@ -1706,17 +1718,17 @@ impl AppState {
             Pending::Subscribe { session_id } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.subscribing = false;
-                    data.error = Some("Subscribe timed out".to_owned());
+                    data.error = Some("購読がタイムアウトしました".to_owned());
                 }
             }
             Pending::Initialize => {
-                self.connection = Connection::Error("initialize timed out".to_owned());
+                self.connection = Connection::Error("initialize がタイムアウトしました".to_owned());
                 self.show_settings = true;
-                self.connect_error = Some("The Hub did not answer initialize".to_owned());
+                self.connect_error = Some("Hub が initialize に応答しませんでした".to_owned());
             }
             Pending::Ownership { session_id } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some("Ownership request timed out".to_owned());
+                    data.error = Some("実行権の確認がタイムアウトしました".to_owned());
                 }
             }
         }
@@ -1734,9 +1746,9 @@ impl AppState {
         };
         let pending = entry.kind;
         if status == 401 || status == 403 {
-            self.connection = Connection::Error("Authentication failed".to_owned());
+            self.connection = Connection::Error("認証に失敗しました".to_owned());
             self.show_settings = true;
-            self.connect_error = Some("The Hub rejected this token (401/403).".to_owned());
+            self.connect_error = Some("Hub がこのトークンを拒否しました（401/403）。".to_owned());
             return true;
         }
         match pending {
@@ -1747,11 +1759,12 @@ impl AppState {
             } => {
                 let fetched = match (status, body) {
                     (200, Ok(bytes)) if crate::model::blob_digest_matches(&bytes, &sha256) => {
-                        serde_json::from_slice::<Value>(&bytes)
-                            .map_err(|error| format!("blob is not a session entry: {error}"))
+                        serde_json::from_slice::<Value>(&bytes).map_err(|error| {
+                            format!("blob がセッションの記録ではありません: {error}")
+                        })
                     }
                     (200, Ok(_)) => {
-                        Err("stored bytes do not match the recorded SHA-256".to_owned())
+                        Err("保存されたバイト列が記録の SHA-256 と一致しません".to_owned())
                     }
                     (200, Err(error)) => Err(error),
                     (status, _) => Err(format!("HTTP {status}")),
@@ -1864,7 +1877,7 @@ impl AppState {
                 }
                 if status != 200 {
                     data.loading = false;
-                    data.error = Some(format!("Event history failed with HTTP {status}"));
+                    data.error = Some(format!("履歴の取得に失敗しました（HTTP {status}）"));
                     return true;
                 }
                 let body = match body {
@@ -1879,7 +1892,7 @@ impl AppState {
                     Ok(value) => value,
                     Err(error) => {
                         data.loading = false;
-                        data.error = Some(format!("Event history is not JSON: {error}"));
+                        data.error = Some(format!("履歴が JSON ではありません: {error}"));
                         return true;
                     }
                 };
@@ -1904,7 +1917,7 @@ impl AppState {
                     let after = data.last_event_id.clone();
                     let Some(endpoints) = self.endpoints.clone() else {
                         data.loading = false;
-                        data.error = Some("Hub URL disappeared".to_owned());
+                        data.error = Some("Hub URL が設定から消えました".to_owned());
                         return true;
                     };
                     self.request_history_page(&session_id, generation, after, &endpoints);
@@ -1929,18 +1942,18 @@ impl AppState {
             return;
         }
         let Some(session_id) = self.selected.clone() else {
-            self.composer_error = Some("Select a session first".to_owned());
+            self.composer_error = Some("先にセッションを選んでください".to_owned());
             return;
         };
         let Some(data) = self.data.get(&session_id) else {
             return;
         };
         if data.closed {
-            self.composer_error = Some("This session is closed (read-only)".to_owned());
+            self.composer_error = Some("このセッションは終了済みです（読み取り専用）".to_owned());
             return;
         }
         if !self.ws_ready() {
-            self.composer_error = Some("The Hub is not connected".to_owned());
+            self.composer_error = Some("Hub に接続していません".to_owned());
             return;
         }
         let running = data.running || data.summary.status == "active";
@@ -2059,16 +2072,16 @@ impl AppState {
             return;
         };
         if data.closed {
-            self.composer_error = Some("This session is closed (read-only)".to_owned());
+            self.composer_error = Some("このセッションは終了済みです（読み取り専用）".to_owned());
             return;
         }
         if data.running || data.summary.status == "active" {
-            self.composer_error =
-                Some("Cannot resume while the session has an active turn".to_owned());
+            self.composer_error = Some("ターンの実行中は再開できません".to_owned());
             return;
         }
         let Some(cwd) = data.cwd.clone() else {
-            self.composer_error = Some("Session has no cwd; cannot resume".to_owned());
+            self.composer_error =
+                Some("作業ディレクトリが記録されていないため再開できません".to_owned());
             return;
         };
         let node_hint = chosen_node.or_else(|| self.choose_node_for_cwd(session_id, &cwd));
@@ -2168,7 +2181,7 @@ impl AppState {
             return;
         };
         let Some(node_id) = dialog.node_id.clone() else {
-            dialog.error = Some("Select an online node".to_owned());
+            dialog.error = Some("オンラインのノードを選んでください".to_owned());
             return;
         };
         let project_id = dialog.project_id.clone();
@@ -2180,7 +2193,8 @@ impl AppState {
             }
             _ => {
                 if custom.is_empty() {
-                    dialog.error = Some("Enter an absolute path or choose a project".to_owned());
+                    dialog.error =
+                        Some("絶対パスを入力するか、プロジェクトを選んでください".to_owned());
                     return;
                 }
                 params["local_path"] = Value::String(custom);
@@ -2198,7 +2212,7 @@ impl AppState {
             && let Some(dialog) = self.new_session.as_mut()
         {
             dialog.creating = false;
-            dialog.error = Some("The Hub is not connected".to_owned());
+            dialog.error = Some("Hub に接続していません".to_owned());
         }
     }
 
@@ -2308,6 +2322,12 @@ impl AppState {
         tx.request_poll();
     }
 
+    /// A row of the open session, shown whole in the trajectory's inspector.
+    pub fn open_row_in_trajectory(&mut self, key: String, tx: &mut Tx) {
+        self.traj_selected = Some(key);
+        self.set_session_tab(SessionTab::Trajectory, tx);
+    }
+
     pub fn select_traj_row(&mut self, key: String, tx: &mut Tx) {
         self.traj_selected = Some(key);
         tx.request_poll();
@@ -2368,11 +2388,34 @@ impl AppState {
         self.sidebar_drag_base = self.sidebar_width;
     }
 
-    /// The transcript as rows, folding long runs of identical tool calls.
+    /// The transcript as rows, folding long runs of uneventful tool calls
+    /// unless the settings ask for every one.
     pub fn rows(&self) -> Vec<crate::model::SessionRow> {
         self.selected_data()
-            .map(|data| data.rows(crate::view::chat::FOLD_FROM))
+            .map(|data| self.rows_of(data))
             .unwrap_or_default()
+    }
+
+    pub fn rows_of(&self, data: &SessionData) -> Vec<crate::model::SessionRow> {
+        data.rows(if self.settings.fold_steps {
+            FOLD_FROM
+        } else {
+            usize::MAX
+        })
+    }
+
+    pub fn set_fold_steps(&mut self, on: bool, tx: &mut Tx) {
+        self.settings.fold_steps = on;
+        self.save_settings();
+        for data in self.data.values_mut() {
+            data.structure_version = data.structure_version.wrapping_add(1);
+        }
+        tx.request_poll();
+    }
+
+    pub fn set_notify_sound(&mut self, on: bool) {
+        self.settings.notify_sound = on;
+        self.save_settings();
     }
 
     pub fn row_key(&self, rows: &[crate::model::SessionRow], index: usize) -> String {
@@ -2663,7 +2706,7 @@ impl AppState {
     fn request_meta_page(&mut self, after_seq: u64, gathered: Vec<crate::model::MetaRun>) {
         let Some(endpoints) = self.endpoints.clone() else {
             self.meta_inflight = false;
-            self.meta_error = Some("Hub URL disappeared".to_owned());
+            self.meta_error = Some("Hub URL が設定から消えました".to_owned());
             return;
         };
         let id = self.next_id;
@@ -2725,7 +2768,7 @@ impl AppState {
             rune_notify::Notification::new(format!("needs-human:{session_id}"), title)
                 .body(truncate(summary, 160))
                 .info("session_id", session_id)
-                .sound(true);
+                .sound(self.settings.notify_sound);
         rune_notify::post(&notification);
     }
 

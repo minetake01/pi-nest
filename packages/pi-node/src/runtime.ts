@@ -161,7 +161,10 @@ export class PiNodeRuntime {
       factory: ExtensionFactory,
       context: SessionPluginContext,
     ): ExtensionFactory =>
-      withGuardExtension(factory, { ...guardOptions, sink: context.guard });
+      withGuardExtension(factory, {
+        ...guardOptions,
+        ...(context.guard === null ? {} : { sink: context.guard }),
+      });
     const guardedFactoryFor = (
       factoryFor: HarnessFactoryForContext,
     ): HarnessFactoryForContext => {

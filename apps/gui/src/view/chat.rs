@@ -20,9 +20,6 @@ use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{Tone, badge, call_duration, evidence_chips, short_duration};
 
-/// How many identical tool calls in a row are worth reading one by one.
-pub const FOLD_FROM: usize = 6;
-
 pub fn body(state: &AppState, k: &Kit) -> El {
     col()
         .key("chat")
@@ -704,29 +701,44 @@ fn system_row(kind: &str, body: &str, item: &crate::model::TimelineItem, k: &Kit
             );
     }
     if kind == "compaction" || kind == "branch_summary" {
-        let label = if kind == "compaction" {
-            format!("compaction · {body} · 要約を表示")
+        let name = if kind == "compaction" {
+            "compaction"
         } else {
-            format!("branch summary · {body}")
+            "branch summary"
         };
         // The drawing's `.comp { margin: 16px 0 }` on a 20pt line. Virtual
         // rows are measured by their own box, so the margins are padding; the
         // one above collapses with the 8 the row before already leaves.
+        // A summary is as long as the context it replaced: the line names it,
+        // and a press opens it whole in the trajectory's inspector.
+        let summary = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let key = crate::view::trajectory::boundary_key(&item.id);
+        let line = row()
+            .key(format!("{}:open", item.id))
+            .role("button")
+            .on_press_tx(move |s: &mut AppState, tx| s.open_row_in_trajectory(key.clone(), tx))
+            .w_full()
+            .h(size::KV_LINE)
+            .gap(space::S3)
+            .center_y()
+            .child(dashed_rule(k))
+            .child(
+                text(format!("{name} · {summary}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .shrink()
+                    .min_w(0.0)
+                    .max_w(measure::CHAT * 0.6)
+                    .truncate(),
+            )
+            .child(text("· 要約を表示").font(k.ty.small).color(k.c.text_faint))
+            .child(dashed_rule(k));
         return col()
             .key(item.id.clone())
             .w_full()
             .pt(space::S5 - space::S3)
             .pb(space::S5)
-            .child(
-                row()
-                    .w_full()
-                    .h(size::KV_LINE)
-                    .gap(space::S3)
-                    .center_y()
-                    .child(dashed_rule(k))
-                    .child(text(label).font(k.ty.small).color(k.c.text_faint))
-                    .child(dashed_rule(k)),
-            );
+            .child(line);
     }
     row()
         .key(item.id.clone())
@@ -758,7 +770,8 @@ fn composer(state: &AppState, k: &Kit) -> El {
             .build(k)
     } else {
         // The drawing's `.send`: a 26pt accent circle with a white arrow. It
-        // stays the same shape when there is nothing to send, only dimmer.
+        // stays the same shape when there is nothing to send, only dimmer; a
+        // session that can take nothing at all greys it out.
         let enabled = can_send && !state.draft.text.trim().is_empty();
         row()
             .key("send")
@@ -768,8 +781,12 @@ fn composer(state: &AppState, k: &Kit) -> El {
             .h(26.0)
             .center()
             .radius(13.0)
-            .fill(k.c.bg_accent)
-            .opacity(if enabled { 1.0 } else { 0.85 })
+            .fill(if can_send {
+                k.c.bg_accent
+            } else {
+                k.c.border_base
+            })
+            .opacity(if enabled || !can_send { 1.0 } else { 0.85 })
             .hit()
             .disabled(!enabled)
             .on_press_tx(|s: &mut AppState, tx| s.send_current(tx))
@@ -782,10 +799,12 @@ fn composer(state: &AppState, k: &Kit) -> El {
     } else {
         "指示を入力…"
     };
+    // The model is chosen by the pi-node that runs the session; the bar says
+    // which one answered and offers no picker it could not honour.
     let model = data
         .model
         .clone()
-        .unwrap_or_else(|| "deepseek-v4.1-flash".to_owned());
+        .unwrap_or_else(|| "モデル不明".to_owned());
 
     let box_ = col()
         .key("composer")
@@ -818,9 +837,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .h(26.0)
                 .gap(space::S3)
                 .center_y()
-                .child(rune::icon(&icons::PLUS, 10.0).color(k.c.text_faint))
                 .child(text(model).font(k.ty.small).color(k.c.text_muted))
-                .child(rune::icon(&icons::TRIANGLE_DOWN, 9.0).color(k.c.text_faint))
                 .child(spacer())
                 .child(button),
         );
@@ -842,6 +859,13 @@ fn composer(state: &AppState, k: &Kit) -> El {
                     .wrap_anywhere(),
             );
         if state.resume_needs_node {
+            if !state.nodes.iter().any(|node| node.online) {
+                line = line.child(
+                    text("オンラインのノードがありません。pi-node を起動すると、ここで選べます。")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                );
+            }
             for node in state.nodes.iter().filter(|node| node.online) {
                 let node_id = node.node_id.clone();
                 line = line.child(

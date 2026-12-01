@@ -242,18 +242,25 @@ pub fn event_label(event_id: &str) -> String {
     format!("#{}", crate::model::short_id(event_id))
 }
 
+/// "17:23" today, "11/29 17:23" on another day: the ops screen lists records
+/// that outlive the day they were made, and a bare hour would lie about them.
 pub fn local_time(ts: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|_| {
-            ts.get(11..16)
-                .map(str::to_owned)
-                .unwrap_or_else(|| "—".to_owned())
-        })
+    local_stamp(ts, "%H:%M")
+}
+
+fn local_stamp(ts: &str, time_format: &str) -> String {
+    use chrono::Datelike;
+    let Ok(time) = chrono::DateTime::parse_from_rfc3339(ts) else {
+        return "—".to_owned();
+    };
+    let time = time.with_timezone(&chrono::Local);
+    if time.date_naive() == chrono::Local::now().date_naive() {
+        time.format(time_format).to_string()
+    } else if time.year() == chrono::Local::now().year() {
+        time.format(&format!("%m/%d {time_format}")).to_string()
+    } else {
+        time.format(&format!("%Y/%m/%d {time_format}")).to_string()
+    }
 }
 
 /// "11/29 17:23" — when a statement was made, for evidence that can be days old.
@@ -262,16 +269,6 @@ pub fn local_date_time(ts: &str) -> String {
         .map(|time| {
             time.with_timezone(&chrono::Local)
                 .format("%m/%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|_| "—".to_owned())
-}
-
-pub fn clock(ts: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%H:%M:%S")
                 .to_string()
         })
         .unwrap_or_else(|_| "—".to_owned())
@@ -343,9 +340,9 @@ pub fn uptime(ts: &str, now: f64) -> String {
     }
 }
 
-/// The `HH:MM:SS` an inspector shows for an event.
+/// The `HH:MM:SS` an inspector shows, dated when it is not today.
 pub fn stamp(ts: &str) -> String {
-    clock(ts)
+    local_stamp(ts, "%H:%M:%S")
 }
 /// A full-width strip that carries one message for the whole screen.
 pub fn banner_row(message: &str, fg: Color, bg: Color, k: &Kit) -> El {
