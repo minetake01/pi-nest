@@ -21,6 +21,7 @@ import {
   requireAnyScope,
 } from "../auth/index.js";
 import type { AuthPrincipal, TokenVerifier } from "../auth/index.js";
+import { EVENT_READ_SCOPES } from "@pi-nest/shared";
 import { BlobNotFoundError } from "../errors.js";
 import { HttpError, toHttpFailure } from "./errors.js";
 import type { Hub } from "../hub.js";
@@ -479,7 +480,7 @@ async function route(
       return;
     }
     if (method === "GET") {
-      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+      requireAnyScope(principal, EVENT_READ_SCOPES);
       const sessionId = optionalQueryString(url, "session_id");
       const projectId = optionalQueryString(url, "project_id");
       const afterEventId = optionalQueryString(url, "after_event_id");
@@ -515,7 +516,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+    requireAnyScope(principal, EVENT_READ_SCOPES);
     const query = url.searchParams.get("q");
     if (query === null || query.trim().length === 0) {
       throw new HttpError(400, "invalid_request", "q is required");
@@ -538,7 +539,7 @@ async function route(
     if (method !== "GET") {
       throw new HttpError(404, "not_found", "Route not found");
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+    requireAnyScope(principal, EVENT_READ_SCOPES);
     const eventId = decodePathSegment(eventMatch[1]!, "event_id");
     const event = await options.hub.getEvent(eventId);
     if (event === null) {
@@ -553,7 +554,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+    requireAnyScope(principal, EVENT_READ_SCOPES);
     const projectId = optionalQueryString(url, "project_id");
     const status = parseStatus(url);
     const needsHuman = parseBoolean(url, "needs_human");
@@ -571,7 +572,7 @@ async function route(
 
   if (url.pathname === "/api/projects") {
     if (method === "GET") {
-      requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+      requireAnyScope(principal, EVENT_READ_SCOPES);
       const projects = await options.hub.listProjects();
       sendJson(response, 200, { projects });
       return;
@@ -593,7 +594,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+    requireAnyScope(principal, EVENT_READ_SCOPES);
     const alias = url.searchParams.get("alias");
     if (alias === null || alias.trim().length === 0) {
       throw new HttpError(400, "invalid_request", "alias is required");
@@ -630,7 +631,7 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    requireAnyScope(principal, ["hub:read", "hub:node", "hub:ui", "hub:meta"]);
+    requireAnyScope(principal, EVENT_READ_SCOPES);
     const projects = await options.hub.listProjects();
     const projectIds = projects.map((project) => project.project_id).sort();
     const scopes: MemoryScope[] = [

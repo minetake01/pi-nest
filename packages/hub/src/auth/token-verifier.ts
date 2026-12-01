@@ -1,3 +1,5 @@
+import { hasAnyScope, type HubScope } from "@pi-nest/shared";
+
 export interface AuthPrincipal {
   subject: string;
   scopes: readonly string[];
@@ -40,11 +42,15 @@ export class AuthorizationError extends Error {
   }
 }
 
+/**
+ * The scope check both transports call. The vocabulary it matches lives in
+ * shared/scopes.ts; only the error stays Hub-shaped.
+ */
 export function requireAnyScope(
   principal: AuthPrincipal,
-  requiredScopes: readonly string[],
+  requiredScopes: readonly HubScope[],
 ): void {
-  if (requiredScopes.some((scope) => principal.scopes.includes(scope))) {
+  if (hasAnyScope(principal.scopes, requiredScopes)) {
     return;
   }
   throw new AuthorizationError(

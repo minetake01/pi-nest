@@ -44,6 +44,7 @@ import {
   type JsonRpcId,
   type NodeStatusParams,
   type SessionOwnership,
+  WS_CONNECT_SCOPES,
 } from "@pi-nest/shared";
 import {
   AuthenticationError,
@@ -313,7 +314,7 @@ export class WebSocketRelay {
         this.verifier,
         Array.isArray(header) ? null : header,
       );
-      requireAnyScope(principal, ["hub:read", "hub:write", "hub:node", "hub:ui"]);
+      requireAnyScope(principal, WS_CONNECT_SCOPES);
     } catch (error) {
       if (error instanceof AuthenticationError) {
         failUpgrade(socket, 401, "Authentication required", [
