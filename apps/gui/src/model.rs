@@ -495,11 +495,15 @@ pub struct GuardInfo {
 }
 
 /// What one turn of the agent spent, summed from the recorded `turn_usage`.
+/// `reasoning_tokens` is a subset of `output_tokens` (the shared contract
+/// says providers that report the breakdown include it in output), so it is
+/// carried for display but never added into the totals again.
 #[derive(Clone, Debug, Default)]
 pub struct UsageTotals {
     pub turns: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub reasoning_tokens: Option<u64>,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub total_tokens: u64,
@@ -630,6 +634,10 @@ impl UsageTotals {
         self.turns += other.turns;
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
+        self.reasoning_tokens = match (self.reasoning_tokens, other.reasoning_tokens) {
+            (None, None) => None,
+            (left, right) => Some(left.unwrap_or(0) + right.unwrap_or(0)),
+        };
         self.cache_read_tokens += other.cache_read_tokens;
         self.cache_write_tokens += other.cache_write_tokens;
         self.total_tokens += other.total_tokens;
@@ -1198,6 +1206,10 @@ impl SessionData {
         self.last_event_id = Some(event.event_id.clone());
         self.raw.insert(event.event_id.clone(), RawEvent::of(event));
         match event.kind.as_str() {
+            // The kinds the shared contract's writers append. Everything the
+            // node or runner can record is named here; anything else arrives
+            // as a visible unsupported row (see the catch-all below), so a
+            // new contract kind shows up instead of disappearing.
             "session_meta" => {
                 if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
                     self.cwd = Some(cwd.to_owned());
@@ -1208,6 +1220,26 @@ impl SessionData {
                     self.title_override = Some(title.to_owned());
                 }
                 self.closed = false;
+            }
+            "session_workspace" => {
+                // A promotion or same-project move the session recorded: the
+                // workspace row is the fact, and the live cwd follows it.
+                if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
+                    self.cwd = Some(cwd.to_owned());
+                }
+                let project = event.payload.get("project_id").and_then(Value::as_str);
+                self.summary.project_id = project.map(str::to_owned);
+                self.push(
+                    event,
+                    "workspace",
+                    ItemKind::System {
+                        kind: "session_workspace".to_owned(),
+                        text: format!(
+                            "ワークスペースを移動（{}）",
+                            project.unwrap_or("未所属")
+                        ),
+                    },
+                );
             }
             "session_end" => {
                 self.closed = true;
@@ -1261,27 +1293,6 @@ impl SessionData {
                     self.summary.status = "needs_human".to_owned();
                     self.banner = Some(info.clone());
                     self.push(event, "needs", ItemKind::NeedsHuman { info });
-                }
-            }
-            "prompt" => {
-                let text = event
-                    .payload
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                if !text.trim().is_empty() {
-                    self.begin_turn();
-                    self.derive_title(&text);
-                    self.push(
-                        event,
-                        "prompt",
-                        ItemKind::User {
-                            text,
-                            steer: false,
-                            pending: false,
-                        },
-                    );
                 }
             }
             other => {
@@ -2527,6 +2538,7 @@ pub fn parse_turn_usage(payload: &Value) -> Option<TurnUsage> {
             turns: 1,
             input_tokens: count("input_tokens"),
             output_tokens: count("output_tokens"),
+            reasoning_tokens: payload.get("reasoning_tokens").and_then(Value::as_u64),
             cache_read_tokens: count("cache_read_tokens"),
             cache_write_tokens: count("cache_write_tokens"),
             total_tokens: count("total_tokens"),
