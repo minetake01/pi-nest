@@ -2,7 +2,8 @@
 //!
 //! A new session begins with its first message, not with a modal form. The
 //! centered composer matches the chat screen's input box, with compact project
-//! and node pickers sitting directly above it.
+//! and node pickers sitting directly above it and the first turn's model
+//! picker beside the send button.
 
 use rune::{El, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem, Placement, TextArea, TextInput};
@@ -67,7 +68,7 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
         stack = stack.child(path_bar);
     }
 
-    stack = stack.child(composer_box(state, composer, k));
+    stack = stack.child(composer_box(state, composer, k, layer));
 
     if let Some(error) = &composer.error {
         stack = stack.child(
@@ -291,7 +292,12 @@ fn node_picker(
     menu.build(k, layer)
 }
 
-fn composer_box(state: &AppState, composer: &NewSessionComposer, k: &Kit) -> El {
+fn composer_box(
+    state: &AppState,
+    composer: &NewSessionComposer,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
     let can_send = !composer.creating && state.ws_ready() && composer.node_id.is_some();
     let enabled = can_send && !state.draft.text.trim().is_empty();
 
@@ -327,24 +333,6 @@ fn composer_box(state: &AppState, composer: &NewSessionComposer, k: &Kit) -> El 
             .child(rune::icon(&icons::ARROW_UP, 14.0).color(k.c.text_contrast))
     };
 
-    let hint = match &composer.target {
-        ComposerTarget::None => {
-            "一時ディレクトリで開始 · 途中でプロジェクトへ紐づけできます".to_owned()
-        }
-        ComposerTarget::Project(project_id) => composer
-            .node_id
-            .as_deref()
-            .and_then(|node_id| state.node(node_id))
-            .and_then(|node| {
-                node.projects
-                    .iter()
-                    .find(|p| &p.project_id == project_id)
-                    .and_then(|p| p.local_path.clone())
-            })
-            .unwrap_or_default(),
-        ComposerTarget::Path => "指定したノード上のディレクトリで開始します".to_owned(),
-    };
-
     col()
         .key("composer-send")
         .w_full()
@@ -373,24 +361,148 @@ fn composer_box(state: &AppState, composer: &NewSessionComposer, k: &Kit) -> El 
                 .h(26.0)
                 .gap(space::S3)
                 .center_y()
-                .child(
-                    text(hint)
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
+                .child(model_picker(state, composer, k, layer))
+                .child(spacer())
                 .child(send_button),
         )
+}
+
+/// The new session's model picker, next to the send button: the model the
+/// first turn runs on, before there is a session to switch later. The menu
+/// lists the chosen node's models and re-reads it on every open, so a
+/// credential added meanwhile shows without a restart; nothing picked falls
+/// back to the node's default at creation.
+fn model_picker(
+    state: &AppState,
+    composer: &NewSessionComposer,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let Some(node_id) = composer.node_id.as_deref() else {
+        return text("モデル: ノード未選択")
+            .font(k.ty.small)
+            .color(k.c.text_faint);
+    };
+    let Some(node) = state.node(node_id) else {
+        return text("モデル: ノード未選択")
+            .font(k.ty.small)
+            .color(k.c.text_faint);
+    };
+
+    let listing = state.node_models_of(node_id);
+    let label = match (&composer.model, listing) {
+        (Some(model), _) => model.clone(),
+        (None, Some(NodeModelsState::Loaded(listing))) => match listing.default_reference() {
+            Some(default) => format!("{default}（デフォルト）"),
+            None => "デフォルト".to_owned(),
+        },
+        (None, _) => "デフォルト".to_owned(),
+    };
+
+    let open = composer.model_menu_open && node.online;
+    let trigger = row()
+        .key("composer-model-trigger")
+        .role("button")
+        .label(format!("モデル: {label}"))
+        .h(20.0)
+        .px(space::S2)
+        .gap(space::S1)
+        .center_y()
+        .radius(radius::R1)
+        .fill(if open { k.c.pressed } else { k.c.layer_01 })
+        .hover_fill(if open { k.c.pressed } else { k.c.hover })
+        .hit()
+        .disabled(!node.online || !state.ws_ready())
+        .on_press(|s: &mut AppState| s.toggle_composer_model_menu())
+        .child(text(label).font(k.ty.small).color(if node.online {
+            k.c.text_base
+        } else {
+            k.c.text_faint
+        }))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.text_faint));
+
+    let mut menu = Menu::new("composer-model-menu")
+        .label("初回ターンのモデルを選択")
+        .trigger(trigger)
+        .placement(Placement::TopStart)
+        .min_width(300.0)
+        .open(open)
+        .on_close(|s: &mut AppState| s.close_composer_menus());
+
+    match listing {
+        None => {
+            menu = menu.item(
+                MenuItem::new("モデル一覧を取得できません")
+                    .key("composer-model-missing")
+                    .description("ノードの接続を確認してください")
+                    .disabled(true),
+            );
+        }
+        Some(NodeModelsState::Loading) => {
+            menu = menu.item(
+                MenuItem::new("読み込み中…")
+                    .key("composer-model-loading")
+                    .disabled(true),
+            );
+        }
+        Some(NodeModelsState::Failed(error)) => {
+            menu = menu.item(
+                MenuItem::new("モデル一覧の取得に失敗しました")
+                    .key("composer-model-failed")
+                    .description(error.clone())
+                    .danger(true)
+                    .disabled(true),
+            );
+        }
+        Some(NodeModelsState::Loaded(listing)) if listing.models.is_empty() => {
+            menu = menu.item(
+                MenuItem::new("このノードが使えるモデルがありません")
+                    .key("composer-model-empty")
+                    .description("認証を設定してください")
+                    .disabled(true),
+            );
+        }
+        Some(NodeModelsState::Loaded(listing)) => {
+            // The node default is the value an absent choice means.
+            menu = menu.item(
+                MenuItem::new("ノードのデフォルトに従う")
+                    .key("composer-model-default")
+                    .description("ノード設定の既定モデルで開始")
+                    .checked(composer.model.is_none())
+                    .on_select(|s: &mut AppState| s.set_composer_model(None)),
+            );
+            menu = menu.separator();
+            for model in &listing.models {
+                let value = format!("{}/{}", model.provider, model.id);
+                let on = model.auth.configured;
+                let current = composer.model.as_deref() == Some(value.as_str());
+                let mut item = MenuItem::new(model.name.clone())
+                    .key(format!("composer-model-{value}"))
+                    .description(format!("{value} · 初回ターンのみに適用"))
+                    .checked(current);
+                if on {
+                    let picked = value.clone();
+                    item = item.on_select(move |s: &mut AppState| {
+                        s.set_composer_model(Some(picked.clone()))
+                    });
+                } else {
+                    item = item
+                        .description(format!("{value} · 認証が未設定"))
+                        .disabled(true);
+                }
+                menu = menu.item(item);
+            }
+        }
+    }
+
+    menu.build(k, layer)
 }
 
 /// The model list under the chat composer: one row per model the owning node
 /// reported, with the session's current selection checked. A press switches
 /// the session's model; the switch rides the standard `session/
 /// set_config_option`, so the change lands in the record like any other.
-pub fn model_picker(state: &AppState, k: &Kit) -> El {
+pub fn chat_model_list(state: &AppState, k: &Kit) -> El {
     let mut list = col()
         .key("model-picker")
         .w_full()
@@ -409,11 +521,7 @@ pub fn model_picker(state: &AppState, k: &Kit) -> El {
             );
         }
         Some(NodeModelsState::Loading) => {
-            list = list.child(
-                text("読み込み中…")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            );
+            list = list.child(text("読み込み中…").font(k.ty.small).color(k.c.text_muted));
         }
         Some(NodeModelsState::Failed(error)) => {
             list = list.child(

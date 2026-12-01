@@ -241,6 +241,10 @@ pub struct NewSessionComposer {
     pub path_input: TextEdit,
     pub project_menu_open: bool,
     pub node_menu_open: bool,
+    /// The model the first turn runs on, as `provider/id`; `None` follows the
+    /// node's default. Every choice comes from the chosen node's own listing.
+    pub model: Option<String>,
+    pub model_menu_open: bool,
     pub error: Option<String>,
     pub creating: bool,
 }
@@ -253,6 +257,8 @@ impl NewSessionComposer {
             path_input: TextEdit::new(""),
             project_menu_open: false,
             node_menu_open: false,
+            model: None,
+            model_menu_open: false,
             error: None,
             creating: false,
         }
@@ -2495,6 +2501,11 @@ impl AppState {
             if !keep_project {
                 composer.target = ComposerTarget::None;
             }
+            // The new node's listing owns the choices now; a model it cannot
+            // run would fail at creation, so the selection falls back to the
+            // node's default.
+            composer.model = None;
+            composer.model_menu_open = false;
         }
     }
 
@@ -2504,6 +2515,7 @@ impl AppState {
             composer.target = target;
             composer.project_menu_open = false;
             composer.node_menu_open = false;
+            composer.model_menu_open = false;
             composer.error = None;
             if focus_path {
                 composer.path_input.focused = true;
@@ -2515,6 +2527,7 @@ impl AppState {
         if let Some(composer) = self.new_session.as_mut() {
             composer.project_menu_open = !composer.project_menu_open;
             composer.node_menu_open = false;
+            composer.model_menu_open = false;
         }
     }
 
@@ -2522,6 +2535,32 @@ impl AppState {
         if let Some(composer) = self.new_session.as_mut() {
             composer.node_menu_open = !composer.node_menu_open;
             composer.project_menu_open = false;
+            composer.model_menu_open = false;
+        }
+    }
+
+    pub fn toggle_composer_model_menu(&mut self) {
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.model_menu_open = !composer.model_menu_open;
+            composer.project_menu_open = false;
+            composer.node_menu_open = false;
+            if composer.model_menu_open
+                && let Some(node_id) = composer.node_id.clone()
+            {
+                // Re-reading on every open keeps a credential added from a
+                // terminal visible without a restart, as the chat picker does.
+                self.request_node_models(node_id);
+            }
+        }
+    }
+
+    /// Chooses the first turn's model. The list a menu shows is the chosen
+    /// node's own, so a node switch drops a choice that node cannot run.
+    pub fn set_composer_model(&mut self, model: Option<String>) {
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.model = model;
+            composer.model_menu_open = false;
+            composer.error = None;
         }
     }
 
@@ -2529,6 +2568,7 @@ impl AppState {
         if let Some(composer) = self.new_session.as_mut() {
             composer.project_menu_open = false;
             composer.node_menu_open = false;
+            composer.model_menu_open = false;
         }
     }
 
@@ -2585,6 +2625,7 @@ impl AppState {
                         composer.path_input = TextEdit::new(path.display().to_string());
                         composer.project_menu_open = false;
                         composer.node_menu_open = false;
+                        composer.model_menu_open = false;
                         composer.error = None;
                     }
                     s.draft.focused = true;
@@ -2632,6 +2673,11 @@ impl AppState {
             ComposerTarget::None => {
                 // The node mints a scratch workspace.
             }
+        }
+        // Applied at creation, so the first turn runs on it and the canonical
+        // log records one model selection instead of two.
+        if let Some(model) = dialog.model.clone() {
+            params["model"] = Value::String(model);
         }
         dialog.creating = true;
         dialog.error = None;
@@ -3243,10 +3289,9 @@ impl AppState {
     /// Fetches one node's models, providers, and defaults. A request already
     /// on its way for the node answers this one too.
     pub fn request_node_models(&mut self, node_id: String) {
-        let inflight = self
-            .pending
-            .values()
-            .any(|entry| matches!(&entry.kind, Pending::NodeModels { node_id: id } if *id == node_id));
+        let inflight = self.pending.values().any(
+            |entry| matches!(&entry.kind, Pending::NodeModels { node_id: id } if *id == node_id),
+        );
         if inflight {
             return;
         }
@@ -3260,9 +3305,7 @@ impl AppState {
         );
         let state = match id {
             Some(_) => crate::model::NodeModelsState::Loading,
-            None => crate::model::NodeModelsState::Failed(
-                "Hub に接続されていません".to_owned(),
-            ),
+            None => crate::model::NodeModelsState::Failed("Hub に接続されていません".to_owned()),
         };
         self.node_models.insert(node_id, state);
     }

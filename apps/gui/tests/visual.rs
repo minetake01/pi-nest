@@ -164,12 +164,21 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(!has(&closed, "入力待ち"));
 
     // The composer screen replaced the new-session dialog: the main pane picks
-    // project (or none, or a path) and node above the message box itself.
+    // project (or none, or a path), node, and the first turn's model around the
+    // message box itself.
     let new_session = run_scene(&dir, "new-session");
     assert!(has(&new_session, "新規セッション"));
     assert!(has(&new_session, "プロジェクトなし"));
     assert!(has(&new_session, "node-win"));
+    assert!(has(
+        &new_session,
+        "opencode-go/deepseek-v4.1-flash（デフォルト）"
+    ));
     assert!(has(&new_session, "送信"));
+    // The first turn runs unattached: no hint line names the scratch directory
+    // or the project path the session does not have yet.
+    assert!(!has(&new_session, "一時ディレクトリで開始"));
+    assert!(!has(&new_session, "C:\\work\\pinest · "));
 
     // Settings are a dialog of sections; the first one is the connection,
     // and it says where each value it shows came from.

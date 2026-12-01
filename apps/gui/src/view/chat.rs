@@ -884,7 +884,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .child(button),
         );
     if picker_open {
-        box_ = box_.child(crate::view::composer::model_picker(state, k));
+        box_ = box_.child(crate::view::composer::chat_model_list(state, k));
     }
     // A send that could not go says why right under the box it came from,
     // and when the Hub could not pick a node to resume on, offers the ones

@@ -39,6 +39,35 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
         "new-session" => {
             mixed(state);
             state.open_new_session(None);
+            // The composer's model picker reads the chosen node's listing, as
+            // it would after `toggle_composer_model_menu` asked for it.
+            let node_id = state
+                .new_session
+                .as_ref()
+                .and_then(|composer| composer.node_id.clone())
+                .expect("new-session fixture picks an online node");
+            let listing = crate::model::parse_nodes_models(&json!({
+                "models": [
+                    { "provider": "opencode-go", "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
+                      "reasoning": true, "thinking_levels": ["off", "high"],
+                      "auth": { "configured": true, "source": "stored" } },
+                    { "provider": "opencode-go", "id": "kimi-k3", "name": "Kimi K3",
+                      "reasoning": true, "thinking_levels": ["off", "high"],
+                      "auth": { "configured": true, "source": "stored" } },
+                    { "provider": "anthropic", "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5",
+                      "reasoning": true, "thinking_levels": ["off", "high"],
+                      "auth": { "configured": true, "source": "environment" } },
+                    { "provider": "openai-codex", "id": "gpt-5-codex", "name": "GPT-5 Codex",
+                      "reasoning": true, "thinking_levels": ["off", "high"],
+                      "auth": { "configured": false, "source": null } }
+                ],
+                "providers": [],
+                "defaults": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" }
+            }))
+            .expect("new-session fixture listing parses");
+            state
+                .node_models
+                .insert(node_id, crate::model::NodeModelsState::Loaded(listing));
         }
         "conversation" => conversation(state),
         "proxy" => proxy(state),
