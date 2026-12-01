@@ -1234,10 +1234,7 @@ impl SessionData {
                     "workspace",
                     ItemKind::System {
                         kind: "session_workspace".to_owned(),
-                        text: format!(
-                            "ワークスペースを移動（{}）",
-                            project.unwrap_or("未所属")
-                        ),
+                        text: format!("ワークスペースを移動（{}）", project.unwrap_or("未所属")),
                     },
                 );
             }

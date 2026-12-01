@@ -197,6 +197,7 @@ struct PendingEntry {
     timeout: Option<Duration>,
 }
 
+#[derive(Clone)]
 enum HttpPending {
     HistoryPage {
         session_id: String,
@@ -368,8 +369,10 @@ pub struct AppState {
     inbox_dirty: bool,
     /// The runtime's clock, for poll deadlines.
     pub now: f64,
-    /// Unix seconds, for "how long ago" against recorded timestamps.
-    pub wall_now: f64,
+    /// Unix seconds, for "how long ago" against recorded timestamps. A scene
+    /// run (`--scene`, a fixture) freezes it at scene-build time so a snapshot
+    /// does not drift; the runtime supplies None and the clock is read.
+    frozen_wall_now: Option<f64>,
     next_sessions_poll: f64,
     next_nodes_poll: f64,
     next_projects_poll: f64,
@@ -385,7 +388,6 @@ pub struct AppState {
     /// The restart a settings change asked for, waiting for the operator to
     /// agree to kill the sessions running on the local node.
     pub restart_confirm: Option<String>,
-    pub fixture: bool,
     pub settled: bool,
 }
 
@@ -494,7 +496,7 @@ impl AppState {
             inbox: Vec::new(),
             inbox_dirty: true,
             now: 0.0,
-            wall_now: 0.0,
+            frozen_wall_now: None,
             next_sessions_poll: 0.0,
             next_nodes_poll: 0.0,
             next_projects_poll: 0.0,
@@ -505,9 +507,22 @@ impl AppState {
             node_models_open: None,
             node_models: HashMap::new(),
             restart_confirm: None,
-            fixture: false,
             settled: false,
         }
+    }
+
+    /// The wall clock a person's "how long ago" reads. A scene freezes it at
+    /// scene-build time; a live run reads the clock every poll.
+    pub fn wall_now(&self) -> f64 {
+        match self.frozen_wall_now {
+            Some(frozen) => frozen,
+            None => chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+        }
+    }
+
+    /// A scene run freezes the wall clock (fixtures call this once).
+    pub fn freeze_wall_now(&mut self, at: f64) {
+        self.frozen_wall_now = Some(at);
     }
 
     pub fn setup(&mut self, waker: Waker) {
@@ -528,14 +543,16 @@ impl AppState {
         }
         self.started = true;
         self.start_local_node();
-        if !self.fixture && !self.startup.no_connect {
+        // A scene run holds its own state and never opens a connection; this
+        // is the same gate a `--no-connect` run uses.
+        if !self.frozen_wall_now.is_some() && !self.startup.no_connect {
             self.connect_now();
         }
         self.refresh_tray();
     }
 
     pub fn on_ready(&mut self, tx: &mut Tx) {
-        if self.fixture || self.startup.no_connect {
+        if self.frozen_wall_now.is_some() || self.startup.no_connect {
             self.show_settings = false;
             tx.request_poll();
             return;
@@ -875,11 +892,6 @@ impl AppState {
         // `now` is the runtime's clock, which starts with the window, so the
         // poll deadlines run on it; what a person reads ("12分", "稼働 3日")
         // is measured against records stamped on the wall clock, and needs it.
-        // A fixture scene keeps the wall time it was built with, so its
-        // snapshot does not drift.
-        if !self.fixture {
-            self.wall_now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
-        }
         self.now = now;
         let mut changed = false;
 
@@ -936,7 +948,7 @@ impl AppState {
     }
 
     pub fn is_settled(&self) -> bool {
-        if self.fixture {
+        if self.frozen_wall_now.is_some() {
             return true;
         }
         if matches!(self.connection, Connection::Error(_)) {
@@ -1542,9 +1554,9 @@ impl AppState {
         self.mark_inbox_dirty();
         self.ensure_data(&session_id);
         self.sync_title(tx);
-        // The session reopens on the next launch; a fixture leaves the
+        // The session reopens on the next launch; a scene run leaves the
         // person's own file alone.
-        if !self.fixture {
+        if self.frozen_wall_now.is_none() {
             self.settings.session_id = Some(session_id.clone());
             self.save_settings();
         }
@@ -1625,26 +1637,14 @@ impl AppState {
                 query.append_pair("after_event_id", after);
             }
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.pending_http.insert(
-            id,
-            HttpPendingEntry {
-                kind: HttpPending::HistoryPage {
-                    session_id: session_id.to_owned(),
-                    generation,
-                },
-                sent: Instant::now(),
-                timeout: Duration::from_secs(60),
+        self.send_http(
+            url.to_string(),
+            HttpPending::HistoryPage {
+                session_id: session_id.to_owned(),
+                generation,
             },
+            Duration::from_secs(60),
         );
-        if let Err(error) = self.net.http_get(id, url.to_string(), self.token.clone()) {
-            self.pending_http.remove(&id);
-            if let Some(data) = self.data.get_mut(session_id) {
-                data.loading = false;
-                data.error = Some(error);
-            }
-        }
     }
 
     /// Fetches the canonical entries whose payload was offloaded to a blob.
@@ -1665,8 +1665,6 @@ impl AppState {
             else {
                 return;
             };
-            let id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1);
             // The Hub matches one path segment and decodes it, so the slashes
             // in `events/<session>/<sha256>.json` must be percent-encoded.
             let encoded: String = percent_encoding::utf8_percent_encode(
@@ -1674,23 +1672,15 @@ impl AppState {
                 percent_encoding::NON_ALPHANUMERIC,
             )
             .to_string();
-            self.pending_http.insert(
-                id,
-                HttpPendingEntry {
-                    kind: HttpPending::Blob {
-                        session_id: session_id.to_owned(),
-                        event_id: request.event_id.clone(),
-                        sha256: request.sha256.clone(),
-                    },
-                    sent: Instant::now(),
-                    timeout: Duration::from_secs(120),
+            self.send_http(
+                endpoints.http(&format!("/api/blobs/{encoded}")),
+                HttpPending::Blob {
+                    session_id: session_id.to_owned(),
+                    event_id: request.event_id.clone(),
+                    sha256: request.sha256.clone(),
                 },
+                Duration::from_secs(120),
             );
-            let url = endpoints.http(&format!("/api/blobs/{encoded}"));
-            if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
-                self.pending_http.remove(&id);
-                self.fail_blob(session_id, &request.event_id, error);
-            }
         }
     }
 
@@ -1775,23 +1765,15 @@ impl AppState {
             return;
         }
         self.projects_inflight = true;
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.pending_http.insert(
-            id,
-            HttpPendingEntry {
-                kind: HttpPending::Projects,
-                sent: Instant::now(),
-                timeout: Duration::from_secs(30),
-            },
-        );
-        if let Err(error) =
-            self.net
-                .http_get(id, endpoints.http("/api/projects"), self.token.clone())
+        if self
+            .send_http(
+                endpoints.http("/api/projects"),
+                HttpPending::Projects,
+                Duration::from_secs(30),
+            )
+            .is_none()
         {
-            self.pending_http.remove(&id);
             self.projects_inflight = false;
-            self.last_error = Some(error);
         }
     }
 
@@ -1844,6 +1826,66 @@ impl AppState {
             return None;
         }
         Some(id)
+    }
+
+    /// The HTTP counterpart of `send_request`: one place that mints the id,
+    /// registers the pending entry, and unwinds it when the send fails. The
+    /// caller decides what a failure means by handling `None`.
+    fn send_http(&mut self, url: String, kind: HttpPending, timeout: Duration) -> Option<u64> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending_http.insert(
+            id,
+            HttpPendingEntry {
+                kind: kind.clone(),
+                sent: Instant::now(),
+                timeout,
+            },
+        );
+        if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
+            self.pending_http.remove(&id);
+            self.handle_http_send_failure(&kind, error);
+            return None;
+        }
+        Some(id)
+    }
+
+    /// The failure each HTTP read reports, in the place that read's answer
+    /// would have landed. Matches the per-kind timeout handling.
+    fn handle_http_send_failure(&mut self, kind: &HttpPending, error: String) {
+        match kind {
+            HttpPending::HistoryPage { session_id, .. } => {
+                if let Some(data) = self.data.get_mut(session_id.as_str()) {
+                    data.loading = false;
+                    data.error = Some(error);
+                }
+            }
+            HttpPending::Projects => {
+                self.projects_inflight = false;
+                self.last_error = Some(error);
+            }
+            HttpPending::Memory => {
+                self.memory_inflight = false;
+                self.memory_error = Some(error);
+            }
+            HttpPending::MetaCursor => {
+                self.meta_cursor = MetaCursor::Failed(error);
+            }
+            HttpPending::MetaRuns { .. } => {
+                self.meta_inflight = false;
+                self.meta_error = Some(error);
+            }
+            HttpPending::HubInfo => {
+                self.hub_info = Err(error);
+            }
+            HttpPending::Blob {
+                session_id,
+                event_id,
+                ..
+            } => {
+                self.fail_blob(session_id.as_str(), event_id.as_str(), error);
+            }
+        }
     }
 
     fn expire_requests(&mut self) {
@@ -3121,9 +3163,9 @@ impl AppState {
 
     /// The ops screen's data: what Memory holds and what the meta runner did.
     pub fn request_ops(&mut self) {
-        // A fixture holds its own ops data; asking a Hub would replace it
+        // A scene run holds its own ops data; asking a Hub would replace it
         // with whatever (or nothing) is there.
-        if self.fixture {
+        if self.frozen_wall_now.is_some() {
             return;
         }
         self.request_memory();
@@ -3139,23 +3181,11 @@ impl AppState {
         if self.token.trim().is_empty() {
             return;
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.pending_http.insert(
-            id,
-            HttpPendingEntry {
-                kind: HttpPending::HubInfo,
-                sent: Instant::now(),
-                timeout: Duration::from_secs(30),
-            },
+        self.send_http(
+            endpoints.http("/api/hub"),
+            HttpPending::HubInfo,
+            Duration::from_secs(30),
         );
-        if let Err(error) = self
-            .net
-            .http_get(id, endpoints.http("/api/hub"), self.token.clone())
-        {
-            self.pending_http.remove(&id);
-            self.hub_info = Err(error);
-        }
     }
 
     /// The runner's cursor is the Hub's own record; deriving it from the last
@@ -3168,21 +3198,11 @@ impl AppState {
         if self.token.trim().is_empty() {
             return;
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.pending_http.insert(
-            id,
-            HttpPendingEntry {
-                kind: HttpPending::MetaCursor,
-                sent: Instant::now(),
-                timeout: Duration::from_secs(30),
-            },
+        self.send_http(
+            endpoints.http("/api/cursors/meta%2Fglobal"),
+            HttpPending::MetaCursor,
+            Duration::from_secs(30),
         );
-        let url = endpoints.http("/api/cursors/meta%2Fglobal");
-        if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
-            self.pending_http.remove(&id);
-            self.meta_cursor = MetaCursor::Failed(error);
-        }
     }
 
     fn request_memory(&mut self) {
@@ -3196,23 +3216,15 @@ impl AppState {
             return;
         }
         self.memory_inflight = true;
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.pending_http.insert(
-            id,
-            HttpPendingEntry {
-                kind: HttpPending::Memory,
-                sent: Instant::now(),
-                timeout: Duration::from_secs(30),
-            },
-        );
-        if let Err(error) = self
-            .net
-            .http_get(id, endpoints.http("/api/memory"), self.token.clone())
+        if self
+            .send_http(
+                endpoints.http("/api/memory"),
+                HttpPending::Memory,
+                Duration::from_secs(30),
+            )
+            .is_none()
         {
-            self.pending_http.remove(&id);
             self.memory_inflight = false;
-            self.memory_error = Some(error);
         }
     }
 
@@ -3233,24 +3245,13 @@ impl AppState {
             self.meta_error = Some("Hub URL が設定から消えました".to_owned());
             return;
         };
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.pending_http.insert(
-            id,
-            HttpPendingEntry {
-                kind: HttpPending::MetaRuns { gathered },
-                sent: Instant::now(),
-                timeout: Duration::from_secs(30),
-            },
+        self.send_http(
+            endpoints.http(&format!(
+                "/api/events?kind=meta_run&after_seq={after_seq}&limit={PAGE_SIZE}"
+            )),
+            HttpPending::MetaRuns { gathered },
+            Duration::from_secs(30),
         );
-        let url = endpoints.http(&format!(
-            "/api/events?kind=meta_run&after_seq={after_seq}&limit={PAGE_SIZE}"
-        ));
-        if let Err(error) = self.net.http_get(id, url, self.token.clone()) {
-            self.pending_http.remove(&id);
-            self.meta_inflight = false;
-            self.meta_error = Some(error);
-        }
     }
 
     /// Asks the Hub who holds the session's writer lock right now.
@@ -3523,8 +3524,10 @@ impl AppState {
         self.last_error = None;
     }
 
-    pub fn reset_fixture(&mut self) {
-        self.fixture = true;
+    /// The blank state a scene starts from. This is the runtime's own reset
+    /// (a disconnected, nothing-loaded app with the settings gate off); the
+    /// scene then composes its contents through the public API below.
+    pub fn reset_for_scene(&mut self) {
         self.show_settings = false;
         self.connection = Connection::Ready;
         self.ws_open = true;
@@ -3540,12 +3543,15 @@ impl AppState {
         self.evidence = None;
         self.new_session = None;
         self.node_models.clear();
-        // A fixture scene decides its own screen; the default is the session.
+        // A scene decides its own screen; the default is the session.
         self.screen = Screen::Session;
         self.settled = true;
     }
 
-    pub fn install_fixture(
+    /// Installs a recorded session into the state, as the network path would
+    /// have. A scene uses this so its rows pass through the same model code a
+    /// live session's rows do.
+    pub fn install_session(
         &mut self,
         node: NodeSummary,
         project: Option<Project>,
@@ -3585,7 +3591,8 @@ impl AppState {
         }
     }
 
-    pub fn mark_running_fixture(&mut self, _text: String) {
+    /// Shows a streaming reply on the selected session, as a live turn would.
+    pub fn show_streaming_reply(&mut self) {
         if let Some(data) = self.selected_data_mut() {
             data.running = true;
             data.apply_update(&json!({
@@ -3600,7 +3607,8 @@ impl AppState {
         }
     }
 
-    pub fn set_banner_fixture(&mut self, info: NeedsHumanInfo) {
+    /// Raises the needs-human banner on the selected session.
+    pub fn show_needs_human(&mut self, info: NeedsHumanInfo) {
         if let Some(data) = self.selected_data_mut() {
             data.needs_human = true;
             data.banner = Some(info);

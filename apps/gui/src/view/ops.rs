@@ -65,7 +65,7 @@ fn header(state: &AppState, caption: f32, k: &Kit) -> El {
                 Ok(info) => format!(
                     "Hub {host} · v{} · 稼働 {}",
                     info.version,
-                    crate::view::widgets::uptime(&info.started_at, state.wall_now)
+                    crate::view::widgets::uptime(&info.started_at, state.wall_now())
                 ),
                 Err(reason) => format!("Hub {host} · {reason}"),
             })
@@ -331,7 +331,7 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
                 k,
             ),
             cell(
-                relative_time(&node.last_seen_at, state.wall_now),
+                relative_time(&node.last_seen_at, state.wall_now()),
                 k.c.text_base,
                 k,
             ),
@@ -577,7 +577,7 @@ fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             mono_cell(&run.run_id, k.c.text_base, k),
             cell(format!("{} 件", run.event_count), k.c.text_muted, k),
             cell(
-                relative_time(&run.started_at, state.wall_now),
+                relative_time(&run.started_at, state.wall_now()),
                 k.c.text_muted,
                 k,
             ),
@@ -733,7 +733,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
                         cell(unit.content.replace('\n', " "), k.c.text_base, k),
                         cell(unit.evidence_count.to_string(), k.c.text_base, k),
                         cell(
-                            relative_time(&unit.unit_time, state.wall_now),
+                            relative_time(&unit.unit_time, state.wall_now()),
                             k.c.text_muted,
                             k,
                         ),
@@ -840,7 +840,7 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                     if unit.superseded_by.is_some() {
                         "退役".to_owned()
                     } else {
-                        relative_time(&unit.unit_time, state.wall_now)
+                        relative_time(&unit.unit_time, state.wall_now())
                     },
                     k,
                 )),
@@ -864,7 +864,7 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                         .wrap_anywhere(),
                 )
                 .child(muted(
-                    relative_time(&tombstone.retired_at, state.wall_now),
+                    relative_time(&tombstone.retired_at, state.wall_now()),
                     k,
                 )),
         );
@@ -1142,7 +1142,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
         ))
         .child(kv(
             "最終応答",
-            &relative_time(&node.last_seen_at, state.wall_now),
+            &relative_time(&node.last_seen_at, state.wall_now()),
             measure::KV_KEY_OPS,
             false,
             k,

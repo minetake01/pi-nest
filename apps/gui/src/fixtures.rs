@@ -16,10 +16,10 @@ const T3: &str = "2026-05-01T09:00:12.000Z";
 const T4: &str = "2026-05-01T09:00:20.000Z";
 
 pub fn apply_scene(state: &mut AppState, name: &str) {
-    state.reset_fixture();
+    state.reset_for_scene();
     // Scenes are frozen: relative times are measured from two minutes after the
     // last fixture event, so a snapshot does not change with the wall clock.
-    state.wall_now = 1_777_626_140.0;
+    state.freeze_wall_now(1_777_626_140.0);
     match name {
         "empty" => {}
         "settings" => {
@@ -396,7 +396,7 @@ fn meta_event(session_id: &str, node_id: &str, cwd: &str) -> CanonicalEvent {
 }
 
 fn mixed(state: &mut AppState) {
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -416,7 +416,7 @@ fn mixed(state: &mut AppState) {
         &conversation_events("s-conv", "node-win", "C:\\work\\pinest"),
         true,
     );
-    state.install_fixture(
+    state.install_session(
         node(
             "node-mac",
             "macos",
@@ -442,14 +442,14 @@ fn mixed(state: &mut AppState) {
         )],
         false,
     );
-    state.install_fixture(
+    state.install_session(
         node("node-ghost", "linux", false, vec![]),
         None,
         summary("s-ghost", "node-ghost", None, "needs_human", true, None, T2),
         &[],
         false,
     );
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -475,7 +475,7 @@ fn mixed(state: &mut AppState) {
         )],
         false,
     );
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -495,7 +495,7 @@ fn mixed(state: &mut AppState) {
         &[],
         false,
     );
-    state.install_fixture(
+    state.install_session(
         node("node-missing", "linux", false, vec![]),
         None,
         summary("s-unknown", "node-missing", None, "idle", false, None, T0),
@@ -507,7 +507,7 @@ fn mixed(state: &mut AppState) {
 
 fn conversation(state: &mut AppState) {
     let events = conversation_events("s-conv", "node-win", "C:\\work\\pinest");
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -687,7 +687,7 @@ fn proxy(state: &mut AppState) {
         "node-win",
         Some("p-pinest"),
     ));
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -734,7 +734,7 @@ fn needs_human(state: &mut AppState) {
         "node-win",
         Some("p-pinest"),
     ));
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -754,7 +754,7 @@ fn needs_human(state: &mut AppState) {
         &events,
         true,
     );
-    state.set_banner_fixture(NeedsHumanInfo {
+    state.show_needs_human(NeedsHumanInfo {
         event_id: Some("nh-1".to_owned()),
         mode: "active".to_owned(),
         summary: "購読の再開位置を『最後の event_id』にするか『最後に表示した item』にするかで、履歴の重複と欠損が変わります。どちらを正にしますか？".to_owned(),
@@ -781,7 +781,7 @@ fn streaming(state: &mut AppState) {
             "長い日本語の応答をストリーミングで確認してください。",
         ),
     ];
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -801,7 +801,7 @@ fn streaming(state: &mut AppState) {
         &events,
         true,
     );
-    state.mark_running_fixture("長い日本語の応答をストリーミングで確認してください。".to_owned());
+    state.show_streaming_reply();
     if let Some(data) = state.selected_data_mut() {
         data.pending_prompt = Some(99);
         data.apply_update(&json!({
@@ -829,7 +829,7 @@ fn closed(state: &mut AppState) {
         "node-win",
         Some("p-pinest"),
     ));
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -875,7 +875,7 @@ fn long(state: &mut AppState) {
             "stop",
         ));
     }
-    state.install_fixture(
+    state.install_session(
         node(
             "node-win",
             "windows",
@@ -1075,7 +1075,7 @@ fn trajectory(state: &mut AppState) {
         node_id,
         None,
     ));
-    state.install_fixture(
+    state.install_session(
         node(node_id, "windows", true, vec![("p-pinest", Some(cwd))]),
         Some(project("p-pinest", "PiNest")),
         summary(
@@ -1419,7 +1419,7 @@ fn inbox_many(state: &mut AppState) {
 /// transcript the chat drawing carries. It exists to compare the drawing and the
 /// window side by side, so its content is the drawing's, not the Hub's.
 fn design(state: &mut AppState) {
-    let now = state.wall_now as i64;
+    let now = state.wall_now() as i64;
     let stamp = |minutes_ago: i64| -> String {
         let when = chrono::DateTime::from_timestamp(now - minutes_ago * 60, 0)
             .unwrap_or_default()
@@ -1758,7 +1758,7 @@ fn design(state: &mut AppState) {
         node_id,
         Some("p-pinest"),
     ));
-    state.install_fixture(
+    state.install_session(
         node(
             "win-main",
             "windows",
