@@ -216,17 +216,9 @@ fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> 
     // send, and the rarer acts (closing it, copying its id) wait behind ⋯.
     let mut actions = row().gap(space::S4).center_y();
     let status_source = data.map(|data| &data.summary).or(summary);
+    // A new session starts from the sidebar's ＋ 新規 alone.
     if let Some(data) = data {
         actions = actions.child(session_menu(state, data, k, layer));
-    }
-    if data.is_none() {
-        actions = actions.child(
-            Button::new("+ 新規")
-                .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut AppState| s.open_new_session())
-                .build(k)
-                .key("new-session-empty"),
-        );
     }
 
     // The design's title bar is one line: the title, the state badge, which
