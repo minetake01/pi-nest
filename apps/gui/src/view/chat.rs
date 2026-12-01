@@ -61,11 +61,17 @@ fn transcript(state: &AppState, k: &Kit) -> El {
     let version = data.structure_version;
     let key_rows = rows.clone();
     let build_rows = rows.clone();
+    // The pane is the transcript's surface, not just the 760 column: a wheel
+    // over the blank beside the column scrolls the transcript, as one over the
+    // column itself does. The pane holds no presses; `.hit()` is only what lets
+    // a wheel chain start here and `wheel_scrolls` name where it goes.
     row()
         .key("chat-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .hit()
+        .wheel_scrolls("chat-column")
         .justify_center()
         .child(rail(state, k, -1.0))
         .child(
