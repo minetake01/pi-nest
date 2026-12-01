@@ -7,7 +7,7 @@ import { parseGuardDecisionPayload } from "./guard.js";
 import { parseMetaRunPayload } from "./meta.js";
 import { parseProxyDecisionPayload, parseProxyNeedsHumanPayload } from "./proxy.js";
 import { newUuidv7 } from "./ids.js";
-import { isRfc3339Timestamp, nowRfc3339 } from "./time.js";
+import { expectRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
   expectBoolean,
   expectEnum,
@@ -283,10 +283,7 @@ export function parseCanonicalEvent<T = unknown>(
     }
   }
 
-  const ts = expectString(record["ts"], "event.ts");
-  if (!isRfc3339Timestamp(ts)) {
-    throw new ValidationError("event.ts", "must be an RFC3339 timestamp");
-  }
+  const ts = expectRfc3339Timestamp(record["ts"], "event.ts");
 
   const event: CanonicalEvent<T> = {
     event_id: expectString(record["event_id"], "event.event_id"),

@@ -3,7 +3,7 @@ import {
   parseSteeringEvidenceArray,
   type SteeringEvidence,
 } from "./evidence.js";
-import { isRfc3339Timestamp } from "./time.js";
+import { expectRfc3339Timestamp } from "./time.js";
 import {
   expectInteger,
   expectNullableString,
@@ -79,13 +79,10 @@ export function parsePiSessionEntry(
   path = "entry",
 ): PiSessionEntry {
   const record = expectRecord(value, path);
-  const timestamp = expectString(record["timestamp"], `${path}.timestamp`);
-  if (!isRfc3339Timestamp(timestamp)) {
-    throw new ValidationError(
-      `${path}.timestamp`,
-      "must be an RFC3339 timestamp",
-    );
-  }
+  const timestamp = expectRfc3339Timestamp(
+    record["timestamp"],
+    `${path}.timestamp`,
+  );
   return {
     ...record,
     type: expectString(record["type"], `${path}.type`),
@@ -151,13 +148,10 @@ export function parseEntryEventPayload(
     record["parent_id"],
     `${path}.parent_id`,
   );
-  const timestamp = expectString(record["timestamp"], `${path}.timestamp`);
-  if (!isRfc3339Timestamp(timestamp)) {
-    throw new ValidationError(
-      `${path}.timestamp`,
-      "must be an RFC3339 timestamp",
-    );
-  }
+  const timestamp = expectRfc3339Timestamp(
+    record["timestamp"],
+    `${path}.timestamp`,
+  );
 
   if (entry !== null) {
     if (

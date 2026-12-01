@@ -132,6 +132,19 @@ export function expectStringArray(value: unknown, path: string): string[] {
   );
 }
 
+/**
+ * A string that may carry surrounding whitespace but must not be blank.
+ * Prose fields (quotes, content, summaries) are stored verbatim, so trimming
+ * here would corrupt them; only an all-whitespace value is invalid.
+ */
+export function expectNonBlankText(value: unknown, path: string): string {
+  const text = expectString(value, path, { trim: false });
+  if (text.trim().length === 0) {
+    throw new ValidationError(path, "must not be blank");
+  }
+  return text;
+}
+
 export function expectEnumArray<T extends string>(
   value: unknown,
   path: string,

@@ -13,6 +13,7 @@ import {
   expectArray,
   expectEnum,
   expectInteger,
+  expectNonBlankText,
   expectOptionalString,
   expectRecord,
   expectString,
@@ -84,14 +85,6 @@ export interface ProxyNeedsHumanPayload {
   options?: string[];
   evidence: SteeringEvidence[];
   unit_ids: string[];
-}
-
-function parseNonBlankText(value: unknown, path: string): string {
-  const text = expectString(value, path, { trim: false });
-  if (text.trim().length === 0) {
-    throw new ValidationError(path, "must not be blank");
-  }
-  return text;
 }
 
 function parseProxyStage(value: unknown, path: string): ProxyStage {
@@ -216,7 +209,7 @@ export function parseProxyNeedsHumanPayload(
     mode: expectEnum(record["mode"], `${path}.mode`, PROXY_MODES),
     stage: parseProxyStage(record["stage"], `${path}.stage`),
     hook: expectEnum(record["hook"], `${path}.hook`, PROXY_HOOKS),
-    summary: parseNonBlankText(record["summary"], `${path}.summary`),
+    summary: expectNonBlankText(record["summary"], `${path}.summary`),
     ...(options === undefined
       ? {}
       : { options: expectArray(options, `${path}.options`).map(

@@ -18,13 +18,14 @@ import type {
   SessionClaimResult,
 } from "./hub-client.js";
 import { ValidationError } from "./errors.js";
-import { isRfc3339Timestamp } from "./time.js";
+import { expectRfc3339Timestamp } from "./time.js";
 import {
   expectArray,
   expectBoolean,
   expectEnum,
   expectEnumArray,
   expectInteger,
+  expectNonBlankText,
   expectNullableString,
   expectOptionalBoolean,
   expectOptionalInteger,
@@ -302,14 +303,6 @@ export interface ProxyNeedsHumanNotification {
 
 const LIMIT_OPTIONS: IntegerOptions = { min: 1, max: 1000 };
 
-function parseNonBlankText(value: unknown, path: string): string {
-  const text = expectString(value, path, { trim: false });
-  if (text.trim().length === 0) {
-    throw new ValidationError(path, "must not be blank");
-  }
-  return text;
-}
-
 export function parseNodeProject(
   value: unknown,
   path = "project",
@@ -394,19 +387,12 @@ export function parseNodeRegisterResult(
   path = "result",
 ): NodeRegisterResult {
   const record = expectRecord(value, path);
-  const registeredAt = expectString(
-    record["registered_at"],
-    `${path}.registered_at`,
-  );
-  if (!isRfc3339Timestamp(registeredAt)) {
-    throw new ValidationError(
-      `${path}.registered_at`,
-      "must be an RFC3339 timestamp",
-    );
-  }
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
-    registered_at: registeredAt,
+    registered_at: expectRfc3339Timestamp(
+      record["registered_at"],
+      `${path}.registered_at`,
+    ),
     epoch: expectInteger(record["epoch"] ?? 0, `${path}.epoch`, {
       min: 0,
     }),
@@ -429,23 +415,16 @@ export function parseNodeHeartbeatResult(
   path = "result",
 ): NodeHeartbeatResult {
   const record = expectRecord(value, path);
-  const serverTime = expectString(
-    record["server_time"],
-    `${path}.server_time`,
-  );
-  if (!isRfc3339Timestamp(serverTime)) {
-    throw new ValidationError(
-      `${path}.server_time`,
-      "must be an RFC3339 timestamp",
-    );
-  }
   if (record["online"] !== true) {
     throw new ValidationError(`${path}.online`, "expected true");
   }
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
     online: true,
-    server_time: serverTime,
+    server_time: expectRfc3339Timestamp(
+      record["server_time"],
+      `${path}.server_time`,
+    ),
   };
 }
 
@@ -629,16 +608,6 @@ export function parseSessionSummary(
   path = "session",
 ): SessionSummary {
   const record = expectRecord(value, path);
-  const updatedAt = expectString(
-    record["updated_at"],
-    `${path}.updated_at`,
-  );
-  if (!isRfc3339Timestamp(updatedAt)) {
-    throw new ValidationError(
-      `${path}.updated_at`,
-      "must be an RFC3339 timestamp",
-    );
-  }
 
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
@@ -656,7 +625,10 @@ export function parseSessionSummary(
       record["needs_human"],
       `${path}.needs_human`,
     ),
-    updated_at: updatedAt,
+    updated_at: expectRfc3339Timestamp(
+      record["updated_at"],
+      `${path}.updated_at`,
+    ),
     cwd:
       record["cwd"] === undefined
         ? null
@@ -891,7 +863,7 @@ export function parseSessionSteeringParams(
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
     actor: expectEnum(record["actor"], `${path}.actor`, STEERING_ACTORS),
-    content: parseNonBlankText(record["content"], `${path}.content`),
+    content: expectNonBlankText(record["content"], `${path}.content`),
     evidence: parseSteeringEvidenceArray(
       record["evidence"],
       `${path}.evidence`,
@@ -941,7 +913,7 @@ export function parseSessionSetTitleParams(
   const record = expectRecord(value, path);
   return {
     sessionId: expectString(record["sessionId"], `${path}.sessionId`),
-    title: parseNonBlankText(record["title"], `${path}.title`),
+    title: expectNonBlankText(record["title"], `${path}.title`),
   };
 }
 
@@ -994,7 +966,7 @@ export function parseProxyNeedsHumanNotification(
   const options = record["options"];
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
-    summary: parseNonBlankText(record["summary"], `${path}.summary`),
+    summary: expectNonBlankText(record["summary"], `${path}.summary`),
     ...(options === undefined
       ? {}
       : { options: expectStringArray(options, `${path}.options`) }),

@@ -1,7 +1,8 @@
 import { ValidationError } from "./errors.js";
-import { isRfc3339Timestamp } from "./time.js";
+import { expectRfc3339Timestamp } from "./time.js";
 import {
   expectArray,
+  expectNonBlankText,
   expectOptionalInteger,
   expectRecord,
   expectString,
@@ -97,26 +98,15 @@ export function parseMemoryScope(
   );
 }
 
-function expectNonBlankText(value: unknown, path: string): string {
-  const text = expectString(value, path, { trim: false });
-  if (text.trim().length === 0) {
-    throw new ValidationError(path, "must not be blank");
-  }
-  return text;
-}
-
 export function parseMemoryEvidence(
   value: unknown,
   path = "evidence",
 ): MemoryEvidence {
   const record = expectRecord(value, path);
-  const statedAt = expectString(record["stated_at"], `${path}.stated_at`);
-  if (!isRfc3339Timestamp(statedAt)) {
-    throw new ValidationError(
-      `${path}.stated_at`,
-      "must be an RFC3339 timestamp",
-    );
-  }
+  const statedAt = expectRfc3339Timestamp(
+    record["stated_at"],
+    `${path}.stated_at`,
+  );
 
   return {
     event_id: expectString(record["event_id"], `${path}.event_id`),
