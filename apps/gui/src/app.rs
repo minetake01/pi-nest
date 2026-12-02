@@ -364,6 +364,8 @@ pub struct AppState {
     pub screen: Screen,
     pub session_tab: SessionTab,
     pub ops_tab: OpsTab,
+    /// Show superseded and retired Memory entries in the ops Memory tab.
+    pub ops_show_retired_memory: bool,
     /// The trajectory's lens and the row whose detail the inspector shows.
     pub lens: Lens,
     pub traj_selected: Option<String>,
@@ -527,6 +529,7 @@ impl AppState {
             screen: Screen::Composer,
             session_tab: SessionTab::Chat,
             ops_tab: OpsTab::Overview,
+            ops_show_retired_memory: false,
             lens: Lens::All,
             traj_selected: None,
             traj_target: None,
@@ -3712,6 +3715,10 @@ impl AppState {
     pub fn set_ops_tab(&mut self, tab: OpsTab, tx: &mut Tx) {
         self.ops_tab = tab;
         tx.request_poll();
+    }
+
+    pub fn toggle_ops_show_retired_memory(&mut self) {
+        self.ops_show_retired_memory = !self.ops_show_retired_memory;
     }
 
     pub fn select_ops_node(&mut self, node_id: String, tx: &mut Tx) {

@@ -17,7 +17,7 @@ use crate::model::{
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{
-    Tone, badge, dot, kv, kv_el, quote, relative_time, short_duration, stamp,
+    Tone, badge, chip, dot, kv, kv_el, quote, relative_time, short_duration, stamp,
 };
 
 pub fn body(state: &AppState, caption: f32, k: &Kit) -> El {
@@ -716,7 +716,12 @@ fn meta_patch_text(run: &MetaRun) -> String {
 }
 
 fn memory_table(state: &AppState, k: &Kit) -> El {
-    let units: usize = state.memory.iter().map(|scope| scope.units.len()).sum();
+    let active_units: usize = state
+        .memory
+        .iter()
+        .flat_map(|scope| scope.units.iter())
+        .filter(|unit| unit.superseded_by.is_none())
+        .count();
     let replaced = state
         .memory
         .iter()
@@ -737,15 +742,16 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         .memory
         .iter()
         .filter(|scope| scope.scope == "global")
-        .map(|scope| scope.units.len())
-        .sum::<usize>();
-    let projects = units - globals;
+        .flat_map(|scope| scope.units.iter())
+        .filter(|unit| unit.superseded_by.is_none())
+        .count();
+    let projects = active_units - globals;
     let mut section = col().w_full().child(section_head(
         "Memory",
         vec![
             muted(
                 format!(
-                    "global {globals} · project {projects} · 置換済み {replaced} · 廃止 {retired}"
+                    "現役 global {globals} · project {projects} · 置換済み {replaced} · 廃止 {retired}"
                 ),
                 k,
             ),
@@ -767,7 +773,12 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
     }
     let mut shown = 0;
     for scope in &state.memory {
-        for unit in scope.units.iter().take(4) {
+        for unit in scope
+            .units
+            .iter()
+            .filter(|unit| unit.superseded_by.is_none())
+            .take(4)
+        {
             shown += 1;
             let unit_id = unit.id.clone();
             let unit_scope = scope.scope.clone();
@@ -798,12 +809,12 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
             );
         }
     }
-    if units > shown {
+    if active_units > shown {
         section = section.child(more_row(
             "memory-more",
             &format!(
                 "ほか {} ユニット · Memory タブで検索・絞り込み",
-                units - shown
+                active_units - shown
             ),
             OpsTab::Memory,
             k,
@@ -823,21 +834,59 @@ fn scope_label(state: &AppState, scope: &str) -> String {
 }
 
 fn memory_units_table(state: &AppState, k: &Kit) -> El {
-    let mut section = col().w_full().child(section_head(
-        "ユニット",
-        vec![muted("読み取り専用（編集はここではしない）".to_owned(), k)],
-        k,
-    ));
+    let history_count: usize = state
+        .memory
+        .iter()
+        .map(|scope| {
+            scope
+                .units
+                .iter()
+                .filter(|unit| unit.superseded_by.is_some())
+                .count()
+                + scope.tombstones.len()
+        })
+        .sum();
+    let mut right = vec![muted("読み取り専用（編集はここではしない）".to_owned(), k)];
+    if history_count > 0 {
+        let label = if state.ops_show_retired_memory {
+            format!("退役・廃止を隠す ({history_count})")
+        } else {
+            format!("退役・廃止を表示 ({history_count})")
+        };
+        right.push(
+            chip(
+                label,
+                state.ops_show_retired_memory,
+                false,
+                k,
+                "memory-toggle-retired",
+            )
+            .on_press(|s: &mut AppState| s.toggle_ops_show_retired_memory()),
+        );
+    }
+    let mut section = col().w_full().child(section_head("ユニット", right, k));
     for scope in &state.memory {
         section = section.child(scope_units(state, scope, k));
     }
-    if state.memory.iter().all(|scope| scope.units.is_empty()) {
-        section = section.child(empty_row("ユニットはありません", 12, k));
+    let has_visible = state.memory.iter().any(|scope| {
+        scope
+            .units
+            .iter()
+            .any(|unit| state.ops_show_retired_memory || unit.superseded_by.is_none())
+            || (state.ops_show_retired_memory && !scope.tombstones.is_empty())
+    });
+    if !has_visible {
+        section = section.child(empty_row("現役のユニットはありません", 12, k));
     }
     section
 }
 
 fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
+    let active_count = scope
+        .units
+        .iter()
+        .filter(|unit| unit.superseded_by.is_none())
+        .count();
     let mut rows = col().w_full().child(
         row()
             .w_full()
@@ -850,10 +899,14 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                     .font(k.ty.small_medium)
                     .color(k.c.text_base),
             )
+            .child(muted(format!("現役 {active_count}"), k))
             .child(muted(format!("rev {}", scope.revision), k))
             .child(muted(format!("patch {}", scope.applied_patches), k)),
     );
     for unit in &scope.units {
+        if !state.ops_show_retired_memory && unit.superseded_by.is_some() {
+            continue;
+        }
         let unit_id = unit.id.clone();
         let unit_scope = scope.scope.clone();
         let selected = matches!(
@@ -897,28 +950,30 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                 )),
         );
     }
-    for tombstone in &scope.tombstones {
-        rows = rows.child(
-            row()
-                .key(format!("memory-tombstone-{}", tombstone.id))
-                .w_full()
-                .h(size::ROW)
-                .px(space::S3)
-                .gap(space::S3)
-                .center_y()
-                .child(mono_cell(&tombstone.id, k.c.text_faint, k).w(260.0))
-                .child(
-                    text(tombstone.reason.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .grow(1.0)
-                        .wrap_anywhere(),
-                )
-                .child(muted(
-                    relative_time(&tombstone.retired_at, state.wall_now()),
-                    k,
-                )),
-        );
+    if state.ops_show_retired_memory {
+        for tombstone in &scope.tombstones {
+            rows = rows.child(
+                row()
+                    .key(format!("memory-tombstone-{}", tombstone.id))
+                    .w_full()
+                    .h(size::ROW)
+                    .px(space::S3)
+                    .gap(space::S3)
+                    .center_y()
+                    .child(mono_cell(&tombstone.id, k.c.text_faint, k).w(260.0))
+                    .child(
+                        text(tombstone.reason.clone())
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .grow(1.0)
+                            .wrap_anywhere(),
+                    )
+                    .child(muted(
+                        relative_time(&tombstone.retired_at, state.wall_now()),
+                        k,
+                    )),
+            );
+        }
     }
     rows
 }
