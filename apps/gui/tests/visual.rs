@@ -187,7 +187,7 @@ fn scenes_have_the_expected_structure_and_text() {
         assert!(has(&settings, section), "settings section {section}");
     }
     assert!(has(&settings, "UI トークン"));
-    assert!(has(&settings, "runtime-env.json"));
+    assert!(has(&settings, "読み込み元: ~/.pi-nest/runtime-env.json"));
 
     let long = run_scene(&dir, "long");
     assert!(has(&long, "質問 79"));

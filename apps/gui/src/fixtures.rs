@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::app::{AppState, Connection};
+use crate::config::Source;
 use crate::model::{
     CanonicalEvent, EventMeta, NeedsHumanInfo, NodeProbe, NodeProject, NodeRuntime, NodeSummary,
     Project, SessionSummary, SteeringEvidence,
@@ -26,6 +27,12 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             state.show_settings = true;
             state.connection = Connection::Disconnected;
             state.token_input = rune::TextEdit::new("").secure();
+            // The connection page says where each value came from, so the
+            // source is part of the scene: read from the startup config it
+            // would name whatever the machine taking the snapshot happens to
+            // have.
+            state.startup.hub_url_source = Source::RuntimeEnv;
+            state.startup.token_source = Source::RuntimeEnv;
         }
         "settings-models" | "settings-auth" => {
             settings_models(state);
