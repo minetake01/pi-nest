@@ -548,15 +548,15 @@ export class SessionRuntime {
         "this host has no scratch workspace root for unattached sessions",
       );
     }
+    const sessionId = newUuidv7();
     const scratch = new ScratchWorkspaces(
       this.config.scratchDir ?? "",
     );
-    const cwd = input.cwd ?? (await scratch.create(newUuidv7()));
+    const cwd = input.cwd ?? (await scratch.create(sessionId));
     const resolved =
       input.projectId === undefined
         ? await this.resolveProject(cwd)
         : { projectId: input.projectId, projectName: null, git: await readGitInfo(cwd) };
-    const sessionId = newUuidv7();
     const { agent, recorder } = await this.createAgent({
       sessionId,
       cwd,

@@ -1,6 +1,6 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { isEphemeralPath, normalizeLocalPath } from "./project-resolver.js";
+import { normalizeLocalPath } from "./project-resolver.js";
 
 /**
  * The scratch workspace an unattached session starts in. It lives under the
@@ -9,11 +9,9 @@ import { isEphemeralPath, normalizeLocalPath } from "./project-resolver.js";
  */
 export class ScratchWorkspaces {
   private readonly root: string;
-  private readonly extraEphemeral: readonly string[];
 
-  constructor(root: string, extraEphemeral: readonly string[] = []) {
+  constructor(root: string) {
     this.root = root;
-    this.extraEphemeral = extraEphemeral;
   }
 
   /**
@@ -28,7 +26,12 @@ export class ScratchWorkspaces {
 
   /** True when `cwd` is a scratch workspace of this node. */
   owns(cwd: string): boolean {
-    return isEphemeralPath(cwd, [this.root, ...this.extraEphemeral]);
+    if (this.root.length === 0) {
+      return false;
+    }
+    const root = normalizeLocalPath(this.root);
+    const normalized = normalizeLocalPath(cwd);
+    return normalized.startsWith(`${root}/`);
   }
 
   /**
@@ -37,8 +40,16 @@ export class ScratchWorkspaces {
    * what the session wrote before it joined a project.
    */
   async release(sessionId: string, cwd: string): Promise<string[]> {
-    if (normalizeLocalPath(cwd) !== normalizeLocalPath(join(this.root, sessionId))) {
+    if (!this.owns(cwd)) {
       return [];
+    }
+    if (normalizeLocalPath(cwd) !== normalizeLocalPath(join(this.root, sessionId))) {
+      // The directory names the session it was created for; a mismatch means
+      // the host lost that pairing, and silently keeping the directory would
+      // hide the session's leftover files.
+      throw new Error(
+        `scratch workspace ${cwd} does not belong to session ${sessionId}`,
+      );
     }
     const remaining = (await readdir(cwd)).sort();
     if (remaining.length === 0) {
