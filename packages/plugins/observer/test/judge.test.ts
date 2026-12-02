@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createLlmObserverJudge } from "../src/judge.js";
 import type {
   JudgeContext,
@@ -27,6 +27,7 @@ function contextWith(
         known.find(
           (model) => model.provider === provider && model.id === id,
         ) ?? undefined,
+      getApiKeyForProvider: () => Promise.resolve("test-key"),
       complete: (
         model: unknown,
         _request: unknown,
@@ -141,5 +142,76 @@ describe("LLM observer judge model choice", () => {
     await expect(
       createLlmObserverJudge({ gate: GATE }).stage1(stage1Request, context),
     ).rejects.toThrow("observer model gate/small is not available");
+  });
+});
+
+describe("decision-model gate", () => {
+  it("uses the System One endpoint and reads the typed answer", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(
+        JSON.stringify({
+          answers: {
+            signal: {
+              type: "choice",
+              choice: "fork",
+              confidence: 0.71,
+              probabilities: { none: 0.1, fork: 0.71 },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      const { context } = contextWith({ text: "" });
+      const result = await createLlmObserverJudge({
+        gate: {
+          provider: "opencode-go",
+          id: "jev-1.14",
+          decision: true,
+          decisionUrl: "https://example.test/systemone",
+        },
+      }).stage1(stage1Request, context);
+
+      expect(result.signal).toBe("fork");
+      expect(result.reason).toContain("confidence 0.71");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe("https://example.test/systemone");
+      const body = JSON.parse(String(calls[0]?.init.body)) as {
+        model: string;
+        questions: { signal: { type: string } };
+        state: { user_request: string };
+      };
+      expect(body.model).toBe("jev-1.14");
+      expect(body.questions.signal.type).toBe("choice");
+      expect(body.state.user_request).toBe("do it");
+      const headers = calls[0]?.init.headers as Record<string, string>;
+      expect(headers.authorization).toBe("Bearer test-key");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports an HTTP failure instead of an empty answer", async () => {
+    vi.stubGlobal("fetch", async () =>
+      new Response("no allowance", { status: 429 }),
+    );
+    try {
+      const { context } = contextWith({ text: "" });
+      await expect(
+        createLlmObserverJudge({
+          gate: {
+            provider: "opencode-go",
+            id: "jev-1.14",
+            decision: true,
+            decisionUrl: "https://example.test/systemone",
+          },
+        }).stage1(stage1Request, context),
+      ).rejects.toThrow(/decision judge call failed \(429\): no allowance/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

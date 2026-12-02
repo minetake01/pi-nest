@@ -1,5 +1,6 @@
 import {
   STAGE1_SIGNALS,
+  decisionEndpoint,
   type Stage1Signal,
   type SteeringEvidence,
 } from "@pi-nest/shared";
@@ -20,7 +21,14 @@ export interface LlmObserverJudgeOptions {
    * Stage 1's model: the cheap gate that runs on every judgment. The host
    * composes the observer only when an operator configured one.
    */
-  gate: { provider: string; id: string };
+  gate: {
+    provider: string;
+    id: string;
+    /** True when the gate is a System One decision model, not a chat model. */
+    decision?: boolean;
+    /** Test/override endpoint; defaults to the provider's System One URL. */
+    decisionUrl?: string;
+  };
   /** Stage 2's `provider/modelId` override; otherwise the session model. */
   model?: { provider: string; id: string };
   maxTokens?: number;
@@ -243,12 +251,103 @@ async function complete(
   return text;
 }
 
+const GATE_QUESTION = {
+  type: "choice",
+  instructions:
+    "Which suspicious state does this moment show? Choose none when nothing clearly applies.",
+  criteria: {
+    none: "No clear contradiction, hesitation, or unresolved design fork.",
+    contradiction:
+      "The agent is about to act against an explicit instruction or standing policy.",
+    hesitation:
+      "The agent is re-deriving a decision that is already settled.",
+    fork: "A genuine, unresolved design decision that needs a human.",
+  },
+} as const;
+
+/**
+ * Stage 1 through the provider's System One decision endpoint. Decision models
+ * return typed answers rather than text, so there is no free-form reason: the
+ * choice and its confidence are the record.
+ */
+async function decisionStage1(
+  request: Stage1Request,
+  context: JudgeContext,
+  gate: LlmObserverJudgeOptions["gate"],
+): Promise<Stage1Result> {
+  const apiKey = await context.modelRegistry.getApiKeyForProvider(
+    gate.provider,
+  );
+  if (apiKey === undefined || apiKey.length === 0) {
+    throw new Error(`no credentials for ${gate.provider}`);
+  }
+  const url = gate.decisionUrl ?? decisionEndpoint(gate.provider);
+  const observation = request.observation;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: gate.id,
+      state: {
+        user_request: clip(observation.user_prompt, 2000),
+        recent_thinking: clip(observation.thinking, 3000),
+        tool_calls: observation.tool_calls.map((call, index) => ({
+          index: index + 1,
+          name: call.name,
+          input: clip(String(call.input), 1200),
+        })),
+        output_draft: clip(observation.output, 3000),
+        earlier_output: clip(observation.prior_output, 1200),
+        standing_policies: clip(request.core, 4000),
+      },
+      questions: { signal: GATE_QUESTION },
+    }),
+    signal: context.signal,
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(
+      `decision judge call failed (${response.status}): ${clip(body, 500)}`,
+    );
+  }
+  const body = (await response.json()) as {
+    answers?: {
+      signal?: {
+        choice?: unknown;
+        confidence?: unknown;
+        probabilities?: Record<string, number>;
+      };
+    };
+  };
+  const answer = body.answers?.signal;
+  const choice = answer?.choice;
+  if (
+    choice !== "none" &&
+    (typeof choice !== "string" ||
+      !(STAGE1_SIGNALS as readonly string[]).includes(choice))
+  ) {
+    throw new Error(`decision judge returned signal ${String(choice)}`);
+  }
+  const confidence =
+    typeof answer?.confidence === "number" ? answer.confidence : undefined;
+  const reason = `decision model chose ${choice}${
+    confidence === undefined ? "" : ` (confidence ${confidence.toFixed(2)})`
+  }`;
+  return {
+    signal: choice as Stage1Signal | "none",
+    reason,
+  };
+}
+
 /**
  * Default judge. Stage 1 runs on the gate model the operator configured and
- * Stage 2 on the session model unless an override is given. Both are chat
- * completions rather than a classifier, so the judge works with any configured
- * model; a classifier-backed gate can be injected without changing the
- * observer.
+ * Stage 2 on the session model unless an override is given. A gate marked as a
+ * decision model goes through the provider's System One endpoint; every other
+ * gate and every Stage 2 call is a chat completion. A classifier-backed judge
+ * can still be injected without changing the observer.
  */
 export function createLlmObserverJudge(
   options: LlmObserverJudgeOptions,
@@ -258,6 +357,9 @@ export function createLlmObserverJudge(
       request: Stage1Request,
       context: JudgeContext,
     ): Promise<Stage1Result> {
+      if (options.gate.decision === true) {
+        return decisionStage1(request, context, options.gate);
+      }
       const text = await complete(
         context,
         resolveModel(context, options.gate),

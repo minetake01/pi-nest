@@ -4,6 +4,7 @@ import {
   type GuardExtensionOptions,
 } from "@pi-nest/guard";
 import {
+  isDecisionModelReference,
   memoryScopesForProject,
   type SessionPluginContext,
 } from "@pi-nest/shared";
@@ -121,7 +122,10 @@ export function createHarnessExtension(
           judge:
             options.judge ??
             createLlmObserverJudge({
-              gate: parseModel(options.observerGateModel),
+              gate: {
+                ...parseModel(options.observerGateModel),
+                decision: isDecisionModelReference(options.observerGateModel),
+              },
               ...(options.observerModel === null
                 ? {}
                 : { model: parseModel(options.observerModel) }),

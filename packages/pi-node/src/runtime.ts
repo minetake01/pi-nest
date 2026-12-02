@@ -10,6 +10,8 @@ import type { GuardExtensionOptions } from "@pi-nest/guard";
 import {
   ACP_EXTENSION_METHODS,
   HubHttpClient,
+  isDecisionModelReference,
+  splitModelReference,
   type MemoryProvider,
   type NodeProbeReport,
   type NodesModelsResult,
@@ -162,17 +164,18 @@ export class PiNodeRuntime {
     const observerModelOrNull = (
       reference: string | null,
       label: string,
+      allowDecision: boolean,
     ): string | null => {
       if (reference === null) {
         return null;
       }
-      const slash = reference.indexOf("/");
-      const provider = reference.slice(0, slash);
-      const id = reference.slice(slash + 1);
+      const split = splitModelReference(reference);
+      const decision = isDecisionModelReference(reference);
       if (
-        slash <= 0 ||
-        modelRuntime.getModel(provider, id) === undefined ||
-        !modelRuntime.hasConfiguredAuth(provider)
+        split === null ||
+        (decision && !allowDecision) ||
+        !modelRuntime.hasConfiguredAuth(split.provider) ||
+        (!decision && modelRuntime.getModel(split.provider, split.id) === undefined)
       ) {
         log(
           `[pi-node] ${label} ${reference} is not available; ${
@@ -188,10 +191,12 @@ export class PiNodeRuntime {
     config.observerGateModel = observerModelOrNull(
       config.observerGateModel,
       "observer gate model",
+      true,
     );
     config.observerModel = observerModelOrNull(
       config.observerModel,
       "observer stage-2 model",
+      false,
     );
     const revisions =
       config.harnessDir === null || options.pluginFactory !== undefined

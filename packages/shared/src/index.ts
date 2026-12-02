@@ -1,4 +1,5 @@
 export * from "./acp.js";
+export * from "./decision.js";
 export * from "./entries.js";
 export * from "./errors.js";
 export * from "./evidence.js";

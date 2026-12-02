@@ -16,7 +16,7 @@ use crate::config::{self, HubEndpoints, StartupConfig};
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
     CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeModelsState, NodeSummary, Project, SessionData,
-    SessionSummary, short_id, truncate,
+    SessionSummary, is_decision_model_reference, short_id, truncate,
 };
 use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
@@ -843,6 +843,13 @@ impl AppState {
         })?;
         if !matches!(state, NodeModelsState::Loaded(_)) {
             return Err("モデル一覧を読み込めません。接続を確認してください".to_owned());
+        }
+        if is_decision_model_reference(reference) {
+            let provider = reference.split_once('/').map(|(provider, _)| provider);
+            if provider.is_some_and(|provider| state.provider_configured(provider)) {
+                return Ok(());
+            }
+            return Err(format!("{reference} のプロバイダに認証がありません"));
         }
         if state.model_reference(reference).is_none() {
             return Err(format!(

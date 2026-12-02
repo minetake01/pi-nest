@@ -397,7 +397,11 @@ node packages/pi-node/dist/main.js
   `PI_NEST_NODE_OBSERVER_GATE_MODEL` で指定し、**未指定の node は observer を
   構成しません**（フックを登録せず、判定も `proxy_decision` も出しません）。
   Stage 2 は `PI_NEST_NODE_OBSERVER_MODEL`、未指定ならセッションモデルです。
-  ゲートモデルはノードのモデル一覧と認証で検証し、起動時に解決できなければ
+  Stage 1 のゲートには `opencode-go/jev-1.14` などの decision model も指定
+  できます。decision model はテキストを生成せず、`state` への型付き質問に
+  答える System One エンドポイントを使います。Stage 2 は従来どおりチャット
+  モデルです。ゲートモデルは起動時に検証し、decision model は既知の一覧と
+  プロバイダ認証、チャットモデルはモデル一覧と認証で確認します。解決できなければ
   observer は `off`（判定を出さない）になります。設定画面も一覧に無い値や
   認証の無い値の適用を拒否します。
 - Stage 1 は直近の thinking・tool call・出力（＋極小 global コア）だけを見て
@@ -644,7 +648,7 @@ fake agent でオーケストレーションを検証します。
 | `PI_NEST_NODE_HARNESS_DIR` | - | revision を置く harness ディレクトリ |
 | `PI_NEST_NODE_HARNESS_REVISION` | - | 起動する revision（HARNESS_DIR 指定時は必須） |
 | `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
-| `PI_NEST_NODE_OBSERVER_GATE_MODEL` | - | Stage 1 のゲートに使う小型の `provider/model-id`。**未指定なら observer 自体が動かない** |
+| `PI_NEST_NODE_OBSERVER_GATE_MODEL` | - | Stage 1 のゲートに使う小型の `provider/model-id`。`opencode-go/jev-1.14` などの decision model も指定できる。**未指定なら observer 自体が動かない** |
 | `PI_NEST_NODE_OBSERVER_MODEL` | - | Stage 2 の根拠照合に使う `provider/model-id`（未指定はセッションモデル） |
 | `PI_NEST_NODE_GUARD_MODE` | `active` | `active` または `shadow`。shadow は block せずログのみ |
 | `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する action id のカンマ区切り（例 `git.push,gh.pr.create`） |

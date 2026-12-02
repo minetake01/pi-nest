@@ -231,6 +231,29 @@ pub enum NodeModelsState {
     Failed(String),
 }
 
+/// Decision models answer typed System One questions instead of chat text.
+/// They are not in the chat listing, so the gate field validates them against
+/// this list and the provider's credential instead.
+const DECISION_MODELS: &[(&str, &str)] = &[
+    ("opencode-go", "jev-1.14"),
+    ("opencode-go", "jev-1.13"),
+    ("opencode-go", "jev-1.13-free"),
+    ("opencode-go", "gemini-decision-1"),
+    ("opencode-go", "gpt-6-luna-decision"),
+    ("opencode", "jev-1.14"),
+    ("opencode", "jev-1.13"),
+    ("opencode", "jev-1.13-free"),
+];
+
+pub fn is_decision_model_reference(reference: &str) -> bool {
+    let Some((provider, id)) = reference.split_once('/') else {
+        return false;
+    };
+    DECISION_MODELS
+        .iter()
+        .any(|(model_provider, model_id)| *model_provider == provider && *model_id == id)
+}
+
 impl NodeModelsState {
     /// The one-line status every view shows while a listing is not usable:
     /// what is happening, or why nothing can be listed. The views arrange it
@@ -280,6 +303,17 @@ impl NodeModelsState {
     pub fn is_selectable_reference(&self, reference: &str) -> bool {
         self.model_reference(reference)
             .is_some_and(|model| self.is_selectable(model))
+    }
+
+    /// Whether a provider has a credential, even for models the chat listing
+    /// does not carry (decision models).
+    pub fn provider_configured(&self, provider: &str) -> bool {
+        self.loaded().is_some_and(|listing| {
+            listing
+                .providers
+                .iter()
+                .any(|p| p.id == provider && p.auth.configured)
+        })
     }
 }
 
@@ -3606,5 +3640,22 @@ mod tests {
 
         let unauthenticated = models_with_configured_provider(false);
         assert!(!unauthenticated.is_selectable_reference("opencode-go/gpt-6-luna"));
+    }
+
+    #[test]
+    fn a_decision_gate_is_validated_by_its_provider_not_the_chat_listing() {
+        assert!(is_decision_model_reference("opencode-go/jev-1.14"));
+        assert!(is_decision_model_reference(
+            "opencode-go/gpt-6-luna-decision"
+        ));
+        assert!(!is_decision_model_reference("opencode-go/jev-9.99"));
+        assert!(!is_decision_model_reference("opencode-go/gpt-6-luna"));
+
+        let state = models_with_configured_provider(true);
+        assert!(state.provider_configured("opencode-go"));
+        assert!(!state.is_selectable_reference("opencode-go/jev-1.14"));
+
+        let unauthenticated = models_with_configured_provider(false);
+        assert!(!unauthenticated.provider_configured("opencode-go"));
     }
 }
