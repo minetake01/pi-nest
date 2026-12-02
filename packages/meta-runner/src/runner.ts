@@ -204,7 +204,11 @@ export class MetaRunner {
     const runtime = new SessionRuntime({
       config: hostConfig,
       // The meta profile loads no observer; the values never reach a plugin.
-      hostOptions: { observerMode: "shadow", observerModel: null },
+      hostOptions: {
+        observerMode: "shadow",
+        observerGateModel: null,
+        observerModel: null,
+      },
       // The meta profile pins its tools and runs no model of its own: the fake
       // agent answers turns, so the model surface stays empty and closed.
       modelRuntime: EMPTY_MODEL_RUNTIME,

@@ -329,10 +329,19 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
         .count();
     let mut observer_cell = row().gap(space::S2).center_y();
     if let Some(config) = config {
+        // The gate model is what turns the observer on at all, so the column
+        // must not claim a mode for an observer that never runs.
         observer_cell = observer_cell.child(
-            text(config.observer_mode.clone())
-                .font(k.ty.small)
-                .color(k.c.text_base),
+            text(match &config.observer_gate_model {
+                Some(_) => config.observer_mode.clone(),
+                None => "off".to_owned(),
+            })
+            .font(k.ty.small)
+            .color(if config.observer_gate_model.is_some() {
+                k.c.text_base
+            } else {
+                k.c.text_faint
+            }),
         );
         if observer_failed > 0 {
             observer_cell = observer_cell.child(badge("失敗率 100%", Tone::Warn, k));
@@ -1235,14 +1244,25 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
                 "observer",
                 row()
                     .gap(space::S2)
-                    .child(muted(config.observer_mode.clone(), k))
+                    .child(muted(
+                        match &config.observer_gate_model {
+                            Some(_) => config.observer_mode.clone(),
+                            None => format!("{} · off", config.observer_mode),
+                        },
+                        k,
+                    ))
                     .child(
-                        text(
+                        text(format!(
+                            "gate {} / 判定 {}",
+                            config
+                                .observer_gate_model
+                                .clone()
+                                .unwrap_or_else(|| "未設定".to_owned()),
                             config
                                 .observer_model
                                 .clone()
-                                .unwrap_or_else(|| "既定".to_owned()),
-                        )
+                                .unwrap_or_else(|| "セッション".to_owned()),
+                        ))
                         .font(k.ty.mono)
                         .color(k.c.text_faint),
                     ),

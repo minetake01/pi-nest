@@ -111,6 +111,8 @@ pub struct NodeRuntime {
     #[serde(default)]
     pub observer_mode: String,
     #[serde(default)]
+    pub observer_gate_model: Option<String>,
+    #[serde(default)]
     pub observer_model: Option<String>,
     #[serde(default)]
     pub guard_mode: String,

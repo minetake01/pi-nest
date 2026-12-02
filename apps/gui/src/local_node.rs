@@ -144,6 +144,7 @@ pub struct NodeConfig {
     pub node_id: String,
     pub state_dir: Option<PathBuf>,
     pub observer_mode: Option<String>,
+    pub observer_gate_model: Option<String>,
     pub observer_model: Option<String>,
     pub guard_mode: Option<String>,
     pub guard_allow: Option<String>,
@@ -184,6 +185,7 @@ impl NodeConfig {
             node_id: node_id(startup.node_id.as_deref()),
             state_dir: startup.node_state_dir.clone().map(PathBuf::from),
             observer_mode: startup.observer_mode.clone(),
+            observer_gate_model: startup.observer_gate_model.clone(),
             observer_model: startup.observer_model.clone(),
             guard_mode: startup.guard_mode.clone(),
             guard_allow: startup.guard_allow.clone(),
@@ -205,6 +207,9 @@ impl NodeConfig {
         }
         if let Some(mode) = &self.observer_mode {
             env.push(("PI_NEST_NODE_OBSERVER_MODE".to_owned(), mode.clone()));
+        }
+        if let Some(model) = &self.observer_gate_model {
+            env.push(("PI_NEST_NODE_OBSERVER_GATE_MODEL".to_owned(), model.clone()));
         }
         if let Some(model) = &self.observer_model {
             env.push(("PI_NEST_NODE_OBSERVER_MODEL".to_owned(), model.clone()));
@@ -714,6 +719,7 @@ mod tests {
             node_id: "gui-test".to_owned(),
             state_dir: Some(PathBuf::from("C:/state")),
             observer_mode: Some("active".to_owned()),
+            observer_gate_model: Some("gate/model".to_owned()),
             observer_model: Some("provider/model".to_owned()),
             guard_mode: Some("active".to_owned()),
             guard_allow: Some("git.push".to_owned()),
@@ -729,6 +735,10 @@ mod tests {
         assert!(env.contains(&("PI_NEST_NODE_STATE_DIR".to_owned(), "C:/state".to_owned())));
         assert!(env.contains(&("PI_NEST_NODE_OBSERVER_MODE".to_owned(), "active".to_owned())));
         assert!(env.contains(&(
+            "PI_NEST_NODE_OBSERVER_GATE_MODEL".to_owned(),
+            "gate/model".to_owned()
+        )));
+        assert!(env.contains(&(
             "PI_NEST_NODE_OBSERVER_MODEL".to_owned(),
             "provider/model".to_owned()
         )));
@@ -740,12 +750,14 @@ mod tests {
     fn observer_and_guard_env_is_inherited_when_absent() {
         let mut node = test_node();
         node.observer_mode = None;
+        node.observer_gate_model = None;
         node.observer_model = None;
         node.guard_mode = None;
         node.guard_allow = None;
         let env = node.env();
         for key in [
             "PI_NEST_NODE_OBSERVER_MODE",
+            "PI_NEST_NODE_OBSERVER_GATE_MODEL",
             "PI_NEST_NODE_OBSERVER_MODEL",
             "PI_NEST_NODE_GUARD_MODE",
             "PI_NEST_NODE_GUARD_ALLOW",

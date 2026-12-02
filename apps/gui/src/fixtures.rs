@@ -142,6 +142,7 @@ fn node(
         }),
         config: Some(NodeRuntime {
             observer_mode: "shadow".to_owned(),
+            observer_gate_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
             observer_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
             guard_mode: "active".to_owned(),
             guard_allow: Vec::new(),

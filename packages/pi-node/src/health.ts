@@ -148,7 +148,13 @@ export class RevisionStore {
  */
 export interface HarnessHostOptions {
   observerMode: "shadow" | "active";
-  /** `provider/model-id`; null uses the session model. */
+  /**
+   * Stage-1 gate model; null disables the observer. A composition must not
+   * register the observer when this is null, and must register it when set:
+   * the startup probe holds it to exactly that.
+   */
+  observerGateModel: string | null;
+  /** Stage-2 `provider/model-id`; null uses the judged session's model. */
   observerModel: string | null;
   logger?: (message: string) => void;
 }

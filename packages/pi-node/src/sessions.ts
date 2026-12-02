@@ -208,10 +208,16 @@ export const DEFAULT_PROBE_TOOLS = [
   "memory_get",
 ] as const;
 
-export const DEFAULT_PROBE_HOOKS = [
-  "session_start",
+/** Every composition must register these: memory's core read and the guard. */
+export const DEFAULT_PROBE_HOOKS = ["session_start", "tool_call"] as const;
+
+/**
+ * The observer alone registers these. They are expected exactly when the host
+ * configured a stage-1 gate model, which is also the only condition under which
+ * a composition is allowed to register the observer.
+ */
+export const OBSERVER_PROBE_HOOKS = [
   "input",
-  "tool_call",
   "message_update",
   "turn_end",
 ] as const;
@@ -478,7 +484,13 @@ export class SessionRuntime {
         }
       }
       const handlers = new Set(extensionHandlers);
-      for (const handler of expectations.hooks ?? DEFAULT_PROBE_HOOKS) {
+      const expectedHooks = [
+        ...DEFAULT_PROBE_HOOKS,
+        ...(this.deps.hostOptions.observerGateModel === null
+          ? []
+          : OBSERVER_PROBE_HOOKS),
+      ];
+      for (const handler of expectations.hooks ?? expectedHooks) {
         if (!handlers.has(handler)) {
           throw new Error(`Harness plugin did not register ${handler}`);
         }

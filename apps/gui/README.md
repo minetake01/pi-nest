@@ -85,7 +85,8 @@ Precedence:
    `PI_NEST_NODE_STATE_DIR`, `PI_NEST_LOG_DIR`
 3. `~/.pi-nest/runtime-env.json` (`hubUrl` / `hub_url` / `PI_NEST_HUB_URL`,
    `tokens.ui`, `tokens.node`, `token`, `session_id`, `nodeId`,
-   `observerMode`, `observerModel`, `guardMode`, `guardAllow`,
+   `observerMode`, `observerGateModel`, `observerModel`, `guardMode`,
+   `guardAllow`,
    `nodeStateDir`, `repoRoot`, `nodeBin`, `agentDir`).
    If no URL is present, a numeric `port` becomes
    `http://127.0.0.1:<port>`:
@@ -182,11 +183,14 @@ it off. The GUI:
   A bound token is resolved through `GET /api/nodes/identity`; a Hub without
   that endpoint still requires the config to name the bound `node_id`.
 - Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_TOKEN`,
-  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, the observer mode /
-  model (the settings dialog's, else runtime-env `observerMode` / `observerModel`) as `PI_NEST_NODE_OBSERVER_MODE` /
-  `PI_NEST_NODE_OBSERVER_MODEL`, and the guard policy (runtime-env `guardMode` /
-  `guardAllow`, editable in the settings dialog) as `PI_NEST_NODE_GUARD_MODE` /
-  `PI_NEST_NODE_GUARD_ALLOW`. Other `PI_NEST_NODE_*` variables are inherited.
+  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, the observer mode and
+  models (the settings dialog's, else runtime-env `observerMode` /
+  `observerGateModel` / `observerModel`) as `PI_NEST_NODE_OBSERVER_MODE` /
+  `PI_NEST_NODE_OBSERVER_GATE_MODEL` / `PI_NEST_NODE_OBSERVER_MODEL`, and the
+  guard policy (runtime-env `guardMode` / `guardAllow`, editable in the settings
+  dialog) as `PI_NEST_NODE_GUARD_MODE` / `PI_NEST_NODE_GUARD_ALLOW`. Other
+  `PI_NEST_NODE_*` variables are inherited. An empty gate model turns the
+  observer off, so the settings dialog shows it as required for the observer.
 - Starts the child with `CREATE_NO_WINDOW` and immediately assigns it to a
   Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the job
   cannot be created or assigned, the child is killed and the local node does not

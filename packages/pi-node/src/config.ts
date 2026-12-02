@@ -23,6 +23,9 @@ export interface PiNodeConfig extends SessionHostConfig {
   harnessRevision: string | null;
   memoryBlobPrefix: string;
   observerMode: "shadow" | "active";
+  /** Stage-1 gate model; the observer is composed only when this is set. */
+  observerGateModel: string | null;
+  /** Stage-2 grounding model; null uses the judged session's model. */
   observerModel: string | null;
   guardMode: GuardMode;
   guardAllow: GuardAction[];
@@ -88,7 +91,7 @@ function observerMode(value: string | undefined): "shadow" | "active" {
   );
 }
 
-function optionalModel(value: string | undefined): string | null {
+function optionalModel(name: string, value: string | undefined): string | null {
   if (value === undefined) {
     return null;
   }
@@ -98,10 +101,7 @@ function optionalModel(value: string | undefined): string | null {
   }
   const slash = trimmed.indexOf("/");
   if (slash <= 0 || slash === trimmed.length - 1) {
-    throw new ValidationError(
-      "PI_NEST_NODE_OBSERVER_MODEL",
-      'must be "provider/model-id"',
-    );
+    throw new ValidationError(name, 'must be "provider/model-id"');
   }
   return trimmed;
 }
@@ -174,7 +174,14 @@ export function loadNodeConfig(
     outboxBaseDelayMs: NODE_OUTBOX_DELAY_MS,
     memoryBlobPrefix: MEMORY_STATE_PREFIX,
     observerMode: observerMode(env["PI_NEST_NODE_OBSERVER_MODE"]),
-    observerModel: optionalModel(env["PI_NEST_NODE_OBSERVER_MODEL"]),
+    observerGateModel: optionalModel(
+      "PI_NEST_NODE_OBSERVER_GATE_MODEL",
+      env["PI_NEST_NODE_OBSERVER_GATE_MODEL"],
+    ),
+    observerModel: optionalModel(
+      "PI_NEST_NODE_OBSERVER_MODEL",
+      env["PI_NEST_NODE_OBSERVER_MODEL"],
+    ),
     guardMode: guardMode(env["PI_NEST_NODE_GUARD_MODE"]),
     guardAllow: guardAllow(env["PI_NEST_NODE_GUARD_ALLOW"]),
   };

@@ -254,6 +254,7 @@ export class PiNodeRuntime {
     // what actually runs.
     const hostOptions: HarnessHostOptions = {
       observerMode: config.observerMode,
+      observerGateModel: config.observerGateModel,
       observerModel: config.observerModel,
       ...(logger === undefined ? {} : { logger }),
     };
@@ -420,6 +421,7 @@ export class PiNodeRuntime {
       probe: this.probeReport,
       config: {
         observer_mode: this.config.observerMode,
+        observer_gate_model: this.config.observerGateModel,
         observer_model: this.config.observerModel,
         guard_mode: this.config.guardMode,
         guard_allow: [...this.config.guardAllow],

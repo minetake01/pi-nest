@@ -32,10 +32,15 @@ export interface HarnessOptions {
   observerHistoryLimit: number;
   observerMaxUnits: number;
   observerMaxEvents: number;
-  /** `provider/model-id`; null uses the session model. */
+  /** Stage-1 gate model; null composes the harness without an observer. */
+  observerGateModel: string | null;
+  /** Stage-2 `provider/model-id`; null uses the judged session's model. */
   observerModel: string | null;
   logger?: (message: string) => void;
-  /** Tests inject a judge instead of a real model call. */
+  /**
+   * Tests inject a judge instead of a real model call. It is only reached when
+   * a gate model is configured, since that is what composes the observer.
+   */
   judge?: ObserverJudge;
 }
 
@@ -66,16 +71,17 @@ export function withGuardExtension(
 }
 
 /**
- * Turns the host's two operator-owned observer settings into a full option
- * set. The numeric tuning lives here: the host owns the policy, the harness
- * owns the heuristics.
+ * Turns the host's operator-owned observer settings into a full option set.
+ * The numeric tuning lives here: the host owns the policy, the harness owns the
+ * heuristics.
  */
 export function harnessOptionsFor(
-  host: { observerMode: "shadow" | "active"; observerModel: string | null },
+  host: HarnessHostOptions,
   extra?: { logger?: (message: string) => void; judge?: ObserverJudge },
 ): HarnessOptions {
   return {
     observerMode: host.observerMode,
+    observerGateModel: host.observerGateModel,
     observerModel: host.observerModel,
     observerMaxSteers: OBSERVER_MAX_STEERS,
     observerTimeoutMs: OBSERVER_TIMEOUT_MS,
@@ -100,13 +106,6 @@ export function createHarnessExtension(
   // scopes the same session's next judgment or memory search sees.
   const scopes = () => memoryScopesForProject(context.project_id());
   const logger = options.logger;
-  const judge =
-    options.judge ??
-    createLlmObserverJudge(
-      options.observerModel === null
-        ? {}
-        : { model: parseModel(options.observerModel) },
-    );
 
   const hubSync = createHubSyncExtension({ reader: context.reader });
   const memory = createMemoryExtension({
@@ -114,30 +113,42 @@ export function createHarnessExtension(
     scopes,
     ...(logger === undefined ? {} : { logger }),
   });
-  const observer = createObserverExtension({
-    mode: options.observerMode,
-    judge,
-    reader: context.reader,
-    memory: context.memory,
-    proxy: context.proxy,
-    steer: context.steer,
-    notify: context.notify,
-    scopes,
-    session_id: context.session_id,
-    current_event_id: context.current_event_id,
-    project_id: () => context.project_id(),
-    max_consecutive_steers: options.observerMaxSteers,
-    timeout_ms: options.observerTimeoutMs,
-    history_limit: options.observerHistoryLimit,
-    max_units: options.observerMaxUnits,
-    max_events: options.observerMaxEvents,
-    ...(logger === undefined ? {} : { logger }),
-  });
+  const observer =
+    options.observerGateModel === null
+      ? null
+      : createObserverExtension({
+          mode: options.observerMode,
+          judge:
+            options.judge ??
+            createLlmObserverJudge({
+              gate: parseModel(options.observerGateModel),
+              ...(options.observerModel === null
+                ? {}
+                : { model: parseModel(options.observerModel) }),
+            }),
+          reader: context.reader,
+          memory: context.memory,
+          proxy: context.proxy,
+          steer: context.steer,
+          notify: context.notify,
+          scopes,
+          session_id: context.session_id,
+          current_event_id: context.current_event_id,
+          project_id: () => context.project_id(),
+          max_consecutive_steers: options.observerMaxSteers,
+          timeout_ms: options.observerTimeoutMs,
+          history_limit: options.observerHistoryLimit,
+          max_units: options.observerMaxUnits,
+          max_events: options.observerMaxEvents,
+          ...(logger === undefined ? {} : { logger }),
+        });
 
   return async (pi) => {
     await hubSync(pi);
     await memory(pi);
-    await observer(pi);
+    if (observer !== null) {
+      await observer(pi);
+    }
   };
 }
 

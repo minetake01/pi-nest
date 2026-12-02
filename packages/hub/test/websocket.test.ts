@@ -388,6 +388,7 @@ describe("WebSocket transport", () => {
           },
           config: {
             observer_mode: "shadow",
+            observer_gate_model: "opencode-go/deepseek-v4.1-flash",
             observer_model: "opencode-go/deepseek-v4.1-flash",
             guard_mode: "active",
             guard_allow: [],

@@ -341,14 +341,37 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
     }
     out.push(field("observer", modes, k));
     out.push(field(
-        "observer モデル",
+        "ゲートモデル",
+        row()
+            .w_full()
+            .gap(space::S2)
+            .center_y()
+            .child(
+                TextInput::new(&state.observer_gate_model_input)
+                    .placeholder("provider/model（空なら observer は動かない）")
+                    .on_edit(|s: &mut AppState| &mut s.observer_gate_model_input)
+                    .on_submit(|s: &mut AppState, _tx| s.apply_observer_gate_model())
+                    .build(k)
+                    .key("settings-observer-gate-model")
+                    .grow(1.0),
+            )
+            .child(
+                Button::new("適用")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|s: &mut AppState| s.apply_observer_gate_model())
+                    .build(k),
+            ),
+        k,
+    ));
+    out.push(field(
+        "判定モデル",
         row()
             .w_full()
             .gap(space::S2)
             .center_y()
             .child(
                 TextInput::new(&state.observer_model_input)
-                    .placeholder("provider/model（空なら pi-node の既定）")
+                    .placeholder("provider/model（空ならセッションモデル）")
                     .on_edit(|s: &mut AppState| &mut s.observer_model_input)
                     .on_submit(|s: &mut AppState, _tx| s.apply_observer_model())
                     .build(k)
@@ -364,7 +387,7 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
         k,
     ));
     out.push(note(
-        "observer の設定を変えると、ローカル pi-node は再起動します。",
+        "ゲートモデルを空にすると observer は動きません。observer の設定を変えると、ローカル pi-node は再起動します。",
         k.c.text_faint,
         k,
     ));

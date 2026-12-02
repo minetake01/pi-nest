@@ -267,6 +267,7 @@ pub struct AppState {
     pub settings_section: SettingsSection,
     pub settings: config::Settings,
     pub settings_error: Option<String>,
+    pub observer_gate_model_input: TextEdit,
     pub observer_model_input: TextEdit,
     pub guard_allow_input: TextEdit,
     /// The local node's default-model chooser.
@@ -411,6 +412,13 @@ impl AppState {
             connect_error: None,
             show_settings,
             settings_section: SettingsSection::Connection,
+            observer_gate_model_input: TextEdit::new(
+                startup
+                    .settings
+                    .observer_gate_model
+                    .clone()
+                    .unwrap_or_default(),
+            ),
             observer_model_input: TextEdit::new(
                 startup.settings.observer_model.clone().unwrap_or_default(),
             ),
@@ -739,13 +747,25 @@ impl AppState {
         }
     }
 
-    /// The observer's mode and model for the local node; the node reads them
-    /// at start, so it restarts on them.
+    /// The observer's mode for the local node; the node reads it at start, so
+    /// it restarts on it.
     pub fn set_observer_mode(&mut self, mode: Option<String>) {
         self.settings.observer_mode = mode.clone();
         self.startup.observer_mode = mode;
         self.save_settings();
         self.confirm_restart_with_running("observer 設定の変更");
+    }
+
+    /// The observer's models for the local node: the gate model that must be
+    /// set for the observer to run at all, and the stage-2 model. The node
+    /// reads them at start, so it restarts on them.
+    pub fn apply_observer_gate_model(&mut self) {
+        let model = Some(self.observer_gate_model_input.text.trim().to_owned())
+            .filter(|model| !model.is_empty());
+        self.settings.observer_gate_model = model.clone();
+        self.startup.observer_gate_model = model;
+        self.save_settings();
+        self.confirm_restart_with_running("observer ゲートモデルの変更");
     }
 
     pub fn apply_observer_model(&mut self) {

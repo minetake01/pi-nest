@@ -22,6 +22,7 @@ pub struct StartupConfig {
     pub node_id: Option<String>,
     pub node_state_dir: Option<String>,
     pub observer_mode: Option<String>,
+    pub observer_gate_model: Option<String>,
     pub observer_model: Option<String>,
     pub guard_mode: Option<String>,
     pub guard_allow: Option<String>,
@@ -81,6 +82,9 @@ pub struct Settings {
     /// judges; an unset mode or model leaves it to runtime-env.json.
     pub local_node: bool,
     pub observer_mode: Option<String>,
+    /// The stage-1 gate model: the observer runs only while this is set.
+    pub observer_gate_model: Option<String>,
+    /// The stage-2 model; unset grounds against the judged session's model.
     pub observer_model: Option<String>,
     /// Display and notification preferences.
     pub show_silent: bool,
@@ -97,6 +101,7 @@ impl Default for Settings {
             session_id: None,
             local_node: true,
             observer_mode: None,
+            observer_gate_model: None,
             observer_model: None,
             show_silent: false,
             fold_steps: true,
@@ -159,6 +164,10 @@ pub fn load_startup() -> StartupConfig {
             .observer_mode
             .clone()
             .or_else(|| runtime_string(&runtime, &["observerMode", "observer_mode"])),
+        observer_gate_model: settings
+            .observer_gate_model
+            .clone()
+            .or_else(|| runtime_string(&runtime, &["observerGateModel", "observer_gate_model"])),
         observer_model: settings
             .observer_model
             .clone()
@@ -556,6 +565,7 @@ mod tests {
             "tokens": { "ui": "ui-token", "node": "node-token" },
             "nodeId": "gui-test",
             "observerMode": "active",
+            "observerGateModel": "gate/model",
             "observerModel": "provider/model"
         });
         assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("ui-token"));
@@ -567,6 +577,10 @@ mod tests {
         assert_eq!(
             runtime_string(&runtime, &["observerMode", "observer_mode"]).as_deref(),
             Some("active")
+        );
+        assert_eq!(
+            runtime_string(&runtime, &["observerGateModel", "observer_gate_model"]).as_deref(),
+            Some("gate/model")
         );
         assert_eq!(
             runtime_string(&runtime, &["observerModel", "observer_model"]).as_deref(),

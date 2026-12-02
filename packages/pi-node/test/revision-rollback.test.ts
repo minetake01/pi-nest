@@ -88,6 +88,7 @@ function config(options: {
     outboxBaseDelayMs: 10,
     memoryBlobPrefix: "memory/v1",
     observerMode: "shadow",
+    observerGateModel: null,
     observerModel: null,
     guardMode: "active",
     guardAllow: [],

@@ -120,6 +120,9 @@ export interface NodeProbeReport {
 /** The runtime policy a node is currently running with. */
 export interface NodeRuntimeConfig {
   observer_mode: PolicyMode;
+  /** Stage-1 gate model; the observer runs only when this is set. */
+  observer_gate_model: string | null;
+  /** Stage-2 grounding model; null uses the judged session's model. */
   observer_model: string | null;
   guard_mode: GuardMode;
   guard_allow: string[];
@@ -506,6 +509,10 @@ function parseRuntimeConfig(
       record["observer_mode"],
       `${path}.observer_mode`,
       POLICY_MODES,
+    ),
+    observer_gate_model: expectNullableString(
+      record["observer_gate_model"],
+      `${path}.observer_gate_model`,
     ),
     observer_model: expectNullableString(
       record["observer_model"],

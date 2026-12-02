@@ -16,7 +16,12 @@ import type {
 } from "./types.js";
 
 export interface LlmObserverJudgeOptions {
-  /** `provider/modelId` override; otherwise the session model is used. */
+  /**
+   * Stage 1's model: the cheap gate that runs on every judgment. The host
+   * composes the observer only when an operator configured one.
+   */
+  gate: { provider: string; id: string };
+  /** Stage 2's `provider/modelId` override; otherwise the session model. */
   model?: { provider: string; id: string };
   maxTokens?: number;
 }
@@ -178,32 +183,30 @@ function parseUnitIds(value: unknown): string[] {
 
 function resolveModel(
   context: JudgeContext,
-  options: LlmObserverJudgeOptions,
+  reference: { provider: string; id: string },
 ): PiModel {
-  if (options.model !== undefined) {
-    const model = context.modelRegistry.find(
-      options.model.provider,
-      options.model.id,
+  const model = context.modelRegistry.find(reference.provider, reference.id);
+  if (model === undefined) {
+    throw new Error(
+      `observer model ${reference.provider}/${reference.id} is not available`,
     );
-    if (model === undefined) {
-      throw new Error(
-        `observer model ${options.model.provider}/${options.model.id} is not available`,
-      );
-    }
-    return model as PiModel;
   }
+  return model as PiModel;
+}
+
+function sessionModel(context: JudgeContext): PiModel {
   if (context.model === undefined) {
-    throw new Error("observer has no model to judge with");
+    throw new Error("observer has no session model to ground with");
   }
   return context.model;
 }
 
 async function complete(
   context: JudgeContext,
+  model: PiModel,
   options: LlmObserverJudgeOptions,
   prompt: string,
 ): Promise<string> {
-  const model = resolveModel(context, options);
   const response = await context.modelRegistry.complete(
     model,
     {
@@ -241,19 +244,26 @@ async function complete(
 }
 
 /**
- * Default judge. Stage 1 is deliberately a chat completion rather than a
- * classifier so it works with any configured model; a classifier-backed judge
- * can be injected without changing the observer.
+ * Default judge. Stage 1 runs on the gate model the operator configured and
+ * Stage 2 on the session model unless an override is given. Both are chat
+ * completions rather than a classifier, so the judge works with any configured
+ * model; a classifier-backed gate can be injected without changing the
+ * observer.
  */
 export function createLlmObserverJudge(
-  options: LlmObserverJudgeOptions = {},
+  options: LlmObserverJudgeOptions,
 ): ObserverJudge {
   return {
     async stage1(
       request: Stage1Request,
       context: JudgeContext,
     ): Promise<Stage1Result> {
-      const text = await complete(context, options, stage1Prompt(request));
+      const text = await complete(
+        context,
+        resolveModel(context, options.gate),
+        options,
+        stage1Prompt(request),
+      );
       const record = parseJsonObject(text);
       const signal = record["signal"];
       const reason = asString(record["reason"]) ?? "";
@@ -273,7 +283,16 @@ export function createLlmObserverJudge(
       request: Stage2Request,
       context: JudgeContext,
     ): Promise<Stage2Result> {
-      const text = await complete(context, options, stage2Prompt(request));
+      const model =
+        options.model === undefined
+          ? sessionModel(context)
+          : resolveModel(context, options.model);
+      const text = await complete(
+        context,
+        model,
+        options,
+        stage2Prompt(request),
+      );
       const record = parseJsonObject(text);
       const decision = record["decision"];
       if (

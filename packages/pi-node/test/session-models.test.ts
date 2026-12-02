@@ -214,6 +214,7 @@ async function fixture(): Promise<FixtureHandle> {
   };
   const hostOptions: HarnessHostOptions = {
     observerMode: "shadow",
+    observerGateModel: null,
     observerModel: null,
   };
   const runtime = new SessionRuntime({

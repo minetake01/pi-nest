@@ -293,12 +293,15 @@ Hub は次の標準 ACP メソッドを自身で処理します。
 
 `<PI_NEST_NODE_HARNESS_DIR>/revisions/<revision>/harness.js` を動的 import し、
 `createHarnessExtension(context, hostOptions)` を組み立てます。revision は
-プラグイン構成（observer の有無など）を自分で所有し、host は operator の
-方針（observer の mode / model）を所有します。hostOptions は
-`observerMode` と `observerModel` を持ち、revision はそれを自分の構成に
-適用する責任があります。observer の数値パラメータ（連続 steer 上限、判定
-タイムアウト、履歴・根拠の件数上限）は host が渡さず、composition 側の
-定数です。この第二引数は破壊的な契約変更で、旧契約（第一引数のみ）の
+プラグイン構成を自分で所有し、host は operator の方針（observer の mode /
+model）を所有します。hostOptions は
+`observerMode`・`observerGateModel`・`observerModel` を持ち、revision はそれを
+自分の構成に適用する責任があります。ただしゲートモデルの有無だけは構成の
+可否を決める host の方針です。`observerGateModel` が `null` なら observer を
+登録してはならず、設定されていれば登録しなければなりません（起動 probe が
+そのとおりに検証し、外れた revision はロールバックされます）。observer の
+数値パラメータ（連続 steer 上限、判定タイムアウト、履歴・根拠の件数上限）は
+host が渡さず、composition 側の定数です。この第二引数は破壊的な契約変更で、旧契約（第一引数のみ）の
 revision は起動時に拒否されるため、再発行が必要です。
 
 - `RevisionStore` は `<state>/harness-revisions.json` に `active`、
@@ -310,8 +313,10 @@ revision は起動時に拒否されるため、再発行が必要です。
   再試行します。ロールバック先がない場合や再試行も失敗した場合は transport を
   停止して起動を失敗させます。
 - `probe` はプロファイル別の期待 tools / hooks を引数で受け取ります。既定は
-  Phase 3 composition（5 tools / 5 hooks）です。meta-runner は clean profile の
-  期待値を渡します。
+  Phase 3 composition の tools と、ゲートモデルの設定に応じた hooks です
+  （未設定なら `session_start` / `tool_call`、設定時は observer の
+  `input` / `message_update` / `turn_end` も要求します）。meta-runner は
+  clean profile の期待値を渡します。
 - revision 名は安全な slug に限定し、`harness.js` は ESM として解決します。
   revision ディレクトリに `package.json`（`"type": "module"`）を置くか、
   `.mjs` を使ってください。
@@ -379,6 +384,10 @@ node packages/pi-node/dist/main.js
 
 - LLM 判定を呼ぶのは `thinking_end` / `text_end` / `turn_end` だけです。
   `tool_call` は引数を記録するだけで、ツール実行を判定で遅らせません。
+- コストは Stage 1 の小型モデル（ゲート）で抑えます。ゲートモデルは
+  `PI_NEST_NODE_OBSERVER_GATE_MODEL` で指定し、**未指定の node は observer を
+  構成しません**（フックを登録せず、判定も `proxy_decision` も出しません）。
+  Stage 2 は `PI_NEST_NODE_OBSERVER_MODEL`、未指定ならセッションモデルです。
 - Stage 1 は直近の thinking・tool call・出力（＋極小 global コア）だけを見て
   `contradiction` / `hesitation` / `fork` / `none` を返します。Stage 2 は兆候が
   あるときだけ、Memory・同一プロジェクトの他セッション・当該セッションの
@@ -617,7 +626,8 @@ fake agent でオーケストレーションを検証します。
 | `PI_NEST_NODE_HARNESS_DIR` | - | revision を置く harness ディレクトリ |
 | `PI_NEST_NODE_HARNESS_REVISION` | - | 起動する revision（HARNESS_DIR 指定時は必須） |
 | `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
-| `PI_NEST_NODE_OBSERVER_MODEL` | - | 判定に使う `provider/model-id`（未指定はセッションモデル） |
+| `PI_NEST_NODE_OBSERVER_GATE_MODEL` | - | Stage 1 のゲートに使う小型の `provider/model-id`。**未指定なら observer 自体が動かない** |
+| `PI_NEST_NODE_OBSERVER_MODEL` | - | Stage 2 の根拠照合に使う `provider/model-id`（未指定はセッションモデル） |
 | `PI_NEST_NODE_GUARD_MODE` | `active` | `active` または `shadow`。shadow は block せずログのみ |
 | `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する action id のカンマ区切り（例 `git.push,gh.pr.create`） |
 
