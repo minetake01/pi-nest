@@ -152,6 +152,47 @@ export class PiNodeRuntime {
       authPath: join(config.agentDir, "auth.json"),
     });
     await modelRuntime.refresh({ allowNetwork: false });
+
+    /**
+     * A configured model the node cannot run is not allowed to look enabled.
+     * The gate is the observer's on/off switch: an unavailable gate turns the
+     * observer off and says why. An unavailable Stage-2 override falls back to
+     * the judged session's model, which is the documented default.
+     */
+    const observerModelOrNull = (
+      reference: string | null,
+      label: string,
+    ): string | null => {
+      if (reference === null) {
+        return null;
+      }
+      const slash = reference.indexOf("/");
+      const provider = reference.slice(0, slash);
+      const id = reference.slice(slash + 1);
+      if (
+        slash <= 0 ||
+        modelRuntime.getModel(provider, id) === undefined ||
+        !modelRuntime.hasConfiguredAuth(provider)
+      ) {
+        log(
+          `[pi-node] ${label} ${reference} is not available; ${
+            label === "observer gate model"
+              ? "the observer is off"
+              : "using the session model"
+          }`,
+        );
+        return null;
+      }
+      return reference;
+    };
+    config.observerGateModel = observerModelOrNull(
+      config.observerGateModel,
+      "observer gate model",
+    );
+    config.observerModel = observerModelOrNull(
+      config.observerModel,
+      "observer stage-2 model",
+    );
     const revisions =
       config.harnessDir === null || options.pluginFactory !== undefined
         ? null

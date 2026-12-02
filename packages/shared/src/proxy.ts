@@ -40,7 +40,10 @@ export type ProxyHook = (typeof PROXY_HOOKS)[number];
 export const PROXY_SUPPRESSIONS = [
   "steer_limit",
   "duplicate_evidence",
+  "duplicate_fork",
   "no_evidence",
+  "superseded",
+  "turn_ended",
 ] as const;
 export type ProxySuppression = (typeof PROXY_SUPPRESSIONS)[number];
 

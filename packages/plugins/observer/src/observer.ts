@@ -21,6 +21,7 @@ import {
   observationSignature,
 } from "./observe.js";
 import {
+  forkKey,
   readAllSessionEvents,
   reconstructObserverState,
 } from "./state.js";
@@ -31,6 +32,7 @@ import type {
   JudgeContext,
   Observation,
   ObserverDependencies,
+  PiModel,
   Stage1Result,
   Stage2Result,
 } from "./types.js";
@@ -100,19 +102,46 @@ export function createObserverExtension(
   let core = "";
   let consecutiveSteers = 0;
   let injectedKeys = new Set<string>();
+  interface JudgmentJob {
+    observation: Observation;
+    signature: string;
+    modelRegistry: JudgeContext["modelRegistry"];
+    model: PiModel | undefined;
+    targetEventId: string | null;
+    startedAt: number;
+    stepGeneration: number;
+    superseded: boolean;
+    anchor: { targetEventId: string | null; startedAt: number };
+  }
+  let stepGeneration = 0;
+  let pendingJob: JudgmentJob | null = null;
+  let runningJob: JudgmentJob | null = null;
+  let inflight: AbortController | null = null;
   const turn: {
     toolCalls: Array<{ name: string; input: unknown }>;
     judgedSignature: string | null;
-  judgeStartedAt: number | null;
     recordedThisTurn: boolean;
   } = {
     toolCalls: [],
     judgedSignature: null,
-  judgeStartedAt: null,
     recordedThisTurn: false,
   };
 
+  function cancelJobs(reason: string): void {
+    if (pendingJob !== null) {
+      pendingJob.superseded = true;
+      pendingJob = null;
+    }
+    if (runningJob !== null) {
+      runningJob.superseded = true;
+    }
+    if (inflight !== null) {
+      inflight.abort(new Error(reason));
+    }
+  }
+
   function resetHuman(): void {
+    cancelJobs("human input");
     consecutiveSteers = 0;
     injectedKeys = new Set();
     turn.toolCalls = [];
@@ -148,29 +177,30 @@ export function createObserverExtension(
   }
 
   function judgeContext(
-    ctx: ExtensionContext,
+    modelRegistry: JudgeContext["modelRegistry"],
+    model: PiModel | undefined,
     signal: AbortSignal,
   ): JudgeContext {
     return {
-      modelRegistry: ctx.modelRegistry,
-      model: ctx.model,
+      modelRegistry,
+      model,
       signal,
       session_id: deps.session_id,
     };
   }
 
   async function callJudge<T>(
-    ctx: ExtensionContext,
+    signal: AbortSignal | undefined,
     operation: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const controller = new AbortController();
     const onAbort = (): void => {
-      controller.abort(ctx.signal?.reason);
+      controller.abort(signal?.reason);
     };
-    if (ctx.signal?.aborted === true) {
-      controller.abort(ctx.signal.reason);
+    if (signal?.aborted === true) {
+      controller.abort(signal.reason);
     } else {
-      ctx.signal?.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
     }
     const timer = setTimeout(() => {
       controller.abort(new Error("observer judge timed out"));
@@ -191,7 +221,7 @@ export function createObserverExtension(
       return await Promise.race([operation(controller.signal), aborted]);
     } finally {
       clearTimeout(timer);
-      ctx.signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -220,15 +250,17 @@ export function createObserverExtension(
 
   async function recordDecision(
     payload: ProxyDecisionPayload,
+    anchor?: { targetEventId: string | null; startedAt: number },
   ): Promise<CanonicalEvent> {
     // Every judgment names the step it was about and how long it took, so a
     // trajectory can put it under that step instead of guessing from the hook.
-    const target = deps.current_event_id();
+    const target = anchor === undefined ? deps.current_event_id() : anchor.targetEventId;
+    const startedAt = anchor?.startedAt ?? null;
     const anchored: ProxyDecisionPayload = {
       ...payload,
       ...(target === null ? {} : { target_event_id: target }),
-      ...(payload.duration_ms === undefined && turn.judgeStartedAt !== null
-        ? { duration_ms: Date.now() - turn.judgeStartedAt }
+      ...(payload.duration_ms === undefined && startedAt !== null
+        ? { duration_ms: Date.now() - startedAt }
         : {}),
     };
     const event = await deps.proxy.appendProxyDecision(anchored);
@@ -245,24 +277,28 @@ export function createObserverExtension(
       error?: string;
       reason?: string;
     },
+    anchor?: { targetEventId: string | null; startedAt: number },
   ): Promise<void> {
     try {
-      await recordDecision({
-        mode: deps.mode,
-        stage: options.stage,
-        decision: "silent",
-        hook,
-        ...(options.signal === undefined
-          ? {}
-          : { signal: options.signal }),
-        evidence: [],
-        unit_ids: [],
-        ...(options.suppressed === undefined
-          ? {}
-          : { suppressed: options.suppressed }),
-        ...(options.error === undefined ? {} : { error: options.error }),
-        ...(options.reason === undefined ? {} : { reason: options.reason }),
-      });
+      await recordDecision(
+        {
+          mode: deps.mode,
+          stage: options.stage,
+          decision: "silent",
+          hook,
+          ...(options.signal === undefined
+            ? {}
+            : { signal: options.signal }),
+          evidence: [],
+          unit_ids: [],
+          ...(options.suppressed === undefined
+            ? {}
+            : { suppressed: options.suppressed }),
+          ...(options.error === undefined ? {} : { error: options.error }),
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        },
+        anchor,
+      );
     } catch (error) {
       log(deps, `failed to record silent decision: ${errorMessage(error)}`);
     }
@@ -482,76 +518,100 @@ export function createObserverExtension(
     hook: ProxyHook,
     signal: Stage1Signal,
     validated: Awaited<ReturnType<typeof validateStage2>>,
+    anchor: { targetEventId: string | null; startedAt: number },
+    stepGenerationAtJudge: number,
   ): Promise<void> {
     const content = validated.content!;
     const evidence = validated.evidence;
     const unitIds = validated.unitIds;
     const reason = validated.reason;
-
-    if (deps.mode === "shadow") {
-      await recordDecision({
-        mode: "shadow",
-        stage: 2,
-        decision: "steer",
-        hook,
-        signal,
-        content,
-        evidence,
-        unit_ids: unitIds,
-        reason,
-      });
-      turn.recordedThisTurn = true;
-      return;
-    }
-
     const keys = evidenceKeys(unitIds, evidence);
+
     if (keys.some((key) => injectedKeys.has(key))) {
-      await recordSilent(hook, {
-        stage: 2,
-        signal,
-        suppressed: "duplicate_evidence",
-        reason,
-      });
+      await recordSilent(
+        hook,
+        {
+          stage: 2,
+          signal,
+          suppressed: "duplicate_evidence",
+          reason,
+        },
+        anchor,
+      );
       return;
     }
     if (consecutiveSteers >= deps.max_consecutive_steers) {
-      await recordSilent(hook, {
-        stage: 2,
-        signal,
-        suppressed: "steer_limit",
-        reason,
-      });
+      await recordSilent(
+        hook,
+        {
+          stage: 2,
+          signal,
+          suppressed: "steer_limit",
+          reason,
+        },
+        anchor,
+      );
       return;
     }
 
-    try {
-      await deps.steer.steer(content, evidence);
-    } catch (error) {
-      await recordSilent(hook, {
-        stage: 2,
-        signal,
-        error: `steer failed: ${errorMessage(error)}`,
-        reason,
-      });
+    // A judgment is only useful for the step it observed. When the step has
+    // already advanced, injecting it would land in the middle of the next one.
+    if (stepGenerationAtJudge !== stepGeneration) {
+      await recordSilent(
+        hook,
+        {
+          stage: 2,
+          signal,
+          suppressed: "superseded",
+          reason,
+        },
+        anchor,
+      );
       return;
     }
 
+    if (deps.mode === "active") {
+      try {
+        await deps.steer.steer(content, evidence);
+      } catch (error) {
+        const message = errorMessage(error);
+        await recordSilent(
+          hook,
+          {
+            stage: 2,
+            signal,
+            ...(message.includes("no active turn")
+              ? { suppressed: "turn_ended" as const, reason }
+              : { error: `steer failed: ${message}`, reason }),
+          },
+          anchor,
+        );
+        return;
+      }
+    }
+
+    // Shadow mode records the same would-be intervention active mode would
+    // deliver, including the evidence budget, so a shadow report is usable as
+    // an estimate of active behavior.
     for (const key of keys) {
       injectedKeys.add(key);
     }
     consecutiveSteers += 1;
     try {
-      await recordDecision({
-        mode: "active",
-        stage: 2,
-        decision: "steer",
-        hook,
-        signal,
-        content,
-        evidence,
-        unit_ids: unitIds,
-        reason,
-      });
+      await recordDecision(
+        {
+          mode: deps.mode,
+          stage: 2,
+          decision: "steer",
+          hook,
+          signal,
+          content,
+          evidence,
+          unit_ids: unitIds,
+          reason,
+        },
+        anchor,
+      );
     } catch (error) {
       log(deps, `failed to record steer decision: ${errorMessage(error)}`);
     }
@@ -562,23 +622,43 @@ export function createObserverExtension(
     hook: ProxyHook,
     signal: Stage1Signal,
     validated: Awaited<ReturnType<typeof validateStage2>>,
+    anchor: { targetEventId: string | null; startedAt: number },
   ): Promise<void> {
     const summary = validated.summary!;
     const options = validated.options;
+    const key = forkKey(summary);
+
+    if (injectedKeys.has(key)) {
+      await recordSilent(
+        hook,
+        {
+          stage: 2,
+          signal,
+          suppressed: "duplicate_fork",
+          reason: "the same unresolved fork is already waiting for a human",
+        },
+        anchor,
+      );
+      return;
+    }
 
     if (deps.mode === "shadow") {
-      await recordDecision({
-        mode: "shadow",
-        stage: 2,
-        decision: "needs_human",
-        hook,
-        signal,
-        evidence: validated.evidence,
-        unit_ids: validated.unitIds,
-        summary,
-        ...(options === undefined ? {} : { options }),
-        reason: validated.reason,
-      });
+      injectedKeys.add(key);
+      await recordDecision(
+        {
+          mode: "shadow",
+          stage: 2,
+          decision: "needs_human",
+          hook,
+          signal,
+          evidence: validated.evidence,
+          unit_ids: validated.unitIds,
+          summary,
+          ...(options === undefined ? {} : { options }),
+          reason: validated.reason,
+        },
+        anchor,
+      );
       turn.recordedThisTurn = true;
       return;
     }
@@ -594,6 +674,7 @@ export function createObserverExtension(
     };
     try {
       const event = await deps.proxy.appendNeedsHuman(payload);
+      injectedKeys.add(key);
       await notifyDecision(event, {
         mode: "active",
         stage: 2,
@@ -620,51 +701,48 @@ export function createObserverExtension(
     turn.recordedThisTurn = true;
   }
 
-  async function evaluate(
-    observation: Observation,
-    ctx: ExtensionContext,
+  async function runJudgment(
+    job: JudgmentJob,
+    signal: AbortSignal,
   ): Promise<void> {
+    const anchor = job.anchor;
     try {
       await initialize();
-      const signature = observationSignature(observation);
-      if (
-        observation.hook === "turn_end" &&
-        signature === turn.judgedSignature
-      ) {
-        await recordSilentOnce(observation.hook);
-        return;
-      }
-      turn.judgedSignature = signature;
-
-      if (isObservationEmpty(observation)) {
-        if (observation.hook === "turn_end") {
-          await recordSilentOnce(observation.hook);
-        }
+      if (job.superseded) {
         return;
       }
 
-      turn.judgeStartedAt = Date.now();
       let stage1: Stage1Result;
       try {
-        stage1 = await callJudge(ctx, (signal) =>
+        stage1 = await callJudge(signal, (judgeSignal) =>
           deps.judge.stage1(
-            { stage: 1, observation, core },
-            judgeContext(ctx, signal),
+            { stage: 1, observation: job.observation, core },
+            judgeContext(job.modelRegistry, job.model, judgeSignal),
           ),
         );
       } catch (error) {
-        await recordSilent(observation.hook, {
-          stage: 1,
-          error: `stage 1 failed: ${errorMessage(error)}`,
-        });
+        if (job.superseded) {
+          return;
+        }
+        await recordSilent(
+          job.observation.hook,
+          {
+            stage: 1,
+            error: `stage 1 failed: ${errorMessage(error)}`,
+          },
+          anchor,
+        );
+        return;
+      }
+      if (job.superseded) {
         return;
       }
 
-      const signal = stage1.signal;
-      if (signal === "none") {
-        if (observation.hook === "turn_end") {
+      const stage1Signal = stage1.signal;
+      if (stage1Signal === "none") {
+        if (job.observation.hook === "turn_end") {
           await recordSilentOnce(
-            observation.hook,
+            job.observation.hook,
             stage1.reason || "stage 1 found no signal",
           );
         }
@@ -673,35 +751,55 @@ export function createObserverExtension(
 
       let grounding: Grounding;
       try {
-        grounding = await buildGrounding(observation);
+        grounding = await buildGrounding(job.observation);
       } catch (error) {
-        await recordSilent(observation.hook, {
-          stage: 2,
-          signal,
-          error: `grounding failed: ${errorMessage(error)}`,
-        });
+        if (job.superseded) {
+          return;
+        }
+        await recordSilent(
+          job.observation.hook,
+          {
+            stage: 2,
+            signal: stage1Signal,
+            error: `grounding failed: ${errorMessage(error)}`,
+          },
+          anchor,
+        );
+        return;
+      }
+      if (job.superseded) {
         return;
       }
 
       let stage2: Stage2Result;
       try {
-        stage2 = await callJudge(ctx, (judgeSignal) =>
+        stage2 = await callJudge(signal, (judgeSignal) =>
           deps.judge.stage2(
             {
               stage: 2,
-              signal,
-              observation,
+              signal: stage1Signal,
+              observation: job.observation,
               grounding,
             },
-            judgeContext(ctx, judgeSignal),
+            judgeContext(job.modelRegistry, job.model, judgeSignal),
           ),
         );
       } catch (error) {
-        await recordSilent(observation.hook, {
-          stage: 2,
-          signal,
-          error: `stage 2 failed: ${errorMessage(error)}`,
-        });
+        if (job.superseded) {
+          return;
+        }
+        await recordSilent(
+          job.observation.hook,
+          {
+            stage: 2,
+            signal: stage1Signal,
+            error: `stage 2 failed: ${errorMessage(error)}`,
+          },
+          anchor,
+        );
+        return;
+      }
+      if (job.superseded) {
         return;
       }
 
@@ -709,32 +807,123 @@ export function createObserverExtension(
       try {
         validated = await validateStage2(stage2, grounding);
       } catch (error) {
-        await recordSilent(observation.hook, {
-          stage: 2,
-          signal,
-          error: `invalid judgment: ${errorMessage(error)}`,
-        });
+        if (job.superseded) {
+          return;
+        }
+        await recordSilent(
+          job.observation.hook,
+          {
+            stage: 2,
+            signal: stage1Signal,
+            error: `invalid judgment: ${errorMessage(error)}`,
+          },
+          anchor,
+        );
+        return;
+      }
+      if (job.superseded) {
         return;
       }
 
       if (validated.decision === "silent") {
-        await recordSilent(observation.hook, {
-          stage: 2,
-          signal,
-          suppressed: "no_evidence",
-          reason:
-            validated.reason || "stage 2 found no grounded intervention",
-        });
+        await recordSilent(
+          job.observation.hook,
+          {
+            stage: 2,
+            signal: stage1Signal,
+            suppressed: "no_evidence",
+            reason:
+              validated.reason || "stage 2 found no grounded intervention",
+          },
+          anchor,
+        );
         return;
       }
       if (validated.decision === "needs_human") {
-        await applyNeedsHuman(observation.hook, signal, validated);
+        await applyNeedsHuman(
+          job.observation.hook,
+          stage1Signal,
+          validated,
+          anchor,
+        );
         return;
       }
-      await applySteer(observation.hook, signal, validated);
+      await applySteer(
+        job.observation.hook,
+        stage1Signal,
+        validated,
+        anchor,
+        job.stepGeneration,
+      );
     } catch (error) {
       log(deps, `observer pipeline failed: ${errorMessage(error)}`);
     }
+  }
+
+  async function pump(): Promise<void> {
+    if (runningJob !== null || inflight !== null) {
+      return;
+    }
+    while (pendingJob !== null) {
+      const job = pendingJob;
+      pendingJob = null;
+      runningJob = job;
+      const controller = new AbortController();
+      inflight = controller;
+      try {
+        await runJudgment(job, controller.signal);
+      } finally {
+        inflight = null;
+        runningJob = null;
+      }
+    }
+  }
+
+  function enqueue(
+    observation: Observation,
+    ctx: ExtensionContext,
+  ): void {
+    const signature = observationSignature(observation);
+    if (
+      observation.hook === "turn_end" &&
+      signature === turn.judgedSignature
+    ) {
+      void recordSilentOnce(observation.hook);
+      return;
+    }
+    turn.judgedSignature = signature;
+
+    if (isObservationEmpty(observation)) {
+      if (observation.hook === "turn_end") {
+        void recordSilentOnce(observation.hook);
+      }
+      return;
+    }
+
+    if (pendingJob !== null) {
+      pendingJob.superseded = true;
+    }
+    if (runningJob !== null) {
+      runningJob.superseded = true;
+    }
+    if (inflight !== null) {
+      inflight.abort(new Error("superseded by a newer observation"));
+    }
+
+    const targetEventId = deps.current_event_id();
+    const startedAt = Date.now();
+    pendingJob = {
+      observation,
+      signature,
+      modelRegistry: ctx.modelRegistry,
+      model: ctx.model,
+      targetEventId,
+      startedAt,
+      superseded: false,
+      stepGeneration,
+      anchor: { targetEventId, startedAt },
+    };
+    void pump();
   }
 
   return (pi) => {
@@ -751,6 +940,7 @@ export function createObserverExtension(
     });
 
     pi.on("turn_start", () => {
+      stepGeneration += 1;
       turn.toolCalls = [];
       turn.judgedSignature = null;
       turn.recordedThisTurn = false;
@@ -776,7 +966,7 @@ export function createObserverExtension(
         message: event.message,
         capturedToolCalls: turn.toolCalls,
       });
-      await evaluate(observation, ctx);
+      void enqueue(observation, ctx);
     });
 
     pi.on("turn_end", async (event, ctx) => {
@@ -787,7 +977,7 @@ export function createObserverExtension(
         currentEntryId: event.messageEntryId,
         capturedToolCalls: turn.toolCalls,
       });
-      await evaluate(observation, ctx);
+      void enqueue(observation, ctx);
     });
   };
 }

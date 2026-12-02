@@ -38,6 +38,15 @@ export function isHumanInput(event: CanonicalEvent): boolean {
   );
 }
 
+export function forkKey(summary: string): string {
+  const normalized = summary
+    .normalize("NFKC")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+  return `fork:${normalized}`;
+}
+
 function addEvidenceKeys(keys: Set<string>, evidence: unknown): void {
   if (!Array.isArray(evidence)) {
     return;
@@ -77,11 +86,17 @@ export function reconstructObserverState(
     if (event.kind === "proxy_decision") {
       try {
         const payload = parseProxyDecisionPayload(event.payload);
-        if (payload.mode === "active" && payload.decision === "steer") {
+        if (payload.decision === "steer") {
           for (const unitId of payload.unit_ids) {
             state.injectedKeys.add(`unit:${unitId}`);
           }
           addEvidenceKeys(state.injectedKeys, payload.evidence);
+          // Only a delivered `steer` event consumes the budget. Shadow
+          // decisions add to the dedupe set so a restart does not repeat the
+          // same would-be steer, but they must not consume the active budget.
+        }
+        if (payload.decision === "needs_human" && payload.summary !== undefined) {
+          state.injectedKeys.add(forkKey(payload.summary));
         }
       } catch (error) {
         errors.push(

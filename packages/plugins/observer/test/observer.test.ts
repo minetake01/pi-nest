@@ -214,13 +214,14 @@ class FakeNotifier implements ProxyNotifier {
 class FakeSteer implements ProxySteerSink {
   readonly calls: Array<{ content: string; evidence: SteeringEvidence[] }> = [];
   fail = false;
+  failMessage = "steer failed";
 
   async steer(
     content: string,
     evidence: SteeringEvidence[],
   ): Promise<void> {
     if (this.fail) {
-      throw new Error("steer failed");
+      throw new Error(this.failMessage);
     }
     this.calls.push({ content, evidence });
   }
@@ -306,6 +307,19 @@ async function fire(
 ): Promise<void> {
   for (const handler of pi.handlers.get(event) ?? []) {
     await handler(payload, ctx);
+  }
+}
+
+async function waitFor(
+  check: () => boolean,
+  timeoutMs = 2000,
+): Promise<void> {
+  const started = Date.now();
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error("timed out waiting for the observer");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
 
@@ -443,6 +457,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("thinking about it"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(judge.stage1Calls).toHaveLength(1);
     expect(proxy.decisions).toEqual([
@@ -481,6 +496,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([
       {
@@ -521,6 +537,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("Which database?"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(proxy.needsHumans).toEqual([
       expect.objectContaining({ summary: "Choose a database." }),
@@ -558,6 +575,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([]);
     expect(proxy.decisions[0]).toMatchObject({
@@ -609,6 +627,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([]);
     expect(proxy.decisions[0]).toMatchObject({
@@ -646,6 +665,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([]);
     expect(proxy.decisions[0]).toMatchObject({
@@ -665,6 +685,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("output"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([]);
     expect(proxy.decisions[0]).toMatchObject({
@@ -682,6 +703,7 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("output"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([]);
     expect(proxy.decisions[0]).toMatchObject({
@@ -711,11 +733,164 @@ describe("observer decisions", () => {
     await fire(pi, "session_start", {}, ctx);
     await fire(pi, "turn_start", {}, ctx);
     await fire(pi, "turn_end", turnEndEvent("output"), ctx);
+    await waitFor(() => proxy.decisions.length + proxy.needsHumans.length > 0);
 
     expect(steer.calls).toEqual([]);
     expect(proxy.decisions[0]).toMatchObject({
       decision: "silent",
       error: expect.stringContaining("Evidence quote"),
+    });
+  });
+
+  it("returns before the judge finishes", async () => {
+    let resolveStage1: ((result: Stage1Result) => void) | undefined;
+    const judge = judgeWith({
+      stage1: () =>
+        new Promise<Stage1Result>((resolve) => {
+          resolveStage1 = resolve;
+        }),
+    });
+    const { pi, proxy } = setup({ judge });
+    const ctx = context();
+    await fire(pi, "session_start", {}, ctx);
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("output"), ctx);
+
+    expect(judge.stage1Calls).toHaveLength(1);
+    expect(proxy.decisions).toEqual([]);
+    resolveStage1?.({ signal: "none", reason: "" });
+    await waitFor(() => proxy.decisions.length === 1);
+    expect(proxy.decisions[0]).toMatchObject({ decision: "silent" });
+  });
+
+  it("records turn_ended instead of injecting into a finished turn", async () => {
+    const judge = judgeWith({
+      stage1: async () => contradiction(),
+      stage2: async () => steerResult,
+    });
+    const source = sessionEvent({
+      id: "event-policy",
+      text: "Use explicit failures.",
+    });
+    const { pi, proxy, steer } = setup({
+      judge,
+      units: [unit("unit-1", "event-policy")],
+      events: [source],
+    });
+    steer.fail = true;
+    steer.failMessage = "Session session-1 has no active turn to steer";
+    const ctx = context([source]);
+    await fire(pi, "session_start", {}, ctx);
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+    await waitFor(() => proxy.decisions.length === 1);
+
+    expect(steer.calls).toEqual([]);
+    expect(proxy.decisions[0]).toMatchObject({
+      decision: "silent",
+      suppressed: "turn_ended",
+    });
+  });
+
+  it("applies the same evidence budget in shadow mode", async () => {
+    const judge = judgeWith({
+      stage1: async () => contradiction(),
+      stage2: async () => steerResult,
+    });
+    const source = sessionEvent({
+      id: "event-policy",
+      text: "Use explicit failures.",
+    });
+    const { pi, proxy, steer } = setup({
+      mode: "shadow",
+      judge,
+      units: [unit("unit-1", "event-policy")],
+      events: [source],
+    });
+    const ctx = context([source]);
+    await fire(pi, "session_start", {}, ctx);
+    for (let turn = 0; turn < 2; turn += 1) {
+      await fire(pi, "turn_start", {}, ctx);
+      await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+      await waitFor(() => proxy.decisions.length >= turn + 1);
+    }
+
+    expect(steer.calls).toEqual([]);
+    expect(proxy.decisions[0]).toMatchObject({
+      mode: "shadow",
+      decision: "steer",
+    });
+    expect(proxy.decisions[1]).toMatchObject({
+      decision: "silent",
+      suppressed: "duplicate_evidence",
+    });
+  });
+
+  it("suppresses the same unresolved fork twice", async () => {
+    const judge = judgeWith({
+      stage1: async () => ({
+        signal: "fork" as Stage1Signal,
+        reason: "database choice",
+      }),
+      stage2: async () => ({
+        decision: "needs_human",
+        reason: "no policy",
+        evidence: [],
+        unit_ids: [],
+        summary: "Choose a database.",
+      }),
+    });
+    const { pi, proxy, notifier } = setup({ judge });
+    const ctx = context();
+    await fire(pi, "session_start", {}, ctx);
+    for (let turn = 0; turn < 2; turn += 1) {
+      await fire(pi, "turn_start", {}, ctx);
+      await fire(pi, "turn_end", turnEndEvent("Which database?"), ctx);
+      await waitFor(
+        () =>
+          proxy.decisions.length + proxy.needsHumans.length >= turn + 1,
+      );
+    }
+
+    expect(proxy.needsHumans).toHaveLength(1);
+    expect(notifier.needsHumanNotifications).toHaveLength(1);
+    expect(proxy.decisions.at(-1)).toMatchObject({
+      decision: "silent",
+      suppressed: "duplicate_fork",
+    });
+  });
+
+  it("discards a decision whose step already advanced", async () => {
+    let resolveStage2: ((result: Stage2Result) => void) | undefined;
+    const judge = judgeWith({
+      stage1: async () => contradiction(),
+      stage2: () =>
+        new Promise<Stage2Result>((resolve) => {
+          resolveStage2 = resolve;
+        }),
+    });
+    const source = sessionEvent({
+      id: "event-policy",
+      text: "Use explicit failures.",
+    });
+    const { pi, proxy, steer } = setup({
+      judge,
+      units: [unit("unit-1", "event-policy")],
+      events: [source],
+    });
+    const ctx = context([source]);
+    await fire(pi, "session_start", {}, ctx);
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("I will add a fallback"), ctx);
+    await waitFor(() => judge.stage2Calls.length === 1);
+    await fire(pi, "turn_start", {}, ctx);
+    resolveStage2?.(steerResult);
+    await waitFor(() => proxy.decisions.length === 1);
+
+    expect(steer.calls).toEqual([]);
+    expect(proxy.decisions[0]).toMatchObject({
+      decision: "silent",
+      suppressed: "superseded",
     });
   });
 

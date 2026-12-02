@@ -97,4 +97,36 @@ describe("pi-node startup failure", () => {
       });
     }
   });
+
+  it("turns the observer off when the gate model is not in the registry", async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), "pi-nest-gate-"));
+    directories.push(stateDir);
+    const server = createServer((_request, response) => {
+      response.statusCode = 404;
+      response.end();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("test server did not bind a TCP port");
+    }
+
+    const runtime = await PiNodeRuntime.create({
+      config: {
+        ...configFor(address.port, stateDir),
+        observerGateModel: "opencode-go/jev-1.14",
+      },
+      logger: () => undefined,
+    });
+    try {
+      expect(runtime.config.observerGateModel).toBeNull();
+    } finally {
+      await runtime.stop();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
 });

@@ -15,8 +15,8 @@ use crate::config::{self, HubEndpoints, StartupConfig};
 
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
-    CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeSummary, Project, SessionData, SessionSummary,
-    short_id, truncate,
+    CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeModelsState, NodeSummary, Project, SessionData,
+    SessionSummary, short_id, truncate,
 };
 use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
@@ -758,7 +758,11 @@ impl AppState {
         self.settings_section = section;
         // Both pages show the local node's listing; opening one reads it
         // afresh so a key added from a terminal shows too.
-        if matches!(section, SettingsSection::Models | SettingsSection::Auth) && self.ws_open {
+        if matches!(
+            section,
+            SettingsSection::LocalNode | SettingsSection::Models | SettingsSection::Auth
+        ) && self.ws_open
+        {
             let node_id = self.local_node_id();
             self.request_node_models(node_id);
         }
@@ -802,6 +806,12 @@ impl AppState {
     pub fn apply_observer_gate_model(&mut self) {
         let model = Some(self.observer_gate_model_input.text.trim().to_owned())
             .filter(|model| !model.is_empty());
+        if let Some(reference) = &model
+            && let Err(error) = self.selectable_observer_model(reference)
+        {
+            self.settings_error = Some(error);
+            return;
+        }
         self.settings.observer_gate_model = model.clone();
         self.startup.observer_gate_model = model;
         self.save_settings();
@@ -811,10 +821,38 @@ impl AppState {
     pub fn apply_observer_model(&mut self) {
         let model = Some(self.observer_model_input.text.trim().to_owned())
             .filter(|model| !model.is_empty());
+        if let Some(reference) = &model
+            && let Err(error) = self.selectable_observer_model(reference)
+        {
+            self.settings_error = Some(error);
+            return;
+        }
         self.settings.observer_model = model.clone();
         self.startup.observer_model = model;
         self.save_settings();
         self.confirm_restart_with_running("observer モデルの変更");
+    }
+
+    /// A model the local node can run right now: it is in the node's listing
+    /// and its provider has a credential. The settings screen refuses a value
+    /// the node would otherwise accept and fail open on at judgment time.
+    fn selectable_observer_model(&self, reference: &str) -> Result<(), String> {
+        let node_id = self.local_node_id();
+        let state = self.node_models_of(&node_id).ok_or_else(|| {
+            "モデル一覧を読み込んでいません。少し待ってから適用してください".to_owned()
+        })?;
+        if !matches!(state, NodeModelsState::Loaded(_)) {
+            return Err("モデル一覧を読み込めません。接続を確認してください".to_owned());
+        }
+        if state.model_reference(reference).is_none() {
+            return Err(format!(
+                "{reference} はこのノードで使えるモデル一覧にありません"
+            ));
+        }
+        if !state.is_selectable_reference(reference) {
+            return Err(format!("{reference} のプロバイダに認証がありません"));
+        }
+        Ok(())
     }
 
     /// The guard's policy for the local node: what it blocks and what the

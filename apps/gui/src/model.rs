@@ -264,6 +264,23 @@ impl NodeModelsState {
                 .any(|p| p.id == model.provider && p.auth.configured)
         })
     }
+
+    /// The model a `provider/model-id` reference names, when the node listed
+    /// it. A free-text setting is checked against this before it is saved.
+    pub fn model_reference(&self, reference: &str) -> Option<&NodeModelInfo> {
+        let (provider, id) = reference.split_once('/')?;
+        self.loaded()?
+            .models
+            .iter()
+            .find(|model| model.provider == provider && model.id == id)
+    }
+
+    /// Whether a `provider/model-id` reference can run now: listed and its
+    /// provider has a credential.
+    pub fn is_selectable_reference(&self, reference: &str) -> bool {
+        self.model_reference(reference)
+            .is_some_and(|model| self.is_selectable(model))
+    }
 }
 
 /// One node's `_hub/nodes.models` answer: the models it can run right now,
@@ -3552,5 +3569,42 @@ mod tests {
         assert!(!blob_digest_matches(b"abc", &sha256.to_uppercase()));
         assert!(!blob_digest_matches(b"abd", sha256));
         assert!(!blob_digest_matches(b"abc", ""));
+    }
+
+    fn models_with_configured_provider(configured: bool) -> NodeModelsState {
+        NodeModelsState::Loaded(NodeModels {
+            models: vec![NodeModelInfo {
+                provider: "opencode-go".to_owned(),
+                id: "gpt-6-luna".to_owned(),
+                name: "GPT-6 Luna".to_owned(),
+                reasoning: true,
+                thinking_levels: vec![],
+                auth: NodeAuthInfo::default(),
+            }],
+            providers: vec![NodeProviderInfo {
+                id: "opencode-go".to_owned(),
+                name: "OpenCode Go".to_owned(),
+                auth: NodeAuthInfo {
+                    configured,
+                    source: None,
+                },
+                login_methods: vec!["api_key".to_owned()],
+            }],
+            defaults: NodeDefaults {
+                provider: None,
+                model: None,
+            },
+        })
+    }
+
+    #[test]
+    fn an_observer_model_must_be_listed_and_authenticated() {
+        let state = models_with_configured_provider(true);
+        assert!(state.is_selectable_reference("opencode-go/gpt-6-luna"));
+        assert!(!state.is_selectable_reference("opencode-go/jev-1.14"));
+        assert!(!state.is_selectable_reference("gpt-6-luna"));
+
+        let unauthenticated = models_with_configured_provider(false);
+        assert!(!unauthenticated.is_selectable_reference("opencode-go/gpt-6-luna"));
     }
 }

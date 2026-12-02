@@ -390,10 +390,16 @@ node packages/pi-node/dist/main.js
 
 - LLM 判定を呼ぶのは `thinking_end` / `text_end` / `turn_end` だけです。
   `tool_call` は引数を記録するだけで、ツール実行を判定で遅らせません。
+  判定そのものも非同期で、フックは観測をキューに積んで即座に戻ります。同じ
+  セッションで同時に走る判定は 1 本だけで、新しい観測が来たら古い判定は
+  破棄します。
 - コストは Stage 1 の小型モデル（ゲート）で抑えます。ゲートモデルは
   `PI_NEST_NODE_OBSERVER_GATE_MODEL` で指定し、**未指定の node は observer を
   構成しません**（フックを登録せず、判定も `proxy_decision` も出しません）。
   Stage 2 は `PI_NEST_NODE_OBSERVER_MODEL`、未指定ならセッションモデルです。
+  ゲートモデルはノードのモデル一覧と認証で検証し、起動時に解決できなければ
+  observer は `off`（判定を出さない）になります。設定画面も一覧に無い値や
+  認証の無い値の適用を拒否します。
 - Stage 1 は直近の thinking・tool call・出力（＋極小 global コア）だけを見て
   `contradiction` / `hesitation` / `fork` / `none` を返します。Stage 2 は兆候が
   あるときだけ、Memory・同一プロジェクトの他セッション・当該セッションの
@@ -402,10 +408,16 @@ node packages/pi-node/dist/main.js
   引用は Hub で `extractEventText` の完全部分一致を再検証し、失敗すれば
   steer しません。
 - `mode: "shadow"` は判定と想定介入を `proxy_decision` に記録するだけで、
-  steer も `needs_human` イベントも出しません。`active` は
-  `ProxySteerSink` で steer し、`needs_human` を追記します。
+  steer も `needs_human` イベントも出しません。active と同じ dedupe・連続
+  steer 上限を通すので、shadow の記録は active の想定挙動に近くなります。
+  `active` は `ProxySteerSink` で steer し、`needs_human` を追記します。
+- steer は判定が返った時点で同じターンが続いていれば注入します。Pi の steer は
+  現在の assistant turn のツール実行が終わった後、次のモデル呼び出しの前に
+  届きます。ターンが既に終わっていた場合や、判定したステップが進んでいた
+  場合は注入せず、`silent` に `turn_ended` / `superseded` を記録します。
 - dedupe のキーと連続 steer 回数は canonical イベントから復元します。人間の
-  prompt / steer でリセットされます。
+  prompt / steer でリセットされます。同じ内容の `needs_human` は
+  `duplicate_fork` として抑制します。
 - 判定エラー・タイムアウト・不正な引用はメインターンを止めず、`silent` と
   `error` を `proxy_decision` に記録します（fail-open）。`applyPatch` は
   Fail-Fast のままです。
