@@ -58,6 +58,16 @@ export class NodeTransport {
   private stopped = false;
   private epoch = 0;
   private reconnectDelayMs = 1000;
+  /**
+   * The policy this node last published. Registration rebuilds the Hub's node
+   * state, so every (re)connect repeats it instead of leaving the node's
+   * revision, probe and config empty until a restart.
+   */
+  private status: {
+    revision: string | null;
+    probe: NodeProbeReport | null;
+    config: NodeRuntimeConfig | null;
+  } | null = null;
 
   constructor(options: NodeTransportOptions) {
     this.options = options;
@@ -133,6 +143,7 @@ export class NodeTransport {
     probe: NodeProbeReport | null;
     config: NodeRuntimeConfig | null;
   }): Promise<void> {
+    this.status = status;
     if (this.ws === null || this.ws.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -192,6 +203,7 @@ export class NodeTransport {
         epoch: this.epoch,
         projects,
         sessions,
+        ...(this.status ?? {}),
       }),
     );
     if (registered.node_id !== this.options.nodeId) {
