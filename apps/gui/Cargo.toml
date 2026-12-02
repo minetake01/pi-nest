@@ -17,19 +17,34 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "7e4730
 # is not in front, so needs_human reaches them there.
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16639bad57ebc3eb5d2bf8b58217" }
 chrono = { version = "0.4", features = ["clock"] }
+# Microphone capture (WASAPI/CoreAudio) and 16 kHz resampling for the composer's
+# voice input. Rune's own Recorder records on macOS only.
+cpal = "0.16"
+rubato = "0.16"
+# The local ASR runtime is downloaded as a shared library; libloading keeps the
+# C ABI out of the binary's import table until a model is actually used.
+libloading = "0.8"
+# Unpacking the pinned transcribe.cpp release archives.
+flate2 = "1"
+tar = "0.4"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tungstenite = { version = "0.30", features = ["native-tls", "url"] }
-ureq = { version = "3.5", default-features = false, features = ["native-tls"] }
+ureq = { version = "3.5", default-features = false, features = ["native-tls", "multipart"] }
 url = "2"
+
+[target.'cfg(unix)'.dependencies]
+# Killing the Phonon server on quit: std has no signal API.
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }
 

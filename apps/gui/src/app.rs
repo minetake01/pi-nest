@@ -21,6 +21,7 @@ use crate::model::{
 use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
 use crate::run_mode::RunMode;
+use crate::voice;
 
 /// How many uneventful tool calls in a row are worth reading one by one.
 const FOLD_FROM: usize = 6;
@@ -75,17 +76,19 @@ pub enum SettingsSection {
     Models,
     Auth,
     Display,
+    Voice,
     Notifications,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 7] = [
+    pub const ALL: [SettingsSection; 8] = [
         SettingsSection::Connection,
         SettingsSection::LocalNode,
         SettingsSection::Models,
         SettingsSection::Auth,
         SettingsSection::Display,
+        SettingsSection::Voice,
         SettingsSection::Notifications,
         SettingsSection::About,
     ];
@@ -97,6 +100,7 @@ impl SettingsSection {
             SettingsSection::Models => "モデル",
             SettingsSection::Auth => "プロバイダ認証",
             SettingsSection::Display => "表示",
+            SettingsSection::Voice => "音声入力",
             SettingsSection::Notifications => "通知",
             SettingsSection::About => "情報",
         }
@@ -293,6 +297,16 @@ pub struct AppState {
     pub settings_section: SettingsSection,
     pub settings: config::Settings,
     pub settings_error: Option<String>,
+    /// Voice input: the worker, what the screen shows, and the cloud key
+    /// typed on this machine. The key itself lives in the OS credential store.
+    pub voice: voice::VoiceHandle,
+    pub voice_ui: voice::VoiceUi,
+    pub voice_key: String,
+    pub voice_key_warning: Option<String>,
+    pub voice_key_input: TextEdit,
+    pub voice_cloud_url_input: TextEdit,
+    pub voice_cloud_model_input: TextEdit,
+    pub voice_language_input: TextEdit,
     pub observer_gate_model_input: TextEdit,
     pub observer_model_input: TextEdit,
     pub guard_allow_input: TextEdit,
@@ -421,6 +435,11 @@ impl AppState {
         let endpoints = config::endpoints(&hub_url).ok();
         let token = startup.token.clone().unwrap_or_default();
         let show_settings = token.trim().is_empty();
+        let voice_key = startup.voice_key.clone().unwrap_or_default();
+        let voice_cloud_url_input = TextEdit::new(startup.settings.voice_cloud_url.clone());
+        let voice_cloud_model_input = TextEdit::new(startup.settings.voice_cloud_model.clone());
+        let voice_language_input =
+            TextEdit::new(startup.settings.voice_language.clone().unwrap_or_default());
         let local_node_status = if mode.verification {
             LocalNodeStatus::Disabled("検証モード".to_owned())
         } else if mode.no_local_node {
@@ -465,6 +484,14 @@ impl AppState {
             credential_provider: None,
             settings: startup.settings.clone(),
             settings_error: None,
+            voice: voice::VoiceHandle::new(),
+            voice_ui: voice::VoiceUi::default(),
+            voice_key,
+            voice_key_warning: startup.voice_key_warning.clone(),
+            voice_key_input: TextEdit::new("").secure(),
+            voice_cloud_url_input,
+            voice_cloud_model_input,
+            voice_language_input,
             token,
             ws_open: false,
             net: NetHandle::new(),
@@ -553,6 +580,7 @@ impl AppState {
 
     pub fn setup(&mut self, waker: Waker) {
         self.net.set_waker(waker.clone());
+        self.voice.set_waker(waker.clone());
         self.waker = Some(waker);
         if self.mode.verification {
             self.refresh_tray();
@@ -568,6 +596,7 @@ impl AppState {
             return;
         }
         self.started = true;
+        self.voice.start_worker();
         self.start_local_node();
         // A scene run holds its own state and never opens a connection; this
         // is the same gate a `--no-connect` run uses.
@@ -775,6 +804,242 @@ impl AppState {
         self.settings_error = config::save_settings(&self.settings).err();
     }
 
+    /// The request the worker needs for the settings currently on screen.
+    fn voice_request(&self, local_model: Option<String>) -> voice::VoiceRequest {
+        voice::VoiceRequest {
+            engine: self.settings.voice_engine,
+            local_model: local_model.unwrap_or_else(|| self.settings.voice_local_model.clone()),
+            language: self.settings.voice_language.clone(),
+            cloud_url: self.settings.voice_cloud_url.clone(),
+            cloud_model: self.settings.voice_cloud_model.clone(),
+            cloud_key: match self.settings.voice_engine {
+                config::VoiceEngine::Cloud => self.voice_key.clone(),
+                config::VoiceEngine::Local => String::new(),
+            },
+        }
+    }
+
+    pub fn open_voice_settings(&mut self) {
+        self.show_settings = true;
+        self.settings_section = SettingsSection::Voice;
+    }
+
+    pub fn set_voice_enabled(&mut self, on: bool) {
+        self.settings.voice_enabled = on;
+        self.save_settings();
+        if !on && self.voice_ui.status == voice::Status::Recording {
+            let _ = self.voice.cancel_recording();
+            self.voice_ui.status = voice::Status::Idle;
+        }
+    }
+
+    pub fn set_voice_engine(&mut self, engine: config::VoiceEngine) {
+        self.settings.voice_engine = engine;
+        self.voice_ui.error = None;
+        self.save_settings();
+    }
+
+    pub fn set_voice_local_model(&mut self, id: String) {
+        if voice::model(&id).is_none() {
+            self.voice_ui.error = Some(format!("{id} は音声モデルではありません"));
+            return;
+        }
+        self.settings.voice_local_model = id;
+        self.voice_ui.error = None;
+        self.save_settings();
+    }
+
+    pub fn apply_voice_language(&mut self) {
+        let language = self.voice_language_input.text.trim().to_owned();
+        self.settings.voice_language = Some(language).filter(|value| !value.is_empty());
+        self.save_settings();
+    }
+
+    pub fn apply_voice_cloud(&mut self) {
+        self.settings.voice_cloud_url = self.voice_cloud_url_input.text.trim().to_owned();
+        self.settings.voice_cloud_model = self.voice_cloud_model_input.text.trim().to_owned();
+        self.voice_ui.error = None;
+        self.save_settings();
+    }
+
+    pub fn save_voice_key(&mut self) {
+        let key = self.voice_key_input.text.trim().to_owned();
+        if key.is_empty() {
+            self.voice_ui.error = Some("API キーが空です".to_owned());
+            return;
+        }
+        match config::store_voice_key(&key) {
+            Ok(()) => {
+                self.voice_key = key;
+                self.voice_key_input = TextEdit::new("").secure();
+                self.voice_key_warning = None;
+                self.voice_ui.error = None;
+            }
+            Err(error) => {
+                self.voice_key_warning = Some(error.clone());
+                self.voice_ui.error = Some(error);
+            }
+        }
+    }
+
+    pub fn forget_voice_key(&mut self) {
+        match config::forget_voice_key() {
+            Ok(()) => {
+                self.voice_key.clear();
+                self.voice_key_input = TextEdit::new("").secure();
+                self.voice_key_warning = None;
+                self.voice_ui.error = None;
+            }
+            Err(error) => {
+                self.voice_key_warning = Some(error.clone());
+                self.voice_ui.error = Some(error);
+            }
+        }
+    }
+
+    pub fn start_voice(&mut self) {
+        if !self.settings.voice_enabled {
+            return;
+        }
+        if self.voice_ui.status == voice::Status::Recording {
+            let _ = self.voice.stop_recording();
+            return;
+        }
+        if self.voice_ui.status.busy() {
+            return;
+        }
+        let request = self.voice_request(None);
+        if let Err(message) = voice::ready(&request) {
+            self.voice_ui.error = Some(message);
+            self.open_voice_settings();
+            return;
+        }
+        match self.voice.start_recording(request) {
+            Ok(()) => {
+                self.voice_ui.status = voice::Status::Recording;
+                self.voice_ui.started = self.now;
+                self.voice_ui.elapsed = 0.0;
+                self.voice_ui.error = None;
+                self.voice_ui.notice = None;
+            }
+            Err(message) => self.voice_ui.error = Some(message),
+        }
+    }
+
+    pub fn stop_voice(&mut self) {
+        let _ = self.voice.stop_recording();
+    }
+
+    pub fn prepare_voice_model(&mut self, id: String) {
+        if self.voice_ui.status.busy() {
+            return;
+        }
+        let Some(model) = voice::model(&id) else {
+            self.voice_ui.error = Some(format!("{id} は音声モデルではありません"));
+            return;
+        };
+        if !voice::available(model) {
+            self.voice_ui.error = Some(format!("{} はこの環境では使えません", model.name));
+            return;
+        }
+        self.voice_ui.error = None;
+        self.voice_ui.notice = None;
+        self.set_voice_local_model(id.clone());
+        self.voice_ui.status = voice::Status::Preparing;
+        let request = self.voice_request(Some(id));
+        if let Err(message) = self.voice.prepare(request) {
+            self.voice_ui.status = voice::Status::Idle;
+            self.voice_ui.error = Some(message);
+        }
+    }
+
+    pub fn delete_voice_model(&mut self, id: String) {
+        if let Err(message) = self.voice.remove(id) {
+            self.voice_ui.error = Some(message);
+        }
+    }
+
+    fn handle_voice_event(&mut self, event: voice::VoiceEvent) -> bool {
+        match event {
+            voice::VoiceEvent::Status(status) => {
+                if status == voice::Status::Recording {
+                    self.voice_ui.started = self.now;
+                    self.voice_ui.elapsed = 0.0;
+                    self.voice_ui.error = None;
+                    self.voice_ui.notice = None;
+                } else {
+                    self.voice_ui.elapsed = 0.0;
+                }
+                self.voice_ui.status = status;
+                true
+            }
+            voice::VoiceEvent::Transcript(text) => {
+                self.voice_ui.error = None;
+                if self.insert_transcript(&text) {
+                    if self.voice_ui.notice.is_none() {
+                        self.voice_ui.notice = Some("音声入力を挿入しました".to_owned());
+                    }
+                } else {
+                    self.voice_ui.notice = Some("認識結果が空でした".to_owned());
+                }
+                true
+            }
+            voice::VoiceEvent::Error(message) => {
+                self.voice_ui.setup.clear();
+                self.voice_ui.error = Some(message);
+                true
+            }
+            voice::VoiceEvent::Notice(message) => {
+                self.voice_ui.notice = Some(message);
+                true
+            }
+            voice::VoiceEvent::Download {
+                key,
+                received,
+                total,
+            } => {
+                self.voice_ui
+                    .downloads
+                    .insert(key, voice::DownloadProgress { received, total });
+                true
+            }
+            voice::VoiceEvent::DownloadDone(key) => {
+                self.voice_ui.downloads.remove(&key);
+                true
+            }
+            voice::VoiceEvent::DownloadError { key, message } => {
+                self.voice_ui.downloads.remove(&key);
+                self.voice_ui.setup.remove(&key);
+                self.voice_ui.error = Some(message);
+                true
+            }
+            voice::VoiceEvent::SetupLine { key, line } => {
+                self.voice_ui.setup.insert(key, line);
+                true
+            }
+            voice::VoiceEvent::SetupDone(key) => {
+                self.voice_ui.setup.remove(&key);
+                true
+            }
+            voice::VoiceEvent::Prepared(model) => {
+                self.voice_ui.setup.remove(&model);
+                self.voice_ui.notice = Some(format!("{model} を使う準備ができました"));
+                true
+            }
+            voice::VoiceEvent::Removed(model) => {
+                self.voice_ui.setup.remove(&model);
+                self.voice_ui.notice = Some(format!("{model} を削除しました"));
+                true
+            }
+        }
+    }
+
+    /// Put a finished transcript at the caret, with a separating space only
+    /// where the surrounding text needs one.
+    fn insert_transcript(&mut self, text: &str) -> bool {
+        insert_at_caret(&mut self.draft, text)
+    }
+
     /// Whether this app runs a pi-node of its own. Takes effect at once: the
     /// child starts or stops with the switch.
     pub fn set_local_node_enabled(&mut self, on: bool) {
@@ -948,6 +1213,13 @@ impl AppState {
 
         for event in self.net.drain() {
             changed |= self.handle_net_event(event, tx);
+        }
+        for event in self.voice.drain() {
+            changed |= self.handle_voice_event(event);
+        }
+        if self.voice_ui.status == voice::Status::Recording {
+            self.voice_ui.elapsed = (now - self.voice_ui.started).max(0.0);
+            tx.wake_after(Duration::from_millis(33));
         }
         let local_events = self
             .local_node
@@ -4003,6 +4275,19 @@ impl AppState {
         self.selected = None;
         self.auto_select = None;
         self.draft = TextEdit::new("");
+        self.voice_ui.reset();
+        self.voice_key.clear();
+        self.voice_key_warning = None;
+        self.voice_key_input = TextEdit::new("").secure();
+        self.settings.voice_enabled = true;
+        self.settings.voice_engine = config::VoiceEngine::Local;
+        self.settings.voice_local_model = "whisper-large-v3-turbo".to_owned();
+        self.settings.voice_language = None;
+        self.settings.voice_cloud_url = "https://api.openai.com/v1".to_owned();
+        self.settings.voice_cloud_model = "gpt-4o-mini-transcribe".to_owned();
+        self.voice_cloud_url_input = TextEdit::new(self.settings.voice_cloud_url.clone());
+        self.voice_cloud_model_input = TextEdit::new(self.settings.voice_cloud_model.clone());
+        self.voice_language_input = TextEdit::new("");
         self.composer_error = None;
         self.last_error = None;
         self.evidence = None;
@@ -4101,6 +4386,7 @@ impl AppState {
         }
         // Do not join a worker that may be inside a blocking DNS/connect call;
         // the process is exiting and Drop asks it to stop.
+        self.voice.shutdown();
         self.net.stop();
         self.tray = None;
         if self.mode.single_instance() {
@@ -4222,6 +4508,40 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Insert a transcript where the caret is. Clicking the microphone may move
+/// focus off the text area, but `TextEdit` keeps the caret; a selection is
+/// replaced, as typing would do.
+fn insert_at_caret(draft: &mut TextEdit, text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let selection = draft.anchor != draft.focus;
+    let mut insert = String::new();
+    if !selection {
+        let caret = draft.focus.min(draft.text.len());
+        let before = draft
+            .text
+            .get(..caret)
+            .and_then(|value| value.chars().next_back());
+        if before.is_some_and(|value| !value.is_whitespace()) {
+            insert.push(' ');
+        }
+        insert.push_str(text);
+        let after = draft
+            .text
+            .get(caret..)
+            .and_then(|value| value.chars().next());
+        if after.is_some_and(|value| !value.is_whitespace()) {
+            insert.push(' ');
+        }
+    } else {
+        insert.push_str(text);
+    }
+    draft.insert(&insert);
+    true
+}
+
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppState")
@@ -4235,6 +4555,36 @@ impl std::fmt::Debug for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transcript_lands_at_the_caret_with_one_separator() {
+        let mut draft = TextEdit::new("hello");
+        draft.anchor = 5;
+        draft.focus = 5;
+        assert!(insert_at_caret(&mut draft, "world"));
+        assert_eq!(draft.text, "hello world");
+
+        let mut draft = TextEdit::new("helloworld");
+        draft.anchor = 5;
+        draft.focus = 5;
+        assert!(insert_at_caret(&mut draft, "there"));
+        assert_eq!(draft.text, "hello there world");
+    }
+
+    #[test]
+    fn a_transcript_replaces_a_selection_and_empty_text_is_not_inserted() {
+        let mut draft = TextEdit::new("keep this");
+        draft.anchor = 0;
+        draft.focus = 4;
+        assert!(insert_at_caret(&mut draft, "use"));
+        assert_eq!(draft.text, "use this");
+
+        let mut draft = TextEdit::new("same");
+        draft.anchor = 4;
+        draft.focus = 4;
+        assert!(!insert_at_caret(&mut draft, "   "));
+        assert_eq!(draft.text, "same");
+    }
 
     #[test]
     fn base64_matches_the_standard_alphabet_and_padding() {

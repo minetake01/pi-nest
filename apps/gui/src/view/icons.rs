@@ -86,6 +86,14 @@ pub static CHEVRON_DOWN: Icon = Icon {
     body: r#"<path d="M4.5 6.4L8 9.9L11.5 6.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+/// A microphone, for the composer's voice input.
+pub static MIC: Icon = Icon {
+    name: "pinest-mic",
+    view: 16.0,
+    body: r#"<rect x="6" y="2.4" width="4" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4 7.4a4 4 0 0 0 8 0M8 11.6v2M5.8 13.6h4.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+"#,
+};
+
 /// A paperclip, for attaching a file to the next prompt.
 pub static PAPERCLIP: Icon = Icon {
     name: "pinest-paperclip",

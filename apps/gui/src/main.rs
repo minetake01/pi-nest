@@ -14,6 +14,7 @@ mod protocol;
 mod run_mode;
 mod tokens;
 mod view;
+mod voice;
 
 use std::time::Duration;
 
@@ -45,12 +46,24 @@ fn scene_settings_auth(state: &mut app::AppState) {
     fixtures::apply_scene(state, "settings-auth");
 }
 
+fn scene_settings_voice(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-voice");
+}
+
+fn scene_settings_voice_cloud(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-voice-cloud");
+}
+
 fn scene_mixed(state: &mut app::AppState) {
     fixtures::apply_scene(state, "mixed");
 }
 
 fn scene_conversation(state: &mut app::AppState) {
     fixtures::apply_scene(state, "conversation");
+}
+
+fn scene_voice(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "voice");
 }
 
 fn scene_commands(state: &mut app::AppState) {
@@ -144,8 +157,11 @@ fn main() {
         ("settings", scene_settings),
         ("settings-models", scene_settings_models),
         ("settings-auth", scene_settings_auth),
+        ("settings-voice", scene_settings_voice),
+        ("settings-voice-cloud", scene_settings_voice_cloud),
         ("mixed", scene_mixed),
         ("conversation", scene_conversation),
+        ("voice", scene_voice),
         ("commands", scene_commands),
         ("new-session", scene_new_session),
         ("proxy", scene_proxy),

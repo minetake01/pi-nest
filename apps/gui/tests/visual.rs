@@ -28,6 +28,7 @@ fn run_scene(dir: &Path, scene: &str) -> Value {
         .env_remove("PI_NEST_HUB_URL")
         .env_remove("PI_NEST_UI_TOKEN")
         .env("RUNE_SYSTEM_FONTS", "off")
+        .env("PI_NEST_DATA_DIR", dir.join("data"))
         .args([
             "--snap",
             snap.to_str().expect("snap path"),
@@ -196,11 +197,42 @@ fn scenes_have_the_expected_structure_and_text() {
     // Settings are a dialog of sections; the first one is the connection,
     // and it says where each value it shows came from.
     let settings = run_scene(&dir, "settings");
-    for section in ["接続", "ローカル pi-node", "表示", "通知", "情報"] {
+    for section in [
+        "接続",
+        "ローカル pi-node",
+        "表示",
+        "音声入力",
+        "通知",
+        "情報",
+    ] {
         assert!(has(&settings, section), "settings section {section}");
     }
     assert!(has(&settings, "UI トークン"));
     assert!(has(&settings, "読み込み元: ~/.pi-nest/runtime-env.json"));
+
+    let recording = run_scene(&dir, "voice");
+    assert!(has(&recording, "録音中"), "the recording state is drawn");
+    assert!(has(&recording, "録音を停止"), "the microphone is present");
+
+    let voice = run_scene(&dir, "settings-voice");
+    for text in [
+        "音声入力",
+        "Whisper",
+        "Parakeet",
+        "Qwen3-ASR",
+        "OpenAI 互換クラウド",
+    ] {
+        assert!(has(&voice, text), "voice settings has {text}");
+    }
+
+    let cloud = run_scene(&dir, "settings-voice-cloud");
+    for text in [
+        "Base URL",
+        "API キー",
+        "音声は Base URL のサーバーへ送信されます",
+    ] {
+        assert!(has(&cloud, text), "cloud voice settings has {text}");
+    }
 
     let long = run_scene(&dir, "long");
     assert!(has(&long, "質問 79"));

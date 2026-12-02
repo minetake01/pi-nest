@@ -3,7 +3,7 @@
 //! They are few and each answers one question, so they live together.
 
 use rune::{El, ScrollSpec, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Combobox, ComboboxOption, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, Combobox, ComboboxOption, Kit, Progress, Switch, TextInput};
 
 use crate::app::{AppState, Connection, EvidenceDetail, SettingsSection};
 use crate::config::Source;
@@ -56,6 +56,7 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         SettingsSection::Models => models_page(state, k, &mut popovers),
         SettingsSection::Auth => auth_page(state, k, &mut popovers),
         SettingsSection::Display => display_page(state, k),
+        SettingsSection::Voice => voice_page(state, k),
         SettingsSection::Notifications => notifications_page(state, k),
         SettingsSection::About => about_page(state, k),
     };
@@ -737,6 +738,347 @@ fn display_page(state: &AppState, k: &Kit) -> Vec<El> {
             k,
         ),
     ]
+}
+
+fn voice_page(state: &AppState, k: &Kit) -> Vec<El> {
+    let enabled = state.settings.voice_enabled;
+    let engine = state.settings.voice_engine;
+    let mut out = vec![note(
+        "コンポーザーのマイクを押して話し、もう一度押すと停止します。停止後に文字起こしし、カーソル位置へ挿入します。",
+        k.c.text_muted,
+        k,
+    )];
+    if let Some(error) = &state.voice_ui.error {
+        out.push(note(error, k.c.danger.fg, k));
+    }
+    if let Some(warning) = &state.voice_key_warning {
+        out.push(note(warning, k.c.warning.fg, k));
+    }
+    if let Some(notice) = &state.voice_ui.notice {
+        out.push(note(notice, k.c.text_muted, k));
+    }
+    out.push(field(
+        "マイク",
+        Switch::new(enabled)
+            .label("コンポーザーにマイクを表示する")
+            .on_toggle(move |s: &mut AppState| s.set_voice_enabled(!enabled))
+            .build(k),
+        k,
+    ));
+
+    let mut engines = row().gap(space::S2);
+    for value in [
+        crate::config::VoiceEngine::Local,
+        crate::config::VoiceEngine::Cloud,
+    ] {
+        let on = engine == value;
+        engines = engines.child(
+            Button::new(value.label())
+                .variant(if on {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut AppState| s.set_voice_engine(value))
+                .build(k)
+                .key(format!("voice-engine:{}", value.label())),
+        );
+    }
+    out.push(field("認識エンジン", engines, k));
+
+    match engine {
+        crate::config::VoiceEngine::Local => {
+            let selected_available = crate::voice::model(&state.settings.voice_local_model)
+                .is_none_or(crate::voice::available);
+            if !selected_available {
+                out.push(note(
+                    "選択中のモデルはこの環境では使えません。別のモデルを選んでください。",
+                    k.c.warning.fg,
+                    k,
+                ));
+            }
+            local_voice_models(state, k, &mut out);
+        }
+        crate::config::VoiceEngine::Cloud => cloud_voice(state, k, &mut out),
+    }
+
+    out.push(field(
+        "言語",
+        row()
+            .w_full()
+            .gap(space::S2)
+            .center_y()
+            .child(
+                TextInput::new(&state.voice_language_input)
+                    .placeholder("ja / en / 空で自動")
+                    .on_edit(|s: &mut AppState| &mut s.voice_language_input)
+                    .on_submit(|s: &mut AppState, _tx| s.apply_voice_language())
+                    .build(k)
+                    .key("settings-voice-language")
+                    .grow(1.0),
+            )
+            .child(
+                Button::new("適用")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|s: &mut AppState| s.apply_voice_language())
+                    .build(k),
+            ),
+        k,
+    ));
+
+    out
+}
+
+fn local_voice_models(state: &AppState, k: &Kit, out: &mut Vec<El>) {
+    let installed = crate::voice::runtime_installed();
+    let busy = state.voice_ui.status.busy();
+    let selected_transcribe = crate::voice::model(&state.settings.voice_local_model)
+        .is_some_and(|model| model.kind == crate::voice::LocalKind::Transcribe);
+    let mut runtime = row().w_full().gap(space::S2).center_y().child(
+        text(if installed {
+            "導入済み（transcribe.cpp）".to_owned()
+        } else {
+            format!(
+                "未導入。最初のダウンロードで {} を取得します",
+                crate::voice::size_text(crate::voice::runtime_size())
+            )
+        })
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .grow(1.0)
+        .min_w(0.0)
+        .wrap_anywhere(),
+    );
+    if !installed && selected_transcribe {
+        runtime = runtime.child(
+            Button::new("準備")
+                .variant(ButtonVariant::Outline)
+                .disabled(busy)
+                .on_press(|s: &mut AppState| {
+                    s.prepare_voice_model(s.settings.voice_local_model.clone())
+                })
+                .build(k),
+        );
+    }
+    out.push(field("GGUF ランタイム", runtime, k));
+    if let Some(progress) = state.voice_ui.downloads.get("transcribe-runtime") {
+        let label = match progress.total {
+            Some(total) if total > 0 => format!(
+                "ランタイムをダウンロード中 {} / {}",
+                crate::voice::size_text(progress.received),
+                crate::voice::size_text(total)
+            ),
+            _ => "ランタイムを準備中…".to_owned(),
+        };
+        out.push(
+            row().w_full().px(FIELD_KEY + space::S4).child(
+                Progress::new(state.voice_ui.progress("transcribe-runtime"))
+                    .label(label)
+                    .build(k),
+            ),
+        );
+    }
+    if let Some(selected) = crate::voice::model(&state.settings.voice_local_model)
+        && !crate::voice::available(selected)
+    {
+        out.push(note(
+            &format!(
+                "現在の設定 {} はこの環境では使えません。下のモデルから選び直してください。",
+                selected.name
+            ),
+            k.c.warning.fg,
+            k,
+        ));
+    }
+    for model in crate::voice::LOCAL_MODELS
+        .iter()
+        .filter(|model| crate::voice::available(model))
+    {
+        out.push(voice_model_row(state, model, k));
+    }
+    out.push(note(
+        &format!("モデルの保存先: {}", crate::config::voice_dir().display()),
+        k.c.text_faint,
+        k,
+    ));
+    out.push(note(
+        "Phonon-2.5 は macOS (Apple Silicon) のみです。初回は uv と Fermion (MLX) をこのアプリ専用の環境に導入するため、数分かかります。",
+        k.c.text_faint,
+        k,
+    ));
+}
+
+fn voice_model_row(state: &AppState, model: &'static crate::voice::LocalModel, k: &Kit) -> El {
+    let selected = state.settings.voice_local_model == model.id;
+    let installed = crate::voice::installed(model);
+    let progress = state.voice_ui.downloads.get(model.id);
+    let setup = state.voice_ui.setup.get(model.id);
+    let busy = state.voice_ui.status.busy();
+    let select_id = model.id.to_owned();
+    let prepare_id = model.id.to_owned();
+    let delete_id = model.id.to_owned();
+    let select = if selected {
+        Button::new("使用中")
+            .variant(ButtonVariant::Ghost)
+            .disabled(true)
+            .build(k)
+    } else {
+        Button::new("選択")
+            .variant(ButtonVariant::Neutral)
+            .on_press(move |s: &mut AppState| s.set_voice_local_model(select_id.clone()))
+            .build(k)
+    };
+    let row = row()
+        .key(format!("voice-model:{}", model.id))
+        .w_full()
+        .padding(space::S3)
+        .gap(space::S2)
+        .center_y()
+        .radius(radius::R1)
+        .fill(if selected { k.c.pressed } else { k.c.layer_01 })
+        .border(size::HAIRLINE, k.c.border_base)
+        .hover_fill(if selected { k.c.pressed } else { k.c.hover })
+        .child(select)
+        .child(
+            col()
+                .gap(0.0)
+                .min_w(0.0)
+                .grow(1.0)
+                .child(text(model.name).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(
+                    text(format!(
+                        "{} · {}",
+                        model.note,
+                        crate::voice::size_text(model.size)
+                    ))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap_anywhere(),
+                ),
+        )
+        .child(if installed {
+            text("導入済み").font(k.ty.small).color(k.c.success.fg)
+        } else {
+            text("未導入").font(k.ty.small).color(k.c.text_faint)
+        })
+        .child(if installed {
+            Button::new("削除")
+                .variant(ButtonVariant::Ghost)
+                .disabled(busy)
+                .on_press(move |s: &mut AppState| s.delete_voice_model(delete_id.clone()))
+                .build(k)
+        } else {
+            Button::new("ダウンロード")
+                .variant(ButtonVariant::Outline)
+                .disabled(busy)
+                .on_press(move |s: &mut AppState| s.prepare_voice_model(prepare_id.clone()))
+                .build(k)
+        });
+    let mut column = col().w_full().gap(space::S1);
+    if let Some(progress) = progress {
+        let label = match progress.total {
+            Some(total) if total > 0 => format!(
+                "ダウンロード中 {} / {}",
+                crate::voice::size_text(progress.received),
+                crate::voice::size_text(total)
+            ),
+            _ => "準備中…".to_owned(),
+        };
+        column = column.child(
+            Progress::new(state.voice_ui.progress(model.id))
+                .label(label)
+                .build(k),
+        );
+    }
+    if let Some(setup) = setup {
+        if progress.is_none() {
+            column = column.child(Progress::new(None).label("準備中…").build(k));
+        }
+        column = column.child(
+            text(setup.clone())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap_anywhere(),
+        );
+    }
+    column.child(row)
+}
+
+fn cloud_voice(state: &AppState, k: &Kit, out: &mut Vec<El>) {
+    out.push(field(
+        "Base URL",
+        TextInput::new(&state.voice_cloud_url_input)
+            .placeholder("https://api.openai.com/v1")
+            .on_edit(|s: &mut AppState| &mut s.voice_cloud_url_input)
+            .on_submit(|s: &mut AppState, _tx| s.apply_voice_cloud())
+            .build(k)
+            .key("settings-voice-cloud-url"),
+        k,
+    ));
+    out.push(field(
+        "モデル",
+        TextInput::new(&state.voice_cloud_model_input)
+            .placeholder("gpt-4o-mini-transcribe")
+            .on_edit(|s: &mut AppState| &mut s.voice_cloud_model_input)
+            .on_submit(|s: &mut AppState, _tx| s.apply_voice_cloud())
+            .build(k)
+            .key("settings-voice-cloud-model"),
+        k,
+    ));
+    out.push(
+        row().w_full().justify_end().child(
+            Button::new("URL とモデルを保存")
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut AppState| s.apply_voice_cloud())
+                .build(k),
+        ),
+    );
+    let key_state = if state.voice_key.trim().is_empty() {
+        "未設定"
+    } else {
+        "保存済み（OS の資格情報ストア）"
+    };
+    out.push(field(
+        "API キー",
+        col()
+            .w_full()
+            .gap(space::S2)
+            .child(
+                TextInput::new(&state.voice_key_input)
+                    .placeholder("API キーを入力")
+                    .secure()
+                    .on_edit(|s: &mut AppState| &mut s.voice_key_input)
+                    .on_submit(|s: &mut AppState, _tx| s.save_voice_key())
+                    .build(k)
+                    .key("settings-voice-key"),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(space::S2)
+                    .center_y()
+                    .child(text(key_state).font(k.ty.small).color(k.c.text_muted))
+                    .child(spacer())
+                    .child(
+                        Button::new("キーを保存")
+                            .variant(ButtonVariant::Neutral)
+                            .on_press(|s: &mut AppState| s.save_voice_key())
+                            .build(k),
+                    )
+                    .child(
+                        Button::new("キーを削除")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut AppState| s.forget_voice_key())
+                            .build(k),
+                    ),
+            ),
+        k,
+    ));
+    out.push(note(
+        "録音した音声は Base URL のサーバーへ送信されます。キーは設定ファイルには保存しません。",
+        k.c.text_faint,
+        k,
+    ));
 }
 
 fn notifications_page(state: &AppState, k: &Kit) -> Vec<El> {

@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 
 const SERVICE: &str = "dev.pinest.gui";
 const TOKEN_ACCOUNT: &str = "hub-token";
+/// The cloud speech key lives under its own service: Rune keeps one item per
+/// service, so writing it to `SERVICE` would replace the Hub UI token.
+const VOICE_SERVICE: &str = "dev.pinest.gui.voice";
+const VOICE_KEY_ACCOUNT: &str = "cloud-api-key";
 const DEFAULT_HUB_URL: &str = "http://127.0.0.1:8080";
 
 #[derive(Clone, Default)]
@@ -29,6 +33,10 @@ pub struct StartupConfig {
     pub repo_root: Option<String>,
     pub node_bin: Option<String>,
     pub session_id: Option<String>,
+    /// The cloud speech key, read from the OS credential store. It never
+    /// enters `Settings` or the JSON file.
+    pub voice_key: Option<String>,
+    pub voice_key_warning: Option<String>,
     /// The session was named at launch, not remembered from the last one: a
     /// named session that is missing is an error to say, a remembered one is
     /// simply gone.
@@ -68,6 +76,26 @@ impl Source {
     }
 }
 
+/// Where the composer sends recorded audio. `Local` runs one of the models in
+/// `voice::LOCAL_MODELS` on this machine; `Cloud` posts the clip to an
+/// OpenAI-compatible `/audio/transcriptions` endpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceEngine {
+    #[default]
+    Local,
+    Cloud,
+}
+
+impl VoiceEngine {
+    pub fn label(self) -> &'static str {
+        match self {
+            VoiceEngine::Local => "ローカル",
+            VoiceEngine::Cloud => "OpenAI 互換クラウド",
+        }
+    }
+}
+
 /// What the settings screen keeps between launches, in `gui-config.json`.
 /// Every field is written each time; a field the file does not have yet (one
 /// a newer build added) takes its default, so a new setting never costs the
@@ -78,6 +106,15 @@ impl Source {
 pub struct Settings {
     pub hub_url: Option<String>,
     pub session_id: Option<String>,
+    /// What the composer's microphone does. The model ids name entries in
+    /// `voice::LOCAL_MODELS`; the cloud values are one OpenAI-compatible
+    /// endpoint, and its key lives in the OS credential store, never here.
+    pub voice_enabled: bool,
+    pub voice_engine: VoiceEngine,
+    pub voice_local_model: String,
+    pub voice_language: Option<String>,
+    pub voice_cloud_url: String,
+    pub voice_cloud_model: String,
     /// The local pi-node: whether the app runs one, and how its observer
     /// judges; an unset mode or model leaves it to runtime-env.json.
     pub local_node: bool,
@@ -99,6 +136,12 @@ impl Default for Settings {
         Settings {
             hub_url: None,
             session_id: None,
+            voice_enabled: true,
+            voice_engine: VoiceEngine::Local,
+            voice_local_model: "whisper-large-v3-turbo".to_owned(),
+            voice_language: None,
+            voice_cloud_url: "https://api.openai.com/v1".to_owned(),
+            voice_cloud_model: "gpt-4o-mini-transcribe".to_owned(),
             local_node: true,
             observer_mode: None,
             observer_gate_model: None,
@@ -135,6 +178,7 @@ pub fn load_startup() -> StartupConfig {
         (settings.hub_url.clone(), Source::Saved),
     ]);
     let (stored_token, token_store_warning) = read_stored_token();
+    let (voice_key, voice_key_warning) = read_voice_key();
     let (token, token_source) = first_of([
         (cli.token.clone(), Source::Cli),
         (env_string("PI_NEST_UI_TOKEN"), Source::Env),
@@ -193,6 +237,8 @@ pub fn load_startup() -> StartupConfig {
             .clone()
             .or_else(|| runtime_string(&runtime, &["session_id", "sessionId"]))
             .or_else(|| settings.session_id.clone()),
+        voice_key,
+        voice_key_warning,
         show_silent: cli.show_silent
             || env_flag("PI_NEST_SHOW_SILENT")
             || runtime_bool(&runtime, &["show_silent", "showSilent"])
@@ -458,6 +504,74 @@ pub fn forget_token() -> Result<(), String> {
         .map_err(|error| format!("トークンを削除できませんでした: {error}"))
 }
 
+fn read_voice_key() -> (Option<String>, Option<String>) {
+    let credentials = rune::credentials::Credentials::system();
+    match credentials.read(VOICE_SERVICE) {
+        Ok(Some(credential)) => (
+            Some(
+                String::from_utf8_lossy(credential.secret())
+                    .trim()
+                    .to_owned(),
+            )
+            .filter(|key| !key.is_empty()),
+            None,
+        ),
+        Ok(None) => (None, None),
+        Err(error) => (
+            None,
+            Some(format!("音声入力の資格情報ストアを使えません: {error}")),
+        ),
+    }
+}
+
+pub fn store_voice_key(key: &str) -> Result<(), String> {
+    let credentials = rune::credentials::Credentials::system();
+    credentials
+        .write(VOICE_SERVICE, VOICE_KEY_ACCOUNT, key.as_bytes())
+        .map_err(|error| format!("音声入力の API キーを保存できませんでした: {error}"))
+}
+
+pub fn forget_voice_key() -> Result<(), String> {
+    let credentials = rune::credentials::Credentials::system();
+    credentials
+        .delete(VOICE_SERVICE)
+        .map_err(|error| format!("音声入力の API キーを削除できませんでした: {error}"))
+}
+
+/// Where the GUI keeps data too large for the settings file: downloaded
+/// speech runtimes and models. `PI_NEST_DATA_DIR` overrides it for tests and
+/// for a user who keeps models on another disk.
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = env_string("PI_NEST_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("PiNest");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = home_dir() {
+            return home
+                .join("Library")
+                .join("Application Support")
+                .join("PiNest");
+        }
+    }
+    if let Some(xdg) = env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("PiNest");
+    }
+    home_dir()
+        .map(|home| home.join(".local").join("share").join("PiNest"))
+        .unwrap_or_else(|| PathBuf::from(".pinest"))
+}
+
+pub fn voice_dir() -> PathBuf {
+    data_dir().join("voice")
+}
+
 pub fn save_settings(settings: &Settings) -> Result<(), String> {
     let path = saved_config_path().ok_or_else(|| "設定の保存先がありません".to_owned())?;
     if let Some(parent) = path.parent() {
@@ -543,6 +657,23 @@ mod tests {
             "a setting the file lacks takes its default"
         );
         assert!(serde_json::from_value::<Settings>(json!({ "notify": "yes" })).is_err());
+    }
+
+    #[test]
+    fn voice_defaults_to_local_whisper_and_keeps_cloud_fields_out_of_the_key() {
+        let settings = Settings::default();
+        assert!(settings.voice_enabled);
+        assert_eq!(settings.voice_engine, VoiceEngine::Local);
+        assert_eq!(settings.voice_local_model, "whisper-large-v3-turbo");
+        assert_eq!(settings.voice_language, None);
+        assert_eq!(settings.voice_cloud_url, "https://api.openai.com/v1");
+        assert_eq!(settings.voice_cloud_model, "gpt-4o-mini-transcribe");
+        let saved = serde_json::to_value(&settings).expect("serializes");
+        assert!(saved.get("voice_key").is_none());
+        let older =
+            serde_json::from_value::<Settings>(json!({ "voice_engine": "cloud" })).expect("reads");
+        assert_eq!(older.voice_engine, VoiceEngine::Cloud);
+        assert!(older.voice_enabled);
     }
 
     #[test]

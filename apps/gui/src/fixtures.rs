@@ -34,13 +34,16 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             state.startup.hub_url_source = Source::RuntimeEnv;
             state.startup.token_source = Source::RuntimeEnv;
         }
-        "settings-models" | "settings-auth" => {
+        "settings-models" | "settings-auth" | "settings-voice" | "settings-voice-cloud" => {
             settings_models(state);
-            state.settings_section = if name == "settings-models" {
-                crate::app::SettingsSection::Models
-            } else {
-                crate::app::SettingsSection::Auth
+            state.settings_section = match name {
+                "settings-models" => crate::app::SettingsSection::Models,
+                "settings-auth" => crate::app::SettingsSection::Auth,
+                _ => crate::app::SettingsSection::Voice,
             };
+            if name == "settings-voice-cloud" {
+                state.settings.voice_engine = crate::config::VoiceEngine::Cloud;
+            }
         }
         "mixed" => mixed(state),
         "new-session" => {
@@ -77,6 +80,11 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 .insert(node_id, crate::model::NodeModelsState::Loaded(listing));
         }
         "conversation" => conversation(state),
+        "voice" => {
+            conversation(state);
+            state.voice_ui.status = crate::voice::Status::Recording;
+            state.voice_ui.elapsed = 3.0;
+        }
         "commands" => {
             conversation(state);
             // The slash menu and attachment chips, as a session that has

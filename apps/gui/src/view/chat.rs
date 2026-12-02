@@ -872,6 +872,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .child(crate::view::composer::attach_button(state, k))
                 .child(model_button)
                 .child(spacer())
+                .child(crate::view::composer::voice_button(state, k))
                 .child(button),
         );
     if picker_open {
@@ -885,6 +886,9 @@ fn composer(state: &AppState, k: &Kit) -> El {
         column = column.child(menu);
     }
     column = column.child(box_);
+    if let Some(line) = crate::view::composer::voice_status_line(state, k) {
+        column = column.child(line);
+    }
     if let Some(error) = &state.composer_error {
         let mut line = row()
             .key("composer-error")

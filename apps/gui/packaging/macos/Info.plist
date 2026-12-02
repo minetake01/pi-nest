@@ -22,6 +22,10 @@
 	<string>12.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- cpal opens the default input for the composer's microphone. macOS
+	     ends an app without this key when it first asks for access. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>音声入力のためにマイクを使用します。</string>
 	<!-- The scheme a needs_human notification click comes back on; it matches
 	     the scheme main.rs names with rune::url_schemes and rune_notify's
 	     Identity::activation. -->

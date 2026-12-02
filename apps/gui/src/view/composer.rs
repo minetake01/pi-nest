@@ -72,6 +72,9 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
         stack = stack.child(menu);
     }
     stack = stack.child(composer_box(state, composer, k, layer));
+    if let Some(line) = voice_status_line(state, k) {
+        stack = stack.child(line);
+    }
 
     if let Some(error) = &composer.error {
         stack = stack.child(
@@ -382,6 +385,7 @@ fn composer_box(
                 .child(attach_button(state, k))
                 .child(model_picker(state, composer, k, layer))
                 .child(spacer())
+                .child(voice_button(state, k))
                 .child(send_button),
         )
 }
@@ -629,6 +633,131 @@ pub fn attachment_row(state: &AppState, k: &Kit) -> El {
         );
     }
     chips
+}
+
+/// The microphone beside the attach button. Its shape says what a press will
+/// do: start listening, stop, or wait for the model; it is absent only when
+/// the person turned voice input off.
+pub fn voice_button(state: &AppState, k: &Kit) -> El {
+    if !state.settings.voice_enabled {
+        return rune::el().w(0.0).h(0.0);
+    }
+    let closed = state.screen == crate::app::Screen::Session
+        && state.selected_data().is_some_and(|data| data.closed);
+    match state.voice_ui.status {
+        crate::voice::Status::Recording => row()
+            .key("voice-button")
+            .gap(space::S2)
+            .center_y()
+            .child(
+                row()
+                    .role("button")
+                    .label("録音を停止")
+                    .w(20.0)
+                    .h(20.0)
+                    .center()
+                    .radius(radius::R1)
+                    .fill(k.c.danger.bg)
+                    .hover_fill(k.c.danger.bg)
+                    .hit()
+                    .on_press(|s: &mut AppState| s.stop_voice())
+                    .child(rune::icon(&icons::MIC, 13.0).color(k.c.danger.fg)),
+            )
+            .child(
+                rune::el()
+                    .w(2.0)
+                    .h(4.0 + state.voice.level() * 14.0)
+                    .radius(1.0)
+                    .fill(k.c.danger.fg),
+            )
+            .child(
+                text(format!("{:.0}s", state.voice_ui.elapsed))
+                    .font(k.ty.small)
+                    .color(k.c.danger.fg),
+            ),
+        crate::voice::Status::Transcribing => row()
+            .key("voice-button")
+            .gap(space::S1)
+            .center_y()
+            .child(spinner(k))
+            .child(text("認識中…").font(k.ty.small).color(k.c.text_muted)),
+        crate::voice::Status::Preparing => row()
+            .key("voice-button")
+            .gap(space::S1)
+            .center_y()
+            .child(spinner(k))
+            .child(text("準備中…").font(k.ty.small).color(k.c.text_muted)),
+        crate::voice::Status::Idle => row()
+            .key("voice-button")
+            .role("button")
+            .label("音声入力")
+            .w(20.0)
+            .h(20.0)
+            .center()
+            .radius(radius::R1)
+            .hover_fill(k.c.hover)
+            .hit()
+            .disabled(closed)
+            .on_press(|s: &mut AppState| s.start_voice())
+            .child(rune::icon(&icons::MIC, 13.0).color(if closed {
+                k.c.text_faint
+            } else {
+                k.c.text_muted
+            })),
+    }
+}
+
+/// One line under the composer for the state a person needs to know: what the
+/// microphone is doing, or why it could not.
+pub fn voice_status_line(state: &AppState, k: &Kit) -> Option<El> {
+    if state.screen == crate::app::Screen::Session
+        && state.selected_data().is_some_and(|data| data.closed)
+    {
+        return None;
+    }
+    let (message, color) = match state.voice_ui.status {
+        crate::voice::Status::Recording => (
+            format!(
+                "録音中 {:.0} 秒 · マイクをもう一度押すと停止して文字起こしします",
+                state.voice_ui.elapsed
+            ),
+            k.c.danger.fg,
+        ),
+        crate::voice::Status::Transcribing => (
+            state
+                .voice_ui
+                .setup
+                .get(&state.settings.voice_local_model)
+                .cloned()
+                .unwrap_or_else(|| "文字起こし中…".to_owned()),
+            k.c.text_muted,
+        ),
+        crate::voice::Status::Preparing => (
+            state
+                .voice_ui
+                .setup
+                .get(&state.settings.voice_local_model)
+                .cloned()
+                .unwrap_or_else(|| "音声モデルを準備中…".to_owned()),
+            k.c.text_muted,
+        ),
+        crate::voice::Status::Idle => {
+            if let Some(error) = &state.voice_ui.error {
+                (error.clone(), k.c.danger.fg)
+            } else if let Some(notice) = &state.voice_ui.notice {
+                (notice.clone(), k.c.text_muted)
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(
+        row()
+            .key("voice-status")
+            .w_full()
+            .px(space::S2)
+            .child(text(message).font(k.ty.small).color(color).wrap_anywhere()),
+    )
 }
 
 /// The `+` button that sits immediately left of the model picker.

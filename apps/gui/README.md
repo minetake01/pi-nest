@@ -43,6 +43,12 @@ node directly.
 - Composer: `session/prompt` while idle, `_session/steering` while a turn is
   running, `session/cancel` via the Stop button. Enter sends, Shift+Enter adds a
   newline, and IME composition is respected.
+- Voice input: the microphone left of the send button records, a second press
+  stops and transcribes, and the text is inserted at the caret.
+  `設定 → 音声入力` chooses a local model, or one OpenAI-compatible cloud
+  endpoint, and downloads a local model the first time it is prepared. The audio
+  device is opened through cpal (WASAPI/CoreAudio), not Rune's macOS-only
+  `Recorder`.
 - Files: the `+` button left of the model picker or a drop adds files to the
   next prompt. Text files ride
   Pi's own `<file name="…">` block; png/jpeg/gif/webp images ride ACP image
@@ -141,6 +147,51 @@ and is never substituted with the UI token. `PI_NEST_HUB_TOKEN` is not a
 fallback for the node token — that name belongs to the Hub's server-side token
 list, and reading it here once sent the wrong credential to the node. The WS
 handshake uses `Authorization: Bearer <token>`; there is no query-string token.
+
+## Voice input
+
+The composer's microphone has four local engines and one cloud shape:
+
+| Engine | Model | Notes |
+| --- | --- | --- |
+| Whisper | `whisper-large-v3-turbo` Q5_K_M | Japanese and other languages |
+| Whisper | `whisper-small` Q8_0 | smaller and faster, same languages |
+| Parakeet | `parakeet-tdt-0.6b-v3` Q8_0 | English and 25 European languages, no Japanese |
+| Qwen3-ASR | `qwen3-asr-0.6b` Q8_0 | Japanese and other languages, fast |
+| Phonon-2.5 | `phonon-2.5` | macOS on Apple silicon only; MLX through Fermion |
+| Cloud | any OpenAI-compatible model | audio is sent to the Base URL |
+
+The GGUF engines run through `transcribe.cpp` `v0.5.2`, downloaded as a
+pinned shared library for the platform. The archive and every model are
+verified against a pinned SHA-256 before they get their final name. A failed or
+interrupted download leaves only a `.part` file.
+
+Phonon-2.5 is an MLX model. The app installs a private `uv` tool environment
+under its data directory and runs `fermion serve`, keeping the loaded model alive
+between utterances. The first preparation downloads `uv`, Python, the MLX
+runtime and the 156 MB model, so it takes longer than the GGUF engines. macOS
+needs the `NSMicrophoneUsageDescription` key, which is in
+`packaging/macos/Info.plist`.
+
+Settings (`⚙ → 音声入力`) shows the runtime, each model's size and installed
+state, download progress, the language hint, and the cloud Base URL/model. The
+cloud API key goes to the OS credential store under its own service
+(`dev.pinest.gui.voice`), never to `gui-config.json` and never to the Hub.
+
+Downloaded files live under:
+
+- Windows: `%LOCALAPPDATA%\PiNest\voice`
+- macOS: `~/Library/Application Support/PiNest/voice`
+- other builds: `$XDG_DATA_HOME/PiNest/voice` (or `~/.local/share/PiNest/voice`)
+
+`PI_NEST_DATA_DIR` overrides the whole data root. A recording is 16 kHz mono;
+the device's native rate and channel count are resampled and downmixed before
+any backend sees it. The microphone setting hides the button without deleting
+any model.
+
+The weights keep their own licences: Whisper is MIT, Parakeet and Phonon-2.5
+are CC-BY-4.0, and Qwen3-ASR is Apache-2.0. The download does not relicense
+them.
 
 ## Requirements
 
@@ -252,11 +303,12 @@ cargo run --release --features visual-testing -- `
   --scene conversation --size 1280x820 --scale 2 --theme dark --settle
 ```
 
-Scenes: `empty`, `settings`, `mixed`, `new-session`, `conversation`, `proxy`,
-`needs-human`, `streaming`, `closed`, `long`, `trajectory`, `ops`,
-`ops-memory`, `ops-meta`, `inbox-many`, `design`. `design` reproduces the
-drawing's own content (two nodes, four sections, the drawn transcript), which is
-what the layout verification measures. `--list-scenes` prints them.
+Scenes: `empty`, `settings`, `settings-models`, `settings-auth`,
+`settings-voice`, `settings-voice-cloud`, `voice`, `mixed`, `new-session`,
+`conversation`, `commands`, `proxy`, `needs-human`, `streaming`, `closed`,
+`long`, `trajectory`, `ops`, `ops-memory`, `ops-meta`, `inbox-many`, `design`.
+`design` reproduces the drawing's own content (two nodes, four sections, the
+drawn transcript), which is what the layout verification measures. `--list-scenes` prints them.
 
 `--tree` is a JSON element tree (keys, labels, text, rects, `warnings`,
 `title`). The integration test asserts those strings and also checks that every
@@ -298,8 +350,9 @@ cargo test
 `PINEST_SKIP_VISUAL=1` only on a machine without a D3D12/WARP adapter. Unit
 tests cover event parsing, tool-result merging, title derivation, live overlay
 replacement, Proxy steer merging, offloaded-entry resolution, endpoint
-normalization, runtime-env token/node mapping, run-mode guards, node backoff
-and the tray menu. `tests/local_node_guard.rs` runs a headless scene with a
+normalization, runtime-env token/node mapping, run-mode guards, node backoff,
+the tray menu, and voice input (catalog, WAV, resampling, multipart, download
+hashing). `tests/local_node_guard.rs` runs a headless scene with a
 temporary node log and asserts the local supervisor never creates it.
 
 ## The design the screens follow
