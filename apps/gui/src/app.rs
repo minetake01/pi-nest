@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, FileDialogOptions, TextEdit, Tray, Tx, Waker};
+use rune::{
+    AppHandle, ClipboardContent, ClipboardImage, FileDialogOptions, TextEdit, Tray, Tx, Waker,
+};
 use serde_json::{Value, json};
 
 use crate::config::{self, HubEndpoints, StartupConfig};
@@ -338,6 +340,8 @@ pub struct AppState {
     pub draft: TextEdit,
     /// Files waiting to go out with the next prompt, in the order added.
     pub attachments: Vec<ComposerAttachment>,
+    /// How many images were pasted this run, so each gets its own name.
+    pasted_images: u64,
     /// Which slash-command row the arrow keys have reached.
     pub slash_index: usize,
     /// The draft a dismissed slash menu was dismissed for: typing again brings
@@ -508,6 +512,7 @@ impl AppState {
             selected: None,
             draft: TextEdit::new(""),
             attachments: Vec::new(),
+            pasted_images: 0,
             slash_index: 0,
             slash_dismissed: None,
             composer_error: None,
@@ -2998,6 +3003,46 @@ impl AppState {
         self.draft.focused = true;
     }
 
+    /// Takes what a paste found that a text field cannot hold: files taken
+    /// from a file manager, and a screenshot or copied image. Plain text
+    /// returns false so the editor inserts it as usual.
+    pub fn paste_clipboard(&mut self, content: &ClipboardContent) -> bool {
+        let files = content.files();
+        if files.is_empty() && content.image().is_none() {
+            return false;
+        }
+        if !self.can_attach_files() {
+            self.composer_error = Some("この画面ではファイルを添付できません".to_owned());
+            return true;
+        }
+        if files.is_empty() {
+            // A file list already names a raster image by its path; the image
+            // form beside it is the same picture.
+            if let Some(image) = content.image() {
+                self.attach_image(image);
+            }
+        } else {
+            self.attach_files(files);
+        }
+        true
+    }
+
+    fn attach_image(&mut self, image: &ClipboardImage) {
+        let png = image.png();
+        if png.len() as u64 > MAX_ATTACHMENT_BYTES {
+            self.composer_error = Some(format!(
+                "貼り付け画像: 大きすぎます（{} MB まで）",
+                MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            ));
+            return;
+        }
+        self.pasted_images += 1;
+        self.attachments
+            .push(clipboard_image_attachment(image, self.pasted_images));
+        self.composer_error = None;
+        self.draft.focused = true;
+    }
+
     pub fn pick_attachments(&mut self, tx: &mut Tx) {
         if !self.can_attach_files() {
             self.composer_error = Some("この画面ではファイルを添付できません".to_owned());
@@ -4414,6 +4459,20 @@ fn image_mime(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// A pasted image has no path of its own, so its name stands in for one in the
+/// prompt's `<file name="…">` line.
+fn clipboard_image_attachment(image: &ClipboardImage, ordinal: u64) -> ComposerAttachment {
+    let name = format!("貼り付け画像-{ordinal}.png");
+    ComposerAttachment {
+        path: name.clone(),
+        name,
+        kind: AttachmentKind::Image {
+            data: base64_encode(image.png()),
+            mime_type: "image/png".to_owned(),
+        },
+    }
+}
+
 /// Reads a file as the first half of Pi's `@path` argument: an image becomes
 /// an image block, anything else its text under `<file name="…">`.
 fn read_attachment(path: &Path) -> Result<ComposerAttachment, String> {
@@ -4625,6 +4684,35 @@ mod tests {
                 "data": "aGVsbG8=",
                 "mimeType": "image/png"
             })
+        );
+    }
+
+    #[test]
+    fn a_pasted_image_gets_a_name_and_a_png_block() {
+        let png = [
+            &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..],
+            &[0, 0, 0, 2, 0, 0, 0, 3],
+        ]
+        .concat();
+        let image = ClipboardImage::from_png(png.clone()).expect("a 2 by 3 PNG header");
+        let attachment = clipboard_image_attachment(&image, 1);
+        assert_eq!(attachment.name, "貼り付け画像-1.png");
+        assert_eq!(attachment.path, attachment.name);
+        let AttachmentKind::Image { data, mime_type } = &attachment.kind else {
+            panic!("a pasted image is an image block");
+        };
+        let expected = base64_encode(&png);
+        assert_eq!(data, &expected);
+        assert_eq!(mime_type, "image/png");
+
+        let (body, blocks) = compose_prompt("what is this?", &[attachment]);
+        assert_eq!(
+            body,
+            "what is this?\n<file name=\"貼り付け画像-1.png\"></file>"
+        );
+        assert_eq!(
+            blocks[1],
+            json!({ "type": "image", "data": expected, "mimeType": "image/png" })
         );
     }
 }

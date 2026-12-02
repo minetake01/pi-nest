@@ -370,6 +370,7 @@ fn composer_box(
                 .label("Message")
                 .placeholder("指示を入力…")
                 .on_edit(|s: &mut AppState| &mut s.draft)
+                .on_input_paste(|s: &mut AppState, content, _tx| s.paste_clipboard(content))
                 .on_submit(|s: &mut AppState, tx| s.send_composer(tx))
                 .build(k)
                 .key("composer-draft")

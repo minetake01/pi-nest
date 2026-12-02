@@ -855,6 +855,7 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 .label("Message")
                 .placeholder(placeholder)
                 .on_edit(|s: &mut AppState| &mut s.draft)
+                .on_input_paste(|s: &mut AppState, content, _tx| s.paste_clipboard(content))
                 .read_only(closed)
                 .on_submit(|s: &mut AppState, tx| s.send_current(tx))
                 .build(k)
