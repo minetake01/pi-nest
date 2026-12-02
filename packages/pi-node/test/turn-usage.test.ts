@@ -7,6 +7,7 @@ import type {
   HubEventWriter,
 } from "@pi-nest/shared";
 import { EventRecorder } from "../src/recorder.js";
+import { SessionBinding } from "../src/binding.js";
 import { createTurnUsageExtension } from "../src/turn-usage.js";
 
 class MemoryWriter implements HubEventWriter {
@@ -72,10 +73,12 @@ function setup(): {
     sessionId: "session-1",
     nodeId: "node-1",
     hostOs: "linux",
-    projectId: "p1",
+    binding: new SessionBinding({
+      cwd: "/work",
+      projectId: "p1",
+      git: { head: null, branch: null, remote: null },
+    }),
     generation: 1,
-    gitHead: null,
-    gitBranch: null,
     blobThresholdBytes: 1024,
     maxAttempts: 1,
     baseDelayMs: 1,

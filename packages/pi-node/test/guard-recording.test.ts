@@ -6,6 +6,7 @@ import type {
   HubEventWriter,
 } from "@pi-nest/shared";
 import { EventRecorder } from "../src/recorder.js";
+import { SessionBinding } from "../src/binding.js";
 
 class MemoryWriter implements HubEventWriter {
   readonly events: CanonicalEvent[] = [];
@@ -41,10 +42,12 @@ function recorder(writer: MemoryWriter): EventRecorder {
     sessionId: "session-1",
     nodeId: "node-1",
     hostOs: "windows",
-    projectId: null,
+    binding: new SessionBinding({
+      cwd: "/work",
+      projectId: null,
+      git: { head: null, branch: null, remote: null },
+    }),
     generation: 1,
-    gitHead: null,
-    gitBranch: null,
     blobThresholdBytes: 256 * 1024,
     maxAttempts: 3,
     baseDelayMs: 1,

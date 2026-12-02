@@ -11,6 +11,7 @@ import {
   EventRecorder,
   type EventRecorderOptions,
 } from "../src/recorder.js";
+import { SessionBinding } from "../src/binding.js";
 
 class MemoryWriter implements HubEventWriter {
   readonly events: CanonicalEvent[] = [];
@@ -62,10 +63,12 @@ function recorder(
     sessionId: "session-1",
     nodeId: "node-1",
     hostOs: "linux",
-    projectId: "p1",
+    binding: new SessionBinding({
+      cwd: "/work",
+      projectId: "p1",
+      git: { head: null, branch: null, remote: null },
+    }),
     generation: 1,
-    gitHead: null,
-    gitBranch: null,
     blobThresholdBytes: threshold,
     maxAttempts: 2,
     baseDelayMs: 1,

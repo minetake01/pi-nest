@@ -26,6 +26,7 @@ import {
   type SessionMetaPayload,
 } from "@pi-nest/shared";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionBinding } from "./binding.js";
 
 interface PendingSteer {
   actor: SteeringActor;
@@ -40,10 +41,13 @@ export interface EventRecorderOptions {
   sessionId: string;
   nodeId: string;
   hostOs: HostOs;
-  projectId: string | null;
+  /**
+   * The session's live binding. Meta is read from it per event, because a
+   * session that promotes from an unattached start changes project, git head
+   * and branch mid-life.
+   */
+  binding: SessionBinding;
   generation: number;
-  gitHead: string | null;
-  gitBranch: string | null;
   blobThresholdBytes: number;
   maxAttempts: number;
   baseDelayMs: number;
@@ -126,7 +130,7 @@ export class EventRecorder {
     const payload: SessionMetaPayload = {
       cwd,
       title,
-      git_branch: this.options.gitBranch,
+      git_branch: this.options.binding.git.branch,
       generation: this.options.generation,
     };
     await this.enqueueEvent({
@@ -464,11 +468,12 @@ export class EventRecorder {
     payload: unknown;
     ts: string;
   }): Promise<CanonicalEvent> {
+    const binding = this.options.binding;
     const meta: EventMeta = {
       node_id: this.options.nodeId,
       host_os: this.options.hostOs,
-      project_id: this.options.projectId,
-      git_head: this.options.gitHead,
+      project_id: binding.projectId,
+      git_head: binding.git.head,
       generation: this.options.generation,
     };
     const event: CanonicalEvent = createCanonicalEvent({

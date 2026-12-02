@@ -106,7 +106,7 @@ export interface SessionDependencies {
    * The probe uses the same values; they never create canonical events there.
    */
   hostOptions: HarnessHostOptions;
-  memoryForSession: (projectId: string | null) => MemoryProvider;
+  memoryForSession: (projectIdOf: () => string | null) => MemoryProvider;
   notify: ProxyNotifier;
   /** Tool allowlist passed to Pi. Undefined keeps Pi's default tools. */
   tools?: readonly string[];
@@ -424,7 +424,7 @@ export class SessionRuntime {
     expectations: ProbeExpectations = {},
   ): Promise<NodeProbeReport> {
     const checkedAt = nowRfc3339();
-    const memory = this.deps.memoryForSession(null);
+    const memory = this.deps.memoryForSession(() => null);
     const probeId = newUuidv7();
     const context: SessionPluginContext = {
       session_id: probeId,
@@ -991,10 +991,9 @@ export class SessionRuntime {
      */
     initialModel?: { provider: string; modelId: string; thinkingLevel?: string };
   }): Promise<{ agent: AgentSession; recorder: EventRecorder }> {
-    const memory = this.deps.memoryForSession(input.projectId);
-    let agent: AgentSession | null = null;
-    // The binding holder is the one mutable truth a session's tools and plugins
-    // read: a promotion updates it once and every later getter sees the move.
+    // The binding holder is the one mutable truth a session's tools, plugins
+    // and canonical writes read: a promotion updates it once and every later
+    // read sees the move.
     const binding = new SessionBinding({
       cwd: input.cwd,
       projectId: input.projectId,
@@ -1003,16 +1002,16 @@ export class SessionRuntime {
       bound: false,
     });
     this.bindings.set(input.sessionId, binding);
+    const memory = this.deps.memoryForSession(() => binding.projectId);
+    let agent: AgentSession | null = null;
     const recorder = new EventRecorder({
       writer: this.deps.writer,
       blobs: this.deps.blobs,
       sessionId: input.sessionId,
       nodeId: this.deps.config.nodeId,
       hostOs: this.deps.config.hostOs,
-      projectId: input.projectId,
+      binding,
       generation: input.generation,
-      gitHead: input.gitHead,
-      gitBranch: input.gitBranch,
       blobThresholdBytes: this.config.blobThresholdBytes,
       maxAttempts: this.config.outboxMaxAttempts,
       baseDelayMs: this.config.outboxBaseDelayMs,

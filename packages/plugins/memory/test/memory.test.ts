@@ -170,7 +170,7 @@ function setup(options: { projectId?: string | null } = {}): {
   const provider = new BlobMemoryProvider({
     reader,
     blobs,
-    projectId: options.projectId ?? null,
+    projectId: () => options.projectId ?? null,
     now: () => "2026-02-01T00:00:00.000Z",
   });
   return { reader, blobs, provider };
@@ -883,7 +883,7 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
     const options = {
       reader,
       blobs,
-      projectId: null,
+      projectId: () => null,
       now: () => "2026-02-01T00:00:00.000Z",
     };
     const first = new BlobMemoryProvider(options);

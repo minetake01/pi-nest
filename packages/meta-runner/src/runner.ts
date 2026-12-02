@@ -555,7 +555,7 @@ export class MetaRunner {
     return new BlobMemoryProvider({
       reader: this.hub,
       blobs: this.hub,
-      projectId: null,
+      projectId: () => null,
       prefix: this.config.memoryPrefix,
       readScopes: this.scopesFor(projects),
     });

@@ -133,12 +133,14 @@ export class PiNodeRuntime {
       );
       config.nodeId = credential.node_id;
     }
-    const memoryForSession = (projectId: string | null): MemoryProvider =>
+    const memoryForSession = (
+      projectIdOf: () => string | null,
+    ): MemoryProvider =>
       options.memory ??
       new BlobMemoryProvider({
         reader: client,
         blobs: client,
-        projectId,
+        projectId: projectIdOf,
         prefix: config.memoryBlobPrefix,
       });
     const resolver = new ProjectResolver({

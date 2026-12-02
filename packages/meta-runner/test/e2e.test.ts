@@ -305,7 +305,7 @@ describe("Phase 4 end-to-end", () => {
     const memory = new BlobMemoryProvider({
       reader: hub,
       blobs: hub,
-      projectId: null,
+      projectId: () => null,
       readScopes: ["global", `project:${project.project_id}`],
     });
 

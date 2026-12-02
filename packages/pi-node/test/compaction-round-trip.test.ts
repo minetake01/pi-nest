@@ -10,6 +10,7 @@ import type {
   HubEventWriter,
 } from "@pi-nest/shared";
 import { EventRecorder } from "../src/recorder.js";
+import { SessionBinding } from "../src/binding.js";
 import { restoreSession } from "../src/restore.js";
 
 class MemoryWriter implements HubEventWriter {
@@ -93,10 +94,12 @@ function recorder(writer: HubEventWriter, manager: SessionManager): EventRecorde
     sessionId: "session-1",
     nodeId: "node-1",
     hostOs: "linux",
-    projectId: "p1",
+    binding: new SessionBinding({
+      cwd: "/work",
+      projectId: "p1",
+      git: { head: null, branch: null, remote: null },
+    }),
     generation: 1,
-    gitHead: null,
-    gitBranch: null,
     blobThresholdBytes: 1024,
     maxAttempts: 2,
     baseDelayMs: 1,

@@ -47,11 +47,18 @@ export class MemoryEvidenceError extends Error {
 export interface BlobMemoryProviderOptions {
   reader: HubReader;
   blobs: HubBlobStore;
-  /** Project bound to this session; null means global-only reads. */
-  projectId: string | null;
+  /**
+   * Project bound to this session, read at each call: a session that promotes
+   * from an unattached start widens its scope without re-composing. Null means
+   * global-only reads.
+   */
+  projectId: () => string | null;
   prefix?: string;
-  /** Scopes `query`/`getById` may read by default. */
-  readScopes?: MemoryScope[];
+  /**
+   * Fixed scope set for a reader that spans projects (the meta-runner); absent
+   * means the session's own project.
+   */
+  readScopes?: readonly MemoryScope[];
   now?: () => string;
   defaultLimit?: number;
 }
@@ -90,7 +97,6 @@ let processWriteTail: Promise<unknown> = Promise.resolve();
 export class BlobMemoryProvider implements MemoryProvider {
   private readonly options: BlobMemoryProviderOptions;
   private readonly prefix: string;
-  private readonly readScopes: MemoryScope[];
   private readonly now: () => string;
   /** Session → project resolutions; a null means "does not belong". */
   private readonly sessionProjectCache = new Map<string, string | null>();
@@ -98,9 +104,15 @@ export class BlobMemoryProvider implements MemoryProvider {
   constructor(options: BlobMemoryProviderOptions) {
     this.options = options;
     this.prefix = options.prefix ?? DEFAULT_PREFIX;
-    this.readScopes =
-      options.readScopes ?? memoryScopesForProject(options.projectId);
     this.now = options.now ?? (() => nowRfc3339());
+  }
+
+  /** The scopes this reader may see, resolved per call. */
+  private scopes(): readonly MemoryScope[] {
+    return (
+      this.options.readScopes ??
+      memoryScopesForProject(this.options.projectId())
+    );
   }
 
   async getGlobalCore(): Promise<MemoryUnit[]> {
@@ -137,7 +149,7 @@ export class BlobMemoryProvider implements MemoryProvider {
   }
 
   async getById(id: string): Promise<MemoryUnit | null> {
-    for (const scope of this.readScopes) {
+    for (const scope of this.scopes()) {
       const state = await this.readState(scope);
       const record = findStoredUnit(state, id);
       if (record !== null) {
@@ -159,7 +171,7 @@ export class BlobMemoryProvider implements MemoryProvider {
     patch: MemoryPatch,
   ): Promise<MemoryPatchResult> {
     const ops = patch.ops;
-    const scopes = new Set<MemoryScope>(this.readScopes);
+    const scopes = new Set<MemoryScope>(this.scopes());
     for (const op of ops) {
       if (op.op === "put") {
         scopes.add(op.unit.scope);
