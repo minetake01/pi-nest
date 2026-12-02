@@ -12,12 +12,13 @@ import {
 
 /**
  * The one recipe for assembling a Pi session: an isolated settings view, a
- * resource loader that loads nothing from disk, an in-memory session, and the
- * host-supplied extensions. Every host that stands a Pi session up — the
- * node's live sessions, its startup probe, and the meta runner's clean
- * profile — goes through this function, so a change to isolation or binding
- * happens once. What differs per caller is passed in: the extensions, the
- * tool allowlist, the restored entries, and the model wiring.
+ * resource loader that loads no extensions or context files from disk, an
+ * in-memory session, and the host-supplied extensions. Every host that stands
+ * a Pi session up — the node's live sessions, its startup probe, and the meta
+ * runner's clean profile — goes through this function, so a change to
+ * isolation or binding happens once. What differs per caller is passed in: the
+ * extensions, the tool allowlist, whether the agent dir's prompt templates and
+ * skills are advertised, the restored entries, and the model wiring.
  */
 export interface AssembleSessionOptions {
   cwd: string;
@@ -33,6 +34,12 @@ export interface AssembleSessionOptions {
     model: NonNullable<CreateAgentSessionOptions["model"]>;
     thinkingLevel?: string;
   };
+  /**
+   * Load the agent-dir prompt templates and skills, which Pi exposes as slash
+   * commands. Project resources stay out: the project is not trusted here, so
+   * only the host's own agent directory contributes.
+   */
+  piResources?: boolean;
   sessionStartReason: "startup" | "resume";
 }
 
@@ -58,8 +65,9 @@ export async function assembleSession(
     settingsManager,
     noExtensions: true,
     noContextFiles: true,
-    noSkills: true,
-    noPromptTemplates: true,
+    ...(options.piResources === true
+      ? {}
+      : { noSkills: true, noPromptTemplates: true }),
     noThemes: true,
     extensionFactories: [...options.extensionFactories],
   });

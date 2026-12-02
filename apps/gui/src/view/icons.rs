@@ -85,3 +85,10 @@ pub static CHEVRON_DOWN: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M4.5 6.4L8 9.9L11.5 6.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+/// A paperclip, for attaching a file to the next prompt.
+pub static PAPERCLIP: Icon = Icon {
+    name: "pinest-paperclip",
+    view: 16.0,
+    body: r#"<path d="M10.6 4.1L5.2 9.5C4.1 10.6 4.1 12.3 5.2 13.4C6.3 14.5 8 14.5 9.1 13.4L13.3 9.2C14.1 8.4 14.1 7.1 13.3 6.3C12.5 5.5 11.2 5.5 10.4 6.3L6.8 9.9C6.45 10.25 6.45 10.8 6.8 11.15C7.15 11.5 7.7 11.5 8.05 11.15L11 8.2" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};

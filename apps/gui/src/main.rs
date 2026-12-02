@@ -53,6 +53,10 @@ fn scene_conversation(state: &mut app::AppState) {
     fixtures::apply_scene(state, "conversation");
 }
 
+fn scene_commands(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "commands");
+}
+
 fn scene_new_session(state: &mut app::AppState) {
     fixtures::apply_scene(state, "new-session");
 }
@@ -142,6 +146,7 @@ fn main() {
         ("settings-auth", scene_settings_auth),
         ("mixed", scene_mixed),
         ("conversation", scene_conversation),
+        ("commands", scene_commands),
         ("new-session", scene_new_session),
         ("proxy", scene_proxy),
         ("needs-human", scene_needs_human),

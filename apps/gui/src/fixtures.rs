@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::app::{AppState, Connection};
+use crate::app::{AppState, AttachmentKind, ComposerAttachment, Connection};
 use crate::config::Source;
 use crate::model::{
     CanonicalEvent, EventMeta, NeedsHumanInfo, NodeProbe, NodeProject, NodeRuntime, NodeSummary,
@@ -77,6 +77,35 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 .insert(node_id, crate::model::NodeModelsState::Loaded(listing));
         }
         "conversation" => conversation(state),
+        "commands" => {
+            conversation(state);
+            // The slash menu and attachment chips, as a session that has
+            // already heard its commands from the node would show them.
+            state.draft = rune::TextEdit::new("/");
+            state.draft.focused = true;
+            state.attachments.push(ComposerAttachment {
+                path: "C:\\work\\pinest\\notes.md".to_owned(),
+                name: "notes.md".to_owned(),
+                kind: AttachmentKind::Text("設計メモ".to_owned()),
+            });
+            if let Some(data) = state.selected_data_mut() {
+                data.apply_update(&json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [
+                        {
+                            "name": "review",
+                            "description": "変更をレビューする",
+                            "_meta": { "pi-nest/source": "prompt" }
+                        },
+                        {
+                            "name": "skill:triage",
+                            "description": "受信箱を整理する",
+                            "_meta": { "pi-nest/source": "skill" }
+                        }
+                    ]
+                }));
+            }
+        }
         "proxy" => proxy(state),
         "needs-human" => needs_human(state),
         "streaming" => streaming(state),

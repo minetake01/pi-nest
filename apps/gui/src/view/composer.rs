@@ -68,6 +68,9 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
         stack = stack.child(path_bar);
     }
 
+    if let Some(menu) = slash_menu(state, k) {
+        stack = stack.child(menu);
+    }
     stack = stack.child(composer_box(state, composer, k, layer));
 
     if let Some(error) = &composer.error {
@@ -76,6 +79,16 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
                 text(error)
                     .font(k.ty.small)
                     .color(k.c.danger.fg)
+                    .wrap_anywhere(),
+            ),
+        );
+    }
+    if let Some(notice) = &state.composer_notice {
+        stack = stack.child(
+            row().key("composer-notice").w_full().px(space::S2).child(
+                text(notice)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
                     .wrap_anywhere(),
             ),
         );
@@ -97,6 +110,7 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
         .h_full()
         .min_h(0.0)
         .fill(k.c.page)
+        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
         .child(header)
         .child(center)
 }
@@ -299,7 +313,8 @@ fn composer_box(
     layer: &mut Vec<El>,
 ) -> El {
     let can_send = !composer.creating && state.ws_ready() && composer.node_id.is_some();
-    let enabled = can_send && !state.draft.text.trim().is_empty();
+    let enabled =
+        can_send && (!state.draft.text.trim().is_empty() || !state.attachments.is_empty());
 
     let send_button = if composer.creating {
         row()
@@ -342,6 +357,8 @@ fn composer_box(
         .radius(radius::R2)
         .fill(k.c.layer_01)
         .border(size::HAIRLINE, k.c.border_base)
+        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
+        .on_key_preview(AppState::slash_key)
         .child(
             TextArea::new(&state.draft)
                 .plain()
@@ -355,12 +372,14 @@ fn composer_box(
                 .key("composer-draft")
                 .min_h(76.0),
         )
+        .child(attachment_row(state, k))
         .child(
             row()
                 .w_full()
                 .h(26.0)
                 .gap(space::S3)
                 .center_y()
+                .child(attach_button(state, k))
                 .child(model_picker(state, composer, k, layer))
                 .child(spacer())
                 .child(send_button),
@@ -565,4 +584,154 @@ pub fn chat_model_list(state: &AppState, k: &Kit) -> El {
         }
     }
     list
+}
+
+/// The files the next prompt will carry, as chips the user can take back off.
+/// This is the visible half of `@path`: the prompt itself gets Pi's own
+/// `<file name="…">` block or an image block.
+pub fn attachment_row(state: &AppState, k: &Kit) -> El {
+    let mut chips = row()
+        .key("composer-attachments")
+        .w_full()
+        .gap(space::S2)
+        .flex_wrap();
+    for (index, attachment) in state.attachments.iter().enumerate() {
+        chips = chips.child(
+            row()
+                .key(format!("attachment-{index}"))
+                .h(22.0)
+                .px(space::S2)
+                .gap(space::S1)
+                .center_y()
+                .radius(radius::R1)
+                .fill(k.c.layer_03)
+                .child(rune::icon(&icons::PAPERCLIP, 11.0).color(k.c.text_muted))
+                .child(
+                    text(attachment.name.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key(format!("attachment-remove-{index}"))
+                        .role("button")
+                        .label(format!("{} を外す", attachment.name))
+                        .w(16.0)
+                        .h(16.0)
+                        .center()
+                        .radius(radius::R1)
+                        .hover_fill(k.c.hover)
+                        .hit()
+                        .on_press(move |s: &mut AppState| s.remove_attachment(index))
+                        .child(text("×").font(k.ty.small).color(k.c.text_faint)),
+                ),
+        );
+    }
+    chips
+}
+
+/// The `+` button that sits immediately left of the model picker.
+pub fn attach_button(state: &AppState, k: &Kit) -> El {
+    row()
+        .key("attach-button")
+        .role("button")
+        .label("ファイルを添付")
+        .w(20.0)
+        .h(20.0)
+        .center()
+        .radius(radius::R1)
+        .hover_fill(k.c.hover)
+        .hit()
+        .disabled(!state.can_attach_files())
+        .on_press_tx(|s: &mut AppState, tx| s.pick_attachments(tx))
+        .child(rune::icon(&icons::PLUS, 13.0).color(k.c.text_muted))
+}
+
+/// The slash-command menu while the first line names a command. Pi's built-in
+/// terminal commands are not here; these are the extension commands, prompt
+/// templates and skills `prompt` itself accepts.
+pub fn slash_menu(state: &AppState, k: &Kit) -> Option<El> {
+    state.slash_prefix()?;
+    let candidates = state.slash_candidates();
+    let selected = state.slash_selected();
+    let mut menu = col()
+        .key("slash-menu")
+        .w_full()
+        .gap(0.0)
+        .radius(radius::R2)
+        .fill(k.c.layer_02)
+        .border(size::HAIRLINE, k.c.border_base)
+        .child(
+            row()
+                .w_full()
+                .h(24.0)
+                .px(space::S3)
+                .gap(space::S2)
+                .center_y()
+                .child(text("/ コマンド").font(k.ty.small).color(k.c.text_faint))
+                .child(spacer())
+                .child(
+                    text("↑↓ 選択 · Tab/Enter 決定 · Esc 閉じる")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
+                ),
+        );
+    if candidates.is_empty() {
+        let loaded = state
+            .selected_data()
+            .is_some_and(|data| data.commands_loaded);
+        menu = menu.child(
+            row().w_full().h(size::ROW).px(space::S3).center_y().child(
+                text(if loaded {
+                    "一致するコマンドがありません".to_owned()
+                } else {
+                    "一致するコマンドがありません（ノードのコマンドはまだ届いていません）"
+                        .to_owned()
+                })
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+            ),
+        );
+        return Some(menu);
+    }
+    for (index, command) in candidates.iter().enumerate() {
+        let name = command.name.clone();
+        let mut item = row()
+            .key(format!("slash-command:{}", command.name))
+            .role("button")
+            .label(format!("/{} {}", command.name, command.description))
+            .w_full()
+            .h(size::ROW)
+            .px(space::S3)
+            .gap(space::S2)
+            .center_y()
+            .fill(if index == selected {
+                k.c.pressed
+            } else {
+                k.c.layer_02
+            })
+            .hover_fill(k.c.hover)
+            .hit()
+            .on_press(move |s: &mut AppState| s.choose_slash_command(&name))
+            .child(
+                text(format!("/{}", command.name))
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base),
+            )
+            .child(spacer());
+        if !command.description.is_empty() {
+            item = item.child(
+                text(command.description.clone())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .truncate(),
+            );
+        }
+        if let Some(source) = command.source_label() {
+            item = item.child(text(source).font(k.ty.small).color(k.c.text_faint));
+        }
+        menu = menu.child(item);
+    }
+    Some(menu)
 }

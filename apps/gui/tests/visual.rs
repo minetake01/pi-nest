@@ -128,6 +128,18 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&conversation, "軌跡"));
     assert!(has(&conversation, "1 ターン"));
     assert!(!has(&conversation, "steering mode"));
+    assert!(has(&conversation, "ファイルを添付"));
+
+    // The composer carries files and Pi's slash commands: built-ins are the
+    // client's, and the node's prompts/skills join them once it has said them.
+    let commands = run_scene(&dir, "commands");
+    assert!(has(&commands, "notes.md"));
+    assert!(has(&commands, "×"));
+    assert!(has(&commands, "/ コマンド"));
+    assert!(has(&commands, "/model"));
+    assert!(has(&commands, "/review"));
+    assert!(has(&commands, "テンプレート"));
+    assert!(has(&commands, "スキル"));
 
     // Verdicts in the chat speak the record's words, not a mode label.
     let proxy = run_scene(&dir, "proxy");
@@ -175,6 +187,7 @@ fn scenes_have_the_expected_structure_and_text() {
         "opencode-go/deepseek-v4.1-flash（デフォルト）"
     ));
     assert!(has(&new_session, "送信"));
+    assert!(has(&new_session, "ファイルを添付"));
     // The first turn runs unattached: no hint line names the scratch directory
     // or the project path the session does not have yet.
     assert!(!has(&new_session, "一時ディレクトリで開始"));

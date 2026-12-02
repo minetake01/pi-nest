@@ -1080,6 +1080,7 @@ export class SessionRuntime {
         : { tools: this.deps.tools }),
       ...(input.entries === undefined ? {} : { entries: input.entries }),
       modelRuntime: this.deps.modelRuntime,
+      piResources: true,
       ...(initialModel === undefined ? {} : { initialModel }),
       sessionStartReason: input.reason,
     });

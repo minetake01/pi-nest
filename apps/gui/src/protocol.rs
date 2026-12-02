@@ -19,6 +19,7 @@ pub const SESSION_PROMPT: &str = "session/prompt";
 pub const SESSION_CANCEL: &str = "session/cancel";
 pub const SESSION_RESUME: &str = "session/resume";
 pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
+pub const SESSION_SET_TITLE: &str = "_session/set_title";
 
 pub const EVENT_NOTIFICATION: &str = "_hub/event";
 pub const SESSION_UPDATE: &str = "session/update";

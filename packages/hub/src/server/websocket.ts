@@ -206,6 +206,17 @@ function sessionConfigOptionsOf(
   return value.filter(isRecord) as Array<Record<string, unknown>>;
 }
 
+/** The slash commands a node returned with a session response. */
+function sessionAvailableCommandsOf(
+  result: Record<string, unknown>,
+): Array<Record<string, unknown>> | null {
+  const value = result["availableCommands"];
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value.filter(isRecord) as Array<Record<string, unknown>>;
+}
+
 /**
  * ACP-over-WebSocket relay. Nodes register outbound and UIs talk JSON-RPC 2.0
  * to the same endpoint. Standard ACP lifecycle requests are answered or routed
@@ -880,6 +891,9 @@ export class WebSocketRelay {
         ...(created.configOptions === null
           ? {}
           : { config_options: created.configOptions }),
+        ...(created.availableCommands === null
+          ? {}
+          : { available_commands: created.availableCommands }),
       }),
     );
   }
@@ -984,6 +998,9 @@ export class WebSocketRelay {
         ...(created.configOptions === null
           ? {}
           : { configOptions: created.configOptions }),
+        ...(created.availableCommands === null
+          ? {}
+          : { availableCommands: created.availableCommands }),
       }),
     );
   }
@@ -1212,6 +1229,8 @@ export class WebSocketRelay {
     generation: number;
     /** The node's model and thought-level selectors, when it advertises them. */
     configOptions: Array<Record<string, unknown>> | null;
+    /** The slash commands the session's prompt accepts, when advertised. */
+    availableCommands: Array<Record<string, unknown>> | null;
   }> {
     const outcome = await this.sendNodeRequest(
       nodeId,
@@ -1246,12 +1265,14 @@ export class WebSocketRelay {
       this.hub.nodes.rememberProject(nodeId, resolvedProjectId, resolvedCwd);
     }
     const configOptions = sessionConfigOptionsOf(result);
+    const availableCommands = sessionAvailableCommandsOf(result);
     return {
       sessionId,
       projectId: resolvedProjectId,
       cwd: resolvedCwd,
       generation,
       configOptions,
+      availableCommands,
     };
   }
 

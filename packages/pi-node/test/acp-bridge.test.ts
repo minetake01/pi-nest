@@ -29,11 +29,33 @@ function waitForResponse(
 }
 
 function fakeRuntime(): SessionRuntime {
+  const sourceInfo = { path: "/work/prompts/review.md", source: "local", scope: "project", origin: "top-level" };
   const agent = {
     subscribe() {
       return () => undefined;
     },
     messages: [],
+    extensionRunner: {
+      getRegisteredCommands() {
+        return [
+          {
+            invocationName: "deploy",
+            description: "Deploy the current project",
+            sourceInfo,
+          },
+        ];
+      },
+    },
+    promptTemplates: [
+      { name: "review", description: "Review a change", sourceInfo },
+    ],
+    resourceLoader: {
+      getSkills() {
+        return {
+          skills: [{ name: "triage", description: "Sort the inbox", sourceInfo }],
+        };
+      },
+    },
   };
   return {
     async create() {
@@ -83,7 +105,14 @@ describe("AcpBridge", () => {
         }),
       );
       expect(await waitForResponse(sent, 1)).toMatchObject({
-        result: { sessionId: "session-1" },
+        result: {
+          sessionId: "session-1",
+          availableCommands: [
+            { name: "deploy", description: "Deploy the current project" },
+            { name: "review", description: "Review a change" },
+            { name: "skill:triage", description: "Sort the inbox" },
+          ],
+        },
       });
 
       attachment.push(
@@ -94,6 +123,27 @@ describe("AcpBridge", () => {
       );
       expect(await waitForResponse(sent, 2)).toMatchObject({
         result: { stopReason: "end_turn" },
+      });
+      expect(
+        sent.find(
+          (message) =>
+            "method" in message &&
+            message.method === "session/update" &&
+            (message.params as { update?: { sessionUpdate?: string } } | undefined)
+              ?.update?.sessionUpdate === "available_commands_update",
+        ),
+      ).toMatchObject({
+        params: {
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [
+              { name: "deploy" },
+              { name: "review" },
+              { name: "skill:triage" },
+            ],
+          },
+        },
       });
 
       attachment.push(

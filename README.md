@@ -277,6 +277,12 @@ Hub は次の標準 ACP メソッドを自身で処理します。
   Hub のイベント列から復元します。
 - harness 専用 `agentDir` と `noContextFiles: true` を使い、ユーザーの
   `~/.pi/agent` 拡張やプロジェクトの `AGENTS.md` を勝手に混ぜません。
+- セッションの slash command は ACP の `available_commands_update` と
+  セッション応答で通知します。対象は harness `agentDir` の prompt template と
+  skill、および harness 拡張のコマンドです。プロジェクトの `.pi` リソースは
+  trust しないため読みません。GUI からの添付は、テキストを Pi の
+  `@file` と同じ `<file name="…">` ブロック、画像を ACP の image block と
+  して `session/prompt` に載せます。
 - `pluginFactoryFor(context)` でセッションごとに harness を組み立てます。
   `context` は `session_id` / `project_id` / `generation` / `git_head` /
   `reader` / `memory` / `proxy` / `steer` / `notify` を持ち、

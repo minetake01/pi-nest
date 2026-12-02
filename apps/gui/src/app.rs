@@ -5,6 +5,7 @@
 //! the transcript; `session/update` only drives a transient live overlay.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, FileDialogOptions, TextEdit, Tray, Tx, Waker};
@@ -163,6 +164,11 @@ enum Pending {
     SetConfigOption {
         session_id: String,
     },
+    /// `_session/set_title` from `/name`.
+    SetTitle {
+        session_id: String,
+        title: String,
+    },
     /// `_hub/nodes.set_defaults`.
     SetDefaults {
         node_id: String,
@@ -244,6 +250,26 @@ impl NewSessionComposer {
     }
 }
 
+/// A file the composer carries into its next prompt. Text files enter the
+/// prompt as Pi's `<file name="…">` block; images ride the prompt as ACP image
+/// blocks, exactly as Pi's own `@path` arguments do.
+#[derive(Clone, Debug)]
+pub enum AttachmentKind {
+    Text(String),
+    Image { data: String, mime_type: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct ComposerAttachment {
+    pub path: String,
+    pub name: String,
+    pub kind: AttachmentKind,
+}
+
+/// The Hub's WebSocket payload limit is 16 MiB. A single attachment this large
+/// is already past what a prompt should carry, so it is refused where picked.
+const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
+
 pub struct EvidenceDetail {
     pub event_id: String,
     pub quote: String,
@@ -296,7 +322,17 @@ pub struct AppState {
     pub data: HashMap<String, SessionData>,
     pub selected: Option<String>,
     pub draft: TextEdit,
+    /// Files waiting to go out with the next prompt, in the order added.
+    pub attachments: Vec<ComposerAttachment>,
+    /// Which slash-command row the arrow keys have reached.
+    pub slash_index: usize,
+    /// The draft a dismissed slash menu was dismissed for: typing again brings
+    /// the menu back, while the same text keeps it shut.
+    slash_dismissed: Option<String>,
     pub composer_error: Option<String>,
+    /// An informational answer to a built-in slash command, said in muted ink
+    /// rather than the error colour.
+    pub composer_notice: Option<String>,
     /// The session header's ⋯ menu.
     pub session_menu_open: bool,
     /// A resume the Hub could not place: the composer offers the online
@@ -444,7 +480,11 @@ impl AppState {
             data: HashMap::new(),
             selected: None,
             draft: TextEdit::new(""),
+            attachments: Vec::new(),
+            slash_index: 0,
+            slash_dismissed: None,
             composer_error: None,
+            composer_notice: None,
             session_menu_open: false,
             resume_needs_node: false,
             resume_prompt: None,
@@ -1069,6 +1109,9 @@ impl AppState {
                     return true;
                 };
                 self.finish_create_session(session_id.to_owned(), tx);
+                if let Some(data) = self.data.get_mut(session_id) {
+                    data.apply_commands(result.get("available_commands"));
+                }
                 true
             }
             Pending::Subscribe { session_id } => {
@@ -1113,6 +1156,7 @@ impl AppState {
             } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.error = None;
+                    data.apply_commands(result.get("availableCommands"));
                 }
                 if let Some(text) = retry_prompt {
                     self.send_prompt_text(&session_id, text, tx);
@@ -1148,19 +1192,31 @@ impl AppState {
                 true
             }
             Pending::SetConfigOption { session_id } => {
-                // The response carries the full option set; the picker's
-                // current value follows it rather than a local guess.
-                if let Some(options) = result.get("configOptions")
+                // The response carries the full option set; the model picker's
+                // current value follows the model option, not whichever option
+                // happens to be first (that is the thinking level).
+                if let Some(options) = result.get("configOptions").and_then(Value::as_array)
                     && let Some(current) = options
-                        .as_array()
-                        .and_then(|list| list.first())
-                        .and_then(|first| first.get("currentValue"))
-                        .and_then(|v| v.as_str())
+                        .iter()
+                        .find(|option| {
+                            option.get("id").and_then(Value::as_str) == Some("pi-nest/model")
+                        })
+                        .and_then(|option| option.get("currentValue"))
+                        .and_then(Value::as_str)
                     && let Some(data) = self.data.get_mut(&session_id)
                 {
                     data.model = Some(current.to_owned());
                 }
                 self.composer_error = None;
+                true
+            }
+            Pending::SetTitle { session_id, title } => {
+                if let Some(data) = self.data.get_mut(&session_id) {
+                    data.title_override = Some(title);
+                    data.derived_title = None;
+                }
+                self.composer_error = None;
+                self.sync_title(tx);
                 true
             }
             Pending::SetDefaults { node_id } => {
@@ -1288,8 +1344,12 @@ impl AppState {
                     .insert(node_id, crate::model::NodeModelsState::Failed(message));
             }
             Pending::SetConfigOption { session_id } => {
-                self.composer_error = Some(format!("モデルを変えられませんでした: {message}"));
+                self.composer_error = Some(format!("設定を変えられませんでした: {message}"));
                 let _ = session_id;
+            }
+            Pending::SetTitle { .. } => {
+                self.composer_error =
+                    Some(format!("セッション名を変えられませんでした: {message}"));
             }
             Pending::SetDefaults { .. } => {
                 self.settings_error = Some(format!("既定モデルを保存できませんでした: {message}"));
@@ -1985,7 +2045,10 @@ impl AppState {
                 );
             }
             Pending::SetConfigOption { .. } => {
-                self.composer_error = Some("モデルの変更がタイムアウトしました".to_owned());
+                self.composer_error = Some("設定の変更がタイムアウトしました".to_owned());
+            }
+            Pending::SetTitle { .. } => {
+                self.composer_error = Some("セッション名の変更がタイムアウトしました".to_owned());
             }
             Pending::SetDefaults { .. } => {
                 self.settings_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
@@ -2195,11 +2258,253 @@ impl AppState {
         }
     }
 
+    fn clear_command_draft(&mut self) {
+        self.draft = TextEdit::new("");
+        self.draft.focused = true;
+        self.slash_index = 0;
+        self.slash_dismissed = None;
+    }
+
+    /// The Pi slash commands the client answers itself. A name outside that
+    /// list is left to the node's prompt, which expands extension commands,
+    /// prompt templates, and skills.
+    fn run_builtin_command(&mut self, text: &str, tx: &mut Tx) -> bool {
+        let Some(rest) = text.trim().strip_prefix('/') else {
+            return false;
+        };
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default();
+        if !crate::model::builtin_slash_commands()
+            .iter()
+            .any(|command| command.name == name)
+        {
+            return false;
+        }
+        let args = parts.next().unwrap_or_default().trim().to_owned();
+        self.composer_notice = None;
+        let composing = self.screen == Screen::Composer;
+        let selected = self.selected.clone();
+        if composing && !matches!(name, "model" | "new" | "settings") {
+            self.composer_error = Some("このコマンドはセッション開始後に使えます".to_owned());
+            self.clear_command_draft();
+            return true;
+        }
+        match name {
+            "model" => {
+                if composing {
+                    if args.is_empty() {
+                        self.toggle_composer_model_menu();
+                    } else {
+                        let resolved = self
+                            .new_session
+                            .as_ref()
+                            .and_then(|composer| composer.node_id.as_deref())
+                            .and_then(|node_id| self.node_models_of(node_id))
+                            .and_then(|state| state.loaded())
+                            .and_then(|listing| {
+                                listing
+                                    .models
+                                    .iter()
+                                    .find(|model| {
+                                        model.id.eq_ignore_ascii_case(&args)
+                                            || model.name.eq_ignore_ascii_case(&args)
+                                    })
+                                    .map(|model| format!("{}/{}", model.provider, model.id))
+                            });
+                        match resolved {
+                            Some(value) => self.set_composer_model(Some(value)),
+                            None => {
+                                self.composer_error =
+                                    Some(format!("モデル『{args}』がノードの一覧にありません"));
+                            }
+                        }
+                    }
+                    self.clear_command_draft();
+                    return true;
+                }
+                let Some(session_id) = selected else {
+                    self.composer_error = Some("先にセッションを選んでください".to_owned());
+                    return true;
+                };
+                if self.data.get(&session_id).is_some_and(|data| data.closed) {
+                    self.composer_error =
+                        Some("このセッションは終了済みです（読み取り専用）".to_owned());
+                    return true;
+                }
+                if self
+                    .data
+                    .get(&session_id)
+                    .is_some_and(|data| data.is_running())
+                {
+                    self.composer_error = Some("実行中はモデルを変えられません".to_owned());
+                    return true;
+                }
+                if args.is_empty() {
+                    self.model_picker_open = Some(session_id.clone());
+                    if let Some(node_id) = self.model_picker_node() {
+                        self.request_node_models(node_id);
+                    }
+                } else {
+                    let resolved = self
+                        .data
+                        .get(&session_id)
+                        .and_then(|data| self.node_models_of(&data.summary.node_id))
+                        .and_then(|state| state.loaded())
+                        .and_then(|listing| {
+                            if args.contains('/') {
+                                Some(args.clone())
+                            } else {
+                                listing
+                                    .models
+                                    .iter()
+                                    .find(|model| {
+                                        model.id.eq_ignore_ascii_case(&args)
+                                            || model.name.eq_ignore_ascii_case(&args)
+                                    })
+                                    .map(|model| format!("{}/{}", model.provider, model.id))
+                            }
+                        });
+                    match resolved {
+                        Some(value) => self.set_session_config(&session_id, "pi-nest/model", value),
+                        None => {
+                            self.composer_error =
+                                Some(format!("モデル『{args}』がノードの一覧にありません"));
+                        }
+                    }
+                }
+            }
+            "thinking" => {
+                let Some(session_id) = selected else {
+                    self.composer_error = Some("先にセッションを選んでください".to_owned());
+                    return true;
+                };
+                if self
+                    .data
+                    .get(&session_id)
+                    .is_some_and(|data| data.is_running())
+                {
+                    self.composer_error = Some("実行中は思考レベルを変えられません".to_owned());
+                    return true;
+                }
+                if args.is_empty() {
+                    let current = self
+                        .data
+                        .get(&session_id)
+                        .and_then(|data| data.model.clone())
+                        .unwrap_or_else(|| "モデル不明".to_owned());
+                    let levels =
+                        self.data
+                            .get(&session_id)
+                            .and_then(|data| self.node_models_of(&data.summary.node_id))
+                            .and_then(|state| state.loaded())
+                            .and_then(|listing| {
+                                listing.models.iter().find(|model| {
+                                    format!("{}/{}", model.provider, model.id) == current
+                                })
+                            })
+                            .map(|model| model.thinking_levels.join(" / "))
+                            .unwrap_or_else(|| "現在のモデルでは設定できません".to_owned());
+                    self.composer_error = None;
+                    self.composer_notice =
+                        Some(format!("思考レベル: {levels}（/thinking <level>）"));
+                } else {
+                    self.set_session_config(&session_id, "pi-nest/thought_level", args);
+                }
+            }
+            "name" => {
+                let Some(session_id) = selected else {
+                    self.composer_error = Some("先にセッションを選んでください".to_owned());
+                    return true;
+                };
+                if args.is_empty() {
+                    let title = self
+                        .data
+                        .get(&session_id)
+                        .map(|data| data.display_title())
+                        .unwrap_or_default();
+                    self.composer_error = None;
+                    self.composer_notice = Some(format!("セッション名: {title}"));
+                } else {
+                    let id = self.send_request(
+                        protocol::SESSION_SET_TITLE,
+                        json!({ "sessionId": session_id, "title": args }),
+                        Pending::SetTitle {
+                            session_id: session_id.clone(),
+                            title: args,
+                        },
+                        Some(Duration::from_secs(20)),
+                    );
+                    if id.is_none() {
+                        self.composer_error = Some("Hub に接続していません".to_owned());
+                    }
+                }
+            }
+            "session" => {
+                let Some(session_id) = selected else {
+                    self.composer_error = Some("先にセッションを選んでください".to_owned());
+                    return true;
+                };
+                if let Some(data) = self.data.get(&session_id) {
+                    let cwd = data.cwd.clone().unwrap_or_else(|| "（未設定）".to_owned());
+                    self.composer_error = None;
+                    self.composer_notice = Some(format!(
+                        "{} · {} · {} turns · {} tokens · ${:.4}",
+                        data.display_title(),
+                        cwd,
+                        data.usage.turns,
+                        data.usage.total_tokens,
+                        data.usage.cost_usd,
+                    ));
+                }
+            }
+            "copy" => {
+                let Some(session_id) = selected else {
+                    self.composer_error = Some("先にセッションを選んでください".to_owned());
+                    return true;
+                };
+                let last = self.data.get(&session_id).and_then(|data| {
+                    data.items.iter().rev().find_map(|item| match &item.kind {
+                        crate::model::ItemKind::AssistantText { text, .. }
+                            if !text.trim().is_empty() =>
+                        {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    })
+                });
+                match last {
+                    Some(text) => {
+                        tx.copy(text);
+                        self.composer_error = None;
+                        self.composer_notice = Some("最後の応答をコピーしました".to_owned());
+                    }
+                    None => {
+                        self.composer_error = Some("コピーする応答がありません".to_owned());
+                    }
+                }
+            }
+            "new" => {
+                self.attachments.clear();
+                self.open_new_session(None);
+            }
+            "settings" => {
+                self.show_settings = true;
+            }
+            _ => return false,
+        }
+        self.clear_command_draft();
+        true
+    }
+
     pub fn send_current(&mut self, tx: &mut Tx) {
         let text = self.draft.text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
+        if text.starts_with('/') && self.run_builtin_command(&text, tx) {
+            return;
+        }
+        self.composer_notice = None;
         let Some(session_id) = self.selected.clone() else {
             self.composer_error = Some("先にセッションを選んでください".to_owned());
             return;
@@ -2217,42 +2522,74 @@ impl AppState {
         }
         let running = data.is_running();
         if running {
+            // Steering carries text only on this protocol; a file cannot ride
+            // with it, and silently dropping the attachment would lose work.
+            if !self.attachments.is_empty() {
+                self.composer_error = Some("実行中の介入にはファイルを添付できません".to_owned());
+                return;
+            }
             self.send_steer_text(&session_id, text, tx);
         } else {
-            self.send_prompt_text(&session_id, text, tx);
+            let attachments = std::mem::take(&mut self.attachments);
+            self.send_prompt_attachments(&session_id, text, attachments, tx);
         }
     }
 
     fn send_prompt_text(&mut self, session_id: &str, text: String, tx: &mut Tx) {
+        self.send_prompt_attachments(session_id, text, Vec::new(), tx);
+    }
+
+    fn send_prompt_attachments(
+        &mut self,
+        session_id: &str,
+        text: String,
+        attachments: Vec<ComposerAttachment>,
+        tx: &mut Tx,
+    ) {
+        let (body, blocks) = compose_prompt(&text, &attachments);
+        let title = if text.is_empty() {
+            attachments
+                .iter()
+                .map(|attachment| format!("@{}", attachment.name))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            text.clone()
+        };
         let data = self.ensure_data(session_id);
-        data.derive_title(&text);
+        if !title.is_empty() {
+            data.derive_title(&title);
+        }
         data.clear_needs_human();
         data.summary.needs_human = false;
         data.summary.status = "active".to_owned();
-        data.push_pending_user(text.clone(), false);
+        data.push_pending_user(body.clone(), false);
         data.running = true;
         self.draft = TextEdit::new("");
         self.draft.focused = true;
         self.composer_error = None;
         let params = json!({
             "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": text }]
+            "prompt": blocks
         });
         let id = self.send_request(
             protocol::SESSION_PROMPT,
             params,
             Pending::Prompt {
                 session_id: session_id.to_owned(),
-                text: text.clone(),
+                text: body.clone(),
             },
             None,
         );
         if id.is_none() {
             if let Some(data) = self.data.get_mut(session_id) {
-                data.remove_pending_user(&text, false);
+                data.remove_pending_user(&body, false);
                 data.running = false;
             }
             self.restore_draft(&text);
+            if !attachments.is_empty() {
+                self.attachments = attachments;
+            }
         } else if let Some(data) = self.data.get_mut(session_id) {
             data.pending_prompt = id;
             self.sync_title(tx);
@@ -2298,6 +2635,195 @@ impl AppState {
         if self.draft.text.trim().is_empty() {
             self.draft = TextEdit::new(text);
             self.draft.focused = true;
+        }
+    }
+
+    /// Whether the screen in front of the user has a composer that can carry
+    /// files: the new-session screen, or a live session's chat.
+    pub fn can_attach_files(&self) -> bool {
+        match self.screen {
+            Screen::Composer => self.new_session.is_some(),
+            Screen::Session => {
+                self.session_tab == SessionTab::Chat
+                    && self.selected_data().is_some_and(|data| !data.closed)
+            }
+            Screen::Ops => false,
+        }
+    }
+
+    /// Reads each path now: an unreadable file or an oversized one is said at
+    /// the moment it is picked, not after the user believes it was attached.
+    pub fn attach_files(&mut self, paths: &[PathBuf]) {
+        if !self.can_attach_files() {
+            self.composer_error = Some("この画面ではファイルを添付できません".to_owned());
+            return;
+        }
+        let mut errors = Vec::new();
+        for path in paths {
+            let key = path.display().to_string();
+            if self
+                .attachments
+                .iter()
+                .any(|attachment| attachment.path == key)
+            {
+                continue;
+            }
+            match read_attachment(path) {
+                Ok(attachment) => self.attachments.push(attachment),
+                Err(error) => errors.push(error),
+            }
+        }
+        if !errors.is_empty() {
+            self.composer_error = Some(errors.join("\n"));
+        } else if !self.attachments.is_empty() {
+            self.composer_error = None;
+        }
+        self.draft.focused = true;
+    }
+
+    pub fn pick_attachments(&mut self, tx: &mut Tx) {
+        if !self.can_attach_files() {
+            self.composer_error = Some("この画面ではファイルを添付できません".to_owned());
+            return;
+        }
+        tx.open_files(
+            FileDialogOptions {
+                title: "添付するファイルを選択".to_owned(),
+                ..FileDialogOptions::default()
+            },
+            |s: &mut AppState, result, _tx| match result {
+                Ok(Some(paths)) => s.attach_files(&paths),
+                Ok(None) => {}
+                Err(error) => {
+                    s.composer_error = Some(format!("ファイル選択を開けませんでした: {}", error.0));
+                }
+            },
+        );
+    }
+
+    pub fn remove_attachment(&mut self, index: usize) {
+        if index < self.attachments.len() {
+            self.attachments.remove(index);
+            self.draft.focused = true;
+        }
+    }
+
+    /// The command-name prefix being typed on the first line, or `None` while
+    /// the draft is not in a slash command name. Pi only offers its command
+    /// menu on the first line and before the first space.
+    pub fn slash_prefix(&self) -> Option<String> {
+        if self.screen == Screen::Ops {
+            return None;
+        }
+        if self.slash_dismissed.as_deref() == Some(self.draft.text.as_str()) {
+            return None;
+        }
+        let first = self.draft.text.lines().next().unwrap_or_default();
+        let rest = first.trim_start().strip_prefix('/')?;
+        if rest.chars().any(char::is_whitespace) {
+            return None;
+        }
+        Some(rest.to_lowercase())
+    }
+
+    pub fn slash_candidates(&self) -> Vec<crate::model::SlashCommand> {
+        let Some(prefix) = self.slash_prefix() else {
+            return Vec::new();
+        };
+        let mut candidates = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for command in crate::model::builtin_slash_commands() {
+            if !seen.insert(command.name.clone()) {
+                continue;
+            }
+            if command.name.to_lowercase().starts_with(&prefix) {
+                candidates.push(command);
+            }
+        }
+        if self.screen == Screen::Session
+            && let Some(data) = self.selected_data()
+        {
+            for command in &data.commands {
+                if !seen.insert(command.name.clone()) {
+                    continue;
+                }
+                if command.name.to_lowercase().starts_with(&prefix) {
+                    candidates.push(command.clone());
+                }
+            }
+        }
+        candidates
+    }
+
+    /// The row the arrow keys and Enter act on, clamped to the filtered list.
+    pub fn slash_selected(&self) -> usize {
+        let count = self.slash_candidates().len();
+        if count == 0 {
+            0
+        } else {
+            self.slash_index % count
+        }
+    }
+
+    pub fn move_slash_selection(&mut self, delta: isize) {
+        let count = self.slash_candidates().len();
+        if count == 0 {
+            return;
+        }
+        let current = self.slash_index % count;
+        self.slash_index = (current as isize + delta).rem_euclid(count as isize) as usize;
+    }
+
+    pub fn choose_slash_command(&mut self, name: &str) {
+        self.draft = TextEdit::new(format!("/{name} "));
+        self.draft.focused = true;
+        self.draft.set_caret(self.draft.text.len());
+        self.slash_index = 0;
+        self.slash_dismissed = None;
+    }
+
+    pub fn dismiss_slash_menu(&mut self) {
+        self.slash_dismissed = Some(self.draft.text.clone());
+    }
+
+    pub fn accept_slash_selection(&mut self) {
+        let name = self
+            .slash_candidates()
+            .get(self.slash_selected())
+            .map(|command| command.name.clone());
+        if let Some(name) = name {
+            self.choose_slash_command(&name);
+        }
+    }
+
+    /// Keys the slash menu owns while it is open. A consumed key never reaches
+    /// the text field, so Up/Down move the menu rather than the caret.
+    pub fn slash_key(state: &mut AppState, event: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+        if state.slash_prefix().is_none() {
+            return false;
+        }
+        match event.key {
+            rune::Key::Escape => {
+                state.dismiss_slash_menu();
+                true
+            }
+            rune::Key::Up => {
+                state.move_slash_selection(-1);
+                true
+            }
+            rune::Key::Down => {
+                state.move_slash_selection(1);
+                true
+            }
+            rune::Key::Tab => {
+                state.accept_slash_selection();
+                true
+            }
+            rune::Key::Enter if !event.mods.shift => {
+                state.accept_slash_selection();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2661,7 +3187,7 @@ impl AppState {
             return;
         };
         let text = self.draft.text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             dialog.error = Some("最初のメッセージを入力してください".to_owned());
             return;
         }
@@ -2707,6 +3233,11 @@ impl AppState {
     /// session is created and the text goes on it; a failure returns the text
     /// to the composer.
     pub fn send_composer(&mut self, tx: &mut Tx) {
+        let text = self.draft.text.trim().to_owned();
+        if text.starts_with('/') && self.run_builtin_command(&text, tx) {
+            return;
+        }
+        self.composer_notice = None;
         self.create_session();
         let _ = tx;
     }
@@ -2735,9 +3266,10 @@ impl AppState {
         self.next_sessions_poll = self.now;
         self.select_session(session_id.clone(), tx);
         let text = self.draft.text.trim().to_owned();
-        if !text.is_empty() {
+        let attachments = std::mem::take(&mut self.attachments);
+        if !text.is_empty() || !attachments.is_empty() {
             self.draft = TextEdit::new("");
-            self.send_prompt_text(&session_id, text, tx);
+            self.send_prompt_attachments(&session_id, text, attachments, tx);
         }
     }
 
@@ -3199,14 +3731,21 @@ impl AppState {
             return;
         };
         self.model_picker_open = None;
+        self.set_session_config(&session_id, "pi-nest/model", model);
+    }
+
+    fn set_session_config(&mut self, session_id: &str, config_id: &str, value: String) {
+        self.composer_error = None;
         self.send_request(
             protocol::SESSION_SET_CONFIG_OPTION,
             json!({
                 "sessionId": session_id,
-                "configId": "pi-nest/model",
-                "value": model,
+                "configId": config_id,
+                "value": value,
             }),
-            Pending::SetConfigOption { session_id },
+            Pending::SetConfigOption {
+                session_id: session_id.to_owned(),
+            },
             Some(Duration::from_secs(30)),
         );
     }
@@ -3529,6 +4068,115 @@ fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
+fn image_mime(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Reads a file as the first half of Pi's `@path` argument: an image becomes
+/// an image block, anything else its text under `<file name="…">`.
+fn read_attachment(path: &Path) -> Result<ComposerAttachment, String> {
+    let display = path.display().to_string();
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("{display}: 読み取れません ({error})"))?;
+    if !metadata.is_file() {
+        return Err(format!("{display}: ファイルではありません"));
+    }
+    if metadata.len() > MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "{display}: 大きすぎます（{} MB まで）",
+            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("{display}: 読み取れません ({error})"))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file")
+        .to_owned();
+    let kind = match image_mime(path) {
+        Some(mime_type) => AttachmentKind::Image {
+            data: base64_encode(&bytes),
+            mime_type: mime_type.to_owned(),
+        },
+        None => AttachmentKind::Text(String::from_utf8_lossy(&bytes).into_owned()),
+    };
+    Ok(ComposerAttachment {
+        path: display,
+        name,
+        kind,
+    })
+}
+
+/// The prompt Pi's own `@file` arguments produce: text files become
+/// `<file name="…">` blocks in the user text, images become ACP image blocks
+/// beside it. `<file>` blocks at the end keep a slash command on the first line.
+fn compose_prompt(text: &str, attachments: &[ComposerAttachment]) -> (String, Vec<Value>) {
+    let mut body = text.to_owned();
+    let mut images = Vec::new();
+    for attachment in attachments {
+        match &attachment.kind {
+            AttachmentKind::Text(content) => {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&format!(
+                    "<file name=\"{}\">\n{content}\n</file>",
+                    attachment.path
+                ));
+            }
+            AttachmentKind::Image { data, mime_type } => {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&format!("<file name=\"{}\"></file>", attachment.path));
+                images.push(json!({
+                    "type": "image",
+                    "data": data,
+                    "mimeType": mime_type,
+                }));
+            }
+        }
+    }
+    let mut blocks = vec![json!({ "type": "text", "text": body })];
+    blocks.extend(images);
+    (body, blocks)
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        out.push(ALPHABET[(first >> 2) as usize] as char);
+        out.push(ALPHABET[(((first & 0b11) << 4) | (second >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(((second & 0b1111) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(third & 0b111111) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppState")
@@ -3536,5 +4184,52 @@ impl std::fmt::Debug for AppState {
             .field("selected", &self.selected)
             .field("sessions", &self.sessions.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard_alphabet_and_padding() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn a_text_file_becomes_pis_file_block_and_an_image_a_block() {
+        let attachments = vec![
+            ComposerAttachment {
+                path: "C:/work/notes.md".to_owned(),
+                name: "notes.md".to_owned(),
+                kind: AttachmentKind::Text("hello".to_owned()),
+            },
+            ComposerAttachment {
+                path: "C:/work/shot.png".to_owned(),
+                name: "shot.png".to_owned(),
+                kind: AttachmentKind::Image {
+                    data: "aGVsbG8=".to_owned(),
+                    mime_type: "image/png".to_owned(),
+                },
+            },
+        ];
+        let (body, blocks) = compose_prompt("read these", &attachments);
+        assert_eq!(
+            body,
+            "read these\n<file name=\"C:/work/notes.md\">\nhello\n</file>\n<file name=\"C:/work/shot.png\"></file>"
+        );
+        assert_eq!(blocks[0], json!({ "type": "text", "text": body }));
+        assert_eq!(
+            blocks[1],
+            json!({
+                "type": "image",
+                "data": "aGVsbG8=",
+                "mimeType": "image/png"
+            })
+        );
     }
 }

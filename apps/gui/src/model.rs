@@ -143,6 +143,84 @@ pub struct NodeAuthInfo {
     pub source: Option<String>,
 }
 
+/// One slash command the session's prompt accepts, as ACP's
+/// `available_commands_update` names it. Built-in terminal commands are not
+/// here: Pi handles those in its editor, not through `prompt`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+impl SlashCommand {
+    /// The origin as a short word the menu can show beside the description.
+    pub fn source_label(&self) -> Option<&'static str> {
+        match self.source.as_deref() {
+            Some("extension") => Some("拡張"),
+            Some("prompt") => Some("テンプレート"),
+            Some("skill") => Some("スキル"),
+            Some("builtin") => Some("組み込み"),
+            _ => None,
+        }
+    }
+}
+
+/// The Pi slash commands the client itself answers, because they operate the
+/// editor or the session rather than the model. The node supplies the rest:
+/// extension commands, prompt templates, and skills.
+pub fn builtin_slash_commands() -> Vec<SlashCommand> {
+    [
+        ("model", "モデルを切り替える（引数なしで一覧）"),
+        ("thinking", "思考レベルを設定する"),
+        ("name", "セッション名を設定・表示する"),
+        ("session", "現在のセッション情報を表示する"),
+        ("new", "新しいセッションを開始する"),
+        ("settings", "設定を開く"),
+        ("copy", "最後の応答をコピーする"),
+    ]
+    .into_iter()
+    .map(|(name, description)| SlashCommand {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        source: Some("builtin".to_owned()),
+    })
+    .collect()
+}
+
+/// Reads the `availableCommands` field of a session response or update.
+/// A shape the client cannot read is an error, not an empty list: an empty
+/// list would read as "this session has no commands".
+pub fn parse_slash_commands(value: &Value) -> Result<Vec<SlashCommand>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "availableCommands is not an array".to_owned())?;
+    let mut commands = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| "a slash command has no name".to_owned())?;
+        commands.push(SlashCommand {
+            name: name.to_owned(),
+            description: item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            source: item
+                .get("_meta")
+                .and_then(|meta| meta.get("pi-nest/source"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    Ok(commands)
+}
+
 /// Where one node's model listing stands. Every view (chat picker, ops panel,
 /// settings) reads the same entry, keyed by node id, so an answer can never
 /// land in a slot nobody is reading.
@@ -1117,6 +1195,10 @@ pub struct SessionData {
     pub turn_usage: Vec<UsageTotals>,
     /// The model the last recorded turn ran on.
     pub model: Option<String>,
+    /// The slash commands the session's prompt accepts, and whether the node
+    /// has said yet (an older node never does).
+    pub commands: Vec<SlashCommand>,
+    pub commands_loaded: bool,
     /// Who may write the session, as the Hub last reported it.
     pub ownership: Option<SessionOwnership>,
     /// `entry` events whose payload was offloaded to a blob, keyed by event id.
@@ -1231,10 +1313,22 @@ impl SessionData {
             usage: UsageTotals::default(),
             turn_usage: Vec::new(),
             model: None,
+            commands: Vec::new(),
+            commands_loaded: false,
             ownership: None,
             offloaded: HashMap::new(),
             tool_finished: HashMap::new(),
             raw: HashMap::new(),
+        }
+    }
+
+    pub fn apply_commands(&mut self, value: Option<&Value>) {
+        let Some(value) = value else {
+            return;
+        };
+        if let Ok(commands) = parse_slash_commands(value) {
+            self.commands = commands;
+            self.commands_loaded = true;
         }
     }
 
@@ -2308,6 +2402,15 @@ impl SessionData {
                     self.running = true;
                 }
             }
+            "available_commands_update" => {
+                let Some(commands) = update.get("availableCommands") else {
+                    return;
+                };
+                if let Ok(commands) = parse_slash_commands(commands) {
+                    self.commands = commands;
+                    self.commands_loaded = true;
+                }
+            }
             "tool_call" => {
                 let id = update
                     .get("toolCallId")
@@ -3187,6 +3290,34 @@ mod tests {
             }
             other => panic!("expected the memory core line, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn available_commands_replace_the_menu_list() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        data.apply_update(&json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {
+                    "name": "review",
+                    "description": "Review a change",
+                    "_meta": { "pi-nest/source": "prompt" }
+                },
+                { "name": "deploy", "description": "" }
+            ]
+        }));
+        assert!(data.commands_loaded);
+        assert_eq!(data.commands.len(), 2);
+        assert_eq!(data.commands[0].name, "review");
+        assert_eq!(data.commands[0].source_label(), Some("テンプレート"));
+        assert_eq!(data.commands[1].source_label(), None);
+
+        data.apply_update(&json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{ "name": "only", "description": "" }]
+        }));
+        assert_eq!(data.commands.len(), 1);
+        assert_eq!(data.commands[0].name, "only");
     }
 
     #[test]

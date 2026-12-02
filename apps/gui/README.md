@@ -43,6 +43,21 @@ node directly.
 - Composer: `session/prompt` while idle, `_session/steering` while a turn is
   running, `session/cancel` via the Stop button. Enter sends, Shift+Enter adds a
   newline, and IME composition is respected.
+- Files: the `+` button left of the model picker or a drop adds files to the
+  next prompt. Text files ride
+  Pi's own `<file name="…">` block; png/jpeg/gif/webp images ride ACP image
+  blocks, which the node's Pi session resizes before the provider call. A
+  running turn refuses attachments because `_session/steering` carries text
+  only. Chips above the input remove a file before it is sent.
+- Slash commands: typing `/` on the first line opens the command list. The
+  client answers Pi's editor commands it can perform itself (`/model`,
+  `/thinking`, `/name`, `/session`, `/new`, `/settings`, `/copy`); the node
+  supplies extension commands, prompt templates, and skills through ACP's
+  `available_commands_update` and the session responses. Up/Down move, Tab or
+  Enter completes, Esc dismisses, and the selected command is sent as an
+  ordinary prompt, so Pi expands it exactly as it does in its terminal editor.
+  Built-in terminal-only commands that have no client counterpart are not
+  listed.
 - Model picker: the model line under the composer opens the owning node's
   model list, fetched through `_hub/nodes.models`; a choice rides the standard
   `session/set_config_option` and applies to that session only. A running turn

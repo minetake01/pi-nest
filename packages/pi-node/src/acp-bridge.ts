@@ -95,6 +95,47 @@ function toolContent(result: unknown): Array<Record<string, unknown>> {
   return blocks;
 }
 
+/**
+ * The slash commands the session's `prompt` accepts: extension commands,
+ * prompt templates, and skills. Built-in interactive commands (/model,
+ * /settings) are not included, because Pi only handles those in its terminal
+ * editor and would pass them to the model here.
+ */
+export function sessionAvailableCommands(
+  session: AgentSession,
+): Array<Record<string, unknown>> {
+  const extensions = session.extensionRunner
+    .getRegisteredCommands()
+    .map((command) => ({
+      name: command.invocationName,
+      description: command.description ?? "",
+      source: "extension",
+      sourceInfo: command.sourceInfo,
+    }));
+  const templates = session.promptTemplates.map((template) => ({
+    name: template.name,
+    description: template.description ?? "",
+    source: "prompt",
+    sourceInfo: template.sourceInfo,
+  }));
+  const skills = session.resourceLoader
+    .getSkills()
+    .skills.map((skill) => ({
+      name: `skill:${skill.name}`,
+      description: skill.description ?? "",
+      source: "skill",
+      sourceInfo: skill.sourceInfo,
+    }));
+  return [...extensions, ...templates, ...skills].map((command) => ({
+    name: command.name,
+    description: command.description,
+    _meta: {
+      "pi-nest/source": command.source,
+      "pi-nest/path": command.sourceInfo.path,
+    },
+  }));
+}
+
 function startLiveUpdates(
   session: AgentSession,
   notify: (update: unknown) => Promise<void>,
@@ -263,6 +304,7 @@ export class AcpBridge {
           sessionId: session.sessionId,
           cwd: session.cwd,
           configOptions: this.runtime.sessionConfigOptions(session.sessionId),
+          availableCommands: sessionAvailableCommands(session.agent),
           _meta: {
             "pi-nest/project_id": session.projectId,
             "pi-nest/generation": session.generation,
@@ -289,6 +331,12 @@ export class AcpBridge {
           session.sessionId,
           context.params.prompt as readonly PromptBlock[],
         );
+        // A command such as /reload can change the list between turns; the
+        // client hears the replacement while it is subscribed to this session.
+        await notify({
+          sessionUpdate: "available_commands_update",
+          availableCommands: sessionAvailableCommands(session.agent),
+        }).catch(() => undefined);
         return { stopReason: stopReason as AcpStopReason };
       } catch (error) {
         throw requestError(error);
@@ -476,6 +524,7 @@ export class AcpBridge {
           "pi-nest/generation": session.generation,
         },
         configOptions: this.runtime.sessionConfigOptions(session.sessionId),
+        availableCommands: sessionAvailableCommands(session.agent),
       };
     } catch (error) {
       throw requestError(error);

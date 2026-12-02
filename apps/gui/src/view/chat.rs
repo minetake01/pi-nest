@@ -24,6 +24,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
         .child(transcript(state, k))
         .child(composer(state, k))
         .child(under(state, k))
@@ -844,6 +845,8 @@ fn composer(state: &AppState, k: &Kit) -> El {
         .radius(radius::R2)
         .fill(k.c.layer_01)
         .border(size::HAIRLINE, k.c.border_base)
+        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
+        .on_key_preview(AppState::slash_key)
         .child(
             TextArea::new(&state.draft)
                 .plain()
@@ -859,12 +862,14 @@ fn composer(state: &AppState, k: &Kit) -> El {
                 // The drawing's .ph is a 40pt field above the bar.
                 .min_h(40.0),
         )
+        .child(crate::view::composer::attachment_row(state, k))
         .child(
             row()
                 .w_full()
                 .h(26.0)
                 .gap(space::S3)
                 .center_y()
+                .child(crate::view::composer::attach_button(state, k))
                 .child(model_button)
                 .child(spacer())
                 .child(button),
@@ -875,7 +880,11 @@ fn composer(state: &AppState, k: &Kit) -> El {
     // A send that could not go says why right under the box it came from,
     // and when the Hub could not pick a node to resume on, offers the ones
     // that are online.
-    let mut column = col().w(state.chat_width).gap(space::S2).child(box_);
+    let mut column = col().w(state.chat_width).gap(space::S2);
+    if let Some(menu) = crate::view::composer::slash_menu(state, k) {
+        column = column.child(menu);
+    }
+    column = column.child(box_);
     if let Some(error) = &state.composer_error {
         let mut line = row()
             .key("composer-error")
@@ -910,6 +919,16 @@ fn composer(state: &AppState, k: &Kit) -> El {
             }
         }
         column = column.child(line);
+    }
+    if let Some(notice) = &state.composer_notice {
+        column = column.child(
+            row().key("composer-notice").w_full().px(space::S2).child(
+                text(notice)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap_anywhere(),
+            ),
+        );
     }
     row().w_full().px(space::S5).justify_center().child(column)
 }
