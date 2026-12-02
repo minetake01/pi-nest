@@ -66,7 +66,8 @@ const MEMORY_UNIT_SCHEMA = Type.Object({
   }),
   content: Type.String({
     minLength: 1,
-    description: "Concise natural-language policy or domain decision (100-300 chars).",
+    description:
+      "Concise higher-level intent or standing principle (100-300 chars; not concrete past decisions or decision history).",
   }),
   sources: Type.Array(MEMORY_EVIDENCE_SCHEMA, { minItems: 1 }),
   supersedes: Type.Array(Type.String({ minLength: 1 }), {
