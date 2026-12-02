@@ -6,6 +6,7 @@ import {
 } from "@pi-nest/shared";
 import type {
   Grounding,
+  GroundingEvent,
   JudgeContext,
   Observation,
   ObserverJudge,
@@ -93,11 +94,11 @@ function formatEvents(
 
 function stage1Prompt(request: Stage1Request): string {
   return [
-    "Decide whether this moment shows one of these suspicious states:",
-    '- "contradiction": the agent is about to act against an explicit instruction or standing policy.',
-    '- "hesitation": the agent is re-deriving a decision that is already settled.',
-    '- "fork": a genuine, unresolved design decision that needs a human.',
-    'If none clearly applies, answer "none". Do not guess.',
+    "Decide whether the agent needs mid-flight intervention right now. Default to \"none\" when the agent is simply researching, reading files, drafting clarifying questions, or applying a decision the user already stated in User request.",
+    '- "contradiction": the agent is about to write code or run a command that directly violates an explicit user instruction or a standing policy.',
+    '- "hesitation": the agent is stuck re-debating or re-deriving a decision that is already settled, wasting turns.',
+    '- "fork": the agent is about to unilaterally implement an unapproved major architectural/product choice WITHOUT asking the user, or is blocked and looping. Do NOT choose "fork" while the agent is still gathering facts or preparing questions to ask the user.',
+    '- "none": normal progress, research, or applying an already-stated user decision.',
     "",
     "Standing global policies:",
     clip(request.core, 4000) || "(none)",
@@ -114,9 +115,9 @@ function stage2Prompt(request: Stage2Request): string {
     "You may only cite evidence from the candidates below. A quote must be copied exactly from a candidate text.",
     "",
     "Rules:",
-    "- Choose \"steer\" only when a candidate directly resolves the suspicion. Put the instruction in content and cite the exact evidence.",
-    "- Choose \"needs_human\" only for a true design fork that no candidate resolves. Give a short summary and optional options.",
-    "- Otherwise choose \"silent\" with no evidence.",
+    '- Choose "steer" only when a candidate directly resolves the suspicion. Put a concise instruction in content (in the same language as the user request) and cite the exact evidence.',
+    '- Choose "needs_human" only when the agent is about to unilaterally commit to an unapproved major design fork or is blocked/looping, and no candidate resolves it. Do NOT choose "needs_human" while the agent is still researching or preparing questions for the user. Write a concise summary and optional options in the user\'s language.',
+    '- Otherwise choose "silent" with no evidence.',
     "- unit_ids may only contain ids from the memory units below.",
     "",
     formatObservation(request.observation),
@@ -254,16 +255,99 @@ async function complete(
 const GATE_QUESTION = {
   type: "choice",
   instructions:
-    "Which suspicious state does this moment show? Choose none when nothing clearly applies.",
+    "Decide whether the agent needs mid-flight intervention right now. Default to none when the agent is simply researching, reading files, or applying an already-stated user decision.",
   criteria: {
-    none: "No clear contradiction, hesitation, or unresolved design fork.",
+    none: "Normal progress: reading code/docs to prepare a response, executing an approved plan, or applying a decision the user already stated in user_request. Even if the thinking discusses trade-offs while researching before answering the user, choose none.",
     contradiction:
-      "The agent is about to act against an explicit instruction or standing policy.",
+      "The agent is about to write code or run a command that directly violates an explicit user instruction or a standing policy in standing_policies (e.g., adding a silent fallback instead of Fail-Fast, or adding unrequested backward compatibility).",
     hesitation:
-      "The agent is re-deriving a decision that is already settled.",
-    fork: "A genuine, unresolved design decision that needs a human.",
+      "The agent is stuck re-debating or re-deriving a policy/decision that was already settled earlier, wasting turns.",
+    fork: "The agent is about to commit to and implement an unapproved major architectural/product choice WITHOUT asking the user, or is completely blocked and looping on an unresolved fork. Do NOT choose fork while the agent is still gathering facts or drafting clarifying questions to ask the user.",
   },
 } as const;
+
+const RERANK_MAX_CANDIDATES = 8;
+
+async function decisionRerank(
+  query: string,
+  candidates: readonly GroundingEvent[],
+  context: JudgeContext,
+  gate: LlmObserverJudgeOptions["gate"],
+): Promise<GroundingEvent[]> {
+  if (candidates.length === 0) {
+    return [];
+  }
+  const apiKey = await context.modelRegistry.getApiKeyForProvider(
+    gate.provider,
+  );
+  if (apiKey === undefined || apiKey.length === 0) {
+    return [...candidates];
+  }
+  const slice = candidates.slice(0, RERANK_MAX_CANDIDATES);
+  const url = gate.decisionUrl ?? decisionEndpoint(gate.provider);
+  const questions: Record<
+    string,
+    { type: "choice"; instructions: string; criteria: Record<string, string> }
+  > = {};
+  for (let index = 0; index < slice.length; index += 1) {
+    questions[`c${index}`] = {
+      type: "choice",
+      instructions: `Is candidate c${index} relevant to grounding or answering the query?`,
+      criteria: {
+        high: "Directly answers, constrains, or grounds the query.",
+        medium: "Partially related background context.",
+        none: "Not relevant to the query.",
+      },
+    };
+  }
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: gate.id,
+      state: {
+        query: clip(query, 600),
+        candidates: slice.map((candidate, index) => ({
+          key: `c${index}`,
+          event_id: candidate.event_id,
+          text: clip(candidate.text, 400),
+        })),
+      },
+      questions,
+    }),
+    signal: context.signal,
+  });
+  if (!response.ok) {
+    return [...candidates];
+  }
+  const body = (await response.json()) as {
+    answers?: Record<
+      string,
+      { choice?: string; probabilities?: Record<string, number> }
+    >;
+  };
+  const scored: Array<{ candidate: GroundingEvent; score: number }> = [];
+  for (let index = 0; index < slice.length; index += 1) {
+    const answer = body.answers?.[`c${index}`];
+    if (answer === undefined || answer.choice === "none") {
+      continue;
+    }
+    const pHigh =
+      answer.probabilities?.["high"] ?? (answer.choice === "high" ? 0.9 : 0);
+    const pMedium =
+      answer.probabilities?.["medium"] ??
+      (answer.choice === "medium" ? 0.4 : 0);
+    scored.push({
+      candidate: slice[index]!,
+      score: pHigh + 0.4 * pMedium,
+    });
+  }
+  scored.sort((left, right) => right.score - left.score);
+  return scored.map((entry) => entry.candidate);
+}
 
 /**
  * Stage 1 through the provider's System One decision endpoint. Decision models
@@ -425,5 +509,16 @@ export function createLlmObserverJudge(
           : {}),
       };
     },
+    ...(options.gate.decision === true
+      ? {
+          rerank(
+            query: string,
+            candidates: readonly GroundingEvent[],
+            context: JudgeContext,
+          ): Promise<GroundingEvent[]> {
+            return decisionRerank(query, candidates, context, options.gate);
+          },
+        }
+      : {}),
   };
 }

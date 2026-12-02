@@ -92,5 +92,18 @@ describe("classifyCommand", () => {
   it("does not fail closed when no target command is involved", () => {
     allowed("sh -c 'ls -la'");
     allowed("echo \"$(date)\"");
+    allowed("RUNE=$(echo ~/.cargo/git/checkouts/anomalyco-rune-*/); ls \"$RUNE\"");
+  });
+
+  it("allows single-quoted heredocs for non-release commands while failing closed on shell heredocs", () => {
+    allowed(
+      "git add -A && git commit -F - <<'EOF'\nSubject line\n\nBody with 'quotes' and $vars\nEOF",
+    );
+    blocked(
+      "git push origin main <<'EOF'\nignored\nEOF",
+      "git.push",
+    );
+    unverifiable("git commit -F - <<EOF\n$(git push)\nEOF");
+    unverifiable("sh <<'EOF'\ngit push origin main\nEOF");
   });
 });

@@ -36,6 +36,9 @@ function providerWith(overrides: Partial<MemoryProvider> = {}): MemoryProvider &
     async getGlobalCore() {
       return [coreUnit("unit-1", "Prefer explicit failures.")];
     },
+    async listActive() {
+      return [coreUnit("unit-1", "Prefer explicit failures.")];
+    },
     async query(params) {
       queries.push(params);
       return [];

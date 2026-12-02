@@ -16,6 +16,7 @@ import {
   type MemoryPatchResult,
   type MemoryProvider,
   type MemoryScope,
+  type MemoryUnit,
   type MetaMemoryOp,
   type MetaRunPayload,
   type MetaTurnSummary,
@@ -125,23 +126,57 @@ const NOOP_WRITER = {
  */
 const EMPTY_MODEL_RUNTIME = {} as never;
 
+function isPromptRelevantEvent(event: CanonicalEvent): boolean {
+  if (event.kind === "turn_usage") {
+    return false;
+  }
+  if (event.kind === "proxy_decision") {
+    const payload = event.payload as { decision?: unknown } | null;
+    if (payload?.decision === "silent") {
+      return false;
+    }
+  }
+  return true;
+}
+
 function buildPrompt(
   runId: string,
   events: readonly CanonicalEvent[],
   priorRuns: readonly CanonicalEvent[],
   projects: readonly Project[],
+  existingUnits: readonly MemoryUnit[],
 ): string {
+  const existingLines =
+    existingUnits.length === 0
+      ? ["(none)"]
+      : existingUnits.map(
+          (unit) =>
+            `- [${unit.scope}] ${unit.id}: ${unit.content.replace(/\s+/gu, " ").slice(0, 140)}`,
+        );
   const lines = [
     "<pi-nest-meta-run>",
     `Run id: ${runId}`,
     "You are the PiNest Scale 3 meta-runner. Review the events below and update durable memory and, only when justified, the harness repository.",
     "",
+    "Memory inclusion criteria (KEEP ONLY what prevents re-explanation or mid-flight correction in FUTURE sessions):",
+    "- Explicit user preferences, design decisions, priorities, or UI layout instructions.",
+    "- Rejected alternatives and why (Why not), so future sessions do not re-propose them.",
+    "- Non-obvious cross-repo or operational constraints/traps not visible from reading the code.",
+    "- Changes to existing policies (consolidate into one unit via `supersedes`).",
+    "",
+    "Memory exclusion criteria (DO NOT WRITE these to Memory):",
+    "- Implementation changelogs or code details readable from the repo / README / git log (function names, struct fields, test names, commit SHAs, file lists).",
+    "- One-off test/verification logs, debug hypotheses, or progress summaries.",
+    "- Temporary workarounds for harness/guard bugs.",
+    "- General programming literacy not specific to this user or project.",
+    "",
     "Rules:",
     "- The canonical event log is read-only. Use events_after, session_list, session_search, or session_read to inspect it; never invent event ids or quotes.",
-    "- Apply memory through memory_apply_patch. Every source quote must be an exact substring of the event's text projection, and stated_at must equal event.ts.",
+    "- Apply memory through memory_apply_patch (one scope per patch). Every source quote must be an exact substring of the event's text projection, and stated_at must equal event.ts.",
+    "- Check Existing active Memory units below before writing; consolidate via `supersedes` instead of creating duplicates, and keep each unit concise (100-300 chars).",
     "- Use a stable patch_id for this run so a cursor replay is a no-op.",
     "- Harness changes are allowed only inside the dedicated worktree via harness_write_file. The host commits, runs tests, and writes the Shadow comparison report after your turn.",
-    "- If no durable change is justified, do not call any write tool.",
+    "- If nothing meets the inclusion criteria, do not call any write tool.",
     "",
     `Projects: ${JSON.stringify(
       projects.map((project) => ({
@@ -149,6 +184,9 @@ function buildPrompt(
         name: project.name,
       })),
     )}`,
+    "",
+    "Existing active Memory units (consolidate with supersedes or retire stale ones):",
+    ...existingLines,
     "",
     "Previous runs (the runner's own records: context only, never a memory source):",
     ...(priorRuns.length === 0
@@ -340,10 +378,57 @@ export class MetaRunner {
     const startedAt = nowRfc3339();
     const first = work[0]!;
     const last = work[work.length - 1]!;
+
+    const quietWindowMs = this.config.quietWindowMs ?? 0;
+    if (quietWindowMs > 0) {
+      const activeSessions = await this.hub.listSessions({
+        status: "active",
+        limit: 1,
+      });
+      if (activeSessions.length > 0) {
+        return {
+          run_id: "none",
+          processed: 0,
+          cursor,
+          harness: null,
+        };
+      }
+      const hasSessionEnd = work.some((event) => event.kind === "session_end");
+      const lastTs = Date.parse(last.ts);
+      if (
+        !hasSessionEnd &&
+        work.length < this.config.batchSize &&
+        Number.isFinite(lastTs) &&
+        Date.now() - lastTs < quietWindowMs
+      ) {
+        return {
+          run_id: "none",
+          processed: 0,
+          cursor,
+          harness: null,
+        };
+      }
+    }
+
+    const promptWork = work.filter(isPromptRelevantEvent);
+    if (promptWork.length === 0) {
+      return {
+        run_id: "none",
+        processed: 0,
+        cursor: await this.hub.setCursor(
+          this.config.cursorName,
+          end.event_id,
+          cursor?.last_processed_event_id ?? null,
+        ),
+        harness: null,
+      };
+    }
+
     const runId = `meta-${first.seq ?? 0}-${last.seq ?? 0}`;
     const projects = await this.hub.listProjects();
     const memory = this.memoryFor(projects);
     const scopes = this.scopesFor(projects);
+    const existingUnits = await memory.listActive(scopes);
     const harness =
       this.config.harness === null
         ? undefined
@@ -356,11 +441,11 @@ export class MetaRunner {
     });
     const input: MetaAgentInput = {
       run_id: runId,
-      events: work,
+      events: promptWork,
       prior_runs: priorRuns,
       projects,
       toolset,
-      prompt: buildPrompt(runId, work, priorRuns, projects),
+      prompt: buildPrompt(runId, promptWork, priorRuns, projects, existingUnits),
     };
     const range: RunRange = {
       runId,

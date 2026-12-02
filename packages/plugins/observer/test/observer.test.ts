@@ -8,6 +8,7 @@ import {
   type HubReader,
   type MemoryProvider,
   type MemoryQuery,
+  type MemoryScope,
   type MemoryUnit,
   type ProxyDecisionPayload,
   type ProxyEventNotification,
@@ -234,6 +235,11 @@ class FakeMemory implements MemoryProvider {
 
   async getGlobalCore(): Promise<MemoryUnit[]> {
     return this.core;
+  }
+
+  async listActive(scopes: MemoryScope[]): Promise<MemoryUnit[]> {
+    this.queries.push({ scopes, query: "*" });
+    return this.units;
   }
 
   async query(params: MemoryQuery): Promise<MemoryUnit[]> {
@@ -915,6 +921,47 @@ describe("observer decisions", () => {
       ctx,
     );
     expect(judge.stage1Calls).toEqual([]);
+  });
+
+  it("suppresses rephrased needs_human until human input and records stage 1 duration", async () => {
+    let call = 0;
+    const judge = judgeWith({
+      stage1: async () => {
+        call += 1;
+        return call === 3
+          ? { signal: "none", reason: "decision model chose none (confidence 0.90)" }
+          : { signal: "fork", reason: "unresolved fork" };
+      },
+      stage2: async () => ({
+        decision: "needs_human",
+        reason: "needs choice",
+        summary: call === 1 ? "First wording of the fork" : "Completely rephrased wording of the fork",
+        evidence: [],
+        unit_ids: [],
+      }),
+    });
+    const { pi, proxy } = setup({ judge, mode: "active" });
+    const ctx = context();
+    await fire(pi, "session_start", {}, ctx);
+
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("step 1"), ctx);
+    await waitFor(() => proxy.needsHumans.length === 1);
+
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("step 2"), ctx);
+    await waitFor(() => proxy.decisions.length === 1);
+    expect(proxy.needsHumans).toHaveLength(1);
+    expect(proxy.decisions[0]).toMatchObject({
+      decision: "silent",
+      suppressed: "duplicate_fork",
+    });
+
+    await fire(pi, "input", { source: "interactive", text: "Go with option A" }, ctx);
+    await fire(pi, "turn_start", {}, ctx);
+    await fire(pi, "turn_end", turnEndEvent("step 3"), ctx);
+    await waitFor(() => proxy.decisions.length === 2);
+    expect(proxy.decisions[1]?.duration_ms).toBeTypeOf("number");
   });
 });
 

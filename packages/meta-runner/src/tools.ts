@@ -43,6 +43,49 @@ const EVENT_KIND_SCHEMA = Type.Union(
   EVENT_KINDS.map((kind) => Type.Literal(kind)),
 );
 
+const MEMORY_EVIDENCE_SCHEMA = Type.Object({
+  event_id: Type.String({ minLength: 1 }),
+  stated_at: Type.String({
+    minLength: 1,
+    description: "Must match the cited event's exact RFC3339 ts.",
+  }),
+  quote: Type.String({
+    minLength: 1,
+    description: "Exact substring of the cited event's text projection.",
+  }),
+});
+
+const MEMORY_UNIT_SCHEMA = Type.Object({
+  id: Type.String({
+    minLength: 1,
+    description: "Unique slug id for this memory unit.",
+  }),
+  scope: Type.String({
+    minLength: 1,
+    description: '"global" or "project:<project_id>"',
+  }),
+  content: Type.String({
+    minLength: 1,
+    description: "Concise natural-language policy or domain decision (100-300 chars).",
+  }),
+  sources: Type.Array(MEMORY_EVIDENCE_SCHEMA, { minItems: 1 }),
+  supersedes: Type.Array(Type.String({ minLength: 1 }), {
+    description: "Existing unit ids replaced by this unit (empty array if new).",
+  }),
+});
+
+const MEMORY_PATCH_OP_SCHEMA = Type.Union([
+  Type.Object({
+    op: Type.Literal("put"),
+    unit: MEMORY_UNIT_SCHEMA,
+  }),
+  Type.Object({
+    op: Type.Literal("retire"),
+    id: Type.String({ minLength: 1 }),
+    reason: Type.String({ minLength: 1 }),
+  }),
+]);
+
 export interface MetaToolsOptions {
   toolset: MetaToolset;
   logger?: (message: string) => void;
@@ -103,7 +146,7 @@ export function createMetaToolsExtension(
           "Apply one idempotent memory patch. Reusing a patch_id with the same operations is a no-op; reusing it with different operations is rejected.",
         parameters: Type.Object({
           patch_id: Type.String({ minLength: 1 }),
-          ops: Type.Array(Type.Unknown(), { minItems: 1 }),
+          ops: Type.Array(MEMORY_PATCH_OP_SCHEMA, { minItems: 1 }),
         }),
         async execute(_toolCallId, params) {
           const patch = parseMemoryPatch({

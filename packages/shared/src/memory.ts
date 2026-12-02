@@ -52,6 +52,7 @@ export interface MemoryPatchResult {
 
 export interface MemoryProvider {
   getGlobalCore(): Promise<MemoryUnit[]>;
+  listActive(scopes: MemoryScope[]): Promise<MemoryUnit[]>;
   query(params: MemoryQuery): Promise<MemoryUnit[]>;
   getById(id: string): Promise<MemoryUnit | null>;
   applyPatch(patch: MemoryPatch): Promise<MemoryPatchResult>;

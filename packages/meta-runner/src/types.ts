@@ -39,6 +39,11 @@ export interface MetaRunnerConfig {
   token: string;
   cursorName: string;
   intervalMs: number;
+  /**
+   * Minimum milliseconds of harness-wide quiet (no active turns and no new
+   * non-meta events) before running a batch. Undefined or 0 runs immediately.
+   */
+  quietWindowMs?: number;
   batchSize: number;
   turnTimeoutMs: number;
   stateDir: string;

@@ -7,6 +7,8 @@ import {
 export interface ObserverSessionState {
   consecutiveSteers: number;
   injectedKeys: Set<string>;
+  /** True once a needs_human has been issued since the latest human input. */
+  needsHumanIssued: boolean;
 }
 
 const PAGE_SIZE = 5000;
@@ -74,6 +76,7 @@ export function reconstructObserverState(
   const state: ObserverSessionState = {
     consecutiveSteers: 0,
     injectedKeys: new Set(),
+    needsHumanIssued: false,
   };
   const errors: string[] = [];
 
@@ -81,6 +84,11 @@ export function reconstructObserverState(
     if (isHumanInput(event)) {
       state.consecutiveSteers = 0;
       state.injectedKeys.clear();
+      state.needsHumanIssued = false;
+      continue;
+    }
+    if (event.kind === "needs_human") {
+      state.needsHumanIssued = true;
       continue;
     }
     if (event.kind === "proxy_decision") {
@@ -95,8 +103,11 @@ export function reconstructObserverState(
           // decisions add to the dedupe set so a restart does not repeat the
           // same would-be steer, but they must not consume the active budget.
         }
-        if (payload.decision === "needs_human" && payload.summary !== undefined) {
-          state.injectedKeys.add(forkKey(payload.summary));
+        if (payload.decision === "needs_human") {
+          state.needsHumanIssued = true;
+          if (payload.summary !== undefined) {
+            state.injectedKeys.add(forkKey(payload.summary));
+          }
         }
       } catch (error) {
         errors.push(

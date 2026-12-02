@@ -18,7 +18,7 @@ import {
   type MemoryScope,
   type MemoryUnit,
 } from "@pi-nest/shared";
-import { memoryMatchScore } from "./retrieval.js";
+import { rankMemoryUnits } from "./retrieval.js";
 import {
   activeUnits,
   compareStoredUnits,
@@ -120,23 +120,37 @@ export class BlobMemoryProvider implements MemoryProvider {
     return activeUnits(state);
   }
 
+  async listActive(scopes: MemoryScope[]): Promise<MemoryUnit[]> {
+    const unique = [...new Set(scopes)];
+    const states = await Promise.all(
+      unique.map((scope) => this.readState(scope)),
+    );
+    const records: StoredMemoryUnit[] = [];
+    for (const state of states) {
+      for (const record of state.units) {
+        if (record.superseded_by === null) {
+          records.push(record);
+        }
+      }
+    }
+    records.sort(compareStoredUnits);
+    return records.map((record) => record.unit);
+  }
+
   async query(params: MemoryQuery): Promise<MemoryUnit[]> {
     const scopes = [...new Set(params.scopes)];
     const states = await Promise.all(
       scopes.map((scope) => this.readState(scope)),
     );
-    const matches: Array<{ score: number; record: StoredMemoryUnit }> = [];
+    const active: StoredMemoryUnit[] = [];
     for (const state of states) {
       for (const record of state.units) {
-        if (record.superseded_by !== null) {
-          continue;
-        }
-        const score = memoryMatchScore(record.unit, params.query);
-        if (score > 0) {
-          matches.push({ score, record });
+        if (record.superseded_by === null) {
+          active.push(record);
         }
       }
     }
+    const matches = rankMemoryUnits(active, params.query);
     matches.sort((left, right) => {
       if (left.score !== right.score) {
         return right.score - left.score;

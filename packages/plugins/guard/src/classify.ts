@@ -11,7 +11,7 @@ export const GUARD_PROBE_COMMAND = "sh -c 'git push'";
 const ALLOW: GuardClassification = { kind: "allow" };
 
 const TARGET_WORD =
-  /(^|[^A-Za-z0-9_.-])(git|npm|pnpm|yarn|bun|gh)([^A-Za-z0-9_.-]|$)/i;
+  /(^|[^A-Za-z0-9_.-])(git|npm|pnpm|yarn|bun|gh)([^A-Za-z0-9_.\-/\\]|$)/i;
 
 const EMPTY: ReadonlySet<string> = new Set<string>();
 
@@ -228,6 +228,8 @@ interface ParsedCommand {
   segments: string[][];
   dynamic: boolean;
   balanced: boolean;
+  /** Bodies of single-quoted heredocs (`<<'EOF'`), which perform no shell expansion. */
+  heredocBodies: string[];
 }
 
 function isDynamicStart(command: string, index: number): boolean {
@@ -248,18 +250,25 @@ function isDynamicStart(command: string, index: number): boolean {
   return false;
 }
 
+const QUOTED_HEREDOC = /^<<(-?)[ \t]*'([^'\r\n]+)'/;
+
 /**
  * Minimal shell lexer. It is deliberately conservative: quoting, escapes, and
- * segment separators are understood, while command substitution and heredocs
- * are reported so the caller can fail closed.
+ * segment separators are understood, while command substitution and unquoted
+ * heredocs are reported so the caller can fail closed. Single-quoted heredocs
+ * (`<<'EOF'`) perform no shell expansion, so their body is skipped without
+ * marking the command dynamic (and still inspected if fed to a shell).
  */
 function parseCommand(command: string): ParsedCommand {
   const segments: string[][] = [];
+  const heredocBodies: string[] = [];
+  const pendingHeredocs: Array<{ tag: string; stripTabs: boolean }> = [];
   let tokens: string[] = [];
   let token = "";
   let hasToken = false;
   let quote: "'" | "\"" | null = null;
   let dynamic = false;
+  let balanced = true;
 
   const finishToken = (): void => {
     if (hasToken) {
@@ -330,13 +339,55 @@ function parseCommand(command: string): ParsedCommand {
       finishToken();
       continue;
     }
-    if (char === "\n" || char === ";" || char === "|" || char === "&") {
+    if (char === "\n") {
+      finishSegment();
+      while (pendingHeredocs.length > 0) {
+        const doc = pendingHeredocs.shift()!;
+        const bodyLines: string[] = [];
+        let closed = false;
+        let cursor = index + 1;
+        while (cursor <= command.length) {
+          const lineEnd = command.indexOf("\n", cursor);
+          const rawLine =
+            lineEnd < 0
+              ? command.slice(cursor)
+              : command.slice(cursor, lineEnd);
+          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+          const candidate = doc.stripTabs ? line.replace(/^\t+/, "") : line;
+          cursor = lineEnd < 0 ? command.length + 1 : lineEnd + 1;
+          if (candidate === doc.tag) {
+            closed = true;
+            break;
+          }
+          bodyLines.push(line);
+        }
+        heredocBodies.push(bodyLines.join("\n"));
+        index = Math.min(cursor - 1, command.length);
+        if (!closed) {
+          balanced = false;
+        }
+      }
+      continue;
+    }
+    if (char === ";" || char === "|" || char === "&") {
       finishSegment();
       const next = command[index + 1];
       if ((char === "|" || char === "&") && next === char) {
         index += 1;
       }
       continue;
+    }
+    if (char === "<" && command[index + 1] === "<") {
+      const match = QUOTED_HEREDOC.exec(command.slice(index));
+      if (match !== null) {
+        finishToken();
+        pendingHeredocs.push({
+          stripTabs: match[1] === "-",
+          tag: match[2]!,
+        });
+        index += match[0].length - 1;
+        continue;
+      }
     }
     if (isDynamicStart(command, index)) {
       dynamic = true;
@@ -345,7 +396,10 @@ function parseCommand(command: string): ParsedCommand {
     hasToken = true;
   }
   finishSegment();
-  return { segments, dynamic, balanced: quote === null };
+  if (pendingHeredocs.length > 0) {
+    balanced = false;
+  }
+  return { segments, dynamic, balanced: balanced && quote === null, heredocBodies };
 }
 
 function programName(token: string): string {
@@ -727,6 +781,20 @@ export function classifyCommand(command: string): GuardClassification {
     }
     if (result.kind === "unverifiable") {
       fallback = result;
+    }
+  }
+  if (parsed.heredocBodies.length > 0) {
+    const hasShellSegment = parsed.segments.some((tokens) => {
+      const first = tokens.find(
+        (t) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) && !RESERVED.has(programName(t)),
+      );
+      return first !== undefined && SHELLS.has(programName(first));
+    });
+    if (
+      hasShellSegment &&
+      parsed.heredocBodies.some((body) => TARGET_WORD.test(body))
+    ) {
+      return unverifiable("a shell heredoc runs a command that cannot be verified");
     }
   }
   if (!parsed.balanced || parsed.dynamic) {

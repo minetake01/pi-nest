@@ -16,6 +16,22 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
   return value.trim();
 }
 
+function nonNegativeInteger(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name];
+  if (raw === undefined) {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new ValidationError(name, "must be a non-negative integer");
+  }
+  return value;
+}
+
 function positiveInteger(
   env: NodeJS.ProcessEnv,
   name: string,
@@ -130,6 +146,11 @@ export function loadMetaRunnerConfig(
     intervalMs: positiveInteger(
       env,
       "PI_NEST_META_INTERVAL_MS",
+      300_000,
+    ),
+    quietWindowMs: nonNegativeInteger(
+      env,
+      "PI_NEST_META_QUIET_WINDOW_MS",
       300_000,
     ),
     batchSize: positiveInteger(env, "PI_NEST_META_BATCH_SIZE", 500),

@@ -25,7 +25,6 @@ import {
   readAllSessionEvents,
   reconstructObserverState,
 } from "./state.js";
-import { isHumanInput } from "./state.js";
 import type {
   Grounding,
   GroundingEvent,
@@ -39,6 +38,44 @@ import type {
 
 const MAX_CORE_CHARS = 4000;
 const MAX_CORE_UNITS = 20;
+const MAX_GROUNDING_UNITS = 50;
+const MAX_SEARCH_TERMS = 4;
+
+const STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "that",
+  "this",
+  "from",
+  "have",
+  "will",
+  "should",
+  "would",
+  "could",
+  "into",
+  "about",
+  "there",
+  "their",
+  "which",
+  "when",
+  "where",
+  "what",
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "const",
+  "return",
+  "async",
+  "await",
+  "function",
+]);
+
+function isGroundableEvent(event: CanonicalEvent): boolean {
+  return event.kind === "entry" || event.kind === "steer";
+}
 
 function log(deps: ObserverDependencies, message: string): void {
   deps.logger?.(`[observer] ${message}`);
@@ -61,13 +98,45 @@ function isObservationEmpty(observation: Observation): boolean {
 }
 
 function buildQuery(observation: Observation): string {
-  const source =
-    observation.user_prompt.length > 0
-      ? observation.user_prompt
-      : observation.output.length > 0
-        ? observation.output
-        : observation.thinking;
-  return source.replace(/\s+/gu, " ").trim().slice(0, 200);
+  const focus = [
+    observation.thinking,
+    observation.output,
+    observation.tool_calls.map((c) => `${c.name} ${String(c.input)}`).join(" "),
+  ]
+    .join(" ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const source = focus.length > 0 ? focus : observation.user_prompt;
+  return source.replace(/\s+/gu, " ").trim().slice(0, 400);
+}
+
+/**
+ * Extracts a few short, high-signal terms from the current step so SQL LIKE
+ * cross-session search does not receive a 200-char sentence that matches nothing.
+ */
+function extractSearchTerms(observation: Observation): string[] {
+  const source = buildQuery(observation).normalize("NFKC");
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const add = (term: string): void => {
+    const key = term.toLowerCase();
+    if (seen.has(key) || STOP_WORDS.has(key)) {
+      return;
+    }
+    seen.add(key);
+    candidates.push(term);
+  };
+  // Prefer specific identifiers / technical terms, katakana words, and kanji nouns.
+  for (const match of source.matchAll(/[A-Za-z][A-Za-z0-9_.-]{3,32}/gu)) {
+    add(match[0]);
+  }
+  for (const match of source.matchAll(/[ァ-ヶー]{3,16}/gu)) {
+    add(match[0]);
+  }
+  for (const match of source.matchAll(/[一-龥]{2,8}/gu)) {
+    add(match[0]);
+  }
+  return candidates.slice(0, MAX_SEARCH_TERMS);
 }
 
 function toGroundingEvent(
@@ -102,6 +171,7 @@ export function createObserverExtension(
   let core = "";
   let consecutiveSteers = 0;
   let injectedKeys = new Set<string>();
+  let needsHumanIssued = false;
   interface JudgmentJob {
     observation: Observation;
     signature: string;
@@ -144,6 +214,7 @@ export function createObserverExtension(
     cancelJobs("human input");
     consecutiveSteers = 0;
     injectedKeys = new Set();
+    needsHumanIssued = false;
     turn.toolCalls = [];
     turn.judgedSignature = null;
     turn.recordedThisTurn = false;
@@ -162,6 +233,7 @@ export function createObserverExtension(
       const reconstructed = reconstructObserverState(events);
       consecutiveSteers = reconstructed.state.consecutiveSteers;
       injectedKeys = new Set(reconstructed.state.injectedKeys);
+      needsHumanIssued = reconstructed.state.needsHumanIssued;
       for (const error of reconstructed.errors) {
         log(deps, `ignoring malformed proxy decision: ${error}`);
       }
@@ -308,34 +380,36 @@ export function createObserverExtension(
   async function recordSilentOnce(
     hook: ProxyHook,
     reason?: string,
+    anchor?: { targetEventId: string | null; startedAt: number },
   ): Promise<void> {
     if (turn.recordedThisTurn) {
       return;
     }
-    await recordSilent(hook, {
-      stage: 1,
-      ...(reason === undefined ? {} : { reason }),
-    });
+    await recordSilent(
+      hook,
+      {
+        stage: 1,
+        ...(reason === undefined ? {} : { reason }),
+      },
+      anchor,
+    );
   }
 
   async function buildGrounding(
     observation: Observation,
+    judgeCtx: JudgeContext,
   ): Promise<Grounding> {
-    const query = buildQuery(observation);
     const scopes = deps.scopes();
     const units: MemoryUnit[] = [];
-    if (query.length > 0) {
-      try {
-        units.push(
-          ...(await deps.memory.query({
-            scopes,
-            query,
-            limit: deps.max_units,
-          })),
-        );
-      } catch (error) {
-        log(deps, `memory query failed: ${errorMessage(error)}`);
-      }
+    try {
+      // Pass all active Global + Project Memory directly to Stage 2 so curated
+      // standing policies are never lost to brittle keyword search.
+      const active = await deps.memory.listActive(scopes);
+      units.push(
+        ...active.slice(0, Math.max(deps.max_units, MAX_GROUNDING_UNITS)),
+      );
+    } catch (error) {
+      log(deps, `memory listActive failed: ${errorMessage(error)}`);
     }
 
     const events: GroundingEvent[] = [];
@@ -360,39 +434,64 @@ export function createObserverExtension(
     }
 
     const projectId = deps.project_id();
-    if (query.length > 0 && projectId !== null) {
-      try {
-        const found = await deps.reader.searchEvents({
-          query,
-          project_id: projectId,
-          limit: deps.max_events,
-        });
-        for (const event of found) {
-          if (event.session_id === deps.session_id) {
-            continue;
+    const searchTerms = extractSearchTerms(observation);
+    if (searchTerms.length > 0 && projectId !== null) {
+      const crossCandidates: GroundingEvent[] = [];
+      const crossSeen = new Set<string>(seen);
+      const perTermLimit = Math.max(
+        3,
+        Math.ceil(deps.max_events / searchTerms.length),
+      );
+      for (const term of searchTerms) {
+        try {
+          const found = await deps.reader.searchEvents({
+            query: term,
+            project_id: projectId,
+            limit: perTermLimit,
+          });
+          for (const event of found) {
+            if (
+              event.session_id === deps.session_id ||
+              !isGroundableEvent(event) ||
+              crossSeen.has(event.event_id)
+            ) {
+              continue;
+            }
+            const candidate = toGroundingEvent(event);
+            if (candidate !== null) {
+              crossSeen.add(candidate.event_id);
+              crossCandidates.push(candidate);
+            }
           }
-          const candidate = toGroundingEvent(event);
-          if (candidate !== null) {
-            add(candidate);
-          }
+        } catch (error) {
+          log(deps, `cross-session search failed: ${errorMessage(error)}`);
         }
-      } catch (error) {
-        log(deps, `cross-session search failed: ${errorMessage(error)}`);
+      }
+
+      let selectedCross = crossCandidates.slice(0, deps.max_events);
+      if (selectedCross.length > 0 && deps.judge.rerank !== undefined) {
+        try {
+          selectedCross = await deps.judge.rerank(
+            buildQuery(observation),
+            selectedCross,
+            judgeCtx,
+          );
+        } catch (error) {
+          log(deps, `cross-session rerank failed: ${errorMessage(error)}`);
+        }
+      }
+      for (const candidate of selectedCross) {
+        add(candidate);
       }
     }
 
     const priorEvents: GroundingEvent[] = [];
     try {
       const all = await readAllSessionEvents(deps.reader, deps.session_id);
-      let boundary = 0;
-      for (let index = all.length - 1; index >= 0; index -= 1) {
-        if (isHumanInput(all[index]!)) {
-          boundary = index;
-          break;
-        }
-      }
-      const prior = all.slice(0, boundary);
-      for (const event of prior.slice(-deps.history_limit)) {
+      // Include groundable events from the session (excluding proxy_decision
+      // and telemetry so the observer can never self-cite its own decisions).
+      const groundable = all.filter(isGroundableEvent);
+      for (const event of groundable.slice(-deps.history_limit)) {
         if (seen.has(event.event_id)) {
           continue;
         }
@@ -628,14 +727,14 @@ export function createObserverExtension(
     const options = validated.options;
     const key = forkKey(summary);
 
-    if (injectedKeys.has(key)) {
+    if (needsHumanIssued || injectedKeys.has(key)) {
       await recordSilent(
         hook,
         {
           stage: 2,
           signal,
           suppressed: "duplicate_fork",
-          reason: "the same unresolved fork is already waiting for a human",
+          reason: "an unresolved fork is already waiting for a human",
         },
         anchor,
       );
@@ -644,6 +743,7 @@ export function createObserverExtension(
 
     if (deps.mode === "shadow") {
       injectedKeys.add(key);
+      needsHumanIssued = true;
       await recordDecision(
         {
           mode: "shadow",
@@ -675,6 +775,7 @@ export function createObserverExtension(
     try {
       const event = await deps.proxy.appendNeedsHuman(payload);
       injectedKeys.add(key);
+      needsHumanIssued = true;
       await notifyDecision(event, {
         mode: "active",
         stage: 2,
@@ -744,6 +845,7 @@ export function createObserverExtension(
           await recordSilentOnce(
             job.observation.hook,
             stage1.reason || "stage 1 found no signal",
+            anchor,
           );
         }
         return;
@@ -751,7 +853,10 @@ export function createObserverExtension(
 
       let grounding: Grounding;
       try {
-        grounding = await buildGrounding(job.observation);
+        grounding = await buildGrounding(
+          job.observation,
+          judgeContext(job.modelRegistry, job.model, signal),
+        );
       } catch (error) {
         if (job.superseded) {
           return;

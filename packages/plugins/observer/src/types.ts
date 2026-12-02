@@ -89,6 +89,15 @@ export interface JudgeContext {
 export interface ObserverJudge {
   stage1(request: Stage1Request, context: JudgeContext): Promise<Stage1Result>;
   stage2(request: Stage2Request, context: JudgeContext): Promise<Stage2Result>;
+  /**
+   * Optional fast reranker (e.g., System One decision model) that filters and
+   * orders cross-session candidate events before Stage 2 sees them.
+   */
+  rerank?(
+    query: string,
+    candidates: readonly GroundingEvent[],
+    context: JudgeContext,
+  ): Promise<GroundingEvent[]>;
 }
 
 export interface ObserverDependencies {
