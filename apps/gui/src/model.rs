@@ -501,9 +501,25 @@ pub struct MemoryUnitRow {
     #[serde(default)]
     pub evidence_count: u64,
     #[serde(default)]
+    pub sources: Vec<MemoryUnitSource>,
+    #[serde(default)]
     pub superseded_by: Option<String>,
     #[serde(default)]
     pub unit_time: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MemoryUnitSource {
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub stated_at: String,
+    #[serde(default)]
+    pub quote: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

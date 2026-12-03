@@ -75,6 +75,13 @@ function memoryUnitView(
     id,
     content,
     evidence_count: evidenceCount,
+    sources: Array.from({ length: evidenceCount }, (_, index) => ({
+      event_id: `${id}-event-${index + 1}`,
+      session_id: null,
+      actor: null,
+      stated_at: UNIT_TIME,
+      quote: `evidence ${index + 1}`,
+    })),
     superseded_by: supersededBy,
     created_at: UNIT_CREATED_AT,
     unit_time: UNIT_TIME,
@@ -383,6 +390,61 @@ describe("HTTP transport", () => {
           emptyScopeView(`project:${project.project_id}`),
         ],
       },
+    });
+  });
+
+  it("resolves memory source session and actor from the canonical event log", async () => {
+    const sourceEvent = makeEvent({
+      event_id: "unit-traced-event-1",
+      session_id: "sess-origin",
+      actor: "user",
+      ts: UNIT_TIME,
+    });
+    await testHub.hub.appendEvent(sourceEvent);
+
+    await testHub.hub.blobs.put(
+      stateKey(),
+      Buffer.from(
+        JSON.stringify(
+          memoryState({
+            scope: "global",
+            revision: 1,
+            units: [storedUnit("unit-traced", "global", "traced rule", 2)],
+          }),
+        ),
+        "utf8",
+      ),
+    );
+
+    const response = await httpJson(testHub.baseUrl, "/api/memory");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      scopes: [
+        {
+          scope: "global",
+          units: [
+            {
+              id: "unit-traced",
+              sources: [
+                {
+                  event_id: "unit-traced-event-1",
+                  session_id: "sess-origin",
+                  actor: "user",
+                  stated_at: UNIT_TIME,
+                  quote: "evidence 1",
+                },
+                {
+                  event_id: "unit-traced-event-2",
+                  session_id: null,
+                  actor: null,
+                  stated_at: UNIT_TIME,
+                  quote: "evidence 2",
+                },
+              ],
+            },
+          ],
+        },
+      ],
     });
   });
 

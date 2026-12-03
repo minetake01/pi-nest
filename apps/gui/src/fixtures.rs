@@ -131,6 +131,10 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             mixed(state);
             ops(state);
             state.ops_tab = crate::app::OpsTab::Memory;
+            state.ops_selected = Some(crate::app::OpsSelection::MemoryUnit {
+                scope: "global".to_owned(),
+                id: "global-engineering-principles".to_owned(),
+            });
         }
         "ops-meta" => {
             mixed(state);
@@ -1439,6 +1443,13 @@ fn ops(state: &mut AppState) {
                     id: "global-engineering-principles".to_owned(),
                     content: "開発の基本原則: fallback より Fail-Fast".to_owned(),
                     evidence_count: 5,
+                    sources: vec![crate::model::MemoryUnitSource {
+                        event_id: "ev-global-engineering-principles-1".to_owned(),
+                        session_id: Some("s-conv".to_owned()),
+                        actor: Some("user".to_owned()),
+                        stated_at: T3.to_owned(),
+                        quote: "fallback より Fail-Fast を優先してほしい".to_owned(),
+                    }],
                     superseded_by: None,
                     unit_time: T3.to_owned(),
                 },
@@ -1446,6 +1457,7 @@ fn ops(state: &mut AppState) {
                     id: "user-prompting-style".to_owned(),
                     content: "対話・依頼のスタイル: 指示は最初に全部詰めず、短く".to_owned(),
                     evidence_count: 2,
+                    sources: Vec::new(),
                     superseded_by: Some("global-engineering-principles".to_owned()),
                     unit_time: T2.to_owned(),
                 },
@@ -1453,6 +1465,7 @@ fn ops(state: &mut AppState) {
                     id: "global-review-checkpoints".to_owned(),
                     content: "設計の判断は描いた絵の上で確かめ、実装前に名前を固定する".to_owned(),
                     evidence_count: 3,
+                    sources: Vec::new(),
                     superseded_by: None,
                     unit_time: T1.to_owned(),
                 },
@@ -1473,6 +1486,7 @@ fn ops(state: &mut AppState) {
                     id: "pinest-wiring-gaps-audit".to_owned(),
                     content: "pi-nest は Phase 4 まで動くが実装の穴が残る".to_owned(),
                     evidence_count: 5,
+                    sources: Vec::new(),
                     superseded_by: None,
                     unit_time: T4.to_owned(),
                 },
@@ -1481,6 +1495,7 @@ fn ops(state: &mut AppState) {
                     content: "observer の判定失敗はセッションを跨いで一つにまとめて報告する"
                         .to_owned(),
                     evidence_count: 2,
+                    sources: Vec::new(),
                     superseded_by: None,
                     unit_time: T3.to_owned(),
                 },

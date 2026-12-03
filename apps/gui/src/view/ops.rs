@@ -173,9 +173,7 @@ fn column(state: &AppState, k: &Kit) -> El {
         OpsTab::Meta => body
             .child(cursor_section(state, k))
             .child(meta_section(state, None, k)),
-        OpsTab::Memory => body
-            .child(memory_table(state, k))
-            .child(memory_units_table(state, k)),
+        OpsTab::Memory => body.child(memory_units_table(state, k)),
     };
     col()
         .key("ops-column")
@@ -737,7 +735,7 @@ fn meta_patch_text(run: &MetaRun) -> String {
     parts.join(" · ")
 }
 
-fn memory_table(state: &AppState, k: &Kit) -> El {
+fn memory_summary_line(state: &AppState) -> (usize, String, Option<String>) {
     let active_units: usize = state
         .memory
         .iter()
@@ -768,15 +766,21 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         .filter(|unit| unit.superseded_by.is_none())
         .count();
     let projects = active_units - globals;
+    (
+        active_units,
+        format!(
+            "現役 global {globals} · project {projects} · 置換済み {replaced} · 廃止 {retired}"
+        ),
+        updated,
+    )
+}
+
+fn memory_table(state: &AppState, k: &Kit) -> El {
+    let (active_units, summary, updated) = memory_summary_line(state);
     let section = col().w_full().child(section_head(
         "Memory",
         vec![
-            muted(
-                format!(
-                    "現役 global {globals} · project {projects} · 置換済み {replaced} · 廃止 {retired}"
-                ),
-                k,
-            ),
+            muted(summary, k),
             muted(
                 updated
                     .map(|ts| format!("最終更新 {}", crate::view::widgets::local_time(&ts)))
@@ -856,6 +860,7 @@ fn scope_label(state: &AppState, scope: &str) -> String {
 }
 
 fn memory_units_table(state: &AppState, k: &Kit) -> El {
+    let (_, summary, updated) = memory_summary_line(state);
     let history_count: usize = state
         .memory
         .iter()
@@ -868,7 +873,11 @@ fn memory_units_table(state: &AppState, k: &Kit) -> El {
                 + scope.tombstones.len()
         })
         .sum();
-    let mut right = vec![muted("読み取り専用（編集はここではしない）".to_owned(), k)];
+    let mut meta = format!("{summary} · 読み取り専用");
+    if let Some(ts) = updated {
+        meta = format!("{meta} · 最終更新 {}", crate::view::widgets::local_time(&ts));
+    }
+    let mut right = vec![muted(meta, k)];
     if history_count > 0 {
         let label = if state.ops_show_retired_memory {
             format!("退役・廃止を隠す ({history_count})")
@@ -886,7 +895,13 @@ fn memory_units_table(state: &AppState, k: &Kit) -> El {
             .on_press(|s: &mut AppState| s.toggle_ops_show_retired_memory()),
         );
     }
-    let mut section = col().w_full().child(section_head("ユニット", right, k));
+    let mut section = col().w_full().child(section_head("Memory", right, k));
+    if let Some(error) = &state.memory_error {
+        return section.child(empty_row(error, k));
+    }
+    if state.memory.is_empty() {
+        return section.child(empty_row("Memory はまだ空です", k));
+    }
     for scope in &state.memory {
         section = section.child(scope_units(state, scope, k));
     }
@@ -932,6 +947,17 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
         if !state.ops_show_retired_memory && unit.superseded_by.is_some() {
             continue;
         }
+        let retired = unit.superseded_by.is_some();
+        let id_ink = if retired {
+            k.c.text_faint
+        } else {
+            k.c.text_base
+        };
+        let content_ink = if retired {
+            k.c.text_faint
+        } else {
+            k.c.text_muted
+        };
         let unit_id = unit.id.clone();
         let unit_scope = scope.scope.clone();
         let selected = matches!(
@@ -951,7 +977,7 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                 .on_press_tx(move |s: &mut AppState, tx| {
                     s.select_memory_unit(unit_scope.clone(), unit_id.clone(), tx)
                 })
-                .child(mono_cell(&unit.id, k.c.text_base, k).w_frac(UNIT_ID_SHARE))
+                .child(mono_cell(&unit.id, id_ink, k).w_frac(UNIT_ID_SHARE))
                 .child(
                     text(
                         unit.content
@@ -960,14 +986,14 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                             .join(" "),
                     )
                     .font(k.ty.small)
-                    .color(k.c.text_muted)
+                    .color(content_ink)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
                 )
                 .child(fixed(format!("根拠 {}", unit.evidence_count), k))
                 .child(fixed(
-                    if unit.superseded_by.is_some() {
+                    if retired {
                         "退役".to_owned()
                     } else {
                         relative_time(&unit.unit_time, state.wall_now())
@@ -988,13 +1014,20 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                     .center_y()
                     .child(mono_cell(&tombstone.id, k.c.text_faint, k).w_frac(UNIT_ID_SHARE))
                     .child(
-                        text(tombstone.reason.clone())
-                            .font(k.ty.small)
-                            .color(k.c.text_faint)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
+                        text(
+                            tombstone
+                                .reason
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
                     )
+                    .child(fixed("廃止".to_owned(), k))
                     .child(fixed(
                         relative_time(&tombstone.retired_at, state.wall_now()),
                         k,
@@ -1234,14 +1267,92 @@ fn memory_unit_detail(state: &AppState, scope: &str, id: &str, k: &Kit) -> El {
     if let Some(by) = &unit.superseded_by {
         body = body.child(kv("置換先", by, measure::KV_KEY_OPS, true, k));
     }
-    body.child(detail_head("内容", None, k)).child(
+    body = body.child(detail_head("内容", None, k)).child(
         text(unit.content.clone())
             .font(k.ty.small.lh(size::KV_LINE))
             .color(k.c.text_base)
             .w_full()
             .selectable(true)
             .wrap_anywhere(),
-    )
+    );
+    if !unit.sources.is_empty() {
+        body = body.child(detail_head_with(
+            "根拠",
+            &format!("{} 件", unit.sources.len()),
+            k,
+        ));
+        for source in &unit.sources {
+            body = body.child(evidence_quote(
+                state,
+                &source.quote,
+                &source.event_id,
+                source.session_id.as_deref(),
+                source.actor.as_deref(),
+                &source.stated_at,
+                k,
+            ));
+        }
+    }
+    body
+}
+
+/// A cited quote from an event, clickable to jump to that message in the
+/// trajectory whenever its session is known.
+fn evidence_quote(
+    state: &AppState,
+    quote_text: &str,
+    event_id: &str,
+    session_id: Option<&str>,
+    actor: Option<&str>,
+    stated_at: &str,
+    k: &Kit,
+) -> El {
+    let when = crate::view::widgets::local_date_time(stated_at);
+    let speaker = actor.map(|raw| match raw {
+        "user" => "人間",
+        "agent" => "エージェント",
+        other => other,
+    });
+    if let Some(session_id) = session_id {
+        let raw_title = state
+            .sessions
+            .iter()
+            .find(|summary| summary.session_id == session_id)
+            .map(|summary| state.session_title(summary))
+            .unwrap_or_else(|| crate::model::short_id(session_id));
+        let title = truncate(
+            &raw_title.split_whitespace().collect::<Vec<_>>().join(" "),
+            24,
+        );
+        let source_line = match speaker {
+            Some(speaker) => format!("{speaker} · {when} · {title} →"),
+            None => format!("{when} · {title} →"),
+        };
+        let session = session_id.to_owned();
+        let event = event_id.to_owned();
+        quote(
+            &format!("「{quote_text}」"),
+            Some(&source_line),
+            k.c.text_faint,
+            k.c.layer_02,
+            k,
+        )
+        .on_press_tx(move |s: &mut AppState, tx| {
+            s.open_event_in_trajectory(session.clone(), event.clone(), tx)
+        })
+    } else {
+        let source_line = match speaker {
+            Some(speaker) => format!("{speaker} · {when} · {}", crate::model::short_id(event_id)),
+            None => format!("{when} · {}", crate::model::short_id(event_id)),
+        };
+        quote(
+            &format!("「{quote_text}」"),
+            Some(&source_line),
+            k.c.text_faint,
+            k.c.layer_02,
+            k,
+        )
+    }
 }
 
 fn mono_cell(value: &str, ink: rune::Color, k: &Kit) -> El {
@@ -1606,30 +1717,61 @@ fn memory_patch_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
         .iter()
         .map(|(_, scope, _, _)| scope_label(state, scope))
         .collect();
-    let mut block = col().w_full().gap(space::S1).child(detail_head_with(
-        "Memory patch",
-        &format!(
-            "{} · {} 件",
-            scopes.into_iter().collect::<Vec<_>>().join(", "),
-            puts.len()
-        ),
-        k,
-    ));
+    let added_count = puts
+        .iter()
+        .filter(|(_, _, supersedes, _)| supersedes.is_empty())
+        .count();
+    let replaced_count = puts.len() - added_count;
+    let mut summary_parts = Vec::new();
+    if !scopes.is_empty() {
+        summary_parts.push(scopes.into_iter().collect::<Vec<_>>().join(", "));
+    }
+    if added_count > 0 {
+        summary_parts.push(format!("追加 {added_count}"));
+    }
+    if replaced_count > 0 {
+        summary_parts.push(format!("置換 {replaced_count}"));
+    }
+    if !retires.is_empty() {
+        summary_parts.push(format!("廃止 {}", retires.len()));
+    }
+    let heading = if summary_parts.is_empty() {
+        detail_head("Memory patch", None, k)
+    } else {
+        detail_head_with("Memory patch", &summary_parts.join(" · "), k)
+    };
+    let mut block = col().w_full().gap(space::S1).child(heading);
     if puts.is_empty() && retires.is_empty() {
         return block.child(muted("この実行は Memory を変更していません".to_owned(), k));
     }
-    for (index, (id, _, supersedes, sources)) in puts.into_iter().enumerate() {
-        // The drawing's `.unit`: the id, then what it replaces, in one
-        // wrapping line, so a long id pushes the lineage down, not over it.
-        let mut unit = col().w_full().child(
-            text(id.clone())
-                .font(k.ty.mono)
-                .color(k.c.text_base)
-                .w_full()
-                .wrap_anywhere(),
-        );
+    let has_puts = !puts.is_empty();
+    for (index, (id, scope, supersedes, sources)) in puts.into_iter().enumerate() {
+        let is_replace = !supersedes.is_empty();
+        let op_badge = if is_replace {
+            badge("置換", Tone::Active, k)
+        } else {
+            badge("追加", Tone::Ok, k)
+        };
+        let header = row()
+            .w_full()
+            .gap(space::S2)
+            .center_y()
+            .child(op_badge)
+            .child(
+                text(id.clone())
+                    .font(k.ty.mono)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            );
+        block = block.child(if index > 0 {
+            header.mt(space::S3)
+        } else {
+            header
+        });
         for old in supersedes {
-            unit = unit.child(
+            block = block.child(
                 text(format!("← 置換 {old}"))
                     .font(k.ty.small)
                     .color(k.c.text_faint)
@@ -1637,40 +1779,67 @@ fn memory_patch_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
                     .wrap_anywhere(),
             );
         }
-        block = block.child(if index > 0 { unit.mt(space::S3) } else { unit });
-        for source in sources {
-            let session = source.session_id.clone();
-            let event = source.event_id.clone();
-            let title = state
-                .sessions
-                .iter()
-                .find(|summary| summary.session_id == source.session_id)
-                .map(|summary| state.session_title(summary))
-                .unwrap_or_else(|| crate::model::short_id(&source.session_id));
-            let speaker = match source.actor.as_str() {
-                "user" => "人間",
-                "agent" => "エージェント",
-                other => other,
-            };
+        if let Some(stored) = state
+            .memory
+            .iter()
+            .find(|candidate| candidate.scope == *scope)
+            .and_then(|found| found.units.iter().find(|candidate| candidate.id == *id))
+        {
             block = block.child(
-                quote(
-                    &format!("「{}」", source.quote),
-                    Some(&format!(
-                        "{speaker} · {} · {title} →",
-                        crate::view::widgets::local_date_time(&source.stated_at)
-                    )),
-                    k.c.text_faint,
-                    k.c.layer_02,
-                    k,
-                )
-                .on_press_tx(move |s: &mut AppState, tx| {
-                    s.open_event_in_trajectory(session.clone(), event.clone(), tx)
-                }),
+                text(stored.content.clone())
+                    .font(k.ty.small.lh(size::KV_LINE))
+                    .color(k.c.text_base)
+                    .w_full()
+                    .wrap_anywhere(),
             );
         }
+        if !sources.is_empty() {
+            block = block.child(
+                text(format!("根拠 ({})", sources.len()))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .mt(space::S1),
+            );
+        }
+        for source in sources {
+            block = block.child(evidence_quote(
+                state,
+                &source.quote,
+                &source.event_id,
+                Some(&source.session_id),
+                Some(&source.actor),
+                &source.stated_at,
+                k,
+            ));
+        }
     }
-    for (id, reason) in retires {
-        block = block.child(muted(format!("廃止 {id} · {reason}"), k));
+    for (index, (id, reason)) in retires.into_iter().enumerate() {
+        let header = row()
+            .w_full()
+            .gap(space::S2)
+            .center_y()
+            .child(badge("廃止", Tone::Warn, k))
+            .child(
+                text(id.clone())
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            );
+        block = block
+            .child(if has_puts || index > 0 {
+                header.mt(space::S3)
+            } else {
+                header
+            })
+            .child(
+                text(format!("理由: {reason}"))
+                    .font(k.ty.small.lh(size::KV_LINE))
+                    .color(k.c.text_faint)
+                    .w_full()
+                    .wrap_anywhere(),
+            );
     }
     block
 }

@@ -12,6 +12,7 @@ import {
   parseCreateProjectInput,
   parseEventKind,
   parseMemoryUnit,
+  type Actor,
   type EventReadQuery,
   type MemoryScope,
   type SessionStatus,
@@ -247,10 +248,19 @@ function decodePathSegment(value: string, label: string): string {
   }
 }
 
+interface MemorySourceView {
+  event_id: string;
+  session_id: string | null;
+  actor: Actor | null;
+  stated_at: string;
+  quote: string;
+}
+
 interface MemoryUnitView {
   id: string;
   content: string;
   evidence_count: number;
+  sources: MemorySourceView[];
   superseded_by: string | null;
   created_at: string;
   unit_time: string;
@@ -303,6 +313,13 @@ function projectMemoryUnit(
     id: unit.id,
     content: unit.content,
     evidence_count: unit.sources.length,
+    sources: unit.sources.map((source) => ({
+      event_id: source.event_id,
+      session_id: null,
+      actor: null,
+      stated_at: source.stated_at,
+      quote: source.quote,
+    })),
     superseded_by: supersededBy,
     created_at: expectTimestamp(record["created_at"], `${path}.created_at`),
     unit_time: expectTimestamp(record["unit_time"], `${path}.unit_time`),
@@ -382,6 +399,46 @@ async function readMemoryScope(
       "memory_state_corrupt",
       `Memory state for ${scope} is not readable: ${detail}`,
     );
+  }
+}
+
+async function resolveMemorySources(
+  hub: Hub,
+  scopes: readonly MemoryScopeView[],
+): Promise<void> {
+  const eventIds = new Set<string>();
+  for (const scope of scopes) {
+    for (const unit of scope.units) {
+      for (const source of unit.sources) {
+        eventIds.add(source.event_id);
+      }
+    }
+  }
+  if (eventIds.size === 0) {
+    return;
+  }
+  const origins = new Map<string, { session_id: string; actor: Actor }>();
+  await Promise.all(
+    [...eventIds].map(async (eventId) => {
+      const event = await hub.getEvent(eventId);
+      if (event !== null) {
+        origins.set(eventId, {
+          session_id: event.session_id,
+          actor: event.actor,
+        });
+      }
+    }),
+  );
+  for (const scope of scopes) {
+    for (const unit of scope.units) {
+      for (const source of unit.sources) {
+        const origin = origins.get(source.event_id);
+        if (origin !== undefined) {
+          source.session_id = origin.session_id;
+          source.actor = origin.actor;
+        }
+      }
+    }
   }
 }
 
@@ -641,6 +698,7 @@ async function route(
     const summaries = await Promise.all(
       scopes.map((scope) => readMemoryScope(options.hub, scope)),
     );
+    await resolveMemorySources(options.hub, summaries);
     sendJson(response, 200, { scopes: summaries });
     return;
   }
