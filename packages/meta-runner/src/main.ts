@@ -1,8 +1,10 @@
 #!/usr/bin/env node
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadMetaRunnerConfig } from "./config.js";
 import { MetaRunner } from "./runner.js";
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   const config = loadMetaRunnerConfig();
   const runner = new MetaRunner({ config });
 
@@ -25,7 +27,13 @@ async function main(): Promise<void> {
   process.on("SIGTERM", stop);
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
