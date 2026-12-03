@@ -1,32 +1,9 @@
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
-import { defineSettings } from "@getpaseo/plugin";
-import { z } from "zod";
 import { isGuardAction, type GuardAction } from "@pi-nest/guard";
 import type { ApprovalMode, HostOs } from "@pi-nest/shared";
-
-export const PinestSettingsSchema = z.object({
-  hubUrl: z.string().default(""),
-  hubToken: z.string().default(""),
-  nodeId: z.string().default(""),
-  injectMcp: z.boolean().default(true),
-  injectGlobalMemory: z.boolean().default(true),
-  approvalMode: z
-    .enum(["off", "auto_safe", "supervised", "allow_all"])
-    .default("auto_safe"),
-  guardAllow: z.string().default(""),
-  observerMode: z.enum(["off", "shadow", "active"]).default("active"),
-});
-
-export type PinestSettingsValues = z.output<typeof PinestSettingsSchema>;
-
-export const pinestSettings = defineSettings({
-  id: "pi-nest",
-  scope: "host",
-  version: 1,
-  schema: PinestSettingsSchema,
-});
+import type { PinestSettingsValues } from "../shared/settings.js";
 
 export interface EffectivePinestConfig {
   hubUrl: string;

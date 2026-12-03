@@ -23,7 +23,7 @@ import {
   type HubClient,
 } from "@pi-nest/shared";
 import { PaseoProjectResolver } from "./project.js";
-import type { EffectivePinestConfig } from "./settings.js";
+import type { EffectivePinestConfig } from "./config.js";
 import {
   extractPermissionCommand,
   mapTimelineItemToEvents,

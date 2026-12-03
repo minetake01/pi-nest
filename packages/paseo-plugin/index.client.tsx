@@ -22,8 +22,8 @@ import {
   ObserverNoteTimelineDataSchema,
   hubStatusRpc,
   type ObserverNoteTimelineData,
-} from "./src/rpc.js";
-import { pinestSettings } from "./src/settings.js";
+} from "./shared/rpc.js";
+import { pinestSettings } from "./shared/settings.js";
 
 function ObserverNoteCard({
   item,

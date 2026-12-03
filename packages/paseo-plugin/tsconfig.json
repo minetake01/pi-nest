@@ -13,5 +13,12 @@
     { "path": "../plugins/guard" },
     { "path": "../plugins/observer" }
   ],
-  "include": ["index.server.ts", "index.client.tsx", "src/**/*.ts", "src/**/*.tsx"]
+  "include": [
+    "index.server.ts",
+    "index.client.tsx",
+    "shared/**/*.ts",
+    "server/**/*.ts",
+    "client/**/*.ts",
+    "client/**/*.tsx"
+  ]
 }

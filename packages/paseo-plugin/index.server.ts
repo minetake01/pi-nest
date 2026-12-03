@@ -1,13 +1,10 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { BlobMemoryProvider } from "@pi-nest/memory";
 import { HubHttpClient, memoryScopesForProject } from "@pi-nest/shared";
-import { PinestPaseoBridge } from "./src/bridge.js";
-import { hubStatusRpc, memorySearchRpc } from "./src/rpc.js";
-import {
-  pinestSettings,
-  resolveEffectiveConfig,
-  type PinestSettingsValues,
-} from "./src/settings.js";
+import { PinestPaseoBridge } from "./server/bridge.js";
+import { resolveEffectiveConfig } from "./server/config.js";
+import { hubStatusRpc, memorySearchRpc } from "./shared/rpc.js";
+import { pinestSettings, type PinestSettingsValues } from "./shared/settings.js";
 
 export default function contribute(server: PluginServerContext) {
   let latestValues: PinestSettingsValues | null = null;

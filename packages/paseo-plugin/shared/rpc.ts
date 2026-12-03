@@ -2,7 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const hubStatusRpc = defineRpc({
-  name: "pi-nest:hub-status",
+  name: "hub.status",
   input: z.object({}),
   output: z.object({
     configured: z.boolean(),
@@ -14,7 +14,7 @@ export const hubStatusRpc = defineRpc({
 });
 
 export const memorySearchRpc = defineRpc({
-  name: "pi-nest:memory-search",
+  name: "memory.search",
   input: z.object({
     query: z.string().min(1),
     projectId: z.string().nullable().optional(),

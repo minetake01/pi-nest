@@ -19,8 +19,8 @@ import {
   StaticBearerTokenVerifier,
 } from "@pi-nest/hub";
 import { createCanonicalEvent } from "@pi-nest/shared";
-import { PinestPaseoBridge } from "../src/bridge.js";
-import type { EffectivePinestConfig } from "../src/settings.js";
+import { PinestPaseoBridge } from "../server/bridge.js";
+import type { EffectivePinestConfig } from "../server/config.js";
 
 describe("@pi-nest/paseo-plugin bridge", () => {
   it("injects Hub MCP + Global Memory, gates permissions, records turns, and appends observer notes", async () => {
