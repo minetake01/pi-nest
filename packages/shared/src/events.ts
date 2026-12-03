@@ -1,11 +1,17 @@
 import {
-  parseEntryEventPayload,
+  parseAssistantMessagePayload,
+  parseCompactionPayload,
+  parseObserverNotePayload,
+  parsePermissionPayload,
   parseSessionMetaPayload,
   parseSessionWorkspacePayload,
-} from "./entries.js";
-import { parseGuardDecisionPayload } from "./guard.js";
+  parseThoughtPayload,
+  parseToolCallPayload,
+  parseToolResultPayload,
+  parseUserMessagePayload,
+  type HarnessId,
+} from "./payloads.js";
 import { parseMetaRunPayload } from "./meta.js";
-import { parseProxyDecisionPayload, parseProxyNeedsHumanPayload } from "./proxy.js";
 import { newUuidv7 } from "./ids.js";
 import { expectRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
@@ -21,24 +27,27 @@ import {
 } from "./validation.js";
 import { ValidationError } from "./errors.js";
 
-export const ACTORS = ["user", "agent", "proxy", "guard", "system"] as const;
+export const ACTORS = ["user", "agent", "observer", "gate", "system"] as const;
 export type Actor = (typeof ACTORS)[number];
 
 /**
- * The kinds any writer actually appends. Conversation content rides `entry`
- * (and `steer`) with its type in the payload, so no per-block kinds exist.
+ * Harness-agnostic canonical event kinds. Every ACP agent projects its updates
+ * onto this single normalized vocabulary so the Hub, Memory, Observer, Meta,
+ * and GUI never depend on any specific agent's internal session format.
  */
 export const EVENT_KINDS = [
-  "entry",
-  "steer",
-  "proxy_decision",
-  "needs_human",
-  "guard_decision",
-  "meta_run",
+  "user_message",
+  "thought",
+  "assistant_message",
+  "tool_call",
+  "tool_result",
+  "permission",
+  "observer_note",
   "turn_usage",
+  "compaction",
   "session_meta",
   "session_workspace",
-  "session_end",
+  "meta_run",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -50,10 +59,6 @@ export interface EventMeta {
   host_os: HostOs;
   project_id: string | null;
   git_head: string | null;
-  /**
-   * Session ownership generation. The Hub rejects writes carrying an older
-   * generation, so a node that was replaced cannot append to the session.
-   */
   generation: number;
 }
 
@@ -66,18 +71,13 @@ export interface CanonicalEvent<T = unknown> {
   kind: EventKind;
   payload: T;
   meta: EventMeta;
-  /**
-   * Hub append order. Assigned by the store when an event is read; callers
-   * never supply it on append. It is the deterministic tie-breaker when two
-   * events carry the same `ts`, which is common for restored entries.
-   */
+  /** Hub append order assigned on read. */
   seq?: number;
 }
 
 export interface EventReadQuery {
   session_id?: string;
   project_id?: string;
-  /** Exclusive Hub append-order cursor for forward scans across sessions. */
   after_seq?: number;
   after_event_id?: string;
   kinds?: EventKind[];
@@ -85,30 +85,7 @@ export interface EventReadQuery {
   limit?: number;
 }
 
-export const SESSION_END_REASONS = [
-  "closed",
-  "shutdown",
-  "offline",
-  "crashed",
-] as const;
-export type SessionEndReason = (typeof SESSION_END_REASONS)[number];
-
-export interface SessionEndPayload {
-  reason: SessionEndReason;
-}
-
-/**
- * Token and cost accounting for one finished turn. It is recorded next to the
- * turn's entries because only the assistant message's `usage` carries the
- * provider's billed cost; deriving totals from stored entries would make the
- * GUI reproduce provider pricing instead of reading what was billed.
- *
- * `reasoning_tokens` is a subset of `output_tokens` (providers that report the
- * breakdown include reasoning in output), so summing the columns would
- * double-count it.
- */
 export interface TurnUsagePayload {
-  /** Model id that produced the turn; null when the turn reported none. */
   model: string | null;
   input_tokens: number;
   output_tokens: number;
@@ -117,7 +94,6 @@ export interface TurnUsagePayload {
   reasoning_tokens: number | null;
   total_tokens: number;
   cost_usd: number;
-  /** True when the provider billed the cost rather than a catalog estimate. */
   cost_from_provider: boolean;
   turn: number | null;
 }
@@ -132,8 +108,7 @@ export interface EventSearchQuery {
 export const SESSION_STATUSES = [
   "idle",
   "active",
-  "needs_human",
-  "closed",
+  "awaiting_approval",
 ] as const;
 export type SessionStatus = (typeof SESSION_STATUSES)[number];
 
@@ -142,8 +117,8 @@ export interface SessionSummary {
   parent_session_id: string | null;
   project_id: string | null;
   node_id: string;
+  harness: HarnessId;
   status: SessionStatus;
-  needs_human: boolean;
   updated_at: string;
   cwd: string | null;
   title: string | null;
@@ -155,16 +130,6 @@ export function parseActor(value: unknown, path = "actor"): Actor {
 
 export function parseEventKind(value: unknown, path = "kind"): EventKind {
   return expectEnum(value, path, EVENT_KINDS);
-}
-
-export function parseSessionEndPayload(
-  value: unknown,
-  path = "payload",
-): SessionEndPayload {
-  const record = expectRecord(value, path);
-  return {
-    reason: expectEnum(record["reason"], `${path}.reason`, SESSION_END_REASONS),
-  };
 }
 
 function expectCost(value: unknown, path: string): number {
@@ -254,35 +219,55 @@ export function parseCanonicalEvent<T = unknown>(
     payload = parsePayload(record["payload"], payloadPath);
   } else {
     expectJsonValue(record["payload"], payloadPath);
-    if (kind === "entry" || kind === "steer") {
-      payload = parseEntryEventPayload(record["payload"], payloadPath) as T;
-    } else if (kind === "session_meta") {
-      payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
-    } else if (kind === "session_workspace") {
-      payload = parseSessionWorkspacePayload(
-        record["payload"],
-        payloadPath,
-      ) as T;
-    } else if (kind === "session_end") {
-      payload = parseSessionEndPayload(record["payload"], payloadPath) as T;
-    } else if (kind === "guard_decision") {
-      payload = parseGuardDecisionPayload(record["payload"], payloadPath) as T;
-    } else if (kind === "meta_run") {
-      payload = parseMetaRunPayload(record["payload"], payloadPath) as T;
-    } else if (kind === "turn_usage") {
-      payload = parseTurnUsagePayload(record["payload"], payloadPath) as T;
-    } else if (kind === "proxy_decision") {
-      payload = parseProxyDecisionPayload(record["payload"], payloadPath) as T;
-    } else if (kind === "needs_human") {
-      payload = parseProxyNeedsHumanPayload(record["payload"], payloadPath) as T;
-    } else {
-      payload = record["payload"] as T;
+    switch (kind) {
+      case "user_message":
+        payload = parseUserMessagePayload(record["payload"], payloadPath) as T;
+        break;
+      case "thought":
+        payload = parseThoughtPayload(record["payload"], payloadPath) as T;
+        break;
+      case "assistant_message":
+        payload = parseAssistantMessagePayload(
+          record["payload"],
+          payloadPath,
+        ) as T;
+        break;
+      case "tool_call":
+        payload = parseToolCallPayload(record["payload"], payloadPath) as T;
+        break;
+      case "tool_result":
+        payload = parseToolResultPayload(record["payload"], payloadPath) as T;
+        break;
+      case "permission":
+        payload = parsePermissionPayload(record["payload"], payloadPath) as T;
+        break;
+      case "observer_note":
+        payload = parseObserverNotePayload(record["payload"], payloadPath) as T;
+        break;
+      case "turn_usage":
+        payload = parseTurnUsagePayload(record["payload"], payloadPath) as T;
+        break;
+      case "compaction":
+        payload = parseCompactionPayload(record["payload"], payloadPath) as T;
+        break;
+      case "session_meta":
+        payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
+        break;
+      case "session_workspace":
+        payload = parseSessionWorkspacePayload(
+          record["payload"],
+          payloadPath,
+        ) as T;
+        break;
+      case "meta_run":
+        payload = parseMetaRunPayload(record["payload"], payloadPath) as T;
+        break;
     }
   }
 
   const ts = expectRfc3339Timestamp(record["ts"], "event.ts");
 
-  const event: CanonicalEvent<T> = {
+  return {
     event_id: expectString(record["event_id"], "event.event_id"),
     session_id: expectString(record["session_id"], "event.session_id"),
     parent_session_id: expectNullableString(
@@ -302,8 +287,6 @@ export function parseCanonicalEvent<T = unknown>(
           }),
         }),
   };
-
-  return event;
 }
 
 export interface CreateCanonicalEventInput<T> {

@@ -2,15 +2,15 @@ import {
   type CanonicalEvent,
   type EventReadQuery,
   type EventSearchQuery,
+  type HarnessId,
   type HostOs,
   type NodeRegisterParams,
+  type PermissionRequestedNotification,
   type Project,
   type RunnerCursor,
-  type SessionEndReason,
   type SessionSummary,
   META_RUN_SESSION,
   ValidationError,
-  createCanonicalEvent,
   nowRfc3339,
   parseCanonicalEvent,
 } from "@pi-nest/shared";
@@ -66,6 +66,37 @@ export class Hub {
   readonly nodes = new NodeRegistry();
   readonly locks = new SessionWriterLock();
   readonly stream: CanonicalEventStream;
+  private readonly pendingPermissions = new Map<
+    string,
+    Map<string, PermissionRequestedNotification>
+  >();
+
+  notePendingPermission(req: PermissionRequestedNotification): void {
+    let map = this.pendingPermissions.get(req.session_id);
+    if (map === undefined) {
+      map = new Map();
+      this.pendingPermissions.set(req.session_id, map);
+    }
+    map.set(req.request_id, req);
+  }
+
+  clearPendingPermission(sessionId: string, requestId: string): void {
+    const map = this.pendingPermissions.get(sessionId);
+    if (map === undefined) return;
+    map.delete(requestId);
+    if (map.size === 0) {
+      this.pendingPermissions.delete(sessionId);
+    }
+  }
+
+  hasPendingPermission(sessionId: string): boolean {
+    const map = this.pendingPermissions.get(sessionId);
+    return map !== undefined && map.size > 0;
+  }
+
+  hasAnyActiveSession(): boolean {
+    return this.locks.size > 0;
+  }
 
   constructor(options: HubOptions) {
     this.database = options.database;
@@ -156,6 +187,7 @@ export class Hub {
     sessionId: string,
     nodeId: string,
     projectId: string | null,
+    harness: HarnessId = "pi",
     generation = 1,
   ): Promise<SessionOwnerRecord> {
     if (generation !== 1) {
@@ -171,7 +203,13 @@ export class Hub {
       hostOs,
       nowRfc3339(),
     );
-    this.nodes.bindSession(sessionId, nodeId, projectId, owner.generation);
+    this.nodes.bindSession(
+      sessionId,
+      nodeId,
+      projectId,
+      harness,
+      owner.generation,
+    );
     return owner;
   }
 
@@ -196,11 +234,10 @@ export class Hub {
     }
     this.nodes.rememberProject(nodeId, projectId, localPath);
 
+    const existingHarness = this.nodes.harnessForSession(sessionId) ?? "pi";
     const existing = await this.database.getSessionOwner(sessionId);
     if (existing === null) {
-      // The session has not appended yet; its first event will create the
-      // ownership row with the node id this report came from.
-      this.nodes.bindSession(sessionId, nodeId, projectId, 1);
+      this.nodes.bindSession(sessionId, nodeId, projectId, existingHarness, 1);
       return null;
     }
     if (!existing.active || existing.node_id !== nodeId) {
@@ -214,6 +251,7 @@ export class Hub {
       sessionId,
       nodeId,
       projectId,
+      existingHarness,
       existing.generation,
     );
     return existing;
@@ -233,6 +271,7 @@ export class Hub {
         sessions.push({
           session_id: session.session_id,
           project_id: session.project_id,
+          harness: session.harness,
           generation: created.generation,
         });
         continue;
@@ -250,6 +289,7 @@ export class Hub {
       sessions.push({
         session_id: session.session_id,
         project_id: session.project_id,
+        harness: session.harness,
         generation: owner.generation,
       });
     }
@@ -299,6 +339,7 @@ export class Hub {
     }
 
     const existingProject = this.nodes.projectIdForSession(sessionId);
+    const existingHarness = this.nodes.harnessForSession(sessionId) ?? "pi";
     const claimed = await this.database.claimSessionOwner(
       sessionId,
       nodeId,
@@ -311,6 +352,7 @@ export class Hub {
       sessionId,
       nodeId,
       projectId ?? existingProject,
+      existingHarness,
       claimed.generation,
     );
     return claimed;
@@ -322,41 +364,6 @@ export class Hub {
     if (owner === nodeId) {
       this.nodes.unbindSession(sessionId);
     }
-  }
-
-  /**
-   * Ends a session on behalf of an offline owner. The owning node normally
-   * records `session_end` itself before the Hub releases it; this path exists so
-   * an offline close is still visible in the canonical log.
-   */
-  async endSession(
-    sessionId: string,
-    reason: SessionEndReason,
-  ): Promise<CanonicalEvent | null> {
-    const owner = await this.database.getSessionOwner(sessionId);
-    if (owner === null || !owner.active) {
-      return null;
-    }
-    const event = createCanonicalEvent({
-      session_id: sessionId,
-      parent_session_id: null,
-      actor: "system",
-      kind: "session_end",
-      payload: { reason },
-      meta: {
-        node_id: owner.node_id,
-        host_os: owner.host_os,
-        project_id: this.nodes.projectIdForSession(sessionId),
-        git_head: null,
-        generation: owner.generation,
-      },
-    });
-    await this.appendEvent(event, {
-      nodeId: owner.node_id,
-      generation: owner.generation,
-    });
-    await this.releaseSession(sessionId, owner.node_id);
-    return event;
   }
 
   async getEvent(eventId: string): Promise<CanonicalEvent | null> {
@@ -384,9 +391,6 @@ export class Hub {
       ...(query.project_id === undefined
         ? {}
         : { project_id: query.project_id }),
-      ...(query.needs_human === undefined
-        ? {}
-        : { needs_human: query.needs_human }),
     });
 
     const sessions = new Map<string, SessionSummary>();
@@ -404,16 +408,17 @@ export class Hub {
       ) {
         continue;
       }
-      if (query.needs_human === true) {
-        continue;
-      }
       sessions.set(entry.session_id, {
         session_id: entry.session_id,
         parent_session_id: null,
         project_id: entry.project_id,
         node_id: entry.node_id,
-        status: this.locks.isHeld(entry.session_id) ? "active" : "idle",
-        needs_human: false,
+        harness: entry.harness,
+        status: this.hasPendingPermission(entry.session_id)
+          ? "awaiting_approval"
+          : this.locks.isHeld(entry.session_id)
+            ? "active"
+            : "idle",
         updated_at: entry.registered_at,
         cwd:
           entry.project_id === null
@@ -428,11 +433,10 @@ export class Hub {
     }
 
     const withRuntimeState = [...sessions.values()].map((summary) => {
-      if (
-        summary.status !== "closed" &&
-        this.locks.isHeld(summary.session_id) &&
-        !summary.needs_human
-      ) {
+      if (this.hasPendingPermission(summary.session_id)) {
+        return { ...summary, status: "awaiting_approval" as const };
+      }
+      if (this.locks.isHeld(summary.session_id)) {
         return { ...summary, status: "active" as const };
       }
       return summary;

@@ -16,6 +16,7 @@
   "files": ["dist"],
   "dependencies": {
     "@pi-nest/shared": "workspace:*",
+    "@pi-nest/memory": "workspace:*",
     "@aws-sdk/client-s3": "^3.1179.0",
     "ws": "^8.23.1"
   },

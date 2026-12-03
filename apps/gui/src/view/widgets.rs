@@ -399,13 +399,12 @@ pub fn banner_row(message: &str, fg: Color, bg: Color, action: Option<El>, k: &K
 }
 
 /// A session's state as the badge the design draws for it.
-pub fn status_chip(status: &str, needs_human: bool, k: &Kit) -> El {
-    if needs_human || status == "needs_human" {
-        badge("要対応", Tone::Warn, k)
+pub fn status_chip(status: &str, awaiting_approval: bool, k: &Kit) -> El {
+    if awaiting_approval || status == "awaiting_approval" {
+        badge("承認待ち", Tone::Warn, k)
     } else {
         match status {
             "active" => badge("実行中", Tone::Active, k),
-            "closed" => badge("終了", Tone::Plain, k),
             _ => badge("待機", Tone::Plain, k),
         }
     }

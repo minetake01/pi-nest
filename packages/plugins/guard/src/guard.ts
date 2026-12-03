@@ -1,138 +1,70 @@
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import type { GuardDecisionPayload, GuardDecisionSink } from "@pi-nest/shared";
 import { classifyCommand, type GuardClassification } from "./classify.js";
-import type { GuardPolicy } from "./policy.js";
+import type { ApprovalPolicy } from "./policy.js";
 
-export interface GuardExtensionOptions extends GuardPolicy {
-  /**
-   * Where a block or a shadow judgment is recorded. Without a sink the guard
-   * still enforces policy but nothing durable survives, which is why the host
-   * always supplies one.
-   */
-  sink?: GuardDecisionSink;
-  logger?: (message: string) => void;
-}
+export type GateVerdict =
+  | { decision: "allow"; reason: string }
+  | { decision: "reject"; reason: string; action?: string }
+  | { decision: "ask"; reason: string; action?: string };
 
-function commandOf(input: unknown): string | undefined {
-  if (typeof input !== "object" || input === null) {
-    return undefined;
-  }
-  const command = (input as { command?: unknown }).command;
-  return typeof command === "string" ? command : undefined;
-}
-
-function toolCallIdOf(event: { toolCallId?: unknown }): string | undefined {
-  return typeof event.toolCallId === "string" ? event.toolCallId : undefined;
-}
-
-const MAX_RECORDED_COMMAND = 2000;
-
-export function describeGuardDecision(
+export function describeGuardBlock(
   decision: Extract<GuardClassification, { kind: "block" | "unverifiable" }>,
 ): string {
   if (decision.kind === "unverifiable") {
-    return `PiNest guard blocked the command: ${decision.detail}. Run it as a direct command or outside the agent.`;
+    return `PiNest approval gate blocked unverifiable command: ${decision.detail}.`;
   }
-  return `PiNest guard blocked ${decision.action}: ${decision.detail}. If this is intended, add ${decision.action} to PI_NEST_NODE_GUARD_ALLOW on the node.`;
-}
-
-function decisionPayload(
-  options: GuardExtensionOptions,
-  toolName: string,
-  toolCallId: string | undefined,
-  command: string,
-  decision: Extract<GuardClassification, { kind: "block" | "unverifiable" }>,
-  outcome: GuardDecisionPayload["outcome"],
-): GuardDecisionPayload {
-  return {
-    mode: options.mode,
-    outcome,
-    ...(decision.kind === "block" ? { action: decision.action } : {}),
-    detail: decision.detail,
-    tool_name: toolName,
-    ...(toolCallId === undefined ? {} : { tool_call_id: toolCallId }),
-    command:
-      command.length <= MAX_RECORDED_COMMAND
-        ? command
-        : `${command.slice(0, MAX_RECORDED_COMMAND)}…`,
-  };
-}
-
-async function record(
-  options: GuardExtensionOptions,
-  payload: GuardDecisionPayload,
-): Promise<void> {
-  const sink = options.sink;
-  if (sink === undefined) {
-    return;
-  }
-  try {
-    await sink.appendGuardDecision(payload);
-  } catch (error) {
-    // The refusal is the safety property; losing its record must not turn a
-    // blocked command into an executed one, so this stays fail-open on logging.
-    options.logger?.(
-      `[guard] failed to record decision: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  return `PiNest approval gate blocked ${decision.action}: ${decision.detail}.`;
 }
 
 /**
- * The pre-execution guard. It is composed before every other harness plugin so
- * no later `tool_call` handler can observe a call that policy already rejected.
+ * Evaluates a `session/request_permission` command request from an ACP agent
+ * against the node's approval policy.
+ *
+ * - `allow_all`: auto-approves everything.
+ * - `supervised`: escalates every request to the human UI (still rejecting
+ *   explicitly blocked release commands unless allowlisted).
+ * - `auto_safe`: auto-approves safe commands, rejects release/unverifiable
+ *   commands unless allowlisted, and asks the human for ambiguous requests.
  */
-export function createGuardExtension(
-  options: GuardExtensionOptions,
-): ExtensionFactory {
-  return (pi) => {
-    pi.on("tool_call", async (event) => {
-      if (event.toolName !== "bash" && event.toolName !== "powershell") {
-        return undefined;
+export function evaluatePermissionCommand(
+  command: string | undefined,
+  policy: ApprovalPolicy,
+): GateVerdict {
+  if (policy.mode === "allow_all") {
+    return { decision: "allow", reason: "approval_mode=allow_all" };
+  }
+  if (command !== undefined && command.trim().length > 0) {
+    const classification = classifyCommand(command);
+    if (classification.kind === "block") {
+      if (policy.allow.includes(classification.action)) {
+        return policy.mode === "auto_safe"
+          ? {
+              decision: "allow",
+              reason: `allowlisted action ${classification.action}`,
+            }
+          : {
+              decision: "ask",
+              reason: `supervised mode (${classification.action})`,
+              action: classification.action,
+            };
       }
-      const command = commandOf(event.input);
-      if (command === undefined) {
-        return undefined;
-      }
-      const decision = classifyCommand(command);
-      if (decision.kind === "allow") {
-        return undefined;
-      }
-      if (
-        decision.kind === "block" &&
-        options.allow.includes(decision.action)
-      ) {
-        return undefined;
-      }
-      if (options.mode === "shadow") {
-        await record(
-          options,
-          decisionPayload(
-            options,
-            event.toolName,
-            toolCallIdOf(event),
-            command,
-            decision,
-            "would_block",
-          ),
-        );
-        options.logger?.(
-          `[guard] would block ${decision.kind === "block" ? decision.action : "unverifiable command"}: ${command}`,
-        );
-        return undefined;
-      }
-      await record(
-        options,
-        decisionPayload(
-          options,
-          event.toolName,
-          toolCallIdOf(event),
-          command,
-          decision,
-          "block",
-        ),
-      );
-      return { block: true, reason: describeGuardDecision(decision) };
-    });
-  };
+      return {
+        decision: "reject",
+        reason: describeGuardBlock(classification),
+        action: classification.action,
+      };
+    }
+    if (classification.kind === "unverifiable") {
+      return {
+        decision: "ask",
+        reason: describeGuardBlock(classification),
+      };
+    }
+    if (policy.mode === "auto_safe") {
+      return { decision: "allow", reason: "safe command in auto_safe mode" };
+    }
+  }
+  if (policy.mode === "auto_safe" && command === undefined) {
+    return { decision: "allow", reason: "non-shell permission in auto_safe mode" };
+  }
+  return { decision: "ask", reason: "requires human approval" };
 }
-

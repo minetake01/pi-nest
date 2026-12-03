@@ -1,7 +1,5 @@
-/**
- * Release actions that the guard understands. The identifiers are part of the
- * operator-facing allowlist, so they are stable and descriptive.
- */
+import type { ApprovalMode } from "@pi-nest/shared";
+
 export const GUARD_ACTIONS = [
   "git.push",
   "npm.publish",
@@ -14,13 +12,8 @@ export const GUARD_ACTIONS = [
 
 export type GuardAction = (typeof GUARD_ACTIONS)[number];
 
-export { GUARD_MODES, type GuardMode } from "@pi-nest/shared";
-
-import type { GuardMode } from "@pi-nest/shared";
-
-export interface GuardPolicy {
-  mode: GuardMode;
-  /** Actions this node is allowed to perform without a human gate. */
+export interface ApprovalPolicy {
+  mode: ApprovalMode;
   allow: readonly GuardAction[];
 }
 

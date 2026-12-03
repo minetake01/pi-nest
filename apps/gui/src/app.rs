@@ -17,8 +17,8 @@ use crate::config::{self, HubEndpoints, StartupConfig};
 
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
-    CanonicalEvent, MetaCursor, NeedsHumanInfo, NodeModelsState, NodeSummary, Project, SessionData,
-    SessionSummary, is_decision_model_reference, short_id, truncate,
+    CanonicalEvent, MetaCursor, NodeSummary, Project, SessionData, SessionSummary, short_id,
+    truncate,
 };
 use crate::net::{NetEvent, NetHandle};
 use crate::protocol;
@@ -98,7 +98,7 @@ impl SettingsSection {
     pub fn title(self) -> &'static str {
         match self {
             SettingsSection::Connection => "接続",
-            SettingsSection::LocalNode => "ローカル pi-node",
+            SettingsSection::LocalNode => "ローカルノード",
             SettingsSection::Models => "モデル",
             SettingsSection::Auth => "プロバイダ認証",
             SettingsSection::Display => "表示",
@@ -139,6 +139,7 @@ impl Lens {
     }
 }
 
+#[allow(dead_code)]
 enum Pending {
     Initialize,
     Nodes,
@@ -166,17 +167,34 @@ enum Pending {
     NodeModels {
         node_id: String,
     },
-    /// `session/set_config_option`; the response carries the full option set.
+    /// `sessions.set_config`; the response carries the full option set.
     SetConfigOption {
         session_id: String,
     },
-    /// `_session/set_title` from `/name`.
+    /// `sessions.set_title` from `/name`.
     SetTitle {
         session_id: String,
         title: String,
     },
-    /// `_hub/nodes.set_defaults`.
-    SetDefaults {
+    /// `sessions.cancel`.
+    Cancel {
+        session_id: String,
+    },
+    /// `permissions.respond`.
+    PermissionRespond {
+        session_id: String,
+        request_id: String,
+    },
+    /// `nodes.harnesses`.
+    NodeHarnesses {
+        node_id: String,
+    },
+    /// `nodes.set_agents_md`.
+    SetAgentsMd {
+        node_id: String,
+    },
+    /// `nodes.auth_login`.
+    AuthLogin {
         node_id: String,
     },
 }
@@ -228,6 +246,8 @@ pub enum ComposerTarget {
 
 pub struct NewSessionComposer {
     pub node_id: Option<String>,
+    pub harness: String,
+    pub harness_menu_open: bool,
     pub target: ComposerTarget,
     pub path_input: TextEdit,
     pub project_menu_open: bool,
@@ -244,6 +264,8 @@ impl NewSessionComposer {
     pub fn unattached(node_id: Option<String>) -> Self {
         Self {
             node_id,
+            harness: "pi".to_owned(),
+            harness_menu_open: false,
             target: ComposerTarget::None,
             path_input: TextEdit::new(""),
             project_menu_open: false,
@@ -309,7 +331,6 @@ pub struct AppState {
     pub voice_cloud_url_input: TextEdit,
     pub voice_cloud_model_input: TextEdit,
     pub voice_language_input: TextEdit,
-    pub observer_gate_model_input: TextEdit,
     pub observer_model_input: TextEdit,
     pub guard_allow_input: TextEdit,
     /// The local node's default-model chooser.
@@ -473,13 +494,6 @@ impl AppState {
             connect_error: None,
             show_settings,
             settings_section: SettingsSection::Connection,
-            observer_gate_model_input: TextEdit::new(
-                startup
-                    .settings
-                    .observer_gate_model
-                    .clone()
-                    .unwrap_or_default(),
-            ),
             observer_model_input: TextEdit::new(
                 startup.settings.observer_model.clone().unwrap_or_default(),
             ),
@@ -1073,94 +1087,37 @@ impl AppState {
         self.confirm_restart_with_running("observer 設定の変更");
     }
 
-    /// The observer's models for the local node: the gate model that must be
-    /// set for the observer to run at all, and the stage-2 model. The node
-    /// reads them at start, so it restarts on them.
-    pub fn apply_observer_gate_model(&mut self) {
-        let model = Some(self.observer_gate_model_input.text.trim().to_owned())
-            .filter(|model| !model.is_empty());
-        if let Some(reference) = &model
-            && let Err(error) = self.selectable_observer_model(reference)
-        {
-            self.settings_error = Some(error);
-            return;
-        }
-        self.settings.observer_gate_model = model.clone();
-        self.startup.observer_gate_model = model;
-        self.save_settings();
-        self.confirm_restart_with_running("observer ゲートモデルの変更");
-    }
-
     pub fn apply_observer_model(&mut self) {
         let model = Some(self.observer_model_input.text.trim().to_owned())
             .filter(|model| !model.is_empty());
-        if let Some(reference) = &model
-            && let Err(error) = self.selectable_observer_model(reference)
-        {
-            self.settings_error = Some(error);
-            return;
-        }
         self.settings.observer_model = model.clone();
         self.startup.observer_model = model;
         self.save_settings();
         self.confirm_restart_with_running("observer モデルの変更");
     }
 
-    /// A model the local node can run right now: it is in the node's listing
-    /// and its provider has a credential. The settings screen refuses a value
-    /// the node would otherwise accept and fail open on at judgment time.
-    fn selectable_observer_model(&self, reference: &str) -> Result<(), String> {
-        let node_id = self.local_node_id();
-        let state = self.node_models_of(&node_id).ok_or_else(|| {
-            "モデル一覧を読み込んでいません。少し待ってから適用してください".to_owned()
-        })?;
-        if !matches!(state, NodeModelsState::Loaded(_)) {
-            return Err("モデル一覧を読み込めません。接続を確認してください".to_owned());
-        }
-        if is_decision_model_reference(reference) {
-            let provider = reference.split_once('/').map(|(provider, _)| provider);
-            if provider.is_some_and(|provider| state.provider_configured(provider)) {
-                return Ok(());
-            }
-            return Err(format!("{reference} のプロバイダに認証がありません"));
-        }
-        if state.model_reference(reference).is_none() {
-            return Err(format!(
-                "{reference} はこのノードで使えるモデル一覧にありません"
-            ));
-        }
-        if !state.is_selectable_reference(reference) {
-            return Err(format!("{reference} のプロバイダに認証がありません"));
-        }
-        Ok(())
-    }
-
-    /// The guard's policy for the local node: what it blocks and what the
-    /// operator explicitly allows. A change restarts the node; guard is a
-    /// safety control, so the restart asks first and the new policy shows in
-    /// the ops screen the moment the node reports it.
-    pub fn set_guard_mode(&mut self, mode: String) {
-        self.startup.guard_mode = Some(mode);
-        if let Err(error) = self.save_guard_policy() {
+    pub fn set_approval_mode(&mut self, mode: String) {
+        self.startup.approval_mode = Some(mode);
+        if let Err(error) = self.save_approval_policy() {
             self.settings_error = Some(error);
             return;
         }
-        self.confirm_restart_with_running("guard モードの変更");
+        self.confirm_restart_with_running("承認モードの変更");
     }
 
     pub fn apply_guard_allow(&mut self) {
         let allow =
             Some(self.guard_allow_input.text.trim().to_owned()).filter(|value| !value.is_empty());
         self.startup.guard_allow = allow;
-        if let Err(error) = self.save_guard_policy() {
+        if let Err(error) = self.save_approval_policy() {
             self.settings_error = Some(error);
             return;
         }
         self.confirm_restart_with_running("guard 許可一覧の変更");
     }
 
-    fn save_guard_policy(&mut self) -> Result<(), String> {
-        config::save_guard_policy(&self.startup.guard_mode, &self.startup.guard_allow)
+    fn save_approval_policy(&mut self) -> Result<(), String> {
+        config::save_approval_policy(&self.startup.approval_mode, &self.startup.guard_allow)
     }
 
     /// A settings change needs a node restart. Sessions running on the local
@@ -1172,7 +1129,7 @@ impl AppState {
             return;
         }
         self.restart_confirm = Some(format!(
-            "{reason}にはローカル pi-node の再起動が必要です。このノードで実行中のセッション {running} 件が強制終了されます。再起動しますか？"
+            "{reason}にはローカルノードの再起動が必要です。このノードで実行中のセッション {running} 件が強制終了されます。再起動しますか？"
         ));
     }
 
@@ -1433,8 +1390,14 @@ impl AppState {
                     }
                     return true;
                 };
+                let harness = result
+                    .get("harness")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pi")
+                    .to_owned();
                 self.finish_create_session(session_id.to_owned(), tx);
                 if let Some(data) = self.data.get_mut(session_id) {
+                    data.summary.harness = harness;
                     data.apply_commands(result.get("available_commands"));
                 }
                 true
@@ -1448,7 +1411,7 @@ impl AppState {
             }
             Pending::Prompt { session_id, text } => {
                 let stop_reason = result
-                    .get("stopReason")
+                    .get("stop_reason")
                     .and_then(Value::as_str)
                     .unwrap_or("end_turn")
                     .to_owned();
@@ -1517,16 +1480,11 @@ impl AppState {
                 true
             }
             Pending::SetConfigOption { session_id } => {
-                // The response carries the full option set; the model picker's
-                // current value follows the model option, not whichever option
-                // happens to be first (that is the thinking level).
-                if let Some(options) = result.get("configOptions").and_then(Value::as_array)
+                if let Some(options) = result.get("config_options").and_then(Value::as_array)
                     && let Some(current) = options
                         .iter()
-                        .find(|option| {
-                            option.get("id").and_then(Value::as_str) == Some("pi-nest/model")
-                        })
-                        .and_then(|option| option.get("currentValue"))
+                        .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
+                        .and_then(|option| option.get("current_value"))
                         .and_then(Value::as_str)
                     && let Some(data) = self.data.get_mut(&session_id)
                 {
@@ -1544,9 +1502,35 @@ impl AppState {
                 self.sync_title(tx);
                 true
             }
-            Pending::SetDefaults { node_id } => {
+            Pending::Cancel { .. } => {
+                self.composer_error = None;
+                true
+            }
+            Pending::PermissionRespond {
+                session_id,
+                request_id,
+            } => {
+                if let Some(data) = self.data.get_mut(&session_id) {
+                    data.clear_permission(&request_id);
+                }
+                self.mark_inbox_dirty();
+                true
+            }
+            Pending::NodeHarnesses { node_id } => {
+                if let Some(harnesses) = result.get("harnesses").and_then(Value::as_array) {
+                    let parsed: Vec<crate::model::HarnessSummary> = harnesses
+                        .iter()
+                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                        .collect();
+                    if let Some(node) = self.nodes.iter_mut().find(|n| n.node_id == node_id) {
+                        node.harnesses = parsed;
+                    }
+                }
+                true
+            }
+            Pending::SetAgentsMd { node_id } | Pending::AuthLogin { node_id } => {
                 self.settings_error = None;
-                self.request_node_models(node_id);
+                self.request_node_harnesses(node_id);
                 true
             }
         }
@@ -1592,8 +1576,8 @@ impl AppState {
                     data.pending_prompt = None;
                     data.remove_pending_user(&text, false);
                     data.running = false;
-                    data.summary.status = if data.summary.needs_human {
-                        "needs_human".to_owned()
+                    data.summary.status = if data.awaiting_approval() {
+                        "awaiting_approval".to_owned()
                     } else {
                         "idle".to_owned()
                     };
@@ -1609,7 +1593,9 @@ impl AppState {
                         );
                     }
                     -32002 | -32011 => {
-                        self.start_resume(&session_id, Some(text), None, tx);
+                        self.composer_error = Some(format!(
+                            "このセッションを実行しているノードに接続できません: {message}"
+                        ));
                     }
                     -32022..=-32020 => {
                         self.composer_error = Some(
@@ -1676,8 +1662,16 @@ impl AppState {
                 self.composer_error =
                     Some(format!("セッション名を変えられませんでした: {message}"));
             }
-            Pending::SetDefaults { .. } => {
-                self.settings_error = Some(format!("既定モデルを保存できませんでした: {message}"));
+            Pending::Cancel { .. } => {
+                self.composer_error = Some(format!("キャンセルできませんでした: {message}"));
+            }
+            Pending::PermissionRespond { .. } => {
+                self.composer_error = Some(format!("承認応答に失敗しました: {message}"));
+            }
+            Pending::NodeHarnesses { .. }
+            | Pending::SetAgentsMd { .. }
+            | Pending::AuthLogin { .. } => {
+                self.settings_error = Some(format!("ノード操作に失敗しました: {message}"));
             }
         }
         true
@@ -1720,42 +1714,56 @@ impl AppState {
 
     fn handle_notification(&mut self, method: &str, params: &Value, tx: &mut Tx) -> bool {
         match method {
-            protocol::EVENT_NOTIFICATION => {
+            protocol::HUB_EVENT => {
                 let Some(event_value) = params.get("event") else {
                     return false;
                 };
                 let Ok(event) = serde_json::from_value::<CanonicalEvent>(event_value.clone())
                 else {
-                    self.last_error = Some("_hub/event の payload が不正です".to_owned());
+                    self.last_error = Some("hub.event の payload が不正です".to_owned());
                     return true;
                 };
                 self.apply_event(event, tx)
             }
-            protocol::SESSION_UPDATE => {
-                let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
-                    return false;
-                };
-                let Some(update) = params.get("update") else {
-                    return false;
-                };
-                let data = self.ensure_data(session_id);
-                data.apply_update(update);
+            protocol::HUB_NODES_CHANGED => {
+                if let Some(nodes) = params.get("nodes").and_then(Value::as_array) {
+                    self.nodes = nodes
+                        .iter()
+                        .filter_map(|node| serde_json::from_value(node.clone()).ok())
+                        .collect();
+                    self.reconcile_composer_node();
+                }
                 true
             }
-            protocol::PROXY_EVENT => {
+            protocol::SESSION_STREAM => {
                 let Some(session_id) = params.get("session_id").and_then(Value::as_str) else {
                     return false;
                 };
                 let data = self.ensure_data(session_id);
-                data.apply_proxy_notification(params);
+                data.apply_stream(params);
                 true
             }
-            protocol::PROXY_NEEDS_HUMAN => {
+            protocol::SESSION_PERMISSION_REQUESTED => {
+                let Some(session_id) = params.get("session_id").and_then(Value::as_str) else {
+                    return false;
+                };
+                let title = params
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("コマンドの承認が必要です")
+                    .to_owned();
+                let data = self.ensure_data(session_id);
+                data.apply_permission_requested(params);
+                self.notify_needs_human(session_id, &title);
+                self.mark_inbox_dirty();
+                true
+            }
+            protocol::SESSION_OBSERVER_NOTE => {
                 let Some(session_id) = params.get("session_id").and_then(Value::as_str) else {
                     return false;
                 };
                 let data = self.ensure_data(session_id);
-                data.apply_needs_human_notification(params);
+                data.apply_observer_note_notification(params);
                 true
             }
             _ => false,
@@ -1767,20 +1775,6 @@ impl AppState {
         let show_silent = self.show_silent;
         let data = self.ensure_data(&session_id);
         data.apply_event(&event, show_silent);
-        if event.kind == "needs_human"
-            && let Some(info) =
-                crate::model::parse_needs_human(&event.payload, Some(event.event_id.clone()))
-        {
-            data.banner = Some(info);
-        }
-        if event.kind == "needs_human"
-            && let Some(summary) = event.payload.get("summary").and_then(Value::as_str)
-        {
-            self.notify_needs_human(&session_id, summary);
-        }
-        if event.kind == "session_end" {
-            self.next_sessions_poll = self.now;
-        }
         self.mark_inbox_dirty();
         self.request_blobs(&session_id);
         if self.selected.as_deref() == Some(session_id.as_str()) {
@@ -1816,21 +1810,19 @@ impl AppState {
         let mut newly_waiting: Vec<(String, String)> = Vec::new();
         if !first_poll {
             for summary in &sessions {
-                if !summary.needs_human {
+                if !summary.awaiting_approval() {
                     continue;
                 }
                 let known_waiting = self
                     .sessions
                     .iter()
                     .find(|known| known.session_id == summary.session_id)
-                    .map(|known| known.needs_human)
+                    .map(|known| known.awaiting_approval())
                     .unwrap_or(false);
-                // The live event path already announced a subscribed session and
-                // updated only its data, not this list, so check both.
                 let announced = self
                     .data
                     .get(&summary.session_id)
-                    .map(|data| data.summary.needs_human)
+                    .map(|data| data.awaiting_approval())
                     .unwrap_or(false);
                 if !known_waiting && !announced {
                     newly_waiting.push((summary.session_id.clone(), String::new()));
@@ -2130,22 +2122,21 @@ impl AppState {
 
     fn send_initialize(&mut self) {
         let params = json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": { "name": "PiNest", "version": env!("CARGO_PKG_VERSION") }
+            "client_name": "PiNest",
+            "client_version": env!("CARGO_PKG_VERSION")
         });
         if self
             .send_request(
-                protocol::INITIALIZE,
+                protocol::HUB_HELLO,
                 params,
                 Pending::Initialize,
                 Some(Duration::from_secs(15)),
             )
             .is_none()
         {
-            self.connection = Connection::Error("initialize を送れませんでした".to_owned());
+            self.connection = Connection::Error("hub.hello を送れませんでした".to_owned());
             self.show_settings = true;
-            self.connect_error = Some("initialize の前に WebSocket が閉じました".to_owned());
+            self.connect_error = Some("hub.hello の前に WebSocket が閉じました".to_owned());
         }
     }
 
@@ -2375,8 +2366,16 @@ impl AppState {
             Pending::SetTitle { .. } => {
                 self.composer_error = Some("セッション名の変更がタイムアウトしました".to_owned());
             }
-            Pending::SetDefaults { .. } => {
-                self.settings_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
+            Pending::Cancel { .. } => {
+                self.composer_error = Some("キャンセルがタイムアウトしました".to_owned());
+            }
+            Pending::PermissionRespond { .. } => {
+                self.composer_error = Some("承認応答がタイムアウトしました".to_owned());
+            }
+            Pending::NodeHarnesses { .. }
+            | Pending::SetAgentsMd { .. }
+            | Pending::AuthLogin { .. } => {
+                self.settings_error = Some("ノード操作がタイムアウトしました".to_owned());
             }
         }
     }
@@ -2751,7 +2750,7 @@ impl AppState {
                     self.composer_notice = Some(format!("セッション名: {title}"));
                 } else {
                     let id = self.send_request(
-                        protocol::SESSION_SET_TITLE,
+                        protocol::SESSIONS_SET_TITLE,
                         json!({ "sessionId": session_id, "title": args }),
                         Pending::SetTitle {
                             session_id: session_id.clone(),
@@ -2885,8 +2884,7 @@ impl AppState {
         if !title.is_empty() {
             data.derive_title(&title);
         }
-        data.clear_needs_human();
-        data.summary.needs_human = false;
+        data.clear_banner();
         data.summary.status = "active".to_owned();
         data.push_pending_user(body.clone(), false);
         data.running = true;
@@ -2894,11 +2892,11 @@ impl AppState {
         self.draft.focused = true;
         self.composer_error = None;
         let params = json!({
-            "sessionId": session_id,
-            "prompt": blocks
+            "session_id": session_id,
+            "blocks": blocks
         });
         let id = self.send_request(
-            protocol::SESSION_PROMPT,
+            protocol::SESSIONS_PROMPT,
             params,
             Pending::Prompt {
                 session_id: session_id.to_owned(),
@@ -2923,8 +2921,7 @@ impl AppState {
 
     fn send_steer_text(&mut self, session_id: &str, text: String, tx: &mut Tx) {
         let data = self.ensure_data(session_id);
-        data.clear_needs_human();
-        data.summary.needs_human = false;
+        data.clear_banner();
         data.summary.status = "active".to_owned();
         data.push_pending_user(text.clone(), true);
         self.draft = TextEdit::new("");
@@ -2932,12 +2929,10 @@ impl AppState {
         self.composer_error = None;
         let params = json!({
             "session_id": session_id,
-            "actor": "user",
-            "content": text,
-            "evidence": []
+            "text": text,
         });
         let id = self.send_request(
-            protocol::SESSION_STEERING,
+            protocol::SESSIONS_STEER,
             params,
             Pending::Steering {
                 session_id: session_id.to_owned(),
@@ -3207,66 +3202,76 @@ impl AppState {
         if !self.ws_ready() {
             return;
         }
-        let message =
-            protocol::notification(protocol::SESSION_CANCEL, json!({ "sessionId": session_id }));
-        if let Err(error) = self.net.send_ws(&message) {
-            self.composer_error = Some(error);
-            return;
+        let id = self.send_request(
+            protocol::SESSIONS_CANCEL,
+            json!({ "session_id": session_id }),
+            Pending::Cancel {
+                session_id: session_id.clone(),
+            },
+            Some(Duration::from_secs(15)),
+        );
+        if id.is_none() {
+            self.composer_error = Some("キャンセルを送れませんでした".to_owned());
         }
-        if let Some(data) = self.data.get_mut(&session_id) {
-            data.running = true;
+    }
+
+    pub fn respond_permission(&mut self, session_id: String, request_id: String, decision: String) {
+        self.send_request(
+            protocol::PERMISSIONS_RESPOND,
+            json!({
+                "session_id": session_id,
+                "request_id": request_id,
+                "decision": decision,
+            }),
+            Pending::PermissionRespond {
+                session_id,
+                request_id,
+            },
+            Some(Duration::from_secs(20)),
+        );
+    }
+
+    pub fn set_composer_harness(&mut self, harness: String) {
+        if let Some(dialog) = self.new_session.as_mut() {
+            dialog.harness = harness;
+            dialog.harness_menu_open = false;
         }
+    }
+
+    pub fn request_node_harnesses(&mut self, node_id: String) {
+        self.send_request(
+            protocol::NODES_HARNESSES,
+            json!({ "node_id": node_id }),
+            Pending::NodeHarnesses { node_id },
+            Some(Duration::from_secs(20)),
+        );
+    }
+
+    #[allow(dead_code)]
+    pub fn set_agents_md_mode(&mut self, node_id: String, harness: String, mode: String) {
+        self.send_request(
+            protocol::NODES_SET_AGENTS_MD,
+            json!({
+                "node_id": node_id,
+                "harness": harness,
+                "mode": mode,
+            }),
+            Pending::SetAgentsMd { node_id },
+            Some(Duration::from_secs(20)),
+        );
     }
 
     fn start_resume(
         &mut self,
-        session_id: &str,
-        retry_prompt: Option<String>,
-        chosen_node: Option<String>,
-        tx: &mut Tx,
+        _session_id: &str,
+        _retry_prompt: Option<String>,
+        _chosen_node: Option<String>,
+        _tx: &mut Tx,
     ) {
-        self.resume_needs_node = false;
-        let Some(data) = self.data.get(session_id) else {
-            return;
-        };
-        if data.closed {
-            self.composer_error = Some("このセッションは終了済みです（読み取り専用）".to_owned());
-            return;
-        }
-        if data.is_running() {
-            self.composer_error = Some("ターンの実行中は再開できません".to_owned());
-            return;
-        }
-        let Some(cwd) = data.cwd.clone() else {
-            self.composer_error =
-                Some("作業ディレクトリが記録されていないため再開できません".to_owned());
-            return;
-        };
-        let node_hint = chosen_node.or_else(|| self.choose_node_for_cwd(session_id, &cwd));
-        self.resume_prompt = retry_prompt.clone();
-        let mut params = json!({
-            "sessionId": session_id,
-            "cwd": cwd,
-            "mcpServers": []
-        });
-        if let Some(node_id) = node_hint {
-            params["_meta"] = json!({ "pi-nest/node_id": node_id });
-        }
-        let id = self.send_request(
-            protocol::SESSION_RESUME,
-            params,
-            Pending::Resume {
-                session_id: session_id.to_owned(),
-                retry_prompt,
-            },
-            Some(Duration::from_secs(180)),
-        );
-        if id.is_none() {
-            self.composer_error = Some("再開を Hub に送れませんでした".to_owned());
-        }
-        let _ = tx;
+        self.composer_error = Some("このセッションを実行しているノードがオフラインです".to_owned());
     }
 
+    #[allow(dead_code)]
     fn choose_node_for_cwd(&self, session_id: &str, cwd: &str) -> Option<String> {
         let normalized = normalize_path(cwd);
         let candidates: Vec<&NodeSummary> = self
@@ -3443,6 +3448,16 @@ impl AppState {
             composer.node_menu_open = !composer.node_menu_open;
             composer.project_menu_open = false;
             composer.model_menu_open = false;
+            composer.harness_menu_open = false;
+        }
+    }
+
+    pub fn toggle_composer_harness_menu(&mut self) {
+        if let Some(composer) = self.new_session.as_mut() {
+            composer.harness_menu_open = !composer.harness_menu_open;
+            composer.project_menu_open = false;
+            composer.node_menu_open = false;
+            composer.model_menu_open = false;
         }
     }
 
@@ -3476,6 +3491,7 @@ impl AppState {
             composer.project_menu_open = false;
             composer.node_menu_open = false;
             composer.model_menu_open = false;
+            composer.harness_menu_open = false;
         }
     }
 
@@ -3564,7 +3580,10 @@ impl AppState {
             dialog.error = Some("最初のメッセージを入力してください".to_owned());
             return;
         }
-        let mut params = json!({ "node_id": node_id });
+        let mut params = json!({
+            "node_id": node_id,
+            "harness": dialog.harness,
+        });
         match dialog.target.clone() {
             ComposerTarget::Project(project_id) => {
                 params["project_id"] = Value::String(project_id);
@@ -3945,8 +3964,8 @@ impl AppState {
             .filter(|session| {
                 self.data
                     .get(&session.session_id)
-                    .map(|data| data.summary.needs_human)
-                    .unwrap_or(session.needs_human)
+                    .map(|data| data.awaiting_approval())
+                    .unwrap_or_else(|| session.awaiting_approval())
             })
             .count()
     }
@@ -4044,20 +4063,7 @@ impl AppState {
         );
     }
 
-    /// Asks the Hub who holds the session's writer lock right now.
-    pub fn request_ownership(&mut self, session_id: String) {
-        let id = self.send_request(
-            protocol::SESSIONS_OWNERSHIP,
-            json!({ "session_id": session_id.clone() }),
-            Pending::Ownership {
-                session_id: session_id.clone(),
-            },
-            Some(Duration::from_secs(15)),
-        );
-        if id.is_some() {
-            self.mark_inbox_dirty();
-        }
-    }
+    pub fn request_ownership(&mut self, _session_id: String) {}
 
     /// The node the open chat picker lists models for.
     pub fn model_picker_node(&self) -> Option<String> {
@@ -4077,28 +4083,8 @@ impl AppState {
         self.node_models.get(node_id)
     }
 
-    /// Fetches one node's models, providers, and defaults. A request already
-    /// on its way for the node answers this one too.
     pub fn request_node_models(&mut self, node_id: String) {
-        let inflight = self.pending.values().any(
-            |entry| matches!(&entry.kind, Pending::NodeModels { node_id: id } if *id == node_id),
-        );
-        if inflight {
-            return;
-        }
-        let id = self.send_request(
-            protocol::NODES_MODELS,
-            json!({ "node_id": node_id }),
-            Pending::NodeModels {
-                node_id: node_id.clone(),
-            },
-            Some(Duration::from_secs(20)),
-        );
-        let state = match id {
-            Some(_) => crate::model::NodeModelsState::Loading,
-            None => crate::model::NodeModelsState::Failed("Hub に接続されていません".to_owned()),
-        };
-        self.node_models.insert(node_id, state);
+        self.request_node_harnesses(node_id);
     }
 
     /// Switches the open session's model. Session-scoped on purpose: the
@@ -4108,16 +4094,16 @@ impl AppState {
             return;
         };
         self.model_picker_open = None;
-        self.set_session_config(&session_id, "pi-nest/model", model);
+        self.set_session_config(&session_id, "model", model);
     }
 
     fn set_session_config(&mut self, session_id: &str, config_id: &str, value: String) {
         self.composer_error = None;
         self.send_request(
-            protocol::SESSION_SET_CONFIG_OPTION,
+            protocol::SESSIONS_SET_CONFIG,
             json!({
-                "sessionId": session_id,
-                "configId": config_id,
+                "session_id": session_id,
+                "config_id": config_id,
                 "value": value,
             }),
             Pending::SetConfigOption {
@@ -4127,23 +4113,12 @@ impl AppState {
         );
     }
 
-    /// Saves the node's default model and thinking level.
     pub fn set_node_defaults(
         &mut self,
-        node_id: String,
-        model: String,
-        thinking_level: Option<String>,
+        _node_id: String,
+        _model: String,
+        _thinking_level: Option<String>,
     ) {
-        let mut params = json!({ "node_id": node_id, "model": model });
-        if let Some(level) = thinking_level {
-            params["thinking_level"] = json!(level);
-        }
-        self.send_request(
-            protocol::NODES_SET_DEFAULTS,
-            params,
-            Pending::SetDefaults { node_id },
-            Some(Duration::from_secs(20)),
-        );
     }
 
     /// Makes a chosen `provider/model-id` the local node's default. The
@@ -4391,12 +4366,6 @@ impl AppState {
         let mut data = SessionData::from_summary(summary);
         for event in events {
             data.apply_event(event, self.show_silent);
-            if event.kind == "needs_human"
-                && let Some(info) =
-                    crate::model::parse_needs_human(&event.payload, Some(event.event_id.clone()))
-            {
-                data.banner = Some(info);
-            }
         }
         data.loaded = true;
         data.subscribed = true;
@@ -4411,23 +4380,22 @@ impl AppState {
     pub fn show_streaming_reply(&mut self) {
         if let Some(data) = self.selected_data_mut() {
             data.running = true;
-            data.apply_update(&json!({
-                "sessionUpdate": "agent_message_chunk",
-                "messageId": "live-1",
-                "content": { "type": "text", "text": "日本語のストリーミング応答を確認しています。" }
+            data.apply_stream(&json!({
+                "kind": "assistant_delta",
+                "delta": "日本語のストリーミング応答を確認しています。"
             }));
-            data.apply_update(&json!({
-                "sessionUpdate": "agent_thought_chunk",
-                "content": { "type": "text", "text": "まず既存の方針とイベント列を照合します。" }
+            data.apply_stream(&json!({
+                "kind": "thought",
+                "delta": "まず既存の方針とイベント列を照合します。"
             }));
         }
     }
 
-    /// Raises the needs-human banner on the selected session.
-    pub fn show_needs_human(&mut self, info: NeedsHumanInfo) {
+    /// Raises a pending permission approval request on the selected session.
+    pub fn show_pending_permission(&mut self, perm: crate::model::PendingPermission) {
         if let Some(data) = self.selected_data_mut() {
-            data.needs_human = true;
-            data.banner = Some(info);
+            data.pending_permissions.push(perm);
+            data.summary.status = "awaiting_approval".to_owned();
         }
     }
 
@@ -4461,6 +4429,7 @@ impl AppState {
     }
 }
 
+#[allow(dead_code)]
 fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }

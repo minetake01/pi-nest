@@ -233,7 +233,10 @@ fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> 
     // project and node it belongs to, then the actions at the far right.
     let mut describe = Vec::new();
     if let Some(summary) = status_source {
-        describe.push(status_chip(&summary.status, summary.needs_human, k));
+        describe.push(status_chip(&summary.status, summary.awaiting_approval(), k));
+        if !summary.harness.is_empty() {
+            describe.push(widgets::badge(&summary.harness, widgets::Tone::Plain, k));
+        }
     }
     if !subtitle.is_empty() {
         // Where the session runs is read whole: it keeps its width and the
@@ -372,6 +375,9 @@ fn session_banner(state: &AppState, k: &Kit) -> El {
     let Some(data) = state.selected_data() else {
         return rune::el().h(0.0);
     };
+    if let Some(perm) = data.pending_permissions.first() {
+        return permission_banner(perm, k);
+    }
     if let Some(info) = &data.banner {
         return needs_human_banner(info, k);
     }
@@ -419,6 +425,76 @@ fn last_error_banner(state: &AppState, k: &Kit) -> El {
         k,
     )
     .key("last-error")
+}
+
+fn permission_banner(perm: &crate::model::PendingPermission, k: &Kit) -> El {
+    let mut actions = row().gap(space::S2).center_y();
+    let options: Vec<(String, String)> = if perm.options.is_empty() {
+        vec![
+            ("allow_once".to_owned(), "1回許可".to_owned()),
+            ("reject_once".to_owned(), "拒否".to_owned()),
+        ]
+    } else {
+        perm.options
+            .iter()
+            .map(|o| (o.kind.clone(), truncate(&o.name, 16)))
+            .collect()
+    };
+    for (decision, label) in options {
+        let session_id = perm.session_id.clone();
+        let request_id = perm.request_id.clone();
+        let variant = if decision.starts_with("allow") {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Outline
+        };
+        actions = actions.child(
+            Button::new(label)
+                .variant(variant)
+                .on_press(move |s: &mut AppState| {
+                    s.respond_permission(session_id.clone(), request_id.clone(), decision.clone())
+                })
+                .build(k),
+        );
+    }
+    let detail = perm
+        .command
+        .as_deref()
+        .or(perm.description.as_deref())
+        .unwrap_or(&perm.title);
+    row()
+        .key(format!("permission-banner:{}", perm.request_id))
+        .w_full()
+        .px(space::S4)
+        .py(space::S2)
+        .gap(space::S3)
+        .center_y()
+        .fill(k.c.warning.bg)
+        .border(1.0, k.c.warning.border)
+        .child(widgets::badge("承認待ち", widgets::Tone::Warn, k))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(format!(
+                        "{} · {}",
+                        perm.tool_name,
+                        truncate(&perm.title, 80)
+                    ))
+                    .font(k.ty.small_medium)
+                    .color(k.c.warning.fg)
+                    .truncate(),
+                )
+                .child(
+                    text(truncate(detail, 140))
+                        .font(k.ty.mono)
+                        .color(k.c.text_base)
+                        .truncate(),
+                ),
+        )
+        .child(actions)
 }
 
 fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {

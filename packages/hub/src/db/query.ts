@@ -1,7 +1,6 @@
 import type {
   EventReadQuery,
   EventSearchQuery,
-  SessionStatus,
   SessionSummary,
 } from "@pi-nest/shared";
 import { ValidationError } from "@pi-nest/shared";
@@ -135,18 +134,6 @@ export function checkSearchQuery(
  * Status derivation from the latest event, shared so both drivers classify a
  * session identically.
  */
-export function sessionStatusOf(
-  closed: boolean,
-  needsHuman: boolean,
-): SessionStatus {
-  return closed ? "closed" : needsHuman ? "needs_human" : "idle";
-}
-
-/**
- * The filters and cap applied to a computed session list. Both drivers build
- * the summaries (virtual sessions live in the Hub above this layer), so the
- * narrowing is stated here rather than restated per driver.
- */
 export function filterSessionSummaries(
   summaries: SessionSummary[],
   query: SessionListQuery,
@@ -159,12 +146,6 @@ export function filterSessionSummaries(
       return false;
     }
     if (query.status !== undefined && summary.status !== query.status) {
-      return false;
-    }
-    if (
-      query.needs_human !== undefined &&
-      summary.needs_human !== query.needs_human
-    ) {
       return false;
     }
     return true;

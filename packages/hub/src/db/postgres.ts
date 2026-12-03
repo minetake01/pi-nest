@@ -35,7 +35,6 @@ import {
   escapeLike,
   filterSessionSummaries,
   readLimit,
-  sessionStatusOf,
 } from "./query.js";
 import type {
   CreateProjectRecord,
@@ -192,13 +191,11 @@ interface SessionRow {
   session_id: string;
   parent_session_id: string | null;
   node_id: string;
-  kind: string;
+  harness: string | null;
   ts: string;
   project_id: string | null;
   cwd: string | null;
   title: string | null;
-  closed: boolean;
-  needs_human: boolean;
 }
 
 interface SessionOwnerRow {
@@ -454,22 +451,9 @@ export class PostgresHubDatabase implements HubDatabase {
          SELECT session_id, MAX(seq) AS seq
          FROM canonical_events
          GROUP BY session_id
-       ),
-       human AS (
-         SELECT session_id, MAX(seq) AS seq
-         FROM canonical_events
-         WHERE actor = 'user' AND kind IN ('entry', 'steer')
-         GROUP BY session_id
-       ),
-       needs AS (
-         SELECT session_id, MAX(seq) AS seq
-         FROM canonical_events
-         WHERE kind = 'needs_human'
-         GROUP BY session_id
        )
        SELECT e.session_id, e.parent_session_id, e.meta->>'node_id' AS node_id,
-              e.kind, e.ts,
-              (e.kind = 'session_end') AS closed,
+              e.ts,
               (
                 SELECT p.meta->>'project_id'
                 FROM canonical_events p
@@ -478,6 +462,13 @@ export class PostgresHubDatabase implements HubDatabase {
                 ORDER BY p.seq DESC
                 LIMIT 1
               ) AS project_id,
+              (
+                SELECT m.payload->>'harness'
+                FROM canonical_events m
+                WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                ORDER BY m.seq DESC
+                LIMIT 1
+              ) AS harness,
               (
                 SELECT m.payload->>'cwd'
                 FROM canonical_events m
@@ -498,39 +489,27 @@ export class PostgresHubDatabase implements HubDatabase {
                   FROM canonical_events q
                   WHERE q.session_id = e.session_id
                     AND q.actor = 'user'
-                    AND q.kind = 'entry'
+                    AND q.kind = 'user_message'
                   ORDER BY q.seq ASC
                   LIMIT 1
                 )
-              ) AS title,
-              CASE
-                WHEN e.kind = 'session_end' THEN FALSE
-                WHEN needs.seq IS NOT NULL
-                 AND (human.seq IS NULL OR needs.seq > human.seq)
-                THEN TRUE ELSE FALSE
-              END AS needs_human
+              ) AS title
        FROM canonical_events e
        JOIN latest l ON l.seq = e.seq
-       LEFT JOIN human ON human.session_id = e.session_id
-       LEFT JOIN needs ON needs.session_id = e.session_id
        ORDER BY e.seq DESC`,
     );
 
-    const summaries: SessionSummary[] = result.rows.map((row) => {
-      const closed = row.closed === true;
-      const needsHuman = !closed && row.needs_human === true;
-      return {
-        session_id: row.session_id,
-        parent_session_id: row.parent_session_id,
-        project_id: row.project_id,
-        node_id: row.node_id,
-        status: sessionStatusOf(closed, needsHuman),
-        needs_human: needsHuman,
-        updated_at: row.ts,
-        cwd: row.cwd,
-        title: row.title,
-      };
-    });
+    const summaries: SessionSummary[] = result.rows.map((row) => ({
+      session_id: row.session_id,
+      parent_session_id: row.parent_session_id,
+      project_id: row.project_id,
+      node_id: row.node_id,
+      harness: (row.harness ?? "pi") as SessionSummary["harness"],
+      status: "idle",
+      updated_at: row.ts,
+      cwd: row.cwd,
+      title: row.title,
+    }));
 
     return filterSessionSummaries(summaries, query);
   }

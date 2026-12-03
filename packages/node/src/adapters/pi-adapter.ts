@@ -1,0 +1,448 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  ModelRuntime,
+  SessionManager,
+  SettingsManager,
+  type AgentSession,
+  type ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
+import type {
+  AgentsMdMode,
+  AvailableSlashCommand,
+  HarnessSummary,
+  NodesAuthLoginResult,
+  PromptBlock,
+  SessionConfigOption,
+  ToolKind,
+} from "@pi-nest/shared";
+import { defaultAgentsMdPath } from "../agents-md.js";
+import type { AcpMcpServerSpec } from "../acp-client.js";
+import type {
+  AgentSessionHandle,
+  HarnessAdapter,
+  SpawnSessionOptions,
+} from "./types.js";
+
+function piToolKind(name: string): ToolKind {
+  switch (name) {
+    case "read":
+    case "ls":
+      return "read";
+    case "grep":
+    case "find":
+      return "search";
+    case "write":
+    case "edit":
+      return "edit";
+    case "bash":
+    case "powershell":
+      return "execute";
+    default:
+      return "other";
+  }
+}
+
+async function callHttpMcp(
+  server: AcpMcpServerSpec,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  if (!server.url) throw new Error(`MCP server ${server.name} has no url`);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  for (const h of server.headers ?? []) {
+    headers[h.name] = h.value;
+  }
+  const res = await fetch(server.url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  if (!res.ok) {
+    throw new Error(`MCP HTTP ${res.status}: ${await res.text()}`);
+  }
+  const body = (await res.json()) as {
+    result?: unknown;
+    error?: { message?: string };
+  };
+  if (body.error) {
+    throw new Error(body.error.message ?? "MCP error");
+  }
+  return body.result;
+}
+
+/**
+ * Bridges Hub HTTP MCP tools into an in-process Pi session so Pi uses the exact
+ * same PiNest MCP surface as external ACP agents (`dsh`, `agy`, `claude`).
+ */
+async function buildMcpExtensionFactory(
+  mcpServers: readonly AcpMcpServerSpec[],
+): Promise<ExtensionFactory[]> {
+  const factories: ExtensionFactory[] = [];
+  for (const server of mcpServers) {
+    if (server.type !== "http" || !server.url) continue;
+    let tools: Array<{
+      name: string;
+      description?: string;
+      inputSchema?: Record<string, unknown>;
+    }> = [];
+    try {
+      const listRes = (await callHttpMcp(server, "tools/list", {})) as {
+        tools?: typeof tools;
+      };
+      tools = listRes.tools ?? [];
+    } catch {
+      continue;
+    }
+    if (tools.length === 0) continue;
+
+    factories.push((pi) => {
+      for (const tool of tools) {
+        pi.registerTool({
+          name: tool.name,
+          label: tool.name,
+          description: tool.description ?? tool.name,
+          parameters: (tool.inputSchema ?? {
+            type: "object",
+            properties: {},
+          }) as never,
+          async execute(_callId, params) {
+            const res = (await callHttpMcp(server, "tools/call", {
+              name: tool.name,
+              arguments: params as Record<string, unknown>,
+            })) as {
+              content?: Array<{ type: string; text?: string }>;
+              isError?: boolean;
+            };
+            const text = (res.content ?? [])
+              .map((c) => c.text ?? "")
+              .join("\n");
+            if (res.isError) {
+              throw new Error(text || `Tool ${tool.name} failed`);
+            }
+            return {
+              content: [{ type: "text", text }],
+              details: {},
+            };
+          },
+        });
+      }
+    });
+  }
+  return factories;
+}
+
+function buildConfigOptions(
+  agent: AgentSession,
+  runtime: ModelRuntime,
+): SessionConfigOption[] {
+  const currentModel = agent.model
+    ? `${agent.model.provider}/${agent.model.id}`
+    : "";
+  const available = runtime
+    .getAvailableSnapshot()
+    .map((m) => ({
+      value: `${m.provider}/${m.id}`,
+      name: m.name || m.id,
+      group: m.provider,
+    }));
+  const options: SessionConfigOption[] = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      current_value: currentModel,
+      options: available,
+    },
+    {
+      id: "thought_level",
+      category: "thought_level",
+      name: "Thinking",
+      current_value: String(agent.thinkingLevel ?? "medium"),
+      options: [
+        { value: "off", name: "Off" },
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    },
+  ];
+  return options;
+}
+
+export interface PiHarnessAdapterOptions {
+  agentDir?: string;
+  agentsMdMode?: AgentsMdMode;
+}
+
+/**
+ * Built-in default thin harness backed by `@earendil-works/pi-coding-agent`.
+ * Serves both normal execution and clean-profile Meta/Observer runs.
+ */
+export class PiHarnessAdapter implements HarnessAdapter {
+  readonly id = "pi" as const;
+  readonly name = "Pi (Built-in)";
+  agentsMdMode: AgentsMdMode;
+  agentsMdPath: string | null;
+  private readonly agentDir: string;
+  private runtimePromise: Promise<ModelRuntime> | null = null;
+
+  constructor(options: PiHarnessAdapterOptions = {}) {
+    this.agentDir =
+      options.agentDir ?? join(homedir(), ".pi-nest", "agent");
+    this.agentsMdMode = options.agentsMdMode ?? "manage";
+    this.agentsMdPath = defaultAgentsMdPath("pi");
+  }
+
+  private getRuntime(): Promise<ModelRuntime> {
+    if (this.runtimePromise === null) {
+      this.runtimePromise = ModelRuntime.create({
+        authPath: join(this.agentDir, "auth.json"),
+        modelsPath: join(this.agentDir, "models.json"),
+      });
+    }
+    return this.runtimePromise;
+  }
+
+  async inspect(): Promise<HarnessSummary> {
+    const runtime = await this.getRuntime();
+    await runtime.refresh({ allowNetwork: false });
+    const availableModels = runtime.getAvailableSnapshot();
+    return {
+      id: this.id,
+      name: this.name,
+      available: true,
+      version: "built-in",
+      supports_steering: true,
+      agents_md_mode: this.agentsMdMode,
+      agents_md_path: this.agentsMdPath,
+      auth: {
+        authenticated: availableModels.length > 0,
+        method: "api_key",
+        detail: `${availableModels.length} model(s) ready`,
+      },
+    };
+  }
+
+  async login(input: {
+    api_key?: string;
+    provider?: string;
+  }): Promise<NodesAuthLoginResult> {
+    if (!input.provider || !input.api_key) {
+      return {
+        ok: false,
+        message: "provider and api_key are required for Pi authentication",
+      };
+    }
+    const runtime = await this.getRuntime();
+    const apiKey = input.api_key.trim();
+    await runtime.login(input.provider, "api_key", {
+      prompt: async () => apiKey,
+      notify: () => undefined,
+    });
+    await runtime.settleCredentialWrites();
+    await runtime.refresh({ allowNetwork: false });
+    return {
+      ok: true,
+      message: `Saved API key for provider ${input.provider}`,
+    };
+  }
+
+  async spawnSession(
+    options: SpawnSessionOptions,
+  ): Promise<AgentSessionHandle> {
+    const runtime = await this.getRuntime();
+    await runtime.refresh({ allowNetwork: false });
+    const settingsManager = SettingsManager.create(options.cwd, this.agentDir);
+    settingsManager.setProjectTrusted(false);
+
+    const mcpFactories = await buildMcpExtensionFactory(options.mcpServers);
+    const permissionFactory: ExtensionFactory = (pi) => {
+      pi.on("tool_call", async (event) => {
+        if (event.toolName !== "bash" && event.toolName !== "powershell") {
+          return undefined;
+        }
+        const input = event.input as { command?: unknown } | undefined;
+        const command =
+          typeof input?.command === "string" ? input.command : undefined;
+        const verdict = await options.onPermissionRequest({
+          request_id:
+            typeof event.toolCallId === "string"
+              ? event.toolCallId
+              : `pi-${Date.now()}`,
+          tool_name: event.toolName,
+          title: command ?? event.toolName,
+          ...(command === undefined ? {} : { command }),
+          options: [
+            { option_id: "allow_once", name: "Allow", kind: "allow_once" },
+            { option_id: "reject_once", name: "Reject", kind: "reject_once" },
+          ],
+        });
+        if (verdict === "cancelled" || verdict.startsWith("reject")) {
+          return { block: true, reason: "Rejected by PiNest approval gate" };
+        }
+        return undefined;
+      });
+    };
+
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: options.cwd,
+      agentDir: this.agentDir,
+      settingsManager,
+      noExtensions: true,
+      noContextFiles: false,
+      noThemes: true,
+      extensionFactories: [permissionFactory, ...mcpFactories],
+    });
+    await resourceLoader.reload();
+
+    let resolvedModel: ReturnType<ModelRuntime["getModel"]> | undefined;
+    if (options.model) {
+      const slash = options.model.indexOf("/");
+      if (slash > 0) {
+        resolvedModel = runtime.getModel(
+          options.model.slice(0, slash),
+          options.model.slice(slash + 1),
+        );
+      }
+    }
+
+    const sessionManager = SessionManager.inMemory(options.cwd, {
+      id: options.sessionId,
+    });
+    const { session } = await createAgentSession({
+      cwd: options.cwd,
+      agentDir: this.agentDir,
+      sessionManager,
+      settingsManager,
+      resourceLoader,
+      modelRuntime: runtime,
+      ...(options.tools === undefined ? {} : { tools: [...options.tools] }),
+      ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+      sessionStartEvent: { type: "session_start", reason: "startup" },
+    });
+
+    const unsub = session.subscribe((ev) => {
+      if (ev.type === "message_update") {
+        const ae = ev.assistantMessageEvent;
+        if (ae.type === "thinking_delta" && ae.delta) {
+          options.onUpdate({ kind: "thought_chunk", text: ae.delta });
+        } else if (ae.type === "text_delta" && ae.delta) {
+          options.onUpdate({ kind: "text_chunk", text: ae.delta });
+        }
+      } else if (ev.type === "tool_execution_start") {
+        options.onUpdate({
+          kind: "tool_call",
+          tool_call_id: ev.toolCallId,
+          name: ev.toolName,
+          tool_kind: piToolKind(ev.toolName),
+          title: ev.toolName,
+          input: ev.args,
+        });
+      } else if (ev.type === "tool_execution_end") {
+        const content = (ev.result as { content?: Array<{ text?: string }> })
+          ?.content;
+        const text = Array.isArray(content)
+          ? content.map((c) => c.text ?? "").join("\n")
+          : "";
+        options.onUpdate({
+          kind: "tool_result",
+          tool_call_id: ev.toolCallId,
+          status: ev.isError ? "failed" : "completed",
+          text,
+        });
+      } else if (ev.type === "turn_end") {
+        const msg = ev.message as {
+          role?: string;
+          usage?: {
+            input?: number;
+            output?: number;
+            cacheRead?: number;
+            cacheWrite?: number;
+            totalTokens?: number;
+            cost?: { total?: number };
+          };
+        };
+        if (msg?.role === "assistant" && msg.usage) {
+          options.onUpdate({
+            kind: "usage",
+            input_tokens: msg.usage.input ?? 0,
+            output_tokens: msg.usage.output ?? 0,
+            cache_read_tokens: msg.usage.cacheRead ?? 0,
+            cache_write_tokens: msg.usage.cacheWrite ?? 0,
+            total_tokens: msg.usage.totalTokens ?? 0,
+            cost_usd: msg.usage.cost?.total ?? 0,
+          });
+        }
+      }
+    });
+
+    const commands: AvailableSlashCommand[] = session.promptTemplates.map(
+      (t) => ({
+        name: t.name,
+        description: t.description ?? "",
+        source: "prompt",
+      }),
+    );
+
+    const handle: AgentSessionHandle = {
+      harness: "pi",
+      canSteer: true,
+      configOptions: buildConfigOptions(session, runtime),
+      availableCommands: commands,
+      async prompt(blocks: readonly PromptBlock[]) {
+        const texts: string[] = [];
+        const images: Array<{ type: "image"; data: string; mimeType: string }> =
+          [];
+        for (const b of blocks) {
+          if (b.type === "text" && b.text !== undefined) texts.push(b.text);
+          if (b.type === "image" && b.data && b.mime_type) {
+            images.push({
+              type: "image",
+              data: b.data,
+              mimeType: b.mime_type,
+            });
+          }
+        }
+        await session.prompt(
+          texts.join("\n"),
+          images.length > 0 ? { images } : undefined,
+        );
+        return { stopReason: "end_turn" };
+      },
+      async steer(text: string) {
+        await session.steer(text);
+        return { accepted: true, delivered: "steer" };
+      },
+      async cancel() {
+        await session.abort();
+      },
+      async setConfigOption(configId: string, value: string) {
+        if (configId === "model") {
+          const slash = value.indexOf("/");
+          if (slash > 0) {
+            const m = runtime.getModel(
+              value.slice(0, slash),
+              value.slice(slash + 1),
+            );
+            if (m !== undefined) {
+              await session.setModel(m);
+            }
+          }
+        } else if (configId === "thought_level") {
+          session.setThinkingLevel(value as never);
+        }
+        return buildConfigOptions(session, runtime);
+      },
+      async close() {
+        unsub();
+        await session.abort().catch(() => undefined);
+      },
+    };
+    return handle;
+  }
+}

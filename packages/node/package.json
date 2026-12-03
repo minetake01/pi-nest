@@ -1,0 +1,32 @@
+{
+  "name": "@pi-nest/node",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "pi-nest-node": "./dist/main.js"
+  },
+  "files": ["dist"],
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.0",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@pi-nest/guard": "workspace:*",
+    "@pi-nest/memory": "workspace:*",
+    "@pi-nest/observer": "workspace:*",
+    "@pi-nest/shared": "workspace:*",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@pi-nest/hub": "workspace:*",
+    "@types/ws": "^8.18.2"
+  }
+}

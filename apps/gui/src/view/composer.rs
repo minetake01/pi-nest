@@ -305,6 +305,65 @@ fn toolbar(state: &AppState, composer: &NewSessionComposer, k: &Kit, layer: &mut
         .center_y()
         .child(project_picker(state, composer, k, layer))
         .child(node_picker(state, composer, k, layer))
+        .child(harness_picker(state, composer, k, layer))
+}
+
+fn harness_picker(
+    state: &AppState,
+    composer: &NewSessionComposer,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let open = composer.harness_menu_open;
+    let trigger = picker_trigger(
+        "composer-harness-trigger",
+        &composer.harness,
+        dot(k.c.bg_accent),
+        k.c.text_base,
+        open,
+        |s: &mut AppState| s.toggle_composer_harness_menu(),
+        k,
+    );
+    let mut menu = Menu::new("composer-harness-menu")
+        .label("ハーネスを選択")
+        .trigger(trigger)
+        .placement(Placement::BottomStart)
+        .min_width(200.0)
+        .open(open)
+        .on_close(|s: &mut AppState| s.close_composer_menus());
+
+    let node = composer.node_id.as_deref().and_then(|id| state.node(id));
+    let choices: Vec<(String, String, bool)> = match node {
+        Some(node) if !node.harnesses.is_empty() => node
+            .harnesses
+            .iter()
+            .map(|h| (h.id.clone(), h.name.clone(), h.available))
+            .collect(),
+        _ => vec![
+            ("pi".to_owned(), "Pi (built-in)".to_owned(), true),
+            ("dsh".to_owned(), "DSH (ACP)".to_owned(), true),
+            ("agy".to_owned(), "Antigravity (ACP)".to_owned(), true),
+            ("claude".to_owned(), "Claude Code (ACP)".to_owned(), true),
+            ("custom".to_owned(), "Custom ACP".to_owned(), true),
+        ],
+    };
+
+    for (id, name, available) in choices {
+        let selected = composer.harness == id;
+        let choice_id = id.clone();
+        let mut item = MenuItem::new(name)
+            .key(format!("composer-harness-{id}"))
+            .checked(selected);
+        if !available {
+            item = item.description("未導入").disabled(true);
+        } else {
+            item =
+                item.on_select(move |s: &mut AppState| s.set_composer_harness(choice_id.clone()));
+        }
+        menu = menu.item(item);
+    }
+
+    menu.build(k, layer).shrink().min_w(0.0)
 }
 
 /// A picker trigger's inner inset, the room its hover fill takes.
@@ -490,7 +549,7 @@ fn node_picker(
         menu = menu.item(
             MenuItem::new("ノードがありません")
                 .key("composer-node-empty")
-                .description("pi-node を起動してください")
+                .description("ローカルノードを起動してください")
                 .disabled(true),
         );
     } else {

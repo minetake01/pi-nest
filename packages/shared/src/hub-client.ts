@@ -4,7 +4,7 @@ import type {
   EventSearchQuery,
   SessionSummary,
 } from "./events.js";
-import type { EventBlobDigest } from "./entries.js";
+import type { EventBlobDigest } from "./payloads.js";
 import type { CreateProjectInput, Project } from "./projects.js";
 
 export interface RunnerCursor {
@@ -70,7 +70,6 @@ export interface HubReader {
   listSessions(query?: {
     project_id?: string | null;
     status?: string;
-    needs_human?: boolean;
     limit?: number;
   }): Promise<SessionSummary[]>;
 }

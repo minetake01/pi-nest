@@ -7,8 +7,5 @@
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "include": ["src/**/*.ts"],
-  "references": [
-    { "path": "../../shared" },
-    { "path": "../hub-sync" }
-  ]
+  "references": [{ "path": "../../shared" }, { "path": "../memory" }]
 }

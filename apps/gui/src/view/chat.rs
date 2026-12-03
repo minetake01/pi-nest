@@ -883,7 +883,7 @@ fn resume_choices(state: &AppState, k: &Kit) -> El {
         .flex_wrap();
     if !state.nodes.iter().any(|node| node.online) {
         return line.child(
-            text("オンラインのノードがありません。pi-node を起動すると、ここで選べます。")
+            text("オンラインのノードがありません。ローカルノードを起動すると、ここで選べます。")
                 .font(k.ty.small.lh(size::KV_LINE))
                 .color(k.c.text_muted)
                 .grow(1.0)

@@ -9,21 +9,6 @@ import {
   type HostOs,
 } from "@pi-nest/shared";
 
-/**
- * A minimal valid `needs_human` payload. The Hub validates this kind on append,
- * so a fixture that omits its required fields is rejected rather than stored.
- */
-export function needsHumanPayload(summary = "needs a human"): unknown {
-  return {
-    mode: "shadow",
-    stage: 1,
-    hook: "turn_end",
-    summary,
-    evidence: [],
-    unit_ids: [],
-  };
-}
-
 export function timestamp(index = 0): string {
   return new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
 }
@@ -34,7 +19,6 @@ export interface MakeEventOptions {
   actor?: Actor;
   kind?: EventKind;
   payload?: unknown;
-  /** Plain prose for the default entry payload. */
   text?: string;
   project_id?: string | null;
   node_id?: string;
@@ -45,36 +29,26 @@ export interface MakeEventOptions {
   generation?: number;
 }
 
-export function makeEvent(
-  options: MakeEventOptions = {},
-): CanonicalEvent {
-  const ts = options.ts ?? timestamp();
+export function makeEvent(options: MakeEventOptions = {}): CanonicalEvent {
+  const actor = options.actor ?? "user";
+  const kind =
+    options.kind ?? (actor === "agent" ? "assistant_message" : "user_message");
   const text = options.text ?? "hello";
-  const entryId = options.event_id ?? "entry-1";
+  const defaultPayload =
+    kind === "user_message"
+      ? { text, source: "user" as const }
+      : kind === "assistant_message"
+        ? { text }
+        : kind === "thought"
+          ? { text }
+          : { text };
+
   return createCanonicalEvent({
     session_id: options.session_id ?? "session-1",
     parent_session_id: options.parent_session_id ?? null,
-    actor: options.actor ?? "user",
-    kind: options.kind ?? "entry",
-    payload: options.payload ?? {
-      entry: {
-        type: "message",
-        id: entryId,
-        parentId: null,
-        timestamp: ts,
-        message: {
-          role: options.actor === "agent" ? "assistant" : "user",
-          content: [{ type: "text", text }],
-        },
-      },
-      blob: null,
-      text,
-      entry_id: entryId,
-      entry_type: "message",
-      parent_id: null,
-      timestamp: ts,
-      evidence: [],
-    },
+    actor,
+    kind,
+    payload: options.payload ?? defaultPayload,
     meta: {
       node_id: options.node_id ?? "node-1",
       host_os: options.host_os ?? "linux",
@@ -83,9 +57,7 @@ export function makeEvent(
       generation: options.generation ?? 1,
     },
     ...(options.ts === undefined ? {} : { ts: options.ts }),
-    ...(options.event_id === undefined
-      ? {}
-      : { event_id: options.event_id }),
+    ...(options.event_id === undefined ? {} : { event_id: options.event_id }),
   });
 }
 
@@ -99,4 +71,3 @@ export async function withTempDir<T>(
     await rm(directory, { recursive: true, force: true });
   }
 }
-

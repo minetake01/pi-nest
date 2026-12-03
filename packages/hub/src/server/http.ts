@@ -28,6 +28,7 @@ import { HttpError, toHttpFailure } from "./errors.js";
 import type { Hub } from "../hub.js";
 import type { HubInfo } from "./info.js";
 import type { SessionListQuery } from "../db/interfaces.js";
+import { handleMcpRequest } from "../mcp/server.js";
 import type { Logger } from "./logger.js";
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -153,20 +154,6 @@ function parseLimit(url: URL, max = MAX_SESSION_LIMIT): number | undefined {
     );
   }
   return value;
-}
-
-function parseBoolean(url: URL, name: string): boolean | undefined {
-  const raw = url.searchParams.get(name);
-  if (raw === null) {
-    return undefined;
-  }
-  if (raw === "true") {
-    return true;
-  }
-  if (raw === "false") {
-    return false;
-  }
-  throw new HttpError(400, "invalid_request", `${name} must be true or false`);
 }
 
 function parseStatus(url: URL): SessionStatus | undefined {
@@ -466,7 +453,6 @@ async function route(
       methodNotAllowed(response, ["GET"]);
       return;
     }
-    // Which Hub this is and since when: the ops screen's header.
     requireAnyScope(principal, [
       "hub:read",
       "hub:write",
@@ -474,7 +460,33 @@ async function route(
       "hub:meta",
       "hub:ui",
     ]);
-    sendJson(response, 200, options.info);
+    sendJson(response, 200, {
+      ...options.info,
+      idle: !options.hub.hasAnyActiveSession(),
+    });
+    return;
+  }
+
+  if (url.pathname === "/mcp") {
+    if (method !== "POST") {
+      methodNotAllowed(response, ["POST"]);
+      return;
+    }
+    requireAnyScope(principal, EVENT_READ_SCOPES);
+    const body = await readJsonBody(request);
+    const defaultProjectId = optionalQueryString(url, "project_id") ?? null;
+    const mcpResult = await handleMcpRequest(
+      options.hub,
+      principal,
+      body,
+      defaultProjectId,
+    );
+    if (mcpResult.payload === null) {
+      response.statusCode = mcpResult.status;
+      response.end();
+      return;
+    }
+    sendJson(response, mcpResult.status, mcpResult.payload);
     return;
   }
 
@@ -614,12 +626,10 @@ async function route(
     requireAnyScope(principal, EVENT_READ_SCOPES);
     const projectId = optionalQueryString(url, "project_id");
     const status = parseStatus(url);
-    const needsHuman = parseBoolean(url, "needs_human");
     const limit = parseLimit(url);
     const query: SessionListQuery = {
       ...(projectId === undefined ? {} : { project_id: projectId }),
       ...(status === undefined ? {} : { status }),
-      ...(needsHuman === undefined ? {} : { needs_human: needsHuman }),
       ...(limit === undefined ? {} : { limit }),
     };
     const sessions = await options.hub.listSessions(query);

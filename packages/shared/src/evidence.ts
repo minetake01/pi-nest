@@ -1,4 +1,4 @@
-import { extractEventText } from "./entries.js";
+import { extractEventText } from "./payloads.js";
 import {
   expectArray,
   expectNonBlankText,

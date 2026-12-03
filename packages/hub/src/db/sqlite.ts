@@ -35,7 +35,6 @@ import {
   escapeLike,
   filterSessionSummaries,
   readLimit,
-  sessionStatusOf,
 } from "./query.js";
 import type {
   CreateProjectRecord,
@@ -390,27 +389,8 @@ export class SqliteHubDatabase implements HubDatabase {
            SELECT session_id, MAX(seq) AS seq
            FROM canonical_events
            GROUP BY session_id
-         ),
-         human AS (
-           SELECT session_id, MAX(seq) AS seq
-           FROM canonical_events
-           WHERE actor = 'user' AND kind IN ('entry', 'steer')
-           GROUP BY session_id
-         ),
-         needs AS (
-           SELECT session_id, MAX(seq) AS seq
-           FROM canonical_events
-           WHERE kind = 'needs_human'
-           GROUP BY session_id
          )
-         SELECT e.session_id, e.parent_session_id, e.node_id, e.kind, e.ts,
-                CASE WHEN e.kind = 'session_end' THEN 1 ELSE 0 END AS closed,
-                CASE
-                  WHEN e.kind <> 'session_end'
-                   AND needs.seq IS NOT NULL
-                   AND (human.seq IS NULL OR needs.seq > human.seq)
-                  THEN 1 ELSE 0
-                END AS needs_human,
+         SELECT e.session_id, e.parent_session_id, e.node_id, e.ts,
                 (
                   SELECT p.project_id
                   FROM canonical_events p
@@ -418,6 +398,13 @@ export class SqliteHubDatabase implements HubDatabase {
                   ORDER BY p.seq DESC
                   LIMIT 1
                 ) AS project_id,
+                (
+                  SELECT json_extract(m.payload_json, '$.harness')
+                  FROM canonical_events m
+                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
+                  ORDER BY m.seq DESC
+                  LIMIT 1
+                ) AS harness,
                 (
                   SELECT json_extract(m.payload_json, '$.cwd')
                   FROM canonical_events m
@@ -438,38 +425,31 @@ export class SqliteHubDatabase implements HubDatabase {
                     FROM canonical_events q
                     WHERE q.session_id = e.session_id
                       AND q.actor = 'user'
-                      AND q.kind = 'entry'
+                      AND q.kind = 'user_message'
                     ORDER BY q.seq ASC
                     LIMIT 1
                   )
                 ) AS title
          FROM canonical_events e
          JOIN latest l ON l.seq = e.seq
-         LEFT JOIN human ON human.session_id = e.session_id
-         LEFT JOIN needs ON needs.session_id = e.session_id
          ORDER BY e.seq DESC`,
       )
       .all();
 
-    const summaries: SessionSummary[] = rows.map((row) => {
-      const closed = asNumber(row["closed"], "closed") === 1;
-      const needsHuman =
-        !closed && asNumber(row["needs_human"], "needs_human") === 1;
-      return {
-        session_id: asString(row["session_id"], "session_id"),
-        parent_session_id: asNullableString(
-          row["parent_session_id"],
-          "parent_session_id",
-        ),
-        project_id: asNullableString(row["project_id"], "project_id"),
-        node_id: asString(row["node_id"], "node_id"),
-        status: sessionStatusOf(closed, needsHuman),
-        needs_human: needsHuman,
-        updated_at: asString(row["ts"], "ts"),
-        cwd: asNullableString(row["cwd"], "cwd"),
-        title: asNullableString(row["title"], "title"),
-      };
-    });
+    const summaries: SessionSummary[] = rows.map((row) => ({
+      session_id: asString(row["session_id"], "session_id"),
+      parent_session_id: asNullableString(
+        row["parent_session_id"],
+        "parent_session_id",
+      ),
+      project_id: asNullableString(row["project_id"], "project_id"),
+      node_id: asString(row["node_id"], "node_id"),
+      harness: (asNullableString(row["harness"], "harness") ?? "pi") as SessionSummary["harness"],
+      status: "idle",
+      updated_at: asString(row["ts"], "ts"),
+      cwd: asNullableString(row["cwd"], "cwd"),
+      title: asNullableString(row["title"], "title"),
+    }));
 
     return filterSessionSummaries(summaries, query);
   }

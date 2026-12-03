@@ -4,6 +4,3 @@ packages:
 
 allowBuilds:
   protobufjs: true
-
-patchedDependencies:
-  '@earendil-works/pi-coding-agent': patches/@earendil-works__pi-coding-agent.patch

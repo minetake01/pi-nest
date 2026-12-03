@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ACP_EXTENSION_METHODS,
+  PROTOCOL_METHODS,
+  PROTOCOL_VERSION,
   createCanonicalEvent,
   jsonRpcRequest,
   jsonRpcResultResponse,
   type AnyMessage,
-  type CanonicalEvent,
 } from "@pi-nest/shared";
 import {
   TestWebSocketClient,
@@ -51,7 +51,7 @@ async function register(
   },
 ): Promise<AnyMessage> {
   node.send(
-    jsonRpcRequest(id, ACP_EXTENSION_METHODS.nodesRegister, {
+    jsonRpcRequest(id, PROTOCOL_METHODS.nodeRegister, {
       host_os: "linux",
       projects: params.projects ?? [],
       ...params,
@@ -60,8 +60,8 @@ async function register(
   return node.next(isResponse(id));
 }
 
-describe("Phase 2 Hub prerequisites", () => {
-  it("serves initialize, standard session/new, list, load, and long prompts without timing out", async () => {
+describe("Hub internal protocol, epoch fencing, and scopes", () => {
+  it("serves hub.hello, sessions.create, sessions.list, and long prompts without timing out", async () => {
     testHub = await startTestHub({ nodeRequestTimeoutMs: 50 });
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
@@ -72,83 +72,67 @@ describe("Phase 2 Hub prerequisites", () => {
         projects: [{ project_id: "p1", local_path: "/work" }],
       });
 
-      ui.send(
-        jsonRpcRequest(10, "initialize", {
-          protocolVersion: 1,
-          clientCapabilities: {},
-        }),
-      );
+      ui.send(jsonRpcRequest(10, PROTOCOL_METHODS.hubHello, {}));
       expect(result(await ui.next(isResponse(10)))).toMatchObject({
-        protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
+        protocol_version: PROTOCOL_VERSION,
       });
 
       ui.send(
-        jsonRpcRequest(11, "session/new", {
-          cwd: "/work",
-          mcpServers: [],
+        jsonRpcRequest(11, PROTOCOL_METHODS.sessionsCreate, {
+          node_id: "node-a",
+          harness: "dsh",
+          local_path: "/work",
         }),
       );
-      const newRequest = await node.next(isRequest("session/new"));
-      if (!("id" in newRequest)) {
-        throw new Error("session/new must be a request");
+      const createReq = await node.next(
+        isRequest(PROTOCOL_METHODS.agentSessionCreate),
+      );
+      if (!("id" in createReq)) {
+        throw new Error("agent.session.create must be a request");
       }
       node.send(
-        jsonRpcResultResponse(newRequest.id, {
-          sessionId: "session-1",
-          _meta: { "pi-nest/project_id": "p1" },
+        jsonRpcResultResponse(createReq.id, {
+          session_id: "session-1",
+          harness: "dsh",
+          project_id: "p1",
+          cwd: "/work",
         }),
       );
       expect(result(await ui.next(isResponse(11)))).toMatchObject({
-        sessionId: "session-1",
+        session_id: "session-1",
+        harness: "dsh",
+        project_id: "p1",
       });
 
-      ui.send(jsonRpcRequest(12, "session/list", {}));
+      ui.send(jsonRpcRequest(12, PROTOCOL_METHODS.sessionsList, {}));
       expect(result(await ui.next(isResponse(12)))).toMatchObject({
         sessions: [
           expect.objectContaining({
-            sessionId: "session-1",
-            cwd: "/work",
+            session_id: "session-1",
+            harness: "dsh",
           }),
         ],
       });
 
       ui.send(
-        jsonRpcRequest(13, "session/load", {
-          sessionId: "session-1",
-          cwd: "/work",
-          mcpServers: [],
+        jsonRpcRequest(14, PROTOCOL_METHODS.sessionsPrompt, {
+          session_id: "session-1",
+          blocks: [{ type: "text", text: "work" }],
         }),
       );
-      const loadRequest = await node.next(isRequest("session/load"));
-      if (!("id" in loadRequest) || !("method" in loadRequest)) {
-        throw new Error("session/load must be a request");
-      }
-      expect(loadRequest.params).toMatchObject({
-        sessionId: "session-1",
-        _meta: { "pi-nest/generation": 1 },
-      });
-      node.send(jsonRpcResultResponse(loadRequest.id, {}));
-      expect(await ui.next(isResponse(13))).toMatchObject({
-        result: {},
-      });
-
-      ui.send(
-        jsonRpcRequest(14, "session/prompt", {
-          sessionId: "session-1",
-          prompt: [{ type: "text", text: "work" }],
-        }),
+      const promptReq = await node.next(
+        isRequest(PROTOCOL_METHODS.agentSessionPrompt),
       );
-      const promptRequest = await node.next(isRequest("session/prompt"));
-      if (!("id" in promptRequest)) {
-        throw new Error("session/prompt must be a request");
+      if (!("id" in promptReq)) {
+        throw new Error("agent.session.prompt must be a request");
       }
+      // Prompts have no short RPC timeout — wait longer than nodeRequestTimeoutMs.
       await new Promise((resolve) => setTimeout(resolve, 150));
       node.send(
-        jsonRpcResultResponse(promptRequest.id, { stopReason: "end_turn" }),
+        jsonRpcResultResponse(promptReq.id, { stop_reason: "end_turn" }),
       );
       expect(result(await ui.next(isResponse(14)))).toEqual({
-        stopReason: "end_turn",
+        stop_reason: "end_turn",
       });
     } finally {
       await ui.close();
@@ -170,7 +154,7 @@ describe("Phase 2 Hub prerequisites", () => {
       await first.waitClosed();
 
       second.send(
-        jsonRpcRequest(2, ACP_EXTENSION_METHODS.nodesHeartbeat, {
+        jsonRpcRequest(2, PROTOCOL_METHODS.nodeHeartbeat, {
           node_id: "node-a",
           epoch: 2,
         }),
@@ -189,107 +173,6 @@ describe("Phase 2 Hub prerequisites", () => {
     } finally {
       await stale.close();
       await second.close();
-    }
-  });
-
-  it("fences session ownership by generation", async () => {
-    testHub = await startTestHub();
-    const nodeA = await TestWebSocketClient.connect(testHub.wsUrl);
-    const nodeB = await TestWebSocketClient.connect(testHub.wsUrl);
-    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
-    try {
-      await register(nodeA, 1, {
-        node_id: "node-a",
-        epoch: 1,
-        projects: [{ project_id: "p1", local_path: "/work" }],
-      });
-      await register(nodeB, 1, {
-        node_id: "node-b",
-        epoch: 1,
-        projects: [{ project_id: "p1", local_path: "/work-b" }],
-      });
-
-      ui.send(
-        jsonRpcRequest(10, "session/new", { cwd: "/work", mcpServers: [] }),
-      );
-      const newRequest = await nodeA.next(isRequest("session/new"));
-      if (!("id" in newRequest)) {
-        throw new Error("session/new must be a request");
-      }
-      nodeA.send(
-        jsonRpcResultResponse(newRequest.id, { sessionId: "session-1" }),
-      );
-      await ui.next(isResponse(10));
-
-      nodeB.send(
-        jsonRpcRequest(11, ACP_EXTENSION_METHODS.sessionsClaim, {
-          session_id: "session-1",
-          node_id: "node-b",
-          expected_generation: 1,
-        }),
-      );
-      expect(await nodeB.next(isResponse(11))).toMatchObject({
-        error: { code: -32021 },
-      });
-
-      await nodeA.close();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-
-      nodeB.send(
-        jsonRpcRequest(12, ACP_EXTENSION_METHODS.sessionsClaim, {
-          session_id: "session-1",
-          node_id: "node-b",
-          expected_generation: 1,
-        }),
-      );
-      expect(result(await nodeB.next(isResponse(12)))).toMatchObject({
-        generation: 2,
-      });
-
-      const event = (generation: number): CanonicalEvent =>
-        createCanonicalEvent({
-          session_id: "session-1",
-          actor: "agent",
-          kind: "entry",
-          payload: {
-            entry: {
-              type: "message",
-              id: "entry-1",
-              parentId: null,
-              timestamp: "2026-01-01T00:00:01.000Z",
-              message: {
-                role: "assistant",
-                content: [{ type: "text", text: "ok" }],
-                timestamp: 1,
-              },
-            },
-            blob: null,
-            text: "ok",
-            entry_id: "entry-1",
-            entry_type: "message",
-            parent_id: null,
-            timestamp: "2026-01-01T00:00:01.000Z",
-            evidence: [],
-          },
-          meta: {
-            node_id: "node-b",
-            host_os: "linux",
-            project_id: "p1",
-            git_head: null,
-            generation,
-          },
-          ts: "2026-01-01T00:00:01.000Z",
-        });
-
-      await expect(
-        testHub.hub.appendEvent(event(1), { nodeId: "node-b" }),
-      ).rejects.toThrow();
-      await expect(
-        testHub.hub.appendEvent(event(2), { nodeId: "node-b" }),
-      ).resolves.toBeDefined();
-    } finally {
-      await ui.close();
-      await nodeB.close();
     }
   });
 
@@ -331,6 +214,7 @@ describe("Phase 2 Hub prerequisites", () => {
       payload: {
         cwd: "/work",
         title: null,
+        harness: "pi",
         git_branch: null,
         generation: 1,
       },
@@ -356,10 +240,7 @@ describe("Phase 2 Hub prerequisites", () => {
     });
     expect(accepted.status).toBe(201);
 
-    const node = await TestWebSocketClient.connect(
-      testHub.wsUrl,
-      "node-a",
-    );
+    const node = await TestWebSocketClient.connect(testHub.wsUrl, "node-a");
     try {
       await register(node, 1, { node_id: "node-a", epoch: 5 });
       expect(testHub.hub.nodes.epochOf("node-a")).toBe(5);
@@ -370,6 +251,7 @@ describe("Phase 2 Hub prerequisites", () => {
         payload: {
           cwd: "/work",
           title: null,
+          harness: "pi",
           git_branch: null,
           generation: 1,
         },

@@ -17,7 +17,6 @@ export interface CreateProjectRecord {
 export interface SessionListQuery {
   project_id?: string | null;
   status?: SessionStatus;
-  needs_human?: boolean;
   limit?: number;
 }
 

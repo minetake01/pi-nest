@@ -6,12 +6,7 @@ import {
   InvalidCursorError,
 } from "../src/errors.js";
 import { SqliteHubDatabase } from "../src/db/sqlite.js";
-import {
-  makeEvent,
-  needsHumanPayload,
-  timestamp,
-  withTempDir,
-} from "./support/events.js";
+import { makeEvent, timestamp, withTempDir } from "./support/events.js";
 
 async function openDatabase(): Promise<SqliteHubDatabase> {
   const database = new SqliteHubDatabase(":memory:");
@@ -51,23 +46,29 @@ describe("SqliteHubDatabase event log", () => {
     const first = makeEvent({
       session_id: "session-1",
       ts: timestamp(0),
-      kind: "entry",
+      kind: "user_message",
       actor: "user",
       text: "one",
     });
     const second = makeEvent({
       session_id: "session-2",
       ts: timestamp(1),
-      kind: "needs_human",
-      actor: "proxy",
-      payload: needsHumanPayload("two"),
+      kind: "observer_note",
+      actor: "observer",
+      payload: {
+        mode: "active",
+        delivered: "ui_only",
+        content: "remember the build target",
+        unit_ids: ["mem-1"],
+        evidence: [],
+      },
     });
     const third = makeEvent({
       session_id: "session-1",
       ts: timestamp(2),
-      kind: "session_end",
-      actor: "system",
-      payload: { reason: "closed" },
+      kind: "assistant_message",
+      actor: "agent",
+      payload: { text: "done" },
     });
     await database.appendEvent(first);
     await database.appendEvent(second);
@@ -87,7 +88,7 @@ describe("SqliteHubDatabase event log", () => {
       (
         await database.readEvents({
           after_seq: 0,
-          kinds: ["needs_human", "session_end"],
+          kinds: ["observer_note", "assistant_message"],
         })
       ).map((event) => event.event_id),
     ).toEqual([second.event_id, third.event_id]);
@@ -99,36 +100,6 @@ describe("SqliteHubDatabase event log", () => {
         })
       ).map((event) => event.event_id),
     ).toEqual([first.event_id]);
-    await database.close();
-  });
-
-  it("derives closed status from a session_end event", async () => {
-    const database = await openDatabase();
-    await database.appendEvent(
-      makeEvent({
-        session_id: "session-1",
-        ts: timestamp(0),
-        kind: "entry",
-      }),
-    );
-    await database.appendEvent(
-      makeEvent({
-        session_id: "session-1",
-        ts: timestamp(1),
-        kind: "session_end",
-        actor: "system",
-        payload: { reason: "closed" },
-      }),
-    );
-    const sessions = await database.listSessions();
-    expect(sessions[0]).toMatchObject({
-      session_id: "session-1",
-      status: "closed",
-      needs_human: false,
-    });
-    expect(
-      await database.listSessions({ status: "needs_human" }),
-    ).toEqual([]);
     await database.close();
   });
 
@@ -184,7 +155,6 @@ describe("SqliteHubDatabase event log", () => {
 
   it("reads a session's pre-bind events as part of the project it joined", async () => {
     const database = await openDatabase();
-    // The session starts unattached (project_id: null), then binds to p1.
     const beforeBind = makeEvent({
       session_id: "session-1",
       ts: timestamp(0),
@@ -196,7 +166,6 @@ describe("SqliteHubDatabase event log", () => {
       project_id: "p1",
       text: "project phase",
     });
-    // A different project's session, which must never leak into p1.
     const foreign = makeEvent({
       session_id: "session-2",
       ts: timestamp(2),
@@ -221,7 +190,6 @@ describe("SqliteHubDatabase event log", () => {
       beforeBind.event_id,
     ]);
 
-    // A session still unattached has no project membership at all.
     const unattached = makeEvent({
       session_id: "session-3",
       ts: timestamp(3),
@@ -236,23 +204,30 @@ describe("SqliteHubDatabase event log", () => {
     await database.close();
   });
 
-  it("derives session summaries from the latest event", async () => {
+  it("derives session summaries including harness and fallback title", async () => {
     const database = await openDatabase();
     await database.appendEvent(
       makeEvent({
         session_id: "session-1",
         ts: timestamp(0),
-        kind: "entry",
+        kind: "user_message",
         project_id: "p1",
+        text: "hello world",
       }),
     );
     await database.appendEvent(
       makeEvent({
         session_id: "session-2",
         ts: timestamp(1),
-        kind: "needs_human",
-        payload: needsHumanPayload(),
+        kind: "session_meta",
+        actor: "system",
         project_id: "p1",
+        payload: {
+          cwd: "/work",
+          title: "DSH Run",
+          harness: "dsh",
+          generation: 1,
+        },
       }),
     );
 
@@ -260,72 +235,16 @@ describe("SqliteHubDatabase event log", () => {
     expect(sessions).toHaveLength(2);
     expect(sessions[0]).toMatchObject({
       session_id: "session-2",
-      status: "needs_human",
-      needs_human: true,
+      status: "idle",
+      harness: "dsh",
+      title: "DSH Run",
       project_id: "p1",
     });
-    // A session nobody named is known by what it was first asked.
     expect(sessions[1]).toMatchObject({
       session_id: "session-1",
       status: "idle",
-      needs_human: false,
-      title: "hello",
-    });
-
-    const needingHuman = await database.listSessions({ needs_human: true });
-    expect(needingHuman.map((session) => session.session_id)).toEqual([
-      "session-2",
-    ]);
-    await database.close();
-  });
-
-  it("keeps needs_human until a human prompt or steer arrives", async () => {
-    const database = await openDatabase();
-    await database.appendEvent(
-      makeEvent({
-        session_id: "session-1",
-        ts: timestamp(0),
-        kind: "entry",
-      }),
-    );
-    await database.appendEvent(
-      makeEvent({
-        session_id: "session-1",
-        ts: timestamp(1),
-        kind: "needs_human",
-        actor: "proxy",
-        payload: needsHumanPayload(),
-      }),
-    );
-    await database.appendEvent(
-      makeEvent({
-        session_id: "session-1",
-        ts: timestamp(2),
-        kind: "entry",
-        actor: "agent",
-      }),
-    );
-
-    expect(await database.listSessions({ needs_human: true })).toEqual([
-      expect.objectContaining({
-        session_id: "session-1",
-        needs_human: true,
-        status: "needs_human",
-      }),
-    ]);
-
-    await database.appendEvent(
-      makeEvent({
-        session_id: "session-1",
-        ts: timestamp(3),
-        kind: "entry",
-        actor: "user",
-      }),
-    );
-    expect(await database.listSessions({ needs_human: true })).toEqual([]);
-    expect((await database.listSessions())[0]).toMatchObject({
-      needs_human: false,
-      status: "idle",
+      harness: "pi",
+      title: "hello world",
     });
     await database.close();
   });
@@ -354,5 +273,3 @@ describe("SqliteHubDatabase event log", () => {
     });
   });
 });
-
-

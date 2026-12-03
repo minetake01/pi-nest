@@ -306,14 +306,14 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
     let enabled = state.settings.local_node;
     let mut out = vec![
         note(
-            "この PC の pi-node をアプリが起動し、落ちたら再起動します。オフにすると、この PC はセッションを実行しません。",
+            "この PC のローカルノードをアプリが起動し、落ちたら再起動します。オフにすると、この PC はセッションを実行しません。",
             k.c.text_muted,
             k,
         ),
         field(
             "起動する",
             Switch::new(enabled)
-                .label("ローカル pi-node")
+                .label("ローカルノード")
                 .on_toggle(move |s: &mut AppState| s.set_local_node_enabled(!enabled))
                 .build(k),
             k,
@@ -364,30 +364,6 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
     }
     out.push(field("observer", modes, k));
     out.push(field(
-        "ゲートモデル",
-        row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(
-                TextInput::new(&state.observer_gate_model_input)
-                    .width(None)
-                    .placeholder("provider/model（空なら observer は動かない）")
-                    .on_edit(|s: &mut AppState| &mut s.observer_gate_model_input)
-                    .on_submit(|s: &mut AppState, _tx| s.apply_observer_gate_model())
-                    .build(k)
-                    .key("settings-observer-gate-model")
-                    .grow(1.0),
-            )
-            .child(
-                Button::new("適用")
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut AppState| s.apply_observer_gate_model())
-                    .build(k),
-            ),
-        k,
-    ));
-    out.push(field(
         "判定モデル",
         row()
             .w_full()
@@ -396,7 +372,7 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
             .child(
                 TextInput::new(&state.observer_model_input)
                     .width(None)
-                    .placeholder("provider/model（空ならセッションモデル）")
+                    .placeholder("provider/model（空なら既定モデル）")
                     .on_edit(|s: &mut AppState| &mut s.observer_model_input)
                     .on_submit(|s: &mut AppState, _tx| s.apply_observer_model())
                     .build(k)
@@ -412,33 +388,35 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
         k,
     ));
     out.push(note(
-        "ゲートモデルを空にすると observer は動きません。observer の設定を変えると、ローカル pi-node は再起動します。",
+        "observer や承認モードの設定を変えると、ローカルノードは再起動します。",
         k.c.text_faint,
         k,
     ));
-    // The guard is the safety net between the agent and the outside; the
-    // operator decides how loose it sits. Changes need a restart, and the
-    // restart asks before it kills running sessions.
-    let guard_mode = state.startup.guard_mode.as_deref().unwrap_or("active");
-    let mut guard_modes = row().gap(space::S2);
+    let approval_mode = state
+        .startup
+        .approval_mode
+        .as_deref()
+        .unwrap_or("auto_safe");
+    let mut approval_modes = row().gap(space::S2);
     for (value, label) in [
-        ("active", "active（止める）"),
-        ("shadow", "shadow（記録のみ）"),
+        ("auto_safe", "auto_safe（安全な操作を自動承認）"),
+        ("supervised", "supervised（すべて確認）"),
+        ("allow_all", "allow_all（自動許可）"),
     ] {
-        let on = guard_mode == value;
-        guard_modes = guard_modes.child(
+        let on = approval_mode == value;
+        approval_modes = approval_modes.child(
             Button::new(label)
                 .variant(if on {
                     ButtonVariant::Contrast
                 } else {
                     ButtonVariant::Outline
                 })
-                .on_press(move |s: &mut AppState| s.set_guard_mode(value.to_owned()))
+                .on_press(move |s: &mut AppState| s.set_approval_mode(value.to_owned()))
                 .build(k)
-                .key(format!("guard-mode:{value}")),
+                .key(format!("approval-mode:{value}")),
         );
     }
-    out.push(field("guard", guard_modes, k));
+    out.push(field("承認モード", approval_modes, k));
     out.push(field(
         "guard 許可",
         col()

@@ -33,10 +33,10 @@ pub fn menu(status: &LocalNodeStatus) -> Vec<TrayItem> {
         TrayItem::action("open", "開く"),
         TrayItem::action(
             "node-status",
-            format!("ローカル pi-node: {}", status.summary()),
+            format!("ローカルノード: {}", status.summary()),
         )
         .enabled(false),
-        TrayItem::action("node-restart", "ローカル pi-node を再起動").enabled(status.can_restart()),
+        TrayItem::action("node-restart", "ローカルノードを再起動").enabled(status.can_restart()),
         TrayItem::Separator,
         TrayItem::action("quit", "完全終了"),
     ]
@@ -128,7 +128,7 @@ mod tests {
         });
         assert_eq!(labels[0], "開く");
         assert!(labels[1].contains("pid 42"));
-        assert_eq!(labels[2], "ローカル pi-node を再起動");
+        assert_eq!(labels[2], "ローカルノードを再起動");
         assert_eq!(labels[3], "完全終了");
     }
 

@@ -1,4 +1,4 @@
-//! Supervises the bundled local `pi-node` process.
+//! Supervises the bundled local `@pi-nest/node` process.
 //!
 //! The node already reconnects its WebSocket and persists its own epoch. This
 //! supervisor owns the process lifecycle only: spawn, watch, back off, and make
@@ -144,9 +144,8 @@ pub struct NodeConfig {
     pub node_id: String,
     pub state_dir: Option<PathBuf>,
     pub observer_mode: Option<String>,
-    pub observer_gate_model: Option<String>,
     pub observer_model: Option<String>,
-    pub guard_mode: Option<String>,
+    pub approval_mode: Option<String>,
     pub guard_allow: Option<String>,
     pub log_path: PathBuf,
 }
@@ -163,12 +162,12 @@ impl NodeConfig {
         let repo_root = repo_root(startup.repo_root.as_deref());
         let script = repo_root
             .join("packages")
-            .join("pi-node")
+            .join("node")
             .join("dist")
             .join("main.js");
         if !script.is_file() {
             return Err(format!(
-                "pi-node が見つかりません: {} (pnpm build が必要です)",
+                "PiNest node が見つかりません: {} (pnpm build が必要です)",
                 script.display()
             ));
         }
@@ -185,9 +184,8 @@ impl NodeConfig {
             node_id: node_id(startup.node_id.as_deref()),
             state_dir: startup.node_state_dir.clone().map(PathBuf::from),
             observer_mode: startup.observer_mode.clone(),
-            observer_gate_model: startup.observer_gate_model.clone(),
             observer_model: startup.observer_model.clone(),
-            guard_mode: startup.guard_mode.clone(),
+            approval_mode: startup.approval_mode.clone(),
             guard_allow: startup.guard_allow.clone(),
             log_path: log_path(),
         })
@@ -208,14 +206,11 @@ impl NodeConfig {
         if let Some(mode) = &self.observer_mode {
             env.push(("PI_NEST_NODE_OBSERVER_MODE".to_owned(), mode.clone()));
         }
-        if let Some(model) = &self.observer_gate_model {
-            env.push(("PI_NEST_NODE_OBSERVER_GATE_MODEL".to_owned(), model.clone()));
-        }
         if let Some(model) = &self.observer_model {
             env.push(("PI_NEST_NODE_OBSERVER_MODEL".to_owned(), model.clone()));
         }
-        if let Some(mode) = &self.guard_mode {
-            env.push(("PI_NEST_NODE_GUARD_MODE".to_owned(), mode.clone()));
+        if let Some(mode) = &self.approval_mode {
+            env.push(("PI_NEST_NODE_APPROVAL_MODE".to_owned(), mode.clone()));
         }
         if let Some(allow) = &self.guard_allow {
             env.push(("PI_NEST_NODE_GUARD_ALLOW".to_owned(), allow.clone()));
@@ -512,12 +507,12 @@ fn auth_command(startup: &StartupConfig) -> Result<(PathBuf, PathBuf), String> {
     let repo_root = repo_root(startup.repo_root.as_deref());
     let script = repo_root
         .join("packages")
-        .join("pi-node")
+        .join("node")
         .join("dist")
         .join("main.js");
     if !script.is_file() {
         return Err(format!(
-            "pi-node が見つかりません: {} (pnpm build が必要です)",
+            "PiNest node が見つかりません: {} (pnpm build が必要です)",
             script.display()
         ));
     }
@@ -712,16 +707,15 @@ mod tests {
     fn test_node() -> NodeConfig {
         NodeConfig {
             repo_root: PathBuf::from("C:/repo"),
-            script: PathBuf::from("C:/repo/packages/pi-node/dist/main.js"),
+            script: PathBuf::from("C:/repo/packages/node/dist/main.js"),
             node_bin: "node".to_owned(),
             hub_url: "http://127.0.0.1:8080".to_owned(),
             token: "node-token".to_owned(),
             node_id: "gui-test".to_owned(),
             state_dir: Some(PathBuf::from("C:/state")),
             observer_mode: Some("active".to_owned()),
-            observer_gate_model: Some("gate/model".to_owned()),
             observer_model: Some("provider/model".to_owned()),
-            guard_mode: Some("active".to_owned()),
+            approval_mode: Some("auto_safe".to_owned()),
             guard_allow: Some("git.push".to_owned()),
             log_path: PathBuf::from("C:/logs/pi-node.log"),
         }
@@ -735,8 +729,8 @@ mod tests {
         assert!(env.contains(&("PI_NEST_NODE_STATE_DIR".to_owned(), "C:/state".to_owned())));
         assert!(env.contains(&("PI_NEST_NODE_OBSERVER_MODE".to_owned(), "active".to_owned())));
         assert!(env.contains(&(
-            "PI_NEST_NODE_OBSERVER_GATE_MODEL".to_owned(),
-            "gate/model".to_owned()
+            "PI_NEST_NODE_APPROVAL_MODE".to_owned(),
+            "auto_safe".to_owned()
         )));
         assert!(env.contains(&(
             "PI_NEST_NODE_OBSERVER_MODEL".to_owned(),
@@ -750,16 +744,14 @@ mod tests {
     fn observer_and_guard_env_is_inherited_when_absent() {
         let mut node = test_node();
         node.observer_mode = None;
-        node.observer_gate_model = None;
         node.observer_model = None;
-        node.guard_mode = None;
+        node.approval_mode = None;
         node.guard_allow = None;
         let env = node.env();
         for key in [
             "PI_NEST_NODE_OBSERVER_MODE",
-            "PI_NEST_NODE_OBSERVER_GATE_MODEL",
             "PI_NEST_NODE_OBSERVER_MODEL",
-            "PI_NEST_NODE_GUARD_MODE",
+            "PI_NEST_NODE_APPROVAL_MODE",
             "PI_NEST_NODE_GUARD_ALLOW",
         ] {
             assert!(

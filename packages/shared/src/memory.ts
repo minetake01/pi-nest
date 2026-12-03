@@ -11,6 +11,12 @@ import {
 
 export type MemoryScope = "global" | `project:${string}`;
 
+export function memoryScopesForProject(
+  projectId: string | null,
+): MemoryScope[] {
+  return projectId === null ? ["global"] : ["global", `project:${projectId}`];
+}
+
 export interface MemoryQuery {
   scopes: MemoryScope[];
   query: string;

@@ -59,6 +59,69 @@ pub struct NodeProject {
     pub local_path: Option<String>,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct HarnessAuthInfo {
+    #[serde(default)]
+    pub authenticated: bool,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct HarnessSummary {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub supports_steering: bool,
+    #[serde(default)]
+    pub agents_md_mode: String,
+    #[serde(default)]
+    pub agents_md_path: Option<String>,
+    #[serde(default)]
+    pub auth: HarnessAuthInfo,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PermissionOption {
+    #[serde(default)]
+    pub option_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PendingPermission {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub request_id: String,
+    #[serde(default)]
+    pub tool_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub options: Vec<PermissionOption>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct NodeSummary {
     #[serde(default)]
@@ -69,6 +132,8 @@ pub struct NodeSummary {
     pub online: bool,
     #[serde(default)]
     pub projects: Vec<NodeProject>,
+    #[serde(default)]
+    pub harnesses: Vec<HarnessSummary>,
     /// Connection incarnation; a newer epoch replaced an older one.
     #[serde(default)]
     pub epoch: u64,
@@ -77,45 +142,20 @@ pub struct NodeSummary {
     #[serde(default)]
     pub last_seen_at: String,
     #[serde(default)]
-    pub revision: Option<String>,
-    #[serde(default)]
-    pub probe: Option<NodeProbe>,
-    #[serde(default)]
     pub config: Option<NodeRuntime>,
     #[serde(default)]
     pub sessions: Vec<String>,
-}
-
-/// What the node's own start-up probe reported about the harness it loaded.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct NodeProbe {
-    #[serde(default)]
-    pub ok: bool,
-    #[serde(default)]
-    pub tools: Vec<String>,
-    #[serde(default)]
-    pub hooks: Vec<String>,
-    #[serde(default)]
-    pub memory_available: bool,
-    #[serde(default)]
-    pub guard_blocked: Option<bool>,
-    #[serde(default)]
-    pub checked_at: String,
-    #[serde(default)]
-    pub error: Option<String>,
 }
 
 /// The policy a node is running with, as it reported it on connect.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct NodeRuntime {
     #[serde(default)]
+    pub approval_mode: String,
+    #[serde(default)]
     pub observer_mode: String,
     #[serde(default)]
-    pub observer_gate_model: Option<String>,
-    #[serde(default)]
     pub observer_model: Option<String>,
-    #[serde(default)]
-    pub guard_mode: String,
     #[serde(default)]
     pub guard_allow: Vec<String>,
 }
@@ -224,6 +264,7 @@ pub fn parse_slash_commands(value: &Value) -> Result<Vec<SlashCommand>, String> 
 /// Where one node's model listing stands. Every view (chat picker, ops panel,
 /// settings) reads the same entry, keyed by node id, so an answer can never
 /// land in a slot nobody is reading.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum NodeModelsState {
     Loading,
@@ -231,29 +272,7 @@ pub enum NodeModelsState {
     Failed(String),
 }
 
-/// Decision models answer typed System One questions instead of chat text.
-/// They are not in the chat listing, so the gate field validates them against
-/// this list and the provider's credential instead.
-const DECISION_MODELS: &[(&str, &str)] = &[
-    ("opencode-go", "jev-1.14"),
-    ("opencode-go", "jev-1.13"),
-    ("opencode-go", "jev-1.13-free"),
-    ("opencode-go", "gemini-decision-1"),
-    ("opencode-go", "gpt-6-luna-decision"),
-    ("opencode", "jev-1.14"),
-    ("opencode", "jev-1.13"),
-    ("opencode", "jev-1.13-free"),
-];
-
-pub fn is_decision_model_reference(reference: &str) -> bool {
-    let Some((provider, id)) = reference.split_once('/') else {
-        return false;
-    };
-    DECISION_MODELS
-        .iter()
-        .any(|(model_provider, model_id)| *model_provider == provider && *model_id == id)
-}
-
+#[allow(dead_code)]
 impl NodeModelsState {
     /// The one-line status every view shows while a listing is not usable:
     /// what is happening, or why nothing can be listed. The views arrange it
@@ -857,16 +876,26 @@ pub struct SessionSummary {
     pub project_id: Option<String>,
     #[serde(default)]
     pub node_id: String,
+    #[serde(default = "default_harness")]
+    pub harness: String,
     #[serde(default = "idle")]
     pub status: String,
-    #[serde(default)]
-    pub needs_human: bool,
     #[serde(default)]
     pub updated_at: String,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+}
+
+impl SessionSummary {
+    pub fn awaiting_approval(&self) -> bool {
+        self.status == "awaiting_approval"
+    }
+}
+
+fn default_harness() -> String {
+    "pi".to_owned()
 }
 
 fn idle() -> String {
@@ -919,11 +948,11 @@ pub fn build_inbox(
         if !query.is_empty() && !title(session).to_lowercase().contains(&query) {
             continue;
         }
-        let (status, needs_human) = data
+        let (status, awaiting) = data
             .get(&session.session_id)
-            .map(|d| (d.summary.status.clone(), d.summary.needs_human))
-            .unwrap_or_else(|| (session.status.clone(), session.needs_human));
-        if needs_human || status == "needs_human" {
+            .map(|d| (d.summary.status.clone(), d.awaiting_approval()))
+            .unwrap_or_else(|| (session.status.clone(), session.awaiting_approval()));
+        if awaiting || status == "awaiting_approval" {
             waiting.push(index);
         } else if status == "active" {
             running.push(index);
@@ -1056,6 +1085,7 @@ pub struct EntryPayload {
     pub evidence: Vec<SteeringEvidence>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct ProxyInfo {
     pub event_id: String,
@@ -1109,6 +1139,7 @@ impl ToolStatus {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum ItemKind {
     User {
@@ -1241,7 +1272,7 @@ pub struct SessionData {
     pub subscribing: bool,
     pub running: bool,
     pub closed: bool,
-    pub needs_human: bool,
+    pub pending_permissions: Vec<PendingPermission>,
     pub cwd: Option<String>,
     pub title_override: Option<String>,
     pub derived_title: Option<String>,
@@ -1348,10 +1379,12 @@ impl SessionData {
         self.running || self.summary.status == "active"
     }
 
+    pub fn awaiting_approval(&self) -> bool {
+        !self.pending_permissions.is_empty() || self.summary.status == "awaiting_approval"
+    }
+
     pub fn from_summary(summary: SessionSummary) -> SessionData {
-        let closed = summary.status == "closed";
         let running = summary.status == "active";
-        let needs_human = summary.needs_human;
         SessionData {
             cwd: summary.cwd.clone(),
             title_override: summary.title.clone(),
@@ -1365,8 +1398,8 @@ impl SessionData {
             subscribed: false,
             subscribing: false,
             running,
-            closed,
-            needs_human,
+            closed: false,
+            pending_permissions: Vec::new(),
             error: None,
             load_generation: 0,
             structure_version: 0,
@@ -1400,11 +1433,7 @@ impl SessionData {
     }
 
     pub fn apply_summary(&mut self, summary: SessionSummary) {
-        self.closed = summary.status == "closed";
-        self.needs_human = summary.needs_human;
-        if !summary.needs_human {
-            self.banner = None;
-        }
+        self.closed = false;
         if self.cwd.is_none() {
             self.cwd = summary.cwd.clone();
         }
@@ -1417,10 +1446,9 @@ impl SessionData {
             self.running = false;
         }
         self.summary = summary;
-        if (self.pending_prompt.is_some() || self.pending_steer.is_some())
-            && !self.closed
-            && !self.summary.needs_human
-        {
+        if !self.pending_permissions.is_empty() {
+            self.summary.status = "awaiting_approval".to_owned();
+        } else if self.pending_prompt.is_some() || self.pending_steer.is_some() {
             self.summary.status = "active".to_owned();
         }
     }
@@ -1539,10 +1567,6 @@ impl SessionData {
         self.last_event_id = Some(event.event_id.clone());
         self.raw.insert(event.event_id.clone(), RawEvent::of(event));
         match event.kind.as_str() {
-            // The kinds the shared contract's writers append. Everything the
-            // node or runner can record is named here; anything else arrives
-            // as a visible unsupported row (see the catch-all below), so a
-            // new contract kind shows up instead of disappearing.
             "session_meta" => {
                 if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
                     self.cwd = Some(cwd.to_owned());
@@ -1552,11 +1576,14 @@ impl SessionData {
                 {
                     self.title_override = Some(title.to_owned());
                 }
+                if let Some(harness) = event.payload.get("harness").and_then(Value::as_str)
+                    && !harness.trim().is_empty()
+                {
+                    self.summary.harness = harness.to_owned();
+                }
                 self.closed = false;
             }
             "session_workspace" => {
-                // A promotion or same-project move the session recorded: the
-                // workspace row is the fact, and the live cwd follows it.
                 if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
                     self.cwd = Some(cwd.to_owned());
                 }
@@ -1571,29 +1598,288 @@ impl SessionData {
                     },
                 );
             }
-            "session_end" => {
-                self.closed = true;
-                self.running = false;
-                self.summary.status = "closed".to_owned();
-                let reason = event
+            "user_message" => {
+                let text = event
                     .payload
-                    .get("reason")
+                    .get("text")
                     .and_then(Value::as_str)
-                    .unwrap_or("closed");
+                    .unwrap_or_default()
+                    .to_owned();
+                let steer = event
+                    .payload
+                    .get("steer")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !steer {
+                    self.turn = self.turn.saturating_add(1);
+                }
+                if self.derived_title.is_none() && !text.trim().is_empty() {
+                    let first_line = text.lines().next().unwrap_or_default().trim();
+                    if !first_line.is_empty() {
+                        self.derived_title = Some(first_line.chars().take(60).collect());
+                    }
+                }
+                // Drop optimistic pending user message matching this text.
+                if let Some(pos) = self.items.iter().rposition(|item| {
+                    matches!(
+                        &item.kind,
+                        ItemKind::User { pending: true, text: t, .. } if t == &text
+                    )
+                }) {
+                    self.items.remove(pos);
+                }
                 self.push(
                     event,
-                    "end",
-                    ItemKind::System {
-                        kind: "session_end".to_owned(),
-                        text: format!("セッション終了（{reason}）"),
+                    "user",
+                    ItemKind::User {
+                        text,
+                        steer,
+                        pending: false,
                     },
                 );
             }
-            "entry" | "steer" => self.apply_entry_event(event),
-            "guard_decision" => {
-                if let Some(info) = parse_guard_decision(&event.payload, &event.event_id) {
-                    self.push(event, "guard", ItemKind::Guard { info });
+            "thought" => {
+                let text = event
+                    .payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.live.thinking.clear();
+                if !text.is_empty() {
+                    self.push(
+                        event,
+                        "thinking",
+                        ItemKind::Thinking {
+                            text,
+                            redacted: false,
+                        },
+                    );
                 }
+            }
+            "assistant_message" => {
+                let text = event
+                    .payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.live.text.clear();
+                if !text.is_empty() {
+                    self.push(
+                        event,
+                        "assistant",
+                        ItemKind::AssistantText {
+                            text,
+                            streaming: false,
+                        },
+                    );
+                }
+            }
+            "tool_call" => {
+                let tool_call_id = event
+                    .payload
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let name = event
+                    .payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_owned();
+                let args = event.payload.get("input").cloned().unwrap_or(Value::Null);
+                self.live.tools.retain(|item| {
+                    !matches!(&item.kind, ItemKind::Tool { tool_call_id: id, .. } if id == &tool_call_id)
+                });
+                self.push(
+                    event,
+                    &format!("tool:{tool_call_id}"),
+                    ItemKind::Tool {
+                        tool_call_id,
+                        name,
+                        args,
+                        status: ToolStatus::Running,
+                        output: String::new(),
+                        is_error: false,
+                    },
+                );
+            }
+            "tool_result" => {
+                let tool_call_id = event
+                    .payload
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let name = event
+                    .payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_owned();
+                let output = event
+                    .payload
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let is_error = event
+                    .payload
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let status = if is_error {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Completed
+                };
+                self.tool_finished.insert(
+                    tool_call_id.clone(),
+                    ToolResultRef {
+                        ts: event.ts.clone(),
+                        event_id: event.event_id.clone(),
+                    },
+                );
+                self.live.tools.retain(|item| {
+                    !matches!(&item.kind, ItemKind::Tool { tool_call_id: id, .. } if id == &tool_call_id)
+                });
+                if let Some(existing) = self.items.iter_mut().rev().find(|item| {
+                    matches!(&item.kind, ItemKind::Tool { tool_call_id: id, .. } if id == &tool_call_id)
+                }) {
+                    if let ItemKind::Tool {
+                        status: old_status,
+                        output: old_output,
+                        is_error: old_error,
+                        ..
+                    } = &mut existing.kind
+                    {
+                        *old_status = status;
+                        *old_output = output;
+                        *old_error = is_error;
+                    }
+                    self.structure_version = self.structure_version.wrapping_add(1);
+                } else {
+                    self.push(
+                        event,
+                        &format!("tool-result:{tool_call_id}"),
+                        ItemKind::Tool {
+                            tool_call_id,
+                            name,
+                            args: Value::Null,
+                            status,
+                            output,
+                            is_error,
+                        },
+                    );
+                }
+            }
+            "permission" => {
+                let request_id = event
+                    .payload
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.clear_permission(request_id);
+                let info = GuardInfo {
+                    event_id: event.event_id.clone(),
+                    mode: event
+                        .payload
+                        .get("decided_by")
+                        .and_then(Value::as_str)
+                        .unwrap_or("gate")
+                        .to_owned(),
+                    outcome: event
+                        .payload
+                        .get("outcome")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                    action: event
+                        .payload
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    detail: event
+                        .payload
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .or_else(|| event.payload.get("title").and_then(Value::as_str))
+                        .unwrap_or_default()
+                        .to_owned(),
+                    tool_name: event
+                        .payload
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_owned(),
+                    tool_call_id: None,
+                    command: event
+                        .payload
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                };
+                self.push(event, "permission", ItemKind::Guard { info });
+            }
+            "observer_note" => {
+                let delivered = event
+                    .payload
+                    .get("delivered")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ui_only")
+                    .to_owned();
+                let content = event
+                    .payload
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let unit_ids = event
+                    .payload
+                    .get("unit_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let evidence = event
+                    .payload
+                    .get("evidence")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<Vec<SteeringEvidence>>(v).ok())
+                    .unwrap_or_default();
+                let info = ProxyInfo {
+                    event_id: event.event_id.clone(),
+                    mode: event
+                        .payload
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("active")
+                        .to_owned(),
+                    decision: delivered.clone(),
+                    stage: 2,
+                    content,
+                    summary: None,
+                    options: Vec::new(),
+                    evidence,
+                    unit_ids,
+                    reason: None,
+                    suppressed: None,
+                    error: None,
+                    hook: Some("memory_recall".to_owned()),
+                    target_event_id: event
+                        .payload
+                        .get("target_event_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    duration_ms: event.payload.get("duration_ms").and_then(Value::as_u64),
+                    injected: delivered == "steer",
+                };
+                self.push(event, "observer", ItemKind::Proxy { info });
             }
             "turn_usage" => {
                 if let Some(usage) = parse_turn_usage(&event.payload) {
@@ -1601,29 +1887,36 @@ impl SessionData {
                     self.structure_version = self.structure_version.wrapping_add(1);
                 }
             }
-            "proxy_decision" => {
-                if let Some(info) = parse_proxy_decision(&event.payload, &event.event_id) {
-                    if let Some(item) = self
-                        .items
-                        .iter_mut()
-                        .find(|item| item.event_id.as_deref() == Some(event.event_id.as_str()))
-                    {
-                        item.kind = ItemKind::Proxy { info };
-                        self.structure_version = self.structure_version.wrapping_add(1);
-                    } else {
-                        self.push(event, "proxy", ItemKind::Proxy { info });
-                    }
-                }
+            "compaction" => {
+                let summary = event
+                    .payload
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("コンテキストを圧縮しました")
+                    .to_owned();
+                self.push(
+                    event,
+                    "compaction",
+                    ItemKind::System {
+                        kind: "compaction".to_owned(),
+                        text: summary,
+                    },
+                );
             }
-            "needs_human" => {
-                if let Some(info) = parse_needs_human(&event.payload, Some(event.event_id.clone()))
-                {
-                    self.needs_human = true;
-                    self.summary.needs_human = true;
-                    self.summary.status = "needs_human".to_owned();
-                    self.banner = Some(info.clone());
-                    self.push(event, "needs", ItemKind::NeedsHuman { info });
-                }
+            "meta_run" => {
+                let status = event
+                    .payload
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                self.push(
+                    event,
+                    "meta_run",
+                    ItemKind::System {
+                        kind: "meta_run".to_owned(),
+                        text: format!("Meta 実行（{status}）"),
+                    },
+                );
             }
             other => {
                 self.push(
@@ -1638,6 +1931,7 @@ impl SessionData {
         }
     }
 
+    #[allow(dead_code)]
     fn apply_entry_event(&mut self, event: &CanonicalEvent) {
         let payload: EntryPayload = match serde_json::from_value(event.payload.clone()) {
             Ok(payload) => payload,
@@ -1796,10 +2090,6 @@ impl SessionData {
                         } else {
                             let steer = event.kind == "steer";
                             self.remove_pending_user(&text, steer);
-                            if event.actor == "user" {
-                                self.clear_needs_human();
-                                self.summary.needs_human = false;
-                            }
                             if !steer {
                                 self.begin_turn();
                             }
@@ -2435,6 +2725,119 @@ impl SessionData {
         self.structure_version = self.structure_version.wrapping_add(1);
     }
 
+    pub fn apply_stream(&mut self, params: &Value) {
+        let Some(kind) = params.get("kind").and_then(Value::as_str) else {
+            return;
+        };
+        match kind {
+            "assistant_delta" => {
+                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                    self.live.text.push_str(delta);
+                    self.running = true;
+                }
+            }
+            "thought" => {
+                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                    self.live.thinking.push_str(delta);
+                    self.running = true;
+                }
+            }
+            "available_commands" => {
+                if let Some(commands) = params.get("commands")
+                    && let Ok(parsed) = parse_slash_commands(commands)
+                {
+                    self.commands = parsed;
+                    self.commands_loaded = true;
+                }
+            }
+            "tool_call" => {
+                let id = params
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_owned();
+                let args = params.get("input").cloned().unwrap_or(Value::Null);
+                self.upsert_live_tool(id, name, args, ToolStatus::Running, String::new(), false);
+                self.running = true;
+            }
+            "tool_result" => {
+                let id = params
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let is_error = params
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let output = params
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let status = if is_error {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Completed
+                };
+                if let Some(item) = self.live.tools.iter_mut().find(|item| match &item.kind {
+                    ItemKind::Tool { tool_call_id, .. } => tool_call_id == &id,
+                    _ => false,
+                }) && let ItemKind::Tool {
+                    status: old,
+                    output: old_output,
+                    is_error: old_error,
+                    ..
+                } = &mut item.kind
+                {
+                    *old = status;
+                    if !output.is_empty() {
+                        *old_output = output;
+                    }
+                    *old_error = is_error;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn apply_permission_requested(&mut self, params: &Value) {
+        if let Ok(req) = serde_json::from_value::<PendingPermission>(params.clone())
+            && !req.request_id.is_empty()
+        {
+            if !self
+                .pending_permissions
+                .iter()
+                .any(|existing| existing.request_id == req.request_id)
+            {
+                self.pending_permissions.push(req);
+            }
+            self.summary.status = "awaiting_approval".to_owned();
+            self.structure_version = self.structure_version.wrapping_add(1);
+        }
+    }
+
+    pub fn clear_permission(&mut self, request_id: &str) {
+        let before = self.pending_permissions.len();
+        self.pending_permissions
+            .retain(|p| p.request_id != request_id);
+        if self.pending_permissions.len() != before {
+            if self.pending_permissions.is_empty() {
+                self.summary.status = if self.running {
+                    "active".to_owned()
+                } else {
+                    "idle".to_owned()
+                };
+            }
+            self.structure_version = self.structure_version.wrapping_add(1);
+        }
+    }
+
     pub fn apply_update(&mut self, update: &Value) {
         let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
             return;
@@ -2603,6 +3006,7 @@ impl SessionData {
         self.pending_steer = None;
     }
 
+    #[allow(dead_code)]
     pub fn apply_proxy_notification(&mut self, params: &Value) {
         let event_id = params
             .get("event_id")
@@ -2656,29 +3060,43 @@ impl SessionData {
         self.structure_version = self.structure_version.wrapping_add(1);
     }
 
-    pub fn apply_needs_human_notification(&mut self, params: &Value) {
-        let summary = params
-            .get("summary")
+    pub fn apply_observer_note_notification(&mut self, params: &Value) {
+        let content = params
+            .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        if summary.trim().is_empty() {
+        if content.trim().is_empty() {
             return;
         }
-        self.needs_human = true;
-        self.summary.needs_human = true;
-        self.summary.status = "needs_human".to_owned();
-        self.banner = Some(NeedsHumanInfo {
-            event_id: None,
+        let delivered = params
+            .get("delivered")
+            .and_then(Value::as_str)
+            .unwrap_or("ui_only")
+            .to_owned();
+        let unit_ids = parse_string_array(params.get("unit_ids"));
+        let info = ProxyInfo {
+            event_id: format!("live-observer-{}", self.items.len()),
             mode: "active".to_owned(),
-            summary,
-            options: parse_string_array(params.get("options")),
+            decision: delivered.clone(),
+            stage: 2,
+            content: Some(content),
+            unit_ids,
+            hook: Some("memory_recall".to_owned()),
+            injected: delivered == "steer",
             ..Default::default()
+        };
+        self.items.push(TimelineItem {
+            id: format!("observer-live:{}", self.items.len()),
+            event_id: None,
+            ts: String::new(),
+            turn: self.turn,
+            kind: ItemKind::Proxy { info },
         });
+        self.structure_version = self.structure_version.wrapping_add(1);
     }
 
-    pub fn clear_needs_human(&mut self) {
-        self.needs_human = false;
+    pub fn clear_banner(&mut self) {
         self.banner = None;
     }
 
@@ -2757,6 +3175,7 @@ pub fn blob_digest_matches(bytes: &[u8], expected: &str) -> bool {
     actual == expected
 }
 
+#[allow(dead_code)]
 pub fn parse_evidence(value: Option<&Value>) -> Vec<SteeringEvidence> {
     value
         .and_then(Value::as_array)
@@ -2782,6 +3201,7 @@ pub fn parse_string_array(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 pub fn parse_proxy_decision(payload: &Value, event_id: &str) -> Option<ProxyInfo> {
     let decision = payload.get("decision")?.as_str()?.to_owned();
     Some(ProxyInfo {
@@ -2830,6 +3250,7 @@ pub fn parse_proxy_decision(payload: &Value, event_id: &str) -> Option<ProxyInfo
     })
 }
 
+#[allow(dead_code)]
 pub fn parse_guard_decision(payload: &Value, event_id: &str) -> Option<GuardInfo> {
     let outcome = payload.get("outcome")?.as_str()?.to_owned();
     Some(GuardInfo {
@@ -2893,6 +3314,7 @@ pub fn parse_turn_usage(payload: &Value) -> Option<TurnUsage> {
     })
 }
 
+#[allow(dead_code)]
 pub fn parse_needs_human(payload: &Value, event_id: Option<String>) -> Option<NeedsHumanInfo> {
     let summary = payload.get("summary")?.as_str()?.to_owned();
     Some(NeedsHumanInfo {
@@ -3206,30 +3628,21 @@ mod tests {
     }
 
     #[test]
-    fn assistant_content_is_split_into_timeline_items() {
+    fn normalized_events_populate_timeline_items() {
         let mut data = SessionData::from_summary(SessionSummary::default());
-        let payload = json!({
-            "entry": {
-                "type": "message",
-                "id": "e1",
-                "parentId": null,
-                "timestamp": "2026-01-01T00:00:00.000Z",
-                "message": {
-                    "role": "assistant",
-                    "content": [
-                        { "type": "thinking", "thinking": "考える" },
-                        { "type": "text", "text": "本文" },
-                        { "type": "toolCall", "id": "call-1", "name": "read", "arguments": { "path": "a.ts" } }
-                    ],
-                    "stopReason": "toolUse"
-                }
-            },
-            "text": "本文",
-            "entry_id": "e1",
-            "entry_type": "message",
-            "timestamp": "2026-01-01T00:00:00.000Z"
-        });
-        data.apply_event(&event("entry", payload, "agent"), false);
+        let mut e1 = event("thought", json!({ "text": "考える" }), "agent");
+        e1.event_id = "ev-1".to_owned();
+        let mut e2 = event("assistant_message", json!({ "text": "本文" }), "agent");
+        e2.event_id = "ev-2".to_owned();
+        let mut e3 = event(
+            "tool_call",
+            json!({ "tool_call_id": "call-1", "name": "read", "input": { "path": "a.ts" } }),
+            "agent",
+        );
+        e3.event_id = "ev-3".to_owned();
+        data.apply_event(&e1, false);
+        data.apply_event(&e2, false);
+        data.apply_event(&e3, false);
         assert_eq!(data.items.len(), 3);
         assert!(matches!(data.items[0].kind, ItemKind::Thinking { .. }));
         assert!(matches!(data.items[1].kind, ItemKind::AssistantText { .. }));
@@ -3240,53 +3653,26 @@ mod tests {
     #[test]
     fn tool_result_merges_into_the_tool_card() {
         let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_event(
-            &event(
-                "entry",
-                json!({
-                    "entry": {
-                        "type": "message",
-                        "id": "e1",
-                        "parentId": null,
-                        "timestamp": "2026-01-01T00:00:00.000Z",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{ "type": "toolCall", "id": "c1", "name": "read", "arguments": { "path": "a.ts" } }],
-                            "stopReason": "toolUse"
-                        }
-                    },
-                    "entry_id": "e1",
-                    "entry_type": "message",
-                    "timestamp": "2026-01-01T00:00:00.000Z"
-                }),
-                "agent",
-            ),
-            false,
+        let mut call_ev = event(
+            "tool_call",
+            json!({ "tool_call_id": "c1", "name": "read", "input": { "path": "a.ts" } }),
+            "agent",
         );
-        let mut result_event = event(
-            "entry",
+        call_ev.event_id = "ev-call-1".to_owned();
+        data.apply_event(&call_ev, false);
+
+        let mut result_ev = event(
+            "tool_result",
             json!({
-                "entry": {
-                    "type": "message",
-                    "id": "e2",
-                    "parentId": "e1",
-                    "timestamp": "2026-01-01T00:00:01.000Z",
-                    "message": {
-                        "role": "toolResult",
-                        "toolCallId": "c1",
-                        "toolName": "read",
-                        "content": [{ "type": "text", "text": "file contents" }],
-                        "isError": false
-                    }
-                },
-                "entry_id": "e2",
-                "entry_type": "message",
-                "timestamp": "2026-01-01T00:00:01.000Z"
+                "tool_call_id": "c1",
+                "name": "read",
+                "output": "file contents",
+                "is_error": false
             }),
             "agent",
         );
-        result_event.event_id = "ev-entry-2".to_owned();
-        data.apply_event(&result_event, false);
+        result_ev.event_id = "ev-res-1".to_owned();
+        data.apply_event(&result_ev, false);
         assert_eq!(data.items.len(), 1);
         match &data.items[0].kind {
             ItemKind::Tool { status, output, .. } => {
@@ -3302,19 +3688,8 @@ mod tests {
         let mut data = SessionData::from_summary(SessionSummary::default());
         data.apply_event(
             &event(
-                "entry",
-                json!({
-                    "entry": {
-                        "type": "message",
-                        "id": "e1",
-                        "parentId": null,
-                        "timestamp": "2026-01-01T00:00:00.000Z",
-                        "message": { "role": "user", "content": "日本語の最初の依頼" }
-                    },
-                    "entry_id": "e1",
-                    "entry_type": "message",
-                    "timestamp": "2026-01-01T00:00:00.000Z"
-                }),
+                "user_message",
+                json!({ "text": "日本語の最初の依頼", "steer": false }),
                 "user",
             ),
             false,
@@ -3323,48 +3698,12 @@ mod tests {
         assert_eq!(data.display_title(), "日本語の最初の依頼");
     }
 
-    /// The shape Pi's `appendCustomMessageEntry` persists and the memory plugin
-    /// writes with `display: false`; hidden from the model's chat, not from us.
-    #[test]
-    fn the_memory_core_is_drawn_though_pi_hides_it() {
-        let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_event(
-            &event(
-                "entry",
-                json!({
-                    "entry": {
-                        "type": "custom_message",
-                        "id": "e-core",
-                        "parentId": null,
-                        "timestamp": "2026-01-01T00:00:00.000Z",
-                        "customType": MEMORY_CORE_TYPE,
-                        "content": "タブでインデントする",
-                        "display": false
-                    },
-                    "entry_id": "e-core",
-                    "entry_type": "custom_message",
-                    "timestamp": "2026-01-01T00:00:00.000Z"
-                }),
-                "system",
-            ),
-            false,
-        );
-        assert_eq!(data.items.len(), 1);
-        match &data.items[0].kind {
-            ItemKind::System { kind, text } => {
-                assert_eq!(kind, "memory_core");
-                assert!(text.contains("タブでインデントする"));
-            }
-            other => panic!("expected the memory core line, got {other:?}"),
-        }
-    }
-
     #[test]
     fn available_commands_replace_the_menu_list() {
         let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_update(&json!({
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": [
+        data.apply_stream(&json!({
+            "kind": "available_commands",
+            "commands": [
                 {
                     "name": "review",
                     "description": "Review a change",
@@ -3379,43 +3718,24 @@ mod tests {
         assert_eq!(data.commands[0].source_label(), Some("テンプレート"));
         assert_eq!(data.commands[1].source_label(), None);
 
-        data.apply_update(&json!({
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": [{ "name": "only", "description": "" }]
+        data.apply_stream(&json!({
+            "kind": "available_commands",
+            "commands": [{ "name": "only", "description": "" }]
         }));
         assert_eq!(data.commands.len(), 1);
         assert_eq!(data.commands[0].name, "only");
     }
 
     #[test]
-    fn live_text_is_replaced_by_the_canonical_entry() {
+    fn live_text_is_replaced_by_the_canonical_assistant_message() {
         let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_update(&json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": "stream" }
+        data.apply_stream(&json!({
+            "kind": "assistant_delta",
+            "delta": "stream"
         }));
         assert_eq!(data.live_len(), 1);
         data.apply_event(
-            &event(
-                "entry",
-                json!({
-                    "entry": {
-                        "type": "message",
-                        "id": "e1",
-                        "parentId": null,
-                        "timestamp": "2026-01-01T00:00:00.000Z",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{ "type": "text", "text": "stream" }],
-                            "stopReason": "stop"
-                        }
-                    },
-                    "entry_id": "e1",
-                    "entry_type": "message",
-                    "timestamp": "2026-01-01T00:00:00.000Z"
-                }),
-                "agent",
-            ),
+            &event("assistant_message", json!({ "text": "stream" }), "agent"),
             false,
         );
         assert_eq!(data.live_len(), 0);
@@ -3423,191 +3743,55 @@ mod tests {
     }
 
     #[test]
-    fn proxy_steer_entry_merges_with_its_decision() {
+    fn observer_note_and_permission_events_update_timeline_and_status() {
         let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_event(
-            &event(
-                "proxy_decision",
-                json!({
-                    "mode": "active",
-                    "stage": 2,
-                    "decision": "steer",
-                    "hook": "turn_end",
-                    "content": "方針を確認してください",
-                    "evidence": [{ "event_id": "e0", "quote": "既存の方針" }],
-                    "unit_ids": []
-                }),
-                "proxy",
-            ),
-            true,
-        );
-        data.apply_event(
-            &event(
-                "steer",
-                json!({
-                    "entry": {
-                        "type": "message",
-                        "id": "e1",
-                        "parentId": null,
-                        "timestamp": "2026-01-01T00:00:00.000Z",
-                        "message": { "role": "user", "content": "方針を確認してください" }
-                    },
-                    "entry_id": "e1",
-                    "entry_type": "message",
-                    "timestamp": "2026-01-01T00:00:00.000Z",
-                    "evidence": [{ "event_id": "e0", "quote": "既存の方針" }]
-                }),
-                "proxy",
-            ),
-            true,
-        );
-        assert_eq!(data.items.len(), 1);
-        match &data.items[0].kind {
-            ItemKind::Proxy { info } => assert!(info.injected),
-            other => panic!("unexpected item: {other:?}"),
-        }
-    }
+        data.apply_permission_requested(&json!({
+            "session_id": "s1",
+            "request_id": "perm-1",
+            "tool_name": "bash",
+            "title": "git push origin main",
+            "options": [
+                { "option_id": "allow_once", "name": "Allow", "kind": "allow_once" }
+            ]
+        }));
+        assert!(data.awaiting_approval());
+        assert_eq!(data.pending_permissions.len(), 1);
 
-    #[allow(dead_code)]
-    fn offloaded_event(event_id: &str, text: &str, actor: &str, kind: &str) -> CanonicalEvent {
-        CanonicalEvent {
-            event_id: event_id.to_owned(),
-            session_id: "s1".to_owned(),
-            parent_session_id: None,
-            ts: "2026-01-01T00:00:00.000Z".to_owned(),
-            actor: actor.to_owned(),
-            kind: kind.to_owned(),
-            payload: json!({
-                "entry": null,
-                "blob": {
-                    "key": format!("events/s1/{event_id}.json"),
-                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-                    "size": 4096,
-                    "content_type": "application/json"
-                },
-                "text": text,
-                "entry_id": "e1",
-                "entry_type": "message",
-                "timestamp": "2026-01-01T00:00:00.000Z"
+        let mut perm_ev = event(
+            "permission",
+            json!({
+                "request_id": "perm-1",
+                "tool_name": "bash",
+                "title": "git push origin main",
+                "decided_by": "human",
+                "outcome": "allow_once"
             }),
-            meta: EventMeta {
-                node_id: "n1".to_owned(),
-                host_os: "windows".to_owned(),
-                project_id: None,
-                git_head: None,
-                generation: 1,
-            },
-            seq: None,
-        }
-    }
+            "user",
+        );
+        perm_ev.event_id = "ev-perm-1".to_owned();
+        data.apply_event(&perm_ev, false);
+        assert!(!data.awaiting_approval());
+        assert!(data.pending_permissions.is_empty());
 
-    #[test]
-    fn an_offloaded_entry_keeps_its_place_when_the_blob_arrives() {
-        let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_event(
-            &offloaded_event("ev-offloaded", "巨大な指示", "user", "entry"),
-            false,
+        let mut note_ev = event(
+            "observer_note",
+            json!({
+                "mode": "active",
+                "delivered": "steer",
+                "content": "関連メモリ: Unity ビルドターゲットは Android",
+                "unit_ids": ["mem-1"],
+                "evidence": []
+            }),
+            "observer",
         );
-        assert_eq!(data.items.len(), 1);
-        match &data.items[0].kind {
-            ItemKind::User { text, .. } => assert_eq!(text, "巨大な指示"),
-            other => panic!("unexpected item: {other:?}"),
-        }
-
-        let request = data.next_blob_request().expect("the blob is pending");
-        assert_eq!(request.key, "events/s1/ev-offloaded.json");
-        assert_eq!(
-            request.sha256,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert!(
-            data.next_blob_request().is_none(),
-            "a pending blob is requested only once"
-        );
-
-        data.apply_event(
-            &event(
-                "entry",
-                json!({
-                    "entry": {
-                        "type": "message",
-                        "id": "e2",
-                        "parentId": "e1",
-                        "timestamp": "2026-01-01T00:00:01.000Z",
-                        "message": { "role": "user", "content": "次の指示" }
-                    },
-                    "entry_id": "e2",
-                    "entry_type": "message",
-                    "timestamp": "2026-01-01T00:00:01.000Z"
-                }),
-                "user",
-            ),
-            false,
-        );
+        note_ev.event_id = "ev-obs-1".to_owned();
+        data.apply_event(&note_ev, false);
         assert_eq!(data.items.len(), 2);
-
-        let entry = json!({
-            "type": "message",
-            "id": "e1",
-            "parentId": null,
-            "timestamp": "2026-01-01T00:00:00.000Z",
-            "message": {
-                "role": "assistant",
-                "content": [
-                    { "type": "text", "text": "本文" },
-                    { "type": "toolCall", "id": "call-1", "name": "read", "arguments": { "path": "a.ts" } }
-                ],
-                "stopReason": "toolUse"
+        match &data.items[1].kind {
+            ItemKind::Proxy { info } => {
+                assert!(info.injected);
+                assert_eq!(info.unit_ids, vec!["mem-1"]);
             }
-        });
-        assert!(data.resolve_blob("ev-offloaded", &entry));
-        assert!(!data.has_offloaded());
-        assert_eq!(data.items.len(), 3);
-        assert!(matches!(data.items[0].kind, ItemKind::AssistantText { .. }));
-        assert!(matches!(data.items[1].kind, ItemKind::Tool { .. }));
-        match &data.items[2].kind {
-            ItemKind::User { text, .. } => assert_eq!(text, "次の指示"),
-            other => panic!("unexpected item: {other:?}"),
-        }
-        assert!(!data.resolve_blob("ev-offloaded", &entry));
-    }
-
-    #[test]
-    fn an_offloaded_proxy_steer_merges_with_its_decision() {
-        let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_event(
-            &event(
-                "proxy_decision",
-                json!({
-                    "mode": "active",
-                    "stage": 2,
-                    "decision": "steer",
-                    "hook": "turn_end",
-                    "content": "方針を確認してください",
-                    "evidence": [],
-                    "unit_ids": []
-                }),
-                "proxy",
-            ),
-            true,
-        );
-        data.apply_event(
-            &offloaded_event("ev-offloaded", "方針を確認してください", "proxy", "steer"),
-            true,
-        );
-        assert_eq!(data.items.len(), 2);
-
-        let entry = json!({
-            "type": "message",
-            "id": "e1",
-            "parentId": null,
-            "timestamp": "2026-01-01T00:00:00.000Z",
-            "message": { "role": "user", "content": "方針を確認してください" }
-        });
-        assert!(data.resolve_blob("ev-offloaded", &entry));
-        assert_eq!(data.items.len(), 1);
-        match &data.items[0].kind {
-            ItemKind::Proxy { info } => assert!(info.injected),
             other => panic!("unexpected item: {other:?}"),
         }
     }
@@ -3619,59 +3803,5 @@ mod tests {
         assert!(!blob_digest_matches(b"abc", &sha256.to_uppercase()));
         assert!(!blob_digest_matches(b"abd", sha256));
         assert!(!blob_digest_matches(b"abc", ""));
-    }
-
-    fn models_with_configured_provider(configured: bool) -> NodeModelsState {
-        NodeModelsState::Loaded(NodeModels {
-            models: vec![NodeModelInfo {
-                provider: "opencode-go".to_owned(),
-                id: "gpt-6-luna".to_owned(),
-                name: "GPT-6 Luna".to_owned(),
-                reasoning: true,
-                thinking_levels: vec![],
-                auth: NodeAuthInfo::default(),
-            }],
-            providers: vec![NodeProviderInfo {
-                id: "opencode-go".to_owned(),
-                name: "OpenCode Go".to_owned(),
-                auth: NodeAuthInfo {
-                    configured,
-                    source: None,
-                },
-                login_methods: vec!["api_key".to_owned()],
-            }],
-            defaults: NodeDefaults {
-                provider: None,
-                model: None,
-            },
-        })
-    }
-
-    #[test]
-    fn an_observer_model_must_be_listed_and_authenticated() {
-        let state = models_with_configured_provider(true);
-        assert!(state.is_selectable_reference("opencode-go/gpt-6-luna"));
-        assert!(!state.is_selectable_reference("opencode-go/jev-1.14"));
-        assert!(!state.is_selectable_reference("gpt-6-luna"));
-
-        let unauthenticated = models_with_configured_provider(false);
-        assert!(!unauthenticated.is_selectable_reference("opencode-go/gpt-6-luna"));
-    }
-
-    #[test]
-    fn a_decision_gate_is_validated_by_its_provider_not_the_chat_listing() {
-        assert!(is_decision_model_reference("opencode-go/jev-1.14"));
-        assert!(is_decision_model_reference(
-            "opencode-go/gpt-6-luna-decision"
-        ));
-        assert!(!is_decision_model_reference("opencode-go/jev-9.99"));
-        assert!(!is_decision_model_reference("opencode-go/gpt-6-luna"));
-
-        let state = models_with_configured_provider(true);
-        assert!(state.provider_configured("opencode-go"));
-        assert!(!state.is_selectable_reference("opencode-go/jev-1.14"));
-
-        let unauthenticated = models_with_configured_provider(false);
-        assert!(!unauthenticated.provider_configured("opencode-go"));
     }
 }

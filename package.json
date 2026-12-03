@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "hub": "node packages/hub/dist/main.js",
+    "node": "node packages/node/dist/main.js",
     "meta": "node packages/meta-runner/dist/main.js"
   },
   "devDependencies": {

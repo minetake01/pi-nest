@@ -581,7 +581,13 @@ export class BlobMemoryProvider implements MemoryProvider {
     try {
       bytes = await this.options.blobs.getBlob(key);
     } catch (error) {
-      if (error instanceof HubClientError && error.status === 404) {
+      if (
+        (error instanceof HubClientError && error.status === 404) ||
+        (typeof error === "object" &&
+          error !== null &&
+          "status" in error &&
+          (error as { status?: unknown }).status === 404)
+      ) {
         return emptyScopeState(scope, this.now());
       }
       throw error;

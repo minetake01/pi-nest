@@ -253,27 +253,25 @@ fn session_row(state: &AppState, session: &crate::model::SessionSummary, sub: bo
     let k = &k;
     let selected = state.screen == Screen::Session
         && state.selected.as_deref() == Some(session.session_id.as_str());
-    let (status, needs_human, running) = state
+    let (status, awaiting, running) = state
         .data
         .get(&session.session_id)
         .map(|data| {
             (
                 data.summary.status.clone(),
-                data.summary.needs_human,
+                data.awaiting_approval(),
                 data.is_running(),
             )
         })
         .unwrap_or_else(|| {
             (
                 session.status.clone(),
-                session.needs_human,
+                session.awaiting_approval(),
                 session.status == "active",
             )
         });
 
-    // The mark says what the row is: waiting or running. An idle row has no
-    // slot at all, so its title starts where the drawing's `.row.sub .t` does.
-    let mark = if needs_human || status == "needs_human" {
+    let mark = if awaiting || status == "awaiting_approval" {
         Some(dot(k.c.warning.fg))
     } else if running {
         Some(spinner(k))

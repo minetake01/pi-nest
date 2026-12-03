@@ -26,9 +26,8 @@ pub struct StartupConfig {
     pub node_id: Option<String>,
     pub node_state_dir: Option<String>,
     pub observer_mode: Option<String>,
-    pub observer_gate_model: Option<String>,
     pub observer_model: Option<String>,
-    pub guard_mode: Option<String>,
+    pub approval_mode: Option<String>,
     pub guard_allow: Option<String>,
     pub repo_root: Option<String>,
     pub node_bin: Option<String>,
@@ -115,13 +114,11 @@ pub struct Settings {
     pub voice_language: Option<String>,
     pub voice_cloud_url: String,
     pub voice_cloud_model: String,
-    /// The local pi-node: whether the app runs one, and how its observer
-    /// judges; an unset mode or model leaves it to runtime-env.json.
+    /// The local PiNest node: whether the app runs one, and how its observer
+    /// assists memory recall; an unset mode or model leaves it to runtime-env.json.
     pub local_node: bool,
     pub observer_mode: Option<String>,
-    /// The stage-1 gate model: the observer runs only while this is set.
-    pub observer_gate_model: Option<String>,
-    /// The stage-2 model; unset grounds against the judged session's model.
+    /// The observer model; unset uses the node default.
     pub observer_model: Option<String>,
     /// Display and notification preferences.
     pub show_silent: bool,
@@ -144,7 +141,6 @@ impl Default for Settings {
             voice_cloud_model: "gpt-4o-mini-transcribe".to_owned(),
             local_node: true,
             observer_mode: None,
-            observer_gate_model: None,
             observer_model: None,
             show_silent: false,
             fold_steps: true,
@@ -208,16 +204,12 @@ pub fn load_startup() -> StartupConfig {
             .observer_mode
             .clone()
             .or_else(|| runtime_string(&runtime, &["observerMode", "observer_mode"])),
-        observer_gate_model: settings
-            .observer_gate_model
-            .clone()
-            .or_else(|| runtime_string(&runtime, &["observerGateModel", "observer_gate_model"])),
         observer_model: settings
             .observer_model
             .clone()
             .or_else(|| runtime_string(&runtime, &["observerModel", "observer_model"])),
-        guard_mode: env_string("PI_NEST_NODE_GUARD_MODE")
-            .or_else(|| runtime_string(&runtime, &["guardMode", "guard_mode"])),
+        approval_mode: env_string("PI_NEST_NODE_APPROVAL_MODE")
+            .or_else(|| runtime_string(&runtime, &["approvalMode", "approval_mode"])),
         guard_allow: env_string("PI_NEST_NODE_GUARD_ALLOW")
             .or_else(|| runtime_string(&runtime, &["guardAllow", "guard_allow"])),
         repo_root: cli
@@ -429,8 +421,8 @@ pub fn runtime_env_path() -> Option<PathBuf> {
 /// Persists the guard policy to the runtime-env file the node reads at start.
 /// It is policy, not display preference, so it lives beside the node's other
 /// bootstrap settings rather than in the window's config file.
-pub fn save_guard_policy(
-    guard_mode: &Option<String>,
+pub fn save_approval_policy(
+    approval_mode: &Option<String>,
     guard_allow: &Option<String>,
 ) -> Result<(), String> {
     let path = runtime_env_path().ok_or_else(|| "保存先 (home) が決まりません".to_owned())?;
@@ -441,10 +433,10 @@ pub fn save_guard_policy(
     if !value.is_object() {
         value = json!({});
     }
-    match guard_mode {
-        Some(mode) => value["guardMode"] = json!(mode),
+    match approval_mode {
+        Some(mode) => value["approvalMode"] = json!(mode),
         None => {
-            value.as_object_mut().map(|o| o.remove("guardMode"));
+            value.as_object_mut().map(|o| o.remove("approvalMode"));
         }
     }
     match guard_allow {
@@ -696,7 +688,7 @@ mod tests {
             "tokens": { "ui": "ui-token", "node": "node-token" },
             "nodeId": "gui-test",
             "observerMode": "active",
-            "observerGateModel": "gate/model",
+            "approvalMode": "auto_safe",
             "observerModel": "provider/model"
         });
         assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("ui-token"));
@@ -710,8 +702,8 @@ mod tests {
             Some("active")
         );
         assert_eq!(
-            runtime_string(&runtime, &["observerGateModel", "observer_gate_model"]).as_deref(),
-            Some("gate/model")
+            runtime_string(&runtime, &["approvalMode", "approval_mode"]).as_deref(),
+            Some("auto_safe")
         );
         assert_eq!(
             runtime_string(&runtime, &["observerModel", "observer_model"]).as_deref(),

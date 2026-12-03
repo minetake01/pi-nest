@@ -1,7 +1,7 @@
 //! The ops screen, as the design draws it: a title, four tabs, and a scrolling
 //! column of tables with an inspector beside it.
 //!
-//! This screen is global, not project-scoped: node epochs and harness revisions,
+//! This screen is global, not project-scoped: node epochs and available harnesses,
 //! the writer lock of running sessions, the Memory each scope holds, and what
 //! the meta runner did and where its cursor stands. Everything here is read —
 //! no button changes a node, a Memory unit or a run.
@@ -333,8 +333,18 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
         Some(OpsSelection::Node(id)) if id == &node.node_id
     );
     let id = node.node_id.clone();
-    let probe = node.probe.as_ref();
     let config = node.config.as_ref();
+    let available_harnesses: Vec<&str> = node
+        .harnesses
+        .iter()
+        .filter(|h| h.available)
+        .map(|h| h.id.as_str())
+        .collect();
+    let harnesses_label = if available_harnesses.is_empty() {
+        "—".to_owned()
+    } else {
+        available_harnesses.join(", ")
+    };
     let observer_failed = node
         .sessions
         .iter()
@@ -348,35 +358,27 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
         .count();
     let mut observer_cell = row().gap(space::S2).center_y();
     if let Some(config) = config {
-        // The gate model is what turns the observer on at all, so the column
-        // must not claim a mode for an observer that never runs.
-        observer_cell = observer_cell.child(
-            text(match &config.observer_gate_model {
-                Some(_) => config.observer_mode.clone(),
-                None => "off".to_owned(),
-            })
-            .font(k.ty.small)
-            .color(if config.observer_gate_model.is_some() {
-                k.c.text_base
-            } else {
-                k.c.text_faint
-            }),
-        );
+        observer_cell =
+            observer_cell.child(text(config.observer_mode.clone()).font(k.ty.small).color(
+                if config.observer_mode == "active" {
+                    k.c.text_base
+                } else {
+                    k.c.text_faint
+                },
+            ));
         if observer_failed > 0 {
             observer_cell = observer_cell.child(badge("失敗率 100%", Tone::Warn, k));
         }
     }
-    let guard = config
+    let approval = config
         .map(|config| {
             format!(
                 "{} · block {}",
-                config.guard_mode,
+                config.approval_mode,
                 state_guard_blocks(state, node)
             )
         })
         .unwrap_or_else(|| "—".to_owned());
-    // The drawing's ink per column: names and numbers in the body ink, the
-    // OS and the epoch quieter.
     table_row(
         NODE_COLUMNS,
         vec![
@@ -387,14 +389,14 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
             }),
             cell(node.node_id.clone(), k.c.text_base, k),
             cell(node.host_os.clone(), k.c.text_muted, k),
-            mono_cell(node.revision.as_deref().unwrap_or("—"), k.c.text_base, k),
-            match probe {
-                Some(probe) if probe.ok => badge("合格", Tone::Ok, k),
-                Some(_) => badge("失敗", Tone::Error, k),
-                None => muted("—".to_owned(), k),
+            mono_cell(&harnesses_label, k.c.text_base, k),
+            if available_harnesses.is_empty() {
+                muted("—".to_owned(), k)
+            } else {
+                badge("接続可", Tone::Ok, k)
             },
             observer_cell,
-            cell(guard, k.c.text_base, k),
+            cell(approval, k.c.text_base, k),
             cell(
                 state_running_sessions(state, node).to_string(),
                 k.c.text_base,
@@ -443,67 +445,23 @@ fn probe_section(state: &AppState, k: &Kit) -> El {
         return col().w_full();
     };
     let section = col().w_full().child(section_head(
-        "起動時 probe",
+        "利用可能なハーネス",
         vec![muted(truncate(&node.node_id, 24), k)],
         k,
     ));
-    let Some(probe) = &node.probe else {
-        return section.child(empty_row("このノードは probe を報告していません", k));
-    };
+    if node.harnesses.is_empty() {
+        return section.child(empty_row("このノードはハーネス情報を報告していません", k));
+    }
     let mut rows = col().w_full().gap(space::S1);
-    rows = rows
-        .child(kv(
-            "結果",
-            if probe.ok { "合格" } else { "失敗" },
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ))
-        .child(kv(
-            "確認",
-            &stamp(&probe.checked_at),
-            measure::KV_KEY_OPS,
-            true,
-            k,
-        ))
-        .child(kv(
-            "guard",
-            match probe.guard_blocked {
-                Some(true) => "ブロックを確認",
-                Some(false) => "ブロックしない",
-                None => "未確認",
-            },
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ))
-        .child(kv(
-            "Memory",
-            if probe.memory_available {
-                "利用できる"
-            } else {
-                "利用できない"
-            },
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ))
-        .child(kv(
-            "ツール",
-            &format!("{} / {}", probe.tools.len(), probe.tools.join(", ")),
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ))
-        .child(kv(
-            "フック",
-            &format!("{} / {}", probe.hooks.len(), probe.hooks.join(", ")),
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ));
-    if let Some(error) = &probe.error {
-        rows = rows.child(text(error).font(k.ty.small).color(k.c.danger.fg).w_full());
+    for h in &node.harnesses {
+        let status = if !h.available {
+            "未導入".to_owned()
+        } else if h.auth.authenticated {
+            format!("利用可 · 認証済 ({})", h.agents_md_mode)
+        } else {
+            format!("利用可 · 未認証 ({})", h.agents_md_mode)
+        };
+        rows = rows.child(kv(&h.name, &status, measure::KV_KEY_OPS, false, k));
     }
     section.child(rows)
 }
@@ -1092,8 +1050,8 @@ const NODE_COLUMNS: &[Column] = &[
     col_spec("", 23.0, 23.0),
     col_spec("ノード", 69.0, 72.0),
     col_spec("OS", 66.0, 56.0),
-    col_spec("harness revision", 99.0, 104.0),
-    col_spec("起動時 probe", 82.0, 84.0),
+    col_spec("ハーネス", 99.0, 104.0),
+    col_spec("状態", 82.0, 84.0),
     col_spec("observer", 139.0, 150.0),
     col_spec("guard", 102.0, 96.0),
     col_spec("実行中", 49.0, 52.0),
@@ -1465,63 +1423,49 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             k,
         ));
     }
-    body = body.child(detail_head("harness revision", None, k));
-    body = body.child(kv(
-        "active",
-        node.revision.as_deref().unwrap_or("—"),
-        measure::KV_KEY_OPS,
-        true,
-        k,
-    ));
-    if let Some(probe) = &node.probe {
-        body = body.child(kv(
-            "起動時 probe",
-            &format!(
-                "{} · tools {}/{} · hooks {}/{} · {}",
-                if probe.ok { "合格" } else { "失敗" },
-                probe.tools.len(),
-                probe.tools.len(),
-                probe.hooks.len(),
-                probe.hooks.len(),
-                stamp(&probe.checked_at)
-            ),
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ));
+    body = body.child(detail_head("ハーネス", None, k));
+    if node.harnesses.is_empty() {
+        body = body.child(kv("一覧", "—", measure::KV_KEY_OPS, false, k));
+    } else {
+        for h in &node.harnesses {
+            let desc = if !h.available {
+                "未導入".to_owned()
+            } else {
+                format!(
+                    "{} · AGENTS.md: {}",
+                    if h.auth.authenticated {
+                        "認証済"
+                    } else {
+                        "未認証"
+                    },
+                    h.agents_md_mode
+                )
+            };
+            body = body.child(kv(&h.id, &desc, measure::KV_KEY_OPS, false, k));
+        }
     }
     if let Some(config) = &node.config {
         body = body.child(detail_head("設定", None, k));
         body = body
             .child(kv(
                 "observer",
-                &match &config.observer_gate_model {
-                    Some(_) => config.observer_mode.clone(),
-                    None => format!("{} · off", config.observer_mode),
-                },
+                &config.observer_mode,
                 measure::KV_KEY_OPS,
                 false,
                 k,
             ))
             .child(kv(
-                "gate",
-                config.observer_gate_model.as_deref().unwrap_or("未設定"),
-                measure::KV_KEY_OPS,
-                true,
-                k,
-            ))
-            .child(kv(
                 "判定",
-                config.observer_model.as_deref().unwrap_or("セッション"),
+                config.observer_model.as_deref().unwrap_or("既定"),
                 measure::KV_KEY_OPS,
                 true,
                 k,
             ))
             .child(kv(
-                "guard",
+                "承認",
                 &format!(
                     "{} · 許可 {}",
-                    config.guard_mode,
+                    config.approval_mode,
                     if config.guard_allow.is_empty() {
                         "なし".to_owned()
                     } else {
@@ -1587,7 +1531,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
         crate::local_node::LocalNodeStatus::Disabled(_)
     ) {
         body = body
-            .child(detail_head("ローカル pi-node（この PC）", None, k))
+            .child(detail_head("ローカルノード（この PC）", None, k))
             .child(kv_el(
                 "プロセス",
                 text(state.local_node_status.summary())
@@ -1617,7 +1561,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
                     .gap(space::S3)
                     .flex_wrap()
                     .child(
-                        Button::new("ローカル pi-node を再起動")
+                        Button::new("ローカルノードを再起動")
                             .variant(ButtonVariant::Outline)
                             .on_press(|s: &mut AppState| s.restart_local_node())
                             .build(k),

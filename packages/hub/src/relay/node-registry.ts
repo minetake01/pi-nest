@@ -1,9 +1,10 @@
 import {
   ValidationError,
   nowRfc3339,
+  type HarnessId,
+  type HarnessSummary,
   type HostOs,
   type HubNodeSummary,
-  type NodeProbeReport,
   type NodeProject,
   type NodeRegisterParams,
   type NodeRuntimeConfig,
@@ -22,6 +23,7 @@ export interface RegisteredNode {
   epoch: number;
   online: boolean;
   projects: readonly NodeProject[];
+  harnesses: readonly HarnessSummary[];
   sessions: readonly string[];
   registeredAt: string;
   lastSeenAt: string;
@@ -29,6 +31,7 @@ export interface RegisteredNode {
 
 interface SessionState {
   project_id: string | null;
+  harness: HarnessId;
   generation: number;
 }
 
@@ -38,20 +41,13 @@ interface NodeState {
   epoch: number;
   online: boolean;
   projects: NodeProject[];
+  harnesses: HarnessSummary[];
   sessions: Map<string, SessionState>;
   registered_at: string;
   last_seen_at: string;
-  revision: string | null;
-  probe: NodeProbeReport | null;
   config: NodeRuntimeConfig | null;
 }
 
-/**
- * Online node inventory and session ownership. A session has at most one owning
- * node; claiming it is an explicit operation with a generation bump, never a
- * last-writer-wins reassignment. Offline nodes keep their inventory so a newer
- * connection can be recognised as a takeover and old sessions remain visible.
- */
 export class NodeRegistry {
   private readonly nodes = new Map<string, NodeState>();
   private readonly sessionOwners = new Map<string, string>();
@@ -99,7 +95,10 @@ export class NodeRegistry {
 
     if (existing !== undefined) {
       for (const sessionId of existing.sessions.keys()) {
-        if (!seen.has(sessionId) && this.sessionOwners.get(sessionId) === params.node_id) {
+        if (
+          !seen.has(sessionId) &&
+          this.sessionOwners.get(sessionId) === params.node_id
+        ) {
           this.sessionOwners.delete(sessionId);
         }
       }
@@ -110,12 +109,11 @@ export class NodeRegistry {
       host_os: params.host_os,
       epoch,
       online: true,
-      projects: params.projects.map((project) => ({ ...project })),
+      projects: params.projects.map((p) => ({ ...p })),
+      harnesses: (params.harnesses ?? []).map((h) => ({ ...h })),
       sessions: new Map(),
       registered_at: registeredAt,
       last_seen_at: registeredAt,
-      revision: params.revision ?? null,
-      probe: params.probe ?? null,
       config: params.config ?? null,
     };
 
@@ -123,6 +121,7 @@ export class NodeRegistry {
     for (const session of sessions) {
       state.sessions.set(session.session_id, {
         project_id: session.project_id,
+        harness: session.harness,
         generation: session.generation ?? 1,
       });
       this.sessionOwners.set(session.session_id, params.node_id);
@@ -140,37 +139,40 @@ export class NodeRegistry {
     return [...state.sessions.keys()];
   }
 
-  /**
-   * A node reports the policy it actually runs after its startup probe. The
-   * registry keeps the newest report so a client can tell which revision and
-   * configuration are live without asking the node.
-   */
+  heartbeat(nodeId: string, epoch: number, at = nowRfc3339()): void {
+    const state = this.nodes.get(nodeId);
+    if (state === undefined) {
+      throw new NodeNotFoundError(nodeId);
+    }
+    if (state.epoch !== epoch) {
+      throw new NodeEpochConflictError(nodeId, epoch);
+    }
+    state.online = true;
+    state.last_seen_at = at;
+  }
+
   updateStatus(
     nodeId: string,
     epoch: number,
     status: {
-      revision: string | null;
-      probe: NodeProbeReport | null;
+      harnesses: HarnessSummary[];
       config: NodeRuntimeConfig | null;
     },
-  ): boolean {
+  ): void {
     const state = this.nodes.get(nodeId);
-    if (state === undefined || state.epoch !== epoch) {
-      return false;
+    if (state === undefined) {
+      throw new NodeNotFoundError(nodeId);
     }
-    state.revision = status.revision;
-    state.probe = status.probe;
+    if (state.epoch !== epoch) {
+      throw new NodeEpochConflictError(nodeId, epoch);
+    }
+    state.harnesses = status.harnesses.map((h) => ({ ...h }));
     state.config = status.config;
-    return true;
+    state.last_seen_at = nowRfc3339();
   }
 
-  heartbeat(nodeId: string, epoch: number): boolean {
-    const state = this.nodes.get(nodeId);
-    if (state === undefined || state.epoch !== epoch || !state.online) {
-      return false;
-    }
-    state.last_seen_at = nowRfc3339();
-    return true;
+  has(nodeId: string): boolean {
+    return this.nodes.has(nodeId);
   }
 
   isOnline(nodeId: string): boolean {
@@ -181,72 +183,21 @@ export class NodeRegistry {
     return this.nodes.get(nodeId)?.epoch ?? null;
   }
 
-  unregister(nodeId: string, epoch?: number): string[] {
-    const state = this.nodes.get(nodeId);
-    if (state === undefined) {
-      return [];
-    }
-    if (epoch !== undefined && state.epoch !== epoch) {
-      return [];
-    }
-    this.nodes.delete(nodeId);
-    const sessions = [...state.sessions.keys()];
-    for (const sessionId of sessions) {
-      if (this.sessionOwners.get(sessionId) === nodeId) {
-        this.sessionOwners.delete(sessionId);
-      }
-    }
-    return sessions;
-  }
-
-  has(nodeId: string): boolean {
-    return this.nodes.has(nodeId);
-  }
-
   get(nodeId: string): RegisteredNode | null {
     const state = this.nodes.get(nodeId);
     return state === undefined ? null : toView(state);
   }
 
   list(): HubNodeSummary[] {
-    return [...this.nodes.values()].map((state) => toSummary(state));
+    return [...this.nodes.values()].map(toSummary);
   }
 
-  /** The ownership row for a session, or null when no node ever bound it. */
-  ownershipOf(sessionId: string): {
-    node_id: string;
-    host_os: HostOs;
-    generation: number;
-    online: boolean;
-    last_seen_at: string;
-  } | null {
-    const owner = this.sessionOwners.get(sessionId);
-    if (owner === undefined) {
-      return null;
-    }
-    const state = this.nodes.get(owner);
-    const generation = state?.sessions.get(sessionId)?.generation ?? 1;
-    return {
-      node_id: owner,
-      host_os: state?.host_os ?? "linux",
-      generation,
-      online: state?.online ?? false,
-      last_seen_at: state?.last_seen_at ?? "",
-    };
-  }
-
-  rememberProject(
-    nodeId: string,
-    projectId: string,
-    localPath: string,
-  ): void {
+  rememberProject(nodeId: string, projectId: string, localPath: string): void {
     const state = this.nodes.get(nodeId);
     if (state === undefined) {
       throw new NodeNotFoundError(nodeId);
     }
-    const existing = state.projects.find(
-      (project) => project.project_id === projectId,
-    );
+    const existing = state.projects.find((p) => p.project_id === projectId);
     if (existing !== undefined) {
       existing.local_path = localPath;
       return;
@@ -258,8 +209,10 @@ export class NodeRegistry {
     sessionId: string,
     nodeId: string,
     projectId: string | null = null,
+    harness: HarnessId = "pi",
     generation = 1,
-  ): void {    const state = this.nodes.get(nodeId);
+  ): void {
+    const state = this.nodes.get(nodeId);
     if (state === undefined) {
       throw new NodeNotFoundError(nodeId);
     }
@@ -267,15 +220,17 @@ export class NodeRegistry {
     if (owner !== undefined && owner !== nodeId) {
       throw new SessionBindingConflictError(sessionId, owner, nodeId);
     }
-    state.sessions.set(sessionId, { project_id: projectId, generation });
+    state.sessions.set(sessionId, {
+      project_id: projectId,
+      harness,
+      generation,
+    });
     this.sessionOwners.set(sessionId, nodeId);
   }
 
   unbindSession(sessionId: string): void {
     const owner = this.sessionOwners.get(sessionId);
-    if (owner === undefined) {
-      return;
-    }
+    if (owner === undefined) return;
     this.sessionOwners.delete(sessionId);
     this.nodes.get(owner)?.sessions.delete(sessionId);
   }
@@ -284,35 +239,23 @@ export class NodeRegistry {
     return this.sessionOwners.get(sessionId) ?? null;
   }
 
-  sessionsOf(nodeId: string): string[] {
-    const state = this.nodes.get(nodeId);
-    return state === undefined ? [] : [...state.sessions.keys()];
-  }
-
   projectIdForSession(sessionId: string): string | null {
     const owner = this.sessionOwners.get(sessionId);
-    if (owner === undefined) {
-      return null;
-    }
+    if (owner === undefined) return null;
     return this.nodes.get(owner)?.sessions.get(sessionId)?.project_id ?? null;
   }
 
-  generationForSession(sessionId: string): number | null {
+  harnessForSession(sessionId: string): HarnessId | null {
     const owner = this.sessionOwners.get(sessionId);
-    if (owner === undefined) {
-      return null;
-    }
-    return this.nodes.get(owner)?.sessions.get(sessionId)?.generation ?? null;
-  }
-
-  registeredAt(nodeId: string): string | null {
-    return this.nodes.get(nodeId)?.registered_at ?? null;
+    if (owner === undefined) return null;
+    return this.nodes.get(owner)?.sessions.get(sessionId)?.harness ?? null;
   }
 
   sessionEntries(): Array<{
     session_id: string;
     node_id: string;
     project_id: string | null;
+    harness: HarnessId;
     generation: number;
     registered_at: string;
     online: boolean;
@@ -321,6 +264,7 @@ export class NodeRegistry {
       session_id: string;
       node_id: string;
       project_id: string | null;
+      harness: HarnessId;
       generation: number;
       registered_at: string;
       online: boolean;
@@ -331,6 +275,7 @@ export class NodeRegistry {
           session_id: sessionId,
           node_id: state.node_id,
           project_id: session.project_id,
+          harness: session.harness,
           generation: session.generation,
           registered_at: state.registered_at,
           online: state.online,
@@ -345,9 +290,7 @@ export class NodeRegistry {
     if (state === undefined) {
       throw new NodeNotFoundError(nodeId);
     }
-    const project = state.projects.find(
-      (candidate) => candidate.project_id === projectId,
-    );
+    const project = state.projects.find((p) => p.project_id === projectId);
     if (project === undefined || project.local_path === null) {
       throw new NodeProjectPathUnavailableError(nodeId, projectId);
     }
@@ -364,12 +307,11 @@ function toSummary(state: NodeState): HubNodeSummary {
     node_id: state.node_id,
     host_os: state.host_os,
     online: state.online,
-    projects: state.projects.map((project) => ({ ...project })),
+    projects: state.projects.map((p) => ({ ...p })),
+    harnesses: state.harnesses.map((h) => ({ ...h })),
     epoch: state.epoch,
     registered_at: state.registered_at,
     last_seen_at: state.last_seen_at,
-    revision: state.revision,
-    probe: state.probe,
     config: state.config,
     sessions: [...state.sessions.keys()],
   };
@@ -381,10 +323,10 @@ function toView(state: NodeState): RegisteredNode {
     hostOs: state.host_os,
     epoch: state.epoch,
     online: state.online,
-    projects: state.projects.map((project) => ({ ...project })),
+    projects: state.projects.map((p) => ({ ...p })),
+    harnesses: state.harnesses.map((h) => ({ ...h })),
     sessions: [...state.sessions.keys()],
     registeredAt: state.registered_at,
     lastSeenAt: state.last_seen_at,
   };
 }
-

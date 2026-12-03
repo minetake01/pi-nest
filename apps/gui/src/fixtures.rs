@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use crate::app::{AppState, AttachmentKind, ComposerAttachment, Connection};
 use crate::config::Source;
 use crate::model::{
-    CanonicalEvent, EventMeta, NeedsHumanInfo, NodeProbe, NodeProject, NodeRuntime, NodeSummary,
-    Project, SessionSummary, SteeringEvidence,
+    CanonicalEvent, EventMeta, HarnessAuthInfo, HarnessSummary, NodeProject, NodeRuntime,
+    NodeSummary, PendingPermission, PermissionOption, Project, SessionSummary, SteeringEvidence,
 };
 
 const T0: &str = "2026-05-01T09:00:00.000Z";
@@ -164,35 +164,42 @@ fn node(
         epoch: 18,
         registered_at: T0.to_owned(),
         last_seen_at: if online { T4 } else { T1 }.to_owned(),
-        revision: Some("default".to_owned()),
-        probe: Some(NodeProbe {
-            ok: true,
-            tools: vec![
-                "session_list".to_owned(),
-                "session_search".to_owned(),
-                "session_read".to_owned(),
-                "memory_search".to_owned(),
-                "memory_get".to_owned(),
-                "session_spawn".to_owned(),
-                "session_status".to_owned(),
-            ],
-            hooks: vec![
-                "session_start".to_owned(),
-                "input".to_owned(),
-                "tool_call".to_owned(),
-                "message_update".to_owned(),
-                "turn_end".to_owned(),
-            ],
-            memory_available: true,
-            guard_blocked: Some(true),
-            checked_at: T0.to_owned(),
-            error: None,
-        }),
+        harnesses: vec![
+            HarnessSummary {
+                id: "pi".to_owned(),
+                name: "Pi (built-in)".to_owned(),
+                available: true,
+                version: Some("0.1.0".to_owned()),
+                supports_steering: true,
+                agents_md_mode: "manage".to_owned(),
+                agents_md_path: None,
+                auth: HarnessAuthInfo {
+                    authenticated: true,
+                    method: "api_key".to_owned(),
+                    detail: None,
+                },
+                error: None,
+            },
+            HarnessSummary {
+                id: "dsh".to_owned(),
+                name: "DSH (ACP)".to_owned(),
+                available: true,
+                version: Some("0.2.2".to_owned()),
+                supports_steering: false,
+                agents_md_mode: "manage".to_owned(),
+                agents_md_path: None,
+                auth: HarnessAuthInfo {
+                    authenticated: true,
+                    method: "cli".to_owned(),
+                    detail: None,
+                },
+                error: None,
+            },
+        ],
         config: Some(NodeRuntime {
-            observer_mode: "shadow".to_owned(),
-            observer_gate_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
+            approval_mode: "auto_safe".to_owned(),
+            observer_mode: "active".to_owned(),
             observer_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
-            guard_mode: "active".to_owned(),
             guard_allow: Vec::new(),
         }),
         sessions: Vec::new(),
@@ -523,7 +530,7 @@ fn summary(
     node_id: &str,
     project_id: Option<&str>,
     status: &str,
-    needs_human: bool,
+    awaiting_approval: bool,
     cwd: Option<&str>,
     updated_at: &str,
 ) -> SessionSummary {
@@ -532,8 +539,12 @@ fn summary(
         parent_session_id: None,
         project_id: project_id.map(str::to_owned),
         node_id: node_id.to_owned(),
-        status: status.to_owned(),
-        needs_human,
+        harness: "pi".to_owned(),
+        status: if awaiting_approval {
+            "awaiting_approval".to_owned()
+        } else {
+            status.to_owned()
+        },
         updated_at: updated_at.to_owned(),
         cwd: cwd.map(str::to_owned),
         title: None,
@@ -1025,30 +1036,7 @@ fn proxy(state: &mut AppState) {
 }
 
 fn needs_human(state: &mut AppState) {
-    let mut events = conversation_events("s-needs", "node-win", "C:\\work\\pinest");
-    events.push(event(
-        "nh-1",
-        "s-needs",
-        T4,
-        "proxy",
-        "needs_human",
-        json!({
-            "mode": "active",
-            "stage": 2,
-            "hook": "turn_end",
-            "summary": "購読の再開位置を『最後の event_id』にするか『最後に表示した item』にするかで、履歴の重複と欠損が変わります。どちらを正にしますか？",
-            "options": [
-                "最後の event_id を正にする（欠損なし・重複は event_id で除去）",
-                "最後に表示した item を正にする（表示優先・欠損を許容）"
-            ],
-            "evidence": [
-                { "event_id": "u-1", "quote": "再接続時にイベントが欠損する問題を直してください。" }
-            ],
-            "unit_ids": ["mem-reconnect-1"]
-        }),
-        "node-win",
-        Some("p-pinest"),
-    ));
+    let events = conversation_events("s-needs", "node-win", "C:\\work\\pinest");
     state.install_session(
         node(
             "node-win",
@@ -1061,7 +1049,7 @@ fn needs_human(state: &mut AppState) {
             "s-needs",
             "node-win",
             Some("p-pinest"),
-            "needs_human",
+            "awaiting_approval",
             true,
             Some("C:\\work\\pinest"),
             T4,
@@ -1069,19 +1057,25 @@ fn needs_human(state: &mut AppState) {
         &events,
         true,
     );
-    state.show_needs_human(NeedsHumanInfo {
-        event_id: Some("nh-1".to_owned()),
-        mode: "active".to_owned(),
-        summary: "購読の再開位置を『最後の event_id』にするか『最後に表示した item』にするかで、履歴の重複と欠損が変わります。どちらを正にしますか？".to_owned(),
+    state.show_pending_permission(PendingPermission {
+        session_id: "s-needs".to_owned(),
+        request_id: "perm-1".to_owned(),
+        tool_name: "bash".to_owned(),
+        title: "git push origin main".to_owned(),
+        description: Some("リモートへのプッシュには承認が必要です".to_owned()),
+        command: Some("git push origin main".to_owned()),
         options: vec![
-            "最後の event_id を正にする（欠損なし・重複は event_id で除去）".to_owned(),
-            "最後に表示した item を正にする（表示優先・欠損を許容）".to_owned(),
+            PermissionOption {
+                option_id: "allow_once".to_owned(),
+                name: "1回許可".to_owned(),
+                kind: "allow_once".to_owned(),
+            },
+            PermissionOption {
+                option_id: "reject_once".to_owned(),
+                name: "拒否".to_owned(),
+                kind: "reject_once".to_owned(),
+            },
         ],
-        evidence: vec![SteeringEvidence {
-            event_id: "u-1".to_owned(),
-            quote: "再接続時にイベントが欠損する問題を直してください。".to_owned(),
-        }],
-        unit_ids: vec!["mem-reconnect-1".to_owned()],
     });
 }
 

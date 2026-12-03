@@ -1,30 +1,33 @@
-//! The small JSON-RPC surface the Hub exposes to a UI.
+//! PiNest internal JSON-RPC 2.0 protocol surface between GUI and Hub.
 //!
-//! The Hub mixes ACP's camelCase methods with snake_case harness extensions.
-//! Values that the GUI does not interpret are kept as `serde_json::Value` so a
-//! newer Pi entry or proxy payload cannot make the whole client fail.
+//! All methods use one consistent `snake_case` namespace matching
+//! `packages/shared/src/protocol.ts`. Standard ACP stays strictly inside each
+//! Node (Node ↔ external coding agent).
 
 use serde_json::{Value, json};
 
-pub const INITIALIZE: &str = "initialize";
-pub const NODES_LIST: &str = "_hub/nodes.list";
-pub const NODES_MODELS: &str = "_hub/nodes.models";
-pub const NODES_SET_DEFAULTS: &str = "_hub/nodes.set_defaults";
-pub const SESSIONS_LIST: &str = "_hub/sessions.list";
-pub const SESSIONS_CREATE: &str = "_hub/sessions.create";
-pub const SESSIONS_SUBSCRIBE: &str = "_hub/sessions.subscribe";
-pub const SESSIONS_OWNERSHIP: &str = "_hub/sessions.ownership";
-pub const SESSION_STEERING: &str = "_session/steering";
-pub const SESSION_PROMPT: &str = "session/prompt";
-pub const SESSION_CANCEL: &str = "session/cancel";
-pub const SESSION_RESUME: &str = "session/resume";
-pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
-pub const SESSION_SET_TITLE: &str = "_session/set_title";
+pub const HUB_HELLO: &str = "hub.hello";
+pub const NODES_LIST: &str = "nodes.list";
+pub const NODES_HARNESSES: &str = "nodes.harnesses";
+#[allow(dead_code)]
+pub const NODES_AUTH_LOGIN: &str = "nodes.auth_login";
+#[allow(dead_code)]
+pub const NODES_SET_AGENTS_MD: &str = "nodes.set_agents_md";
+pub const SESSIONS_LIST: &str = "sessions.list";
+pub const SESSIONS_CREATE: &str = "sessions.create";
+pub const SESSIONS_SUBSCRIBE: &str = "sessions.subscribe";
+pub const SESSIONS_PROMPT: &str = "sessions.prompt";
+pub const SESSIONS_STEER: &str = "sessions.steer";
+pub const SESSIONS_CANCEL: &str = "sessions.cancel";
+pub const SESSIONS_SET_CONFIG: &str = "sessions.set_config";
+pub const SESSIONS_SET_TITLE: &str = "sessions.set_title";
+pub const PERMISSIONS_RESPOND: &str = "permissions.respond";
 
-pub const EVENT_NOTIFICATION: &str = "_hub/event";
-pub const SESSION_UPDATE: &str = "session/update";
-pub const PROXY_EVENT: &str = "_proxy/event";
-pub const PROXY_NEEDS_HUMAN: &str = "_proxy/needs_human";
+pub const HUB_EVENT: &str = "hub.event";
+pub const HUB_NODES_CHANGED: &str = "hub.nodes_changed";
+pub const SESSION_STREAM: &str = "session.stream";
+pub const SESSION_PERMISSION_REQUESTED: &str = "session.permission_requested";
+pub const SESSION_OBSERVER_NOTE: &str = "session.observer_note";
 
 #[derive(Clone, Debug)]
 pub struct RpcError {
@@ -76,14 +79,6 @@ pub fn request(id: u64, method: &str, params: Option<Value>) -> Value {
         value["params"] = params;
     }
     value
-}
-
-pub fn notification(method: &str, params: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-    })
 }
 
 pub fn error_response(id: Value, code: i64, message: &str) -> Value {

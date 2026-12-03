@@ -2,12 +2,11 @@
   "files": [],
   "references": [
     { "path": "./packages/shared" },
-    { "path": "./packages/hub" },
-    { "path": "./packages/plugins/hub-sync" },
     { "path": "./packages/plugins/memory" },
-    { "path": "./packages/plugins/observer" },
     { "path": "./packages/plugins/guard" },
-    { "path": "./packages/pi-node" },
+    { "path": "./packages/plugins/observer" },
+    { "path": "./packages/hub" },
+    { "path": "./packages/node" },
     { "path": "./packages/meta-runner" }
   ]
 }

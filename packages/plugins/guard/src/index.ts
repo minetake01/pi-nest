@@ -4,14 +4,13 @@ export {
   type GuardClassification,
 } from "./classify.js";
 export {
-  createGuardExtension,
-  describeGuardDecision,
-  type GuardExtensionOptions,
+  describeGuardBlock,
+  evaluatePermissionCommand,
+  type GateVerdict,
 } from "./guard.js";
 export {
   GUARD_ACTIONS,
   isGuardAction,
+  type ApprovalPolicy,
   type GuardAction,
-  type GuardMode,
-  type GuardPolicy,
 } from "./policy.js";

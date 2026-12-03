@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  ACP_EXTENSION_METHODS,
+  PROTOCOL_METHODS,
+  jsonRpcNotification,
   jsonRpcRequest,
   jsonRpcResultResponse,
   type AnyMessage,
@@ -35,14 +36,14 @@ function isNotification(method: string) {
 
 function isNodeRequest(method: string) {
   return (message: AnyMessage): boolean =>
-    "method" in message &&
-    "id" in message &&
-    message.method === method;
+    "method" in message && "id" in message && message.method === method;
 }
 
 function resultOf(message: AnyMessage): unknown {
   if (!("result" in message) || message.result === undefined) {
-    throw new Error(`Expected a result response, got ${JSON.stringify(message)}`);
+    throw new Error(
+      `Expected a result response, got ${JSON.stringify(message)}`,
+    );
   }
   return message.result;
 }
@@ -67,17 +68,17 @@ describe("WebSocket transport", () => {
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
           node_id: "node-a",
           host_os: "linux",
           projects: [{ project_id: "p1", local_path: "/work" }],
         }),
       );
-      expect(
-        resultOf(await node.next(isResponseWithId(1))),
-      ).toMatchObject({ node_id: "node-a" });
+      expect(resultOf(await node.next(isResponseWithId(1)))).toMatchObject({
+        node_id: "node-a",
+      });
 
-      ui.send(jsonRpcRequest(10, ACP_EXTENSION_METHODS.nodesList));
+      ui.send(jsonRpcRequest(10, PROTOCOL_METHODS.nodesList));
       const result = resultOf(await ui.next(isResponseWithId(10))) as {
         nodes: Array<{ node_id: string; online: boolean }>;
       };
@@ -102,31 +103,33 @@ describe("WebSocket transport", () => {
     const readerTwo = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       readerOne.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.sessionsSubscribe, {
+        jsonRpcRequest(1, PROTOCOL_METHODS.sessionsSubscribe, {
           session_id: "session-1",
           after_event_id: second.event_id,
         }),
       );
       readerTwo.send(
-        jsonRpcRequest(2, ACP_EXTENSION_METHODS.sessionsSubscribe, {
+        jsonRpcRequest(2, PROTOCOL_METHODS.sessionsSubscribe, {
           session_id: "session-1",
         }),
       );
 
-      expect(resultOf(await readerOne.next(isResponseWithId(1)))).toMatchObject({
-        session_id: "session-1",
-        after_event_id: second.event_id,
-      });
-      expect(resultOf(await readerTwo.next(isResponseWithId(2)))).toMatchObject({
-        session_id: "session-1",
-        after_event_id: null,
-      });
+      expect(resultOf(await readerOne.next(isResponseWithId(1)))).toMatchObject(
+        {
+          session_id: "session-1",
+          after_event_id: second.event_id,
+        },
+      );
+      expect(resultOf(await readerTwo.next(isResponseWithId(2)))).toMatchObject(
+        {
+          session_id: "session-1",
+          after_event_id: null,
+        },
+      );
 
       expect(
         eventIdOfNotification(
-          await readerOne.next(
-            isNotification(ACP_EXTENSION_METHODS.sessionEvent),
-          ),
+          await readerOne.next(isNotification(PROTOCOL_METHODS.hubEvent)),
         ),
       ).toBe(third.event_id);
 
@@ -134,9 +137,7 @@ describe("WebSocket transport", () => {
       for (let index = 0; index < 3; index += 1) {
         readerTwoEventIds.push(
           eventIdOfNotification(
-            await readerTwo.next(
-              isNotification(ACP_EXTENSION_METHODS.sessionEvent),
-            ),
+            await readerTwo.next(isNotification(PROTOCOL_METHODS.hubEvent)),
           ),
         );
       }
@@ -151,16 +152,12 @@ describe("WebSocket transport", () => {
 
       expect(
         eventIdOfNotification(
-          await readerOne.next(
-            isNotification(ACP_EXTENSION_METHODS.sessionEvent),
-          ),
+          await readerOne.next(isNotification(PROTOCOL_METHODS.hubEvent)),
         ),
       ).toBe(fourth.event_id);
       expect(
         eventIdOfNotification(
-          await readerTwo.next(
-            isNotification(ACP_EXTENSION_METHODS.sessionEvent),
-          ),
+          await readerTwo.next(isNotification(PROTOCOL_METHODS.hubEvent)),
         ),
       ).toBe(fourth.event_id);
     } finally {
@@ -175,7 +172,7 @@ describe("WebSocket transport", () => {
     const uiTwo = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
           node_id: "node-a",
           host_os: "linux",
           projects: [{ project_id: "p1", local_path: "/work" }],
@@ -184,45 +181,49 @@ describe("WebSocket transport", () => {
       await node.next(isResponseWithId(1));
 
       uiOne.send(
-        jsonRpcRequest(10, ACP_EXTENSION_METHODS.sessionsCreate, {
+        jsonRpcRequest(10, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
+          harness: "pi",
           local_path: "/work",
         }),
       );
-      const newSession = await node.next(isNodeRequest("session/new"));
-      expect(newSession).toMatchObject({
-        method: "session/new",
-        params: { cwd: "/work", mcpServers: [] },
-      });
-      if (!("id" in newSession)) {
-        throw new Error("session/new must be a request");
+      const createReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionCreate),
+      );
+      if (!("id" in createReq)) {
+        throw new Error("agent.session.create must be a request");
       }
       node.send(
-        jsonRpcResultResponse(newSession.id, { sessionId: "session-x" }),
+        jsonRpcResultResponse(createReq.id, {
+          session_id: "session-x",
+          harness: "pi",
+          project_id: "p1",
+          cwd: "/work",
+        }),
       );
-      expect(
-        resultOf(await uiOne.next(isResponseWithId(10))),
-      ).toMatchObject({
+      expect(resultOf(await uiOne.next(isResponseWithId(10)))).toMatchObject({
         session_id: "session-x",
         node_id: "node-a",
         project_id: "p1",
       });
 
       uiOne.send(
-        jsonRpcRequest(11, "session/prompt", {
-          sessionId: "session-x",
-          prompt: [{ type: "text", text: "first" }],
+        jsonRpcRequest(11, PROTOCOL_METHODS.sessionsPrompt, {
+          session_id: "session-x",
+          blocks: [{ type: "text", text: "first" }],
         }),
       );
-      const firstPrompt = await node.next(isNodeRequest("session/prompt"));
+      const firstPrompt = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionPrompt),
+      );
       if (!("id" in firstPrompt)) {
-        throw new Error("session/prompt must be a request");
+        throw new Error("agent.session.prompt must be a request");
       }
 
       uiTwo.send(
-        jsonRpcRequest(21, "session/prompt", {
-          sessionId: "session-x",
-          prompt: [{ type: "text", text: "second" }],
+        jsonRpcRequest(21, PROTOCOL_METHODS.sessionsPrompt, {
+          session_id: "session-x",
+          blocks: [{ type: "text", text: "second" }],
         }),
       );
       expect(await uiTwo.next(isResponseWithId(21))).toMatchObject({
@@ -230,28 +231,30 @@ describe("WebSocket transport", () => {
       });
 
       node.send(
-        jsonRpcResultResponse(firstPrompt.id, { stopReason: "end_turn" }),
+        jsonRpcResultResponse(firstPrompt.id, { stop_reason: "end_turn" }),
       );
-      expect(
-        resultOf(await uiOne.next(isResponseWithId(11))),
-      ).toMatchObject({ stopReason: "end_turn" });
+      expect(resultOf(await uiOne.next(isResponseWithId(11)))).toMatchObject({
+        stop_reason: "end_turn",
+      });
 
       uiTwo.send(
-        jsonRpcRequest(22, "session/prompt", {
-          sessionId: "session-x",
-          prompt: [{ type: "text", text: "retry" }],
+        jsonRpcRequest(22, PROTOCOL_METHODS.sessionsPrompt, {
+          session_id: "session-x",
+          blocks: [{ type: "text", text: "retry" }],
         }),
       );
-      const secondPrompt = await node.next(isNodeRequest("session/prompt"));
+      const secondPrompt = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionPrompt),
+      );
       if (!("id" in secondPrompt)) {
-        throw new Error("session/prompt must be a request");
+        throw new Error("agent.session.prompt must be a request");
       }
       node.send(
-        jsonRpcResultResponse(secondPrompt.id, { stopReason: "end_turn" }),
+        jsonRpcResultResponse(secondPrompt.id, { stop_reason: "end_turn" }),
       );
-      expect(
-        resultOf(await uiTwo.next(isResponseWithId(22))),
-      ).toMatchObject({ stopReason: "end_turn" });
+      expect(resultOf(await uiTwo.next(isResponseWithId(22)))).toMatchObject({
+        stop_reason: "end_turn",
+      });
     } finally {
       await uiTwo.close();
       await uiOne.close();
@@ -259,12 +262,12 @@ describe("WebSocket transport", () => {
     }
   });
 
-  it("relays typed model requests to a node and passes session config options through", async () => {
+  it("relays harness inspection and permission approvals between UI and Node", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
           node_id: "node-a",
           host_os: "linux",
           epoch: 1,
@@ -273,98 +276,104 @@ describe("WebSocket transport", () => {
       );
       resultOf(await node.next(isResponseWithId(1)));
 
-      // `_hub/nodes.models` reaches the node and its answer comes back whole.
       ui.send(
-        jsonRpcRequest(10, ACP_EXTENSION_METHODS.nodesModels, {
+        jsonRpcRequest(10, PROTOCOL_METHODS.nodesHarnesses, {
           node_id: "node-a",
         }),
       );
-      const modelsRequest = await node.next(
-        isNodeRequest(ACP_EXTENSION_METHODS.nodesModels),
+      const inspectReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentHarnessesInspect),
       );
-      if (!("id" in modelsRequest)) {
-        throw new Error("nodes.models must be a request");
+      if (!("id" in inspectReq)) {
+        throw new Error("agent.harnesses.inspect must be a request");
       }
       node.send(
-        jsonRpcResultResponse(modelsRequest.id, {
-          models: [
+        jsonRpcResultResponse(inspectReq.id, {
+          harnesses: [
             {
-              provider: "opencode-go",
-              id: "deepseek-v4.1",
-              name: "DeepSeek 4.1",
-              reasoning: true,
-              thinking_levels: ["off", "high"],
-              auth: { configured: true, source: "stored" },
+              id: "dsh",
+              display_name: "DSH",
+              available: true,
+              supports_steer: false,
+              supports_mcp_http: true,
+              agents_md_mode: "manage",
+              auth: { configured: true },
             },
           ],
-          providers: [
-            {
-              id: "opencode-go",
-              name: "OpenCode Go",
-              auth: { configured: true, source: "stored" },
-              login_methods: ["api_key"],
-            },
-          ],
-          defaults: {
-            provider: "opencode-go",
-            model: "deepseek-v4.1",
-            thinking_level: "high",
-          },
         }),
       );
-      expect(
-        resultOf(await ui.next(isResponseWithId(10))),
-      ).toMatchObject({
-        models: [{ provider: "opencode-go", id: "deepseek-v4.1" }],
+      expect(resultOf(await ui.next(isResponseWithId(10)))).toMatchObject({
+        harnesses: [{ id: "dsh", available: true }],
       });
 
-      // A session/new whose node answer carries configOptions passes them to
-      // the UI untouched; the Hub neither builds nor strips them.
-      node.send(
-        jsonRpcRequest(3, ACP_EXTENSION_METHODS.sessionsBind, {
-          session_id: "session-x",
+      // Create a session and emit a permission request from Node to UI.
+      ui.send(
+        jsonRpcRequest(11, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
-          project_id: "p1",
+          harness: "dsh",
           local_path: "/work",
         }),
       );
-      await node.next(isResponseWithId(3)).catch(() => undefined);
+      const createReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionCreate),
+      );
+      if (!("id" in createReq)) throw new Error("expected create request");
+      node.send(
+        jsonRpcResultResponse(createReq.id, {
+          session_id: "sess-perm",
+          harness: "dsh",
+          project_id: null,
+          cwd: "/work",
+        }),
+      );
+      await ui.next(isResponseWithId(11));
+
+      node.send(
+        jsonRpcNotification(PROTOCOL_METHODS.sessionPermissionRequested, {
+          session_id: "sess-perm",
+          request_id: "perm-1",
+          tool_name: "bash",
+          title: "rm -rf /tmp/foo",
+          options: [
+            { option_id: "allow_once", name: "Allow once", kind: "allow_once" },
+            { option_id: "reject_once", name: "Reject", kind: "reject_once" },
+          ],
+        }),
+      );
+      const permNotif = await ui.next(
+        isNotification(PROTOCOL_METHODS.sessionPermissionRequested),
+      );
+      expect(permNotif).toMatchObject({
+        params: { session_id: "sess-perm", request_id: "perm-1" },
+      });
+
+      ui.send(
+        jsonRpcRequest(12, PROTOCOL_METHODS.permissionsRespond, {
+          session_id: "sess-perm",
+          request_id: "perm-1",
+          decision: "allow_once",
+        }),
+      );
+      const permReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentPermissionRespond),
+      );
+      if (!("id" in permReq)) throw new Error("expected permission respond");
+      node.send(jsonRpcResultResponse(permReq.id, { ok: true }));
+      expect(resultOf(await ui.next(isResponseWithId(12)))).toEqual({
+        ok: true,
+      });
     } finally {
       await ui.close();
       await node.close();
     }
   });
 
-  it("rejects model requests from a token without the ui scope", async () => {
+  it("publishes node harness list and runtime config via node.status", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
-    try {
-      node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
-          node_id: "node-a",
-          host_os: "linux",
-          epoch: 1,
-          projects: [],
-        }),
-      );
-      resultOf(await node.next(isResponseWithId(1)));
-      // A node-role connection cannot read another node's models.
-      node.send(
-        jsonRpcRequest(2, ACP_EXTENSION_METHODS.nodesModels, {
-          node_id: "node-a",
-        }),
-      );
-      const response = await node.next(isResponseWithId(2));
-      expect(response).toMatchObject({ error: {} });
-    } finally {
-      await node.close();
-    }
-  });
-
-  it("publishes the revision, probe and policy the node reports", async () => {    const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
           node_id: "node-a",
           host_os: "linux",
           epoch: 3,
@@ -374,91 +383,39 @@ describe("WebSocket transport", () => {
       resultOf(await node.next(isResponseWithId(1)));
 
       node.send(
-        jsonRpcRequest(2, ACP_EXTENSION_METHODS.nodesStatus, {
+        jsonRpcRequest(2, PROTOCOL_METHODS.nodeStatus, {
           node_id: "node-a",
           epoch: 3,
-          revision: "rev-7",
-          probe: {
-            ok: true,
-            tools: ["memory_get"],
-            hooks: ["session_start"],
-            memory_available: true,
-            guard_blocked: true,
-            checked_at: timestamp(0),
-          },
+          harnesses: [
+            {
+              id: "pi",
+              name: "Pi (built-in)",
+              available: true,
+              supports_steering: true,
+              agents_md_mode: "manage",
+              agents_md_path: null,
+              auth: { authenticated: true, method: "api_key" },
+            },
+          ],
           config: {
-            observer_mode: "shadow",
-            observer_gate_model: "opencode-go/deepseek-v4.1-flash",
+            observer_mode: "active",
             observer_model: "opencode-go/deepseek-v4.1-flash",
-            guard_mode: "active",
+            approval_mode: "auto_safe",
             guard_allow: [],
           },
         }),
       );
       resultOf(await node.next(isResponseWithId(2)));
 
-      ui.send(jsonRpcRequest(10, ACP_EXTENSION_METHODS.nodesList));
+      ui.send(jsonRpcRequest(10, PROTOCOL_METHODS.nodesList));
       const result = resultOf(await ui.next(isResponseWithId(10))) as {
         nodes: Array<Record<string, unknown>>;
       };
       expect(result.nodes[0]).toMatchObject({
         node_id: "node-a",
         epoch: 3,
-        revision: "rev-7",
-        probe: expect.objectContaining({ ok: true, guard_blocked: true }),
-        config: expect.objectContaining({ observer_mode: "shadow" }),
-      });
-    } finally {
-      await ui.close();
-      await node.close();
-    }
-  });
-
-  it("reports the owner, generation and writer of a session", async () => {
-    const node = await TestWebSocketClient.connect(testHub.wsUrl);
-    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
-    try {
-      node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
-          node_id: "node-a",
-          host_os: "linux",
-          epoch: 1,
-          projects: [],
-        }),
-      );
-      resultOf(await node.next(isResponseWithId(1)));
-
-      ui.send(
-        jsonRpcRequest(10, ACP_EXTENSION_METHODS.sessionsCreate, {
-          node_id: "node-a",
-          local_path: "/work",
-        }),
-      );
-      const newSession = await node.next(isNodeRequest("session/new"));
-      if (!("id" in newSession)) {
-        throw new Error("session/new must be a request");
-      }
-      node.send(
-        jsonRpcResultResponse(newSession.id, { sessionId: "session-owned" }),
-      );
-      const created = resultOf(await ui.next(isResponseWithId(10))) as {
-        session_id: string;
-      };
-
-      ui.send(
-        jsonRpcRequest(11, ACP_EXTENSION_METHODS.sessionsOwnership, {
-          session_id: created.session_id,
-        }),
-      );
-      expect(resultOf(await ui.next(isResponseWithId(11)))).toMatchObject({
-        ownership: {
-          session_id: created.session_id,
-          node_id: "node-a",
-          generation: 1,
-          active: true,
-          node_online: true,
-          writer: null,
-        },
+        harnesses: [expect.objectContaining({ id: "pi", available: true })],
+        config: expect.objectContaining({ approval_mode: "auto_safe" }),
       });
     } finally {
       await ui.close();
@@ -471,7 +428,7 @@ describe("WebSocket transport", () => {
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
       node.send(
-        jsonRpcRequest(1, ACP_EXTENSION_METHODS.nodesRegister, {
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
           node_id: "node-a",
           host_os: "linux",
           epoch: 1,
@@ -480,22 +437,20 @@ describe("WebSocket transport", () => {
       );
       resultOf(await node.next(isResponseWithId(1)));
 
-      // An unattached create: no local_path and no project_id.
       ui.send(
-        jsonRpcRequest(10, ACP_EXTENSION_METHODS.sessionsCreate, {
+        jsonRpcRequest(10, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
         }),
       );
-      const newSession = await node.next(isNodeRequest("session/new"));
-      if (!("id" in newSession)) {
-        throw new Error("session/new must be a request");
-      }
-      expect(
-        (newSession as { params?: { cwd?: unknown } }).params?.cwd,
-      ).toBe("");
+      const createReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionCreate),
+      );
+      if (!("id" in createReq)) throw new Error("expected create request");
       node.send(
-        jsonRpcResultResponse(newSession.id, {
-          sessionId: "session-scratch",
+        jsonRpcResultResponse(createReq.id, {
+          session_id: "session-scratch",
+          harness: "pi",
+          project_id: null,
           cwd: "/home/node/.pi-nest/node/workspaces/session-scratch",
         }),
       );
@@ -505,13 +460,9 @@ describe("WebSocket transport", () => {
         cwd: string;
       };
       expect(created.project_id).toBeNull();
-      expect(created.cwd).toBe(
-        "/home/node/.pi-nest/node/workspaces/session-scratch",
-      );
 
-      // The node reports the promotion; the Hub records the project.
       node.send(
-        jsonRpcRequest(2, ACP_EXTENSION_METHODS.sessionsBind, {
+        jsonRpcRequest(2, PROTOCOL_METHODS.sessionsBind, {
           session_id: created.session_id,
           node_id: "node-a",
           project_id: "p1",
@@ -523,18 +474,8 @@ describe("WebSocket transport", () => {
         project_id: "p1",
       });
 
-      ui.send(
-        jsonRpcRequest(11, ACP_EXTENSION_METHODS.sessionsOwnership, {
-          session_id: created.session_id,
-        }),
-      );
-      expect(resultOf(await ui.next(isResponseWithId(11)))).toMatchObject({
-        ownership: { session_id: created.session_id, node_id: "node-a" },
-      });
-
-      // A second bind to another project is refused.
       node.send(
-        jsonRpcRequest(3, ACP_EXTENSION_METHODS.sessionsBind, {
+        jsonRpcRequest(3, PROTOCOL_METHODS.sessionsBind, {
           session_id: created.session_id,
           node_id: "node-a",
           project_id: "p2",

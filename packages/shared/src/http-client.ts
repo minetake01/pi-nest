@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { EventBlobDigest } from "./entries.js";
+import type { EventBlobDigest } from "./payloads.js";
 import type {
   CanonicalEvent,
   EventReadQuery,
@@ -140,7 +140,6 @@ export class HubHttpClient implements HubClient {
   async listSessions(query: {
     project_id?: string | null;
     status?: string;
-    needs_human?: boolean;
     limit?: number;
   } = {}): Promise<SessionSummary[]> {
     const params = new URLSearchParams();
@@ -149,9 +148,6 @@ export class HubHttpClient implements HubClient {
     }
     if (query.status !== undefined) {
       params.set("status", query.status);
-    }
-    if (query.needs_human !== undefined) {
-      params.set("needs_human", String(query.needs_human));
     }
     if (query.limit !== undefined) {
       params.set("limit", String(query.limit));

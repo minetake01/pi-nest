@@ -2,17 +2,11 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LocalFsBlobStore } from "../src/blob/local-fs.js";
 import { SqliteHubDatabase } from "../src/db/sqlite.js";
-import { SessionClosedError } from "../src/errors.js";
 import { Hub } from "../src/hub.js";
-import {
-  makeEvent,
-  needsHumanPayload,
-  timestamp,
-  withTempDir,
-} from "./support/events.js";
+import { makeEvent, timestamp, withTempDir } from "./support/events.js";
 
 describe("Hub session listing", () => {
-  it("overlays active writer leases and needs_human events", async () => {
+  it("overlays active writer leases and pending permission approvals", async () => {
     await withTempDir(async (directory) => {
       const database = new SqliteHubDatabase(":memory:");
       const hub = await Hub.open({
@@ -28,7 +22,7 @@ describe("Hub session listing", () => {
           expect.objectContaining({
             session_id: "session-1",
             status: "idle",
-            needs_human: false,
+            harness: "pi",
           }),
         ]);
 
@@ -39,130 +33,39 @@ describe("Hub session listing", () => {
             status: "active",
           }),
         ]);
-        hub.locks.release("session-1", lease.token);
+        expect(hub.hasAnyActiveSession()).toBe(true);
 
-        await hub.appendEvent(
-          makeEvent({
-            session_id: "session-1",
-            ts: timestamp(1),
-            kind: "needs_human",
-            payload: needsHumanPayload(),
-          }),
-        );
-        expect(await hub.listSessions()).toEqual([
-          expect.objectContaining({
-            session_id: "session-1",
-            status: "needs_human",
-            needs_human: true,
-          }),
-        ]);
-
-        const secondLease = hub.locks.acquire("session-1", "ui-b");
-        expect(await hub.listSessions()).toEqual([
-          expect.objectContaining({
-            session_id: "session-1",
-            status: "needs_human",
-          }),
-        ]);
-        hub.locks.release("session-1", secondLease.token);
-
-        await hub.appendEvent(
-          makeEvent({
-            session_id: "session-1",
-            ts: timestamp(2),
-            kind: "entry",
-            actor: "agent",
-          }),
-        );
-        expect(await hub.listSessions({ needs_human: true })).toEqual([
-          expect.objectContaining({ session_id: "session-1" }),
-        ]);
-
-        await hub.appendEvent(
-          makeEvent({
-            session_id: "session-1",
-            ts: timestamp(3),
-            kind: "entry",
-            actor: "user",
-          }),
-        );
-        expect(await hub.listSessions({ needs_human: true })).toEqual([]);
-      } finally {
-        await hub.close();
-      }
-    });
-  });
-
-  it("ends a session without deleting its generation and resumes monotonically", async () => {
-    await withTempDir(async (directory) => {
-      const database = new SqliteHubDatabase(":memory:");
-      const hub = await Hub.open({
-        database,
-        blobs: new LocalFsBlobStore(join(directory, "blobs")),
-      });
-
-      try {
-        hub.nodes.register({
-          node_id: "node-a",
-          host_os: "linux",
-          projects: [{ project_id: "p1", local_path: "/work" }],
-          sessions: [],
-        });
-        await hub.bindSession("session-1", "node-a", "p1");
-        await hub.appendEvent(
-          makeEvent({
-            session_id: "session-1",
-            node_id: "node-a",
-            project_id: "p1",
-            actor: "user",
-            kind: "entry",
-            ts: timestamp(0),
-          }),
-          { nodeId: "node-a" },
-        );
-
-        const ended = await hub.endSession("session-1", "offline");
-        expect(ended).toMatchObject({
-          kind: "session_end",
-          payload: { reason: "offline" },
-          meta: { node_id: "node-a", generation: 1 },
-        });
-        expect(await hub.listSessions()).toEqual([
-          expect.objectContaining({
-            session_id: "session-1",
-            status: "closed",
-            needs_human: false,
-          }),
-        ]);
-
-        await expect(
-          hub.appendEvent(
-            makeEvent({
-              session_id: "session-1",
-              node_id: "node-a",
-              project_id: "p1",
-              generation: 1,
-            }),
-            { nodeId: "node-a" },
-          ),
-        ).rejects.toBeInstanceOf(SessionClosedError);
-
-        const claimed = await hub.claimSession("session-1", "node-a", 1, "p1");
-        expect(claimed.generation).toBe(2);
-        await hub.appendEvent(
-          makeEvent({
-            session_id: "session-1",
-            node_id: "node-a",
-            project_id: "p1",
-            generation: 2,
-            ts: timestamp(1),
-          }),
-          { nodeId: "node-a", generation: 2 },
-        );
-        expect((await hub.listSessions())[0]).toMatchObject({
+        hub.notePendingPermission({
           session_id: "session-1",
-          status: "idle",
+          request_id: "perm-1",
+          tool_name: "bash",
+          title: "git push origin main",
+          options: [
+            { option_id: "allow_once", name: "Allow once", kind: "allow_once" },
+            { option_id: "reject_once", name: "Reject", kind: "reject_once" },
+          ],
         });
+        expect(await hub.listSessions()).toEqual([
+          expect.objectContaining({
+            session_id: "session-1",
+            status: "awaiting_approval",
+          }),
+        ]);
+        expect(
+          (await hub.listSessions({ status: "awaiting_approval" })).map(
+            (s) => s.session_id,
+          ),
+        ).toEqual(["session-1"]);
+
+        hub.clearPendingPermission("session-1", "perm-1");
+        hub.locks.release("session-1", lease.token);
+        expect(hub.hasAnyActiveSession()).toBe(false);
+        expect(await hub.listSessions()).toEqual([
+          expect.objectContaining({
+            session_id: "session-1",
+            status: "idle",
+          }),
+        ]);
       } finally {
         await hub.close();
       }
@@ -211,7 +114,9 @@ describe("Hub session listing", () => {
           node_id: "node-a",
           host_os: "linux",
           projects: [{ project_id: "p1", local_path: "/work" }],
-          sessions: [{ session_id: "session-new", project_id: "p1" }],
+          sessions: [
+            { session_id: "session-new", project_id: "p1", harness: "dsh" },
+          ],
         });
 
         expect(await hub.listSessions()).toEqual([
@@ -219,6 +124,7 @@ describe("Hub session listing", () => {
             session_id: "session-new",
             node_id: "node-a",
             project_id: "p1",
+            harness: "dsh",
             status: "idle",
           }),
         ]);
@@ -237,5 +143,3 @@ describe("Hub session listing", () => {
     });
   });
 });
-
-
