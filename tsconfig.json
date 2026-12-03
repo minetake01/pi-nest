@@ -6,7 +6,7 @@
     { "path": "./packages/plugins/guard" },
     { "path": "./packages/plugins/observer" },
     { "path": "./packages/hub" },
-    { "path": "./packages/node" },
-    { "path": "./packages/meta-runner" }
+    { "path": "./packages/meta-runner" },
+    { "path": "./packages/paseo-plugin" }
   ]
 }

@@ -1,28 +1,30 @@
 # PiNest
 
 [![CI](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml)
-[![GUI](https://github.com/minetake01/pi-nest/actions/workflows/gui.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/gui.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-複数の ACP 対応コーディングエージェント（組み込み `pi`、`dsh`、`agy`、`claude`、任意の `custom` ACP エージェント）を束ね、共有メモリ・横断履歴検索・承認ゲート・複数 PC リモート操作を提供するメタハーネスです。
+**PiNest** は、**Paseo**（Desktop / Web / iOS / Android）上で動く複数のコーディングエージェント（Pi / DSH / Claude Code / Codex / ACP エージェント等）へ **共有メモリ・横断セッション履歴・承認ゲート・記憶想起 Observer・非同期 Meta 記憶統合** を提供するバックエンド＋Paseo プラグインのモノレポです。
 
 ## アーキテクチャ
 
-- **Node ↔ 外部エージェント**: 標準 **ACP**（stdio JSON-RPC 2.0、v2 preview ネゴシエーション＋v1 自動フォールバック）。組み込み `pi`（`@earendil-works/pi-coding-agent`）も 1 つのハーネスアダプタとして並列に扱います。
-- **GUI ↔ Hub ↔ Node**: 単一の **内部 `snake_case` JSON-RPC 2.0 プロトコル**（WebSocket `/ws`）および HTTP API。
-- **PiNest MCP Server**: Hub が `POST /mcp`（Streamable HTTP JSON-RPC 2.0）でホストし、全エージェントへ `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` を提供します。`hub:meta` トークンには加えて `events_after` / `memory_apply_patch` を公開します。
-- **Global Memory 初期注入（`AGENTS.md`）**: ハーネスごとに `manage`（既定・PiNest が `AGENTS.md` を生成管理）/ `import_and_manage` / `append_ref` / `off` を設定可能です。
-- **承認ゲート（`ApprovalGate`）**: 実行ハーネス側が安全とみなす操作はそのまま通し、ハーネスが ACP の `session/request_permission` で判断を求めた操作を `@pi-nest/guard` で評価します（`auto_safe` / `supervised` / `allow_all`）。判定できない操作は GUI へ通知し、人間が許可・拒否できます。
-- **Observer（記憶想起補助）**: `@pi-nest/observer` がセッション途中のツール呼び出し・ステップに対して Global / Project Memory の関連知識を照合し、根拠検証（`verifyEvidence`）を通過した内容のみをステアリング対応ハーネスへは `steer` 注入、非対応ハーネスへは `ui_only` ノートとして提示します。
-- **Meta Runner**: `@pi-nest/meta-runner` が Hub がアイドル状態のときにカーソル CAS で新規イベントを走査し、指定ハーネス（既定 `pi`、`agy` / `dsh` / `claude` に切替可能）＋ Hub `/mcp` 経由で Memory を冪等に更新します。
+- **UI・実行基盤**: **Paseo**（マルチエージェント管理、Git worktree、リモート／モバイル操作、ACP 接続、音声入力）
+- **Paseo プラグイン（`packages/paseo-plugin`）**:
+  - `agent.open.before`: PiNest Hub の `POST /mcp` を全エージェントへ自動注入し、curated Global Memory を `appendSystemPrompt` へ注入。
+  - `agent.permission.before`: `@pi-nest/guard` の承認ポリシーで安全コマンドの自動許可・release 操作の自動拒否・要確認操作の人間（Paseo UI / モバイル）委譲を実行。
+  - `agent.turn.after`: ターン内のタイムラインを正規化イベントとして PiNest Hub へ記録し、`@pi-nest/observer` が関連 Memory を検知した場合はタイムラインへ `observer_note` カードを表示。
+  - 設定 UI（`Settings > Plugins > PiNest`）およびタイムラインレンダラーを提供。
+- **PiNest Hub（`packages/hub`）**:
+  - 追記専用 Canonical Event Store（SQLite / Postgres）＋ Blob Store（Local / S3）
+  - **PiNest MCP Server（`POST /mcp`）**: `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` を公開（`hub:meta` トークンには `events_after` / `memory_apply_patch` も公開）。
+- **Meta Runner（`packages/meta-runner`）**:
+  - Hub がアイドル状態のときにカーソル CAS で新規イベントを走査し、指定ハーネス（既定 `pi`、`dsh` / `agy` / `claude` 切替可）＋ Hub `/mcp` 経由で Global / Project Memory を冪等に更新。
 
 ## 要件
 
 - Node.js 26
 - pnpm 11
 - TypeScript 7 strict / ESM / NodeNext
-- Git（プロジェクト解決用）
-- Rust（`apps/gui` ビルド時）
+- Paseo `>=0.19.0`（プラグイン利用時）
 
 ## コマンド
 
@@ -32,37 +34,33 @@ pnpm typecheck   # src と test の型検査（emit なし）
 pnpm build       # packages/* を dist へビルド
 pnpm test        # Vitest ワークスペース
 pnpm hub         # ビルド済み Hub を起動
-pnpm node        # ビルド済み Node を起動
 pnpm meta        # ビルド済み Meta Runner を起動
 ```
 
-`apps/gui` の検証:
+Paseo へのプラグイン登録:
 
 ```sh
-cargo fmt --manifest-path apps/gui/Cargo.toml -- --check
-cargo clippy --manifest-path apps/gui/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path apps/gui/Cargo.toml
+pnpm build
+paseo plugin link ./packages/paseo-plugin
 ```
 
 ## 構成
 
 ```text
 packages/
-  shared/                 # 正規化イベント / 内部プロトコル / Memory / Project / Hub client 型
-  hub/                    # Event Store / Project / Cursor / Blob / WS Relay / MCP Server (/mcp)
-  node/                   # ACP Client / ハーネスアダプタ (pi, dsh, agy, claude, custom) / AGENTS.md 同期 / 承認ゲート
+  shared/                 # 正規化イベント / Memory / Project / Hub HTTP クライアント型
+  hub/                    # Event Store / Project / Cursor / Blob / MCP Server (/mcp)
+  paseo-plugin/           # Paseo 公式プラグイン（MCP・Global Memory 注入 / 承認ゲート / 履歴同期 / Observer / 設定 UI）
+  meta-runner/            # 非同期 Memory 更新ランナー（ACP + Hub /mcp）
   plugins/
     memory/               # Blob-backed MemoryProvider / 日英 BM25 検索 / Global Markdown 生成
     observer/             # 記憶想起補助 Observer (MemoryRecallObserver)
     guard/                # コマンド分類・承認ポリシー評価
-  meta-runner/            # 非同期 Memory 更新ランナー（ACP + Hub /mcp）
-apps/
-  gui/                    # Rust / Rune のネイティブ UI（Hub HTTP / WS のみ利用）
 ```
 
 ## Canonical Event Store
 
-イベントストアは追記専用（append-only）です。すべてのハーネス出力は共通の正規化イベントへ変換して保存されます。
+イベントストアは追記専用（append-only）です。
 
 ```ts
 export type EventKind =
@@ -80,23 +78,6 @@ export type EventKind =
   | "meta_run";
 ```
 
-セッションのステータスは `idle` / `active` / `awaiting_approval` の 3 状態です。
-
-## 内部 WebSocket プロトコル（`/ws`）
-
-| Method | 方向 | 用途 |
-|---|---|---|
-| `hub.hello` | UI → Hub | ハンドシェイク |
-| `node.register` / `node.heartbeat` / `node.status` | Node → Hub | ノード登録・生存確認・ハーネス/設定報告 |
-| `nodes.list` / `nodes.harnesses` | UI → Hub | オンラインノード一覧・ハーネス詳細照会 |
-| `nodes.auth_login` / `nodes.set_agents_md` | UI → Hub → Node | ハーネス認証ヘルパー・`AGENTS.md` モード変更 |
-| `sessions.list` / `sessions.create` / `sessions.subscribe` | UI → Hub | セッション一覧・作成（`harness` 指定）・購読 |
-| `sessions.prompt` / `sessions.steer` / `sessions.cancel` | UI → Hub → Node | プロンプト送信・ステアリング・キャンセル |
-| `sessions.set_config` / `sessions.set_title` | UI → Hub → Node | モデル/設定変更・タイトル設定 |
-| `permissions.respond` | UI → Hub → Node | 承認待ちコマンドへの許可/拒否応答 |
-| `hub.event` / `hub.nodes_changed` | Hub → UI | 正規化イベント配信・ノード状態更新通知 |
-| `session.stream` / `session.permission_requested` / `session.observer_note` | Node → Hub → UI | ライブ差分・承認要求・Observer ノート通知 |
-
 ## HTTP API & MCP
 
 `/healthz` 以外は Bearer 認証が必要です。
@@ -107,7 +88,6 @@ export type EventKind =
 | GET | `/api/hub` | Hub の `version`、`started_at`、`idle` |
 | POST | `/mcp` | PiNest MCP Server（Streamable HTTP JSON-RPC 2.0） |
 | GET | `/api/memory` | Memory の全スコープ読み取り |
-| GET | `/api/nodes/identity` | 認証済みトークンの束縛 `node_id` |
 | POST / GET | `/api/events` | イベント追記・読み取り（`session_id`, `project_id`, `after_event_id`, `after_seq`, `kind`, `actor`） |
 | GET | `/api/events/search` | テキスト検索 |
 | GET | `/api/sessions` | セッション一覧 |
@@ -128,20 +108,6 @@ export type EventKind =
 | `PI_NEST_HUB_BEARER_TOKENS` | 必須 | `[{ "token", "subject", "scopes?", "node_id?" }]` |
 | `PI_NEST_HUB_BLOB_DRIVER` | `local` | `local` または `s3` |
 
-### Node（`@pi-nest/node`）
-
-| 変数 | 既定値 | 説明 |
-|---|---|---|
-| `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub HTTP URL |
-| `PI_NEST_HUB_TOKEN` | 必須 | `hub:node` トークン |
-| `PI_NEST_NODE_ID` | 必須 | 永続ノード ID |
-| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | epoch・プロジェクトマップ・設定保存先 |
-| `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | 組み込み Pi 用設定・認証ディレクトリ |
-| `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | `auto_safe` / `supervised` / `allow_all` |
-| `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
-| `PI_NEST_NODE_OBSERVER_MODEL` | - | Observer 用モデル（`provider/model`） |
-| `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する release アクション ID のカンマ区切り |
-
 ### Meta Runner（`@pi-nest/meta-runner`）
 
 | 変数 | 既定値 | 説明 |
@@ -150,5 +116,5 @@ export type EventKind =
 | `PI_NEST_META_TOKEN` | 必須 | `hub:meta` + `hub:read` トークン |
 | `PI_NEST_META_HARNESS` | `pi` | 使用するハーネス（`pi` / `dsh` / `agy` / `claude` / `custom`） |
 | `PI_NEST_META_MODEL` | - | モデル指定 |
-| `PI_NEST_META_INTERVAL_MS` | `60000` | ポーリング間隔（ms） |
+| `PI_NEST_META_INTERVAL_MS` | `300000` | ポーリング間隔（ms） |
 | `PI_NEST_META_ONLY_WHEN_IDLE` | `true` | Hub にアクティブセッションがないときだけ実行 |

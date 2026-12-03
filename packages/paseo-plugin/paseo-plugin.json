@@ -1,0 +1,8 @@
+{
+  "id": "pi-nest",
+  "name": "PiNest",
+  "description": "Shared memory, cross-session history, AGENTS.md sync, and memory-recall observer powered by PiNest Hub.",
+  "requirements": {
+    "paseo": ">=0.19.0"
+  }
+}

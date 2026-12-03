@@ -13,9 +13,6 @@ const observerEntry = fileURLToPath(
 const guardEntry = fileURLToPath(
   new URL("./packages/plugins/guard/src/index.ts", import.meta.url),
 );
-const nodeEntry = fileURLToPath(
-  new URL("./packages/node/src/index.ts", import.meta.url),
-);
 
 export default defineConfig({
   resolve: {
@@ -24,18 +21,17 @@ export default defineConfig({
       "@pi-nest/memory": memoryEntry,
       "@pi-nest/observer": observerEntry,
       "@pi-nest/guard": guardEntry,
-      "@pi-nest/node": nodeEntry,
     },
   },
   test: {
     projects: [
       "packages/shared",
       "packages/hub",
-      "packages/node",
       "packages/plugins/memory",
       "packages/plugins/observer",
       "packages/plugins/guard",
       "packages/meta-runner",
+      "packages/paseo-plugin",
     ],
     testTimeout: 10_000,
     hookTimeout: 10_000,

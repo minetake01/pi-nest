@@ -10,13 +10,17 @@ import {
   type EventKind,
   type MetaRunPayload,
 } from "@pi-nest/shared";
-import {
-  HarnessRegistry,
-  detectHostOs,
-  type AcpMcpServerSpec,
-  type AgentSessionHandle,
-} from "@pi-nest/node";
+import type { HostOs } from "@pi-nest/shared";
+import type { AcpMcpServerSpec } from "./acp-client.js";
+import { HarnessRegistry } from "./adapters/registry.js";
+import type { AgentSessionHandle } from "./adapters/types.js";
 import type { MetaRunnerConfig } from "./config.js";
+
+function detectHostOs(): HostOs {
+  if (process.platform === "win32") return "windows";
+  if (process.platform === "darwin") return "macos";
+  return "linux";
+}
 
 const RELEVANT_EVENT_KINDS: EventKind[] = [
   "user_message",

@@ -7,13 +7,13 @@
     "declarationMap": false,
     "sourceMap": false,
     "rootDir": ".",
+    "jsx": "react-jsx",
     "paths": {
       "@pi-nest/shared": ["./packages/shared/src/index.ts"],
       "@pi-nest/hub": ["./packages/hub/src/index.ts"],
       "@pi-nest/memory": ["./packages/plugins/memory/src/index.ts"],
       "@pi-nest/observer": ["./packages/plugins/observer/src/index.ts"],
       "@pi-nest/guard": ["./packages/plugins/guard/src/index.ts"],
-      "@pi-nest/node": ["./packages/node/src/index.ts"],
       "@pi-nest/meta-runner": ["./packages/meta-runner/src/index.ts"]
     }
   },
@@ -28,9 +28,12 @@
     "packages/plugins/observer/test/**/*.ts",
     "packages/plugins/guard/src/**/*.ts",
     "packages/plugins/guard/test/**/*.ts",
-    "packages/node/src/**/*.ts",
-    "packages/node/test/**/*.ts",
     "packages/meta-runner/src/**/*.ts",
-    "packages/meta-runner/test/**/*.ts"
+    "packages/meta-runner/test/**/*.ts",
+    "packages/paseo-plugin/index.server.ts",
+    "packages/paseo-plugin/index.client.tsx",
+    "packages/paseo-plugin/src/**/*.ts",
+    "packages/paseo-plugin/src/**/*.tsx",
+    "packages/paseo-plugin/test/**/*.ts"
   ]
 }

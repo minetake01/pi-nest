@@ -6,10 +6,9 @@
     "outDir": "dist",
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
-  "include": ["src/**/*.ts"],
   "references": [
     { "path": "../shared" },
-    { "path": "../plugins/memory" },
-    { "path": "../node" }
-  ]
+    { "path": "../plugins/memory" }
+  ],
+  "include": ["src/**/*.ts"]
 }
