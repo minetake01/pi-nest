@@ -64,6 +64,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
         .key("traj-list")
         .w_full()
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(
@@ -115,14 +116,14 @@ pub fn body(state: &AppState, k: &Kit) -> El {
 fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
     let stats = data.stats();
     let turns = stats.usage.turns.max(data.turn as u64);
+    // The facts wrap onto a second line in a narrow window; the totals at the
+    // right stay on the first, at the strip's right edge.
     let mut line = row()
-        .key("traj-health")
-        .w_full()
-        .h(size::HEALTH)
-        .px(space::S5)
-        .gap(space::S3)
+        .grow(1.0)
+        .min_w(0.0)
+        .gaps(space::S2, space::S3)
         .center_y()
-        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
+        .flex_wrap()
         .child(fact(&format!("{turns} ターン"), k))
         .child(sep(k))
         .child(fact(&format!("{} ツール", stats.steps), k))
@@ -160,8 +161,17 @@ fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
         .child(sep(k))
         .child(fact(&format!("compaction {}", stats.compactions), k))
         .child(sep(k))
-        .child(fact(&format!("gen {}", stats.generation), k))
-        .child(spacer())
+        .child(fact(&format!("gen {}", stats.generation), k));
+    row()
+        .key("traj-health")
+        .w_full()
+        .min_h(size::HEALTH)
+        .px(space::S5)
+        .py(space::S2)
+        .gap(space::S4)
+        .center_y()
+        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
+        .child(line)
         .child(
             text(format!(
                 "{} tok · {} · {}",
@@ -171,8 +181,7 @@ fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
             ))
             .font(k.ty.small)
             .color(k.c.text_muted),
-        );
-    line
+        )
 }
 
 /// How long the session has worked, as the ribbon counts it.
@@ -228,6 +237,7 @@ fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
             row()
                 .w(11.0)
                 .h(11.0)
+                .min_w(11.0)
                 .center()
                 .radius(2.0)
                 .border(size::HAIRLINE, k.c.text_muted)
@@ -240,29 +250,31 @@ fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
         .child(
             text("個々の silent 判定を表示")
                 .font(k.ty.small)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         );
-    let search = row()
-        .w(measure::TRAJ_SEARCH)
-        .h(22.0)
-        .px(space::S3)
-        .gap(space::S2)
-        .center_y()
-        .radius(radius::R1)
-        .border(size::HAIRLINE, k.c.border_base)
-        .child(rune::icon(&icons::SEARCH, 12.0).color(k.c.text_faint))
-        .child(
-            TextInput::new(&state.traj_query)
-                .plain()
-                .placeholder("軌跡を検索")
-                .on_edit(|s: &mut AppState| &mut s.traj_query)
-                .build(k)
-                .key("traj-search")
-                .grow(1.0),
-        );
+    // The search gives way before the chips do, down to a field that still
+    // shows its lens and a few characters.
+    let search = crate::view::widgets::search_field(
+        "traj-search",
+        TextInput::new(&state.traj_query)
+            .placeholder("軌跡を検索")
+            .on_edit(|s: &mut AppState| &mut s.traj_query),
+        22.0,
+        k,
+    )
+    .w(measure::TRAJ_SEARCH)
+    .shrink()
+    .min_w(TRAJ_SEARCH_MIN);
     line.child(spacer())
-        .child(row().gap(space::S4).center_y().child(check).child(search))
+        .child(check.shrink().min_w(0.0))
+        .child(search.ml(space::S4 - space::S2))
 }
+
+/// The narrowest the trajectory's search gets in a narrow window.
+const TRAJ_SEARCH_MIN: f32 = 96.0;
 
 fn lens_count(data: &SessionData, lens: Lens) -> usize {
     data.items
@@ -354,13 +366,19 @@ impl Clock {
     }
 }
 
+/// The least share of the track a mark takes, so an instant still shows.
+const MARK_MIN: f32 = 0.004;
+
 fn ticks(data: &SessionData, clock: &Clock, pick: impl Fn(&ItemKind) -> bool) -> Vec<Span> {
     data.items
         .iter()
         .enumerate()
         .filter(|(_, item)| pick(&item.kind))
         .filter_map(|(index, _)| clock.fraction(index))
-        .map(|start| Span { start, len: 0.004 })
+        .map(|start| Span {
+            start,
+            len: MARK_MIN,
+        })
         .collect()
 }
 
@@ -382,7 +400,7 @@ fn turn_spans_by(data: &SessionData, clock: &Clock, pick: impl Fn(&ItemKind) -> 
             if let (Some(start), Some(end)) = (start, end) {
                 out.push(Span {
                     start,
-                    len: (end - start).max(0.004),
+                    len: (end - start).max(MARK_MIN),
                 });
             }
             turn = item.turn;
@@ -395,7 +413,7 @@ fn turn_spans_by(data: &SessionData, clock: &Clock, pick: impl Fn(&ItemKind) -> 
     if let (Some(start), Some(end)) = (start, end) {
         out.push(Span {
             start,
-            len: (end - start).max(0.004),
+            len: (end - start).max(MARK_MIN),
         });
     }
     out
@@ -407,21 +425,25 @@ fn lane(label: &str, spans: Vec<Span>, tint: Color, dashed: bool, k: &Kit) -> El
     // many there are.
     let mut track = el().key("track").grow(1.0).h(10.0).mr(space::S3);
     for segment in spans {
-        let start = segment.start.min(1.0 - 0.004);
-        let mut layer = row().pin(Some(0.0), Some(0.0), Some(0.0), None).h(10.0);
+        // A mark's length is a fraction of the track, but a mark is never
+        // drawn thinner than its minimum; it starts early enough that its
+        // minimum still ends at the track's end, never past it.
+        let len = segment.len.clamp(MARK_MIN, 1.0);
+        let start = segment.start.min(1.0 - len);
+        let mut layer = row()
+            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(10.0)
+            .justify_start();
         if start > 0.0 {
-            layer = layer.child(el().w_frac(start).h(1.0));
+            layer = layer.child(el().w_frac(start).h(1.0).shrink());
         }
-        let segment = Span {
-            start,
-            len: segment.len.min(1.0 - start),
-        };
+        let segment = Span { start, len };
         let seg = if dashed {
             // The drawing's observer lane: `repeating-linear-gradient(90deg,
             // ink 0 2px, transparent 2px 5px)` — 2pt bars on a 5pt pitch,
             // as many as the segment can hold, the rest clipped.
             let mut bars = row()
-                .w_frac(segment.len.max(0.004))
+                .w_frac(segment.len)
                 .h(6.0)
                 .mt(2.0)
                 .gap(3.0)
@@ -434,7 +456,7 @@ fn lane(label: &str, spans: Vec<Span>, tint: Color, dashed: bool, k: &Kit) -> El
             }
             bars
         } else {
-            el().w_frac(segment.len.max(0.004))
+            el().w_frac(segment.len)
                 .h(6.0)
                 .mt(2.0)
                 .radius(1.0)
@@ -628,9 +650,13 @@ fn inspector(state: &AppState, data: &SessionData, rows: &[TrajRow], k: &Kit) ->
             );
         }
     }
+    // As the ops inspector: the drawing's width while there is room, a
+    // narrower reading width before the list is squeezed.
     col()
         .key("traj-detail")
         .w(measure::TRAJ_DETAIL)
+        .shrink()
+        .min_w(measure::DETAIL_MIN)
         .min_h(0.0)
         .border_sides([0.0, 0.0, 0.0, size::HAIRLINE], k.c.border_base)
         .fill(k.c.bg_base)

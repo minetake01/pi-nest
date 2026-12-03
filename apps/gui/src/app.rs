@@ -3163,21 +3163,29 @@ impl AppState {
 
     /// Keys the slash menu owns while it is open. A consumed key never reaches
     /// the text field, so Up/Down move the menu rather than the caret.
-    pub fn slash_key(state: &mut AppState, event: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+    pub fn slash_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         if state.slash_prefix().is_none() {
             return false;
         }
+        // The menu scrolls past eight rows; the row the keys move to stays
+        // in view.
+        let mut reveal = |state: &mut AppState, delta: isize| {
+            state.move_slash_selection(delta);
+            if let Some(command) = state.slash_candidates().get(state.slash_selected()) {
+                tx.scroll_into_view_in("slash-menu", format!("slash-command:{}", command.name));
+            }
+        };
         match event.key {
             rune::Key::Escape => {
                 state.dismiss_slash_menu();
                 true
             }
             rune::Key::Up => {
-                state.move_slash_selection(-1);
+                reveal(state, -1);
                 true
             }
             rune::Key::Down => {
-                state.move_slash_selection(1);
+                reveal(state, 1);
                 true
             }
             rune::Key::Tab => {
@@ -4234,17 +4242,23 @@ impl AppState {
         self.nodes.iter().find(|node| node.node_id == node_id)
     }
 
+    /// A session's name as every one-line place shows it (the header, the
+    /// inbox row): breaks and runs of space folded to one space, so a title
+    /// that begins with a blank line or holds several still reads on one line.
     pub fn session_title(&self, session: &SessionSummary) -> String {
+        let one_line = |title: &str| title.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some(title) = session
             .title
             .as_deref()
-            .filter(|title| !title.trim().is_empty())
+            .map(one_line)
+            .filter(|title| !title.is_empty())
         {
-            return title.to_owned();
+            return title;
         }
         self.data
             .get(&session.session_id)
-            .map(SessionData::display_title)
+            .map(|data| one_line(&data.display_title()))
+            .filter(|title| !title.is_empty())
             .or_else(|| session.cwd.as_deref().and_then(crate::model::cwd_basename))
             .unwrap_or_else(|| short_id(&session.session_id))
     }

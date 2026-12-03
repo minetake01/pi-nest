@@ -6,7 +6,7 @@
 //! the meta runner did and where its cursor stands. Everything here is read —
 //! no button changes a node, a Memory unit or a run.
 
-use rune::{El, ScrollSpec, col, row, spacer, text};
+use rune::{El, ScrollSpec, col, el, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, OpsSelection, OpsTab};
@@ -49,17 +49,12 @@ fn header(state: &AppState, caption: f32, k: &Kit) -> El {
         .trim_start_matches("https://")
         .trim_end_matches('/')
         .to_owned();
-    row()
-        .key("ops-head")
-        .window_drag()
-        .w_full()
-        .h(size::HEAD)
-        .pl(space::S5)
-        .pr(space::S5 + caption)
-        .gap(space::S4)
-        .center_y()
-        .child(text("運用").font(k.ty.body_medium).color(k.c.text_base))
-        .child(
+    crate::view::widgets::title_bar(
+        "ops-head",
+        // The same title type as a session's header, so the two screens'
+        // titles stand on one line and read as one window's.
+        text("運用").font(k.ty.ui_medium).color(k.c.text_base),
+        vec![
             // The drawing's "Hub 192.168.1.101 · v0.1.0 · 稼働 3日": where the
             // Hub is, which build, and for how long it has been up.
             text(match &state.hub_info {
@@ -71,19 +66,19 @@ fn header(state: &AppState, caption: f32, k: &Kit) -> El {
                 Err(reason) => format!("Hub {host} · {reason}"),
             })
             .font(k.ty.small)
-            .color(k.c.text_muted),
-        )
+            .color(k.c.text_muted)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
+        ],
+        None,
+        caption,
+        k,
+    )
 }
 
 fn tabs(state: &AppState, k: &Kit) -> El {
-    let mut line = row()
-        .key("ops-tabs")
-        .w_full()
-        .h(size::TABS)
-        .px(space::S5)
-        .gap(space::S5)
-        .center_y()
-        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base);
+    let mut tabs = Vec::new();
     for tab in [
         OpsTab::Overview,
         OpsTab::Nodes,
@@ -99,7 +94,7 @@ fn tabs(state: &AppState, k: &Kit) -> El {
             OpsTab::Memory => "Memory",
         };
         let on = state.ops_tab == tab;
-        line = line.child(crate::view::widgets::tab(
+        tabs.push(crate::view::widgets::tab(
             label,
             on,
             &format!("ops-tab:{label}"),
@@ -107,7 +102,7 @@ fn tabs(state: &AppState, k: &Kit) -> El {
             k,
         ));
     }
-    line
+    crate::view::widgets::tab_strip("ops-tabs", tabs, k)
 }
 
 /// The loaded listing as the ops panel reads it: the providers with a
@@ -185,6 +180,7 @@ fn column(state: &AppState, k: &Kit) -> El {
     col()
         .key("ops-column")
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body)
@@ -222,13 +218,16 @@ fn observer_alert(state: &AppState, k: &Kit) -> Option<El> {
         return None;
     }
     let first = failing[0].session_id.clone();
+    // What failed and the way to it keep their words; the reason (a raw
+    // error) is what gives way in a narrow column.
     Some(
         row()
             .key("ops-alert")
             .w_full()
-            .h(size::HEAD - 14.0)
+            .min_h(size::HEAD - 14.0)
             .mt(space::S4)
             .px(space::S4)
+            .py(space::S2)
             .gap(space::S3)
             .center_y()
             .radius(radius::R1)
@@ -242,17 +241,25 @@ fn observer_alert(state: &AppState, k: &Kit) -> Option<El> {
                     failing.len()
                 ))
                 .font(k.ty.small)
-                .color(k.c.warning.fg),
+                .color(k.c.warning.fg)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
             )
             .child(
                 text(reason)
                     .font(k.ty.mono)
                     .color(k.c.text_faint)
                     .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
                     .truncate(),
             )
             .child(
                 row()
+                    .key("ops-alert-open")
+                    .role("button")
+                    .label("該当セッションの軌跡")
                     .gap(space::S2)
                     .center_y()
                     .on_press_tx(move |s: &mut AppState, tx| {
@@ -268,6 +275,9 @@ fn observer_alert(state: &AppState, k: &Kit) -> Option<El> {
     )
 }
 
+/// A section's heading: its title at the left, what it counts at the right.
+/// The right side gives way (it truncates) and the title never does; a
+/// control at the right (a chip) keeps its size.
 fn section_head(title: &str, right: Vec<El>, k: &Kit) -> El {
     let mut line = row()
         .key(format!("ops-section:{title}"))
@@ -284,28 +294,39 @@ fn section_head(title: &str, right: Vec<El>, k: &Kit) -> El {
     line
 }
 
+/// Quiet text that gives way in a row: it truncates before it pushes
+/// anything past the row's edge.
 fn muted(value: String, k: &Kit) -> El {
-    text(value).font(k.ty.small).color(k.c.text_faint)
+    text(value)
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .shrink()
+        .min_w(0.0)
+        .truncate()
 }
 
 fn nodes_section(state: &AppState, k: &Kit) -> El {
     let online = state.nodes.iter().filter(|node| node.online).count();
-    let mut section = col().w_full().child(section_head(
-        "ノード",
-        vec![muted(
-            format!("オンライン {online} / {}", state.nodes.len()),
+    let rows = if state.nodes.is_empty() {
+        vec![empty_row("ノードが登録されていません", k)]
+    } else {
+        state
+            .nodes
+            .iter()
+            .map(|node| node_row(state, node, k))
+            .collect()
+    };
+    col()
+        .w_full()
+        .child(section_head(
+            "ノード",
+            vec![muted(
+                format!("オンライン {online} / {}", state.nodes.len()),
+                k,
+            )],
             k,
-        )],
-        k,
-    ));
-    section = section.child(row_header(NODE_COLUMNS, k));
-    if state.nodes.is_empty() {
-        return section.child(empty_row("ノードが登録されていません", 12, k));
-    }
-    for node in &state.nodes {
-        section = section.child(node_row(state, node, k));
-    }
-    section
+        ))
+        .child(table("ops-nodes", NODE_COLUMNS, rows, k))
 }
 
 fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
@@ -429,7 +450,7 @@ fn probe_section(state: &AppState, k: &Kit) -> El {
         k,
     ));
     let Some(probe) = &node.probe else {
-        return section.child(empty_row("このノードは probe を報告していません", 12, k));
+        return section.child(empty_row("このノードは probe を報告していません", k));
     };
     let mut rows = col().w_full().gap(space::S1);
     rows = rows
@@ -537,7 +558,7 @@ fn cursor_text(cursor: &MetaCursor) -> String {
 const OVERVIEW_RUNS: usize = 20;
 
 fn meta_section(state: &AppState, limit: Option<usize>, k: &Kit) -> El {
-    let mut section = col().w_full().child(section_head(
+    let section = col().w_full().child(section_head(
         "meta-runner",
         vec![
             muted("meta/global".to_owned(), k),
@@ -546,18 +567,18 @@ fn meta_section(state: &AppState, limit: Option<usize>, k: &Kit) -> El {
         k,
     ));
     if let Some(error) = &state.meta_error {
-        return section.child(empty_row(error, 12, k));
+        return section.child(empty_row(error, k));
     }
-    section = section.child(row_header(META_COLUMNS, k));
+    let mut rows = Vec::new();
     if state.meta_runs.is_empty() {
-        return section.child(empty_row("まだ実行記録がありません", 12, k));
+        rows.push(empty_row("まだ実行記録がありません", k));
     }
     let shown = limit.unwrap_or(usize::MAX).min(state.meta_runs.len());
     for run in &state.meta_runs[..shown] {
-        section = section.child(meta_row(state, run, k));
+        rows.push(meta_row(state, run, k));
     }
     if state.meta_runs.len() > shown {
-        section = section.child(more_row(
+        rows.push(more_row(
             "meta-more",
             &format!(
                 "ほか {} 件 · meta タブで一覧",
@@ -567,17 +588,18 @@ fn meta_section(state: &AppState, limit: Option<usize>, k: &Kit) -> El {
             k,
         ));
     }
-    section
+    section.child(table("ops-meta", META_COLUMNS, rows, k))
 }
 
 /// The overview's last row when a table holds more than it shows: how many
 /// more, and the tab that lists them all.
 fn more_row(key: &str, message: &str, tab: OpsTab, k: &Kit) -> El {
-    empty_row(message, 12, k)
+    empty_row(message, k)
         .key(key.to_owned())
         .role("button")
         .label(message.to_owned())
         .hit()
+        .hover_fill(k.c.hover)
         .on_press_tx(move |s: &mut AppState, tx| s.set_ops_tab(tab, tx))
 }
 
@@ -746,7 +768,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         .filter(|unit| unit.superseded_by.is_none())
         .count();
     let projects = active_units - globals;
-    let mut section = col().w_full().child(section_head(
+    let section = col().w_full().child(section_head(
         "Memory",
         vec![
             muted(
@@ -765,11 +787,11 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         k,
     ));
     if let Some(error) = &state.memory_error {
-        return section.child(empty_row(error, 12, k));
+        return section.child(empty_row(error, k));
     }
-    section = section.child(row_header(MEMORY_COLUMNS, k));
+    let mut rows = Vec::new();
     if state.memory.is_empty() {
-        return section.child(empty_row("Memory はまだ空です", 12, k));
+        rows.push(empty_row("Memory はまだ空です", k));
     }
     let mut shown = 0;
     for scope in &state.memory {
@@ -786,7 +808,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
                 &state.ops_selected,
                 Some(OpsSelection::MemoryUnit { scope, id }) if scope == &unit_scope && id == &unit_id
             );
-            section = section.child(
+            rows.push(
                 table_row(
                     MEMORY_COLUMNS,
                     vec![
@@ -810,7 +832,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
         }
     }
     if active_units > shown {
-        section = section.child(more_row(
+        rows.push(more_row(
             "memory-more",
             &format!(
                 "ほか {} ユニット · Memory タブで検索・絞り込み",
@@ -820,7 +842,7 @@ fn memory_table(state: &AppState, k: &Kit) -> El {
             k,
         ));
     }
-    section
+    section.child(table("ops-memory", MEMORY_COLUMNS, rows, k))
 }
 
 /// `project:<id>` as the drawing writes it: the project's name.
@@ -876,7 +898,7 @@ fn memory_units_table(state: &AppState, k: &Kit) -> El {
             || (state.ops_show_retired_memory && !scope.tombstones.is_empty())
     });
     if !has_visible {
-        section = section.child(empty_row("現役のユニットはありません", 12, k));
+        section = section.child(empty_row("現役のユニットはありません", k));
     }
     section
 }
@@ -895,13 +917,16 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
             .gap(space::S3)
             .center_y()
             .child(
-                text(truncate(&scope.scope, 30))
+                text(scope.scope.clone())
                     .font(k.ty.small_medium)
-                    .color(k.c.text_base),
+                    .color(k.c.text_base)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
             )
-            .child(muted(format!("現役 {active_count}"), k))
-            .child(muted(format!("rev {}", scope.revision), k))
-            .child(muted(format!("patch {}", scope.applied_patches), k)),
+            .child(fixed(format!("現役 {active_count}"), k))
+            .child(fixed(format!("rev {}", scope.revision), k))
+            .child(fixed(format!("patch {}", scope.applied_patches), k)),
     );
     for unit in &scope.units {
         if !state.ops_show_retired_memory && unit.superseded_by.is_some() {
@@ -926,7 +951,7 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                 .on_press_tx(move |s: &mut AppState, tx| {
                     s.select_memory_unit(unit_scope.clone(), unit_id.clone(), tx)
                 })
-                .child(mono_cell(&unit.id, k.c.text_base, k).w(260.0))
+                .child(mono_cell(&unit.id, k.c.text_base, k).w_frac(UNIT_ID_SHARE))
                 .child(
                     text(
                         unit.content
@@ -937,10 +962,11 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                     .font(k.ty.small)
                     .color(k.c.text_muted)
                     .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
                 )
-                .child(muted(format!("根拠 {}", unit.evidence_count), k))
-                .child(muted(
+                .child(fixed(format!("根拠 {}", unit.evidence_count), k))
+                .child(fixed(
                     if unit.superseded_by.is_some() {
                         "退役".to_owned()
                     } else {
@@ -960,15 +986,16 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
                     .px(space::S3)
                     .gap(space::S3)
                     .center_y()
-                    .child(mono_cell(&tombstone.id, k.c.text_faint, k).w(260.0))
+                    .child(mono_cell(&tombstone.id, k.c.text_faint, k).w_frac(UNIT_ID_SHARE))
                     .child(
                         text(tombstone.reason.clone())
                             .font(k.ty.small)
                             .color(k.c.text_faint)
                             .grow(1.0)
-                            .wrap_anywhere(),
+                            .min_w(0.0)
+                            .truncate(),
                     )
-                    .child(muted(
+                    .child(fixed(
                         relative_time(&tombstone.retired_at, state.wall_now()),
                         k,
                     )),
@@ -978,96 +1005,141 @@ fn scope_units(state: &AppState, scope: &MemoryScope, k: &Kit) -> El {
     rows
 }
 
-fn empty_row(message: &str, pad: i32, k: &Kit) -> El {
-    let _ = k;
+/// A table's row that says something instead of listing it (nothing yet, an
+/// error, how many more): its text starts where the cells' text does and sits
+/// on the row's middle; a long message wraps and the row grows with it.
+fn empty_row(message: &str, k: &Kit) -> El {
     row()
         .w_full()
-        .h(size::ROW)
+        .min_h(size::ROW)
         .px(space::S3)
-        .pl(pad as f32)
-        .child(text(message).font(k.ty.small).color(k.c.text_faint))
+        .py(space::S2)
+        .center_y()
+        .child(
+            text(message)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
 }
 
-/// A table's columns as the drawing's browser lays them out at 1440: each
-/// width is the whole `th`/`td` box, 8pt padding on both sides included, and
-/// the last column takes what is left. [`column_box`] reads each width
-/// against [`DRAWING_ROW`], so a table keeps the drawing's proportions and
-/// stretches with the window. One list feeds the header and every row, so a
-/// column cannot drift from its title.
-const NODE_COLUMNS: &[(&str, f32)] = &[
-    ("", 23.0),
-    ("ノード", 69.0),
-    ("OS", 66.0),
-    ("harness revision", 99.0),
-    ("起動時 probe", 82.0),
-    ("observer", 139.0),
-    ("guard", 102.0),
-    ("実行中", 49.0),
-    ("最終応答", 60.0),
-    ("epoch", 0.0),
-];
-const META_COLUMNS: &[(&str, f32)] = &[
-    ("実行", 119.0),
-    ("範囲", 53.0),
-    ("開始", 48.0),
-    ("所要", 62.0),
-    ("Memory patch", 122.0),
-    ("harness", 112.0),
-    ("テスト", 52.0),
-    ("Shadow", 67.0),
-    ("昇格", 0.0),
-];
-const MEMORY_COLUMNS: &[(&str, f32)] = &[
-    ("スコープ", 60.0),
-    ("ユニット", 228.0),
-    ("内容", 362.0),
-    ("根拠", 38.0),
-    ("更新", 0.0),
-];
+/// One column of a table: its title, its share of the row, and the least it
+/// may take.
+struct Column {
+    title: &'static str,
+    /// The `th`/`td` box as the drawing's browser laid it out at 1440, 8pt
+    /// padding on both sides included: the column's weight, so the table
+    /// keeps the drawing's proportions at any width.
+    drawn: f32,
+    /// The narrowest the box gets: its title whole, and room for what the
+    /// column holds (a badge, a two-digit count). Below the sum of these the
+    /// table scrolls sideways instead of cutting a title or stacking cells.
+    least: f32,
+}
 
-/// The row the design drew its tables on at 1440: the ops column's content
-/// width, fixed column widths plus the last column's remainder. Column boxes
-/// are fractions of it, so a table keeps the drawing's layout at 1440 and
-/// stretches with the window beyond it.
-const DRAWING_ROW: f32 = 736.0;
-
-/// One table cell box: the column's share of the drawing's row, scaled to
-/// whatever width the window gives the row, with the drawing's 8pt side
-/// padding and content clipped to it. The last column (0.0) has no drawing
-/// width: it takes what the row has left.
-fn column_box(width: f32, content: El) -> El {
-    let cell = row()
-        .px(space::S3)
-        .center_y()
-        .min_w(0.0)
-        .shrink()
-        .child(content);
-    if width > 0.0 {
-        cell.w_frac(width / DRAWING_ROW)
-    } else {
-        cell.grow(1.0)
+const fn col_spec(title: &'static str, drawn: f32, least: f32) -> Column {
+    Column {
+        title,
+        drawn,
+        least,
     }
 }
 
-fn row_header(columns: &[(&str, f32)], k: &Kit) -> El {
-    let mut line = row()
+/// The tables' columns. One list feeds the header and every row, so a column
+/// cannot drift from its title.
+/// The tables' columns, as the drawing's 736-point row divides them (the
+/// last column is what that row left it). One list feeds the header and every
+/// row, so a column cannot drift from its title.
+const NODE_COLUMNS: &[Column] = &[
+    col_spec("", 23.0, 23.0),
+    col_spec("ノード", 69.0, 72.0),
+    col_spec("OS", 66.0, 56.0),
+    col_spec("harness revision", 99.0, 104.0),
+    col_spec("起動時 probe", 82.0, 84.0),
+    col_spec("observer", 139.0, 150.0),
+    col_spec("guard", 102.0, 96.0),
+    col_spec("実行中", 49.0, 52.0),
+    col_spec("最終応答", 60.0, 62.0),
+    col_spec("epoch", 47.0, 50.0),
+];
+const META_COLUMNS: &[Column] = &[
+    col_spec("実行", 119.0, 104.0),
+    col_spec("範囲", 53.0, 52.0),
+    col_spec("開始", 48.0, 48.0),
+    col_spec("所要", 62.0, 56.0),
+    col_spec("Memory patch", 122.0, 120.0),
+    col_spec("harness", 112.0, 96.0),
+    col_spec("テスト", 52.0, 52.0),
+    col_spec("Shadow", 67.0, 66.0),
+    col_spec("昇格", 101.0, 76.0),
+];
+const MEMORY_COLUMNS: &[Column] = &[
+    col_spec("スコープ", 60.0, 64.0),
+    col_spec("ユニット", 228.0, 160.0),
+    col_spec("内容", 362.0, 160.0),
+    col_spec("根拠", 38.0, 40.0),
+    col_spec("更新", 48.0, 44.0),
+];
+
+/// The narrowest a table's row gets: every column at its least.
+fn table_min(columns: &[Column]) -> f32 {
+    columns.iter().map(|column| column.least).sum()
+}
+
+/// One table cell box: a share of the row's width in the drawing's
+/// proportion (every column's basis is 0 and its weight its drawn width, so
+/// the shares hold at any width and the row is filled), never under the
+/// column's least, with the drawing's 8pt side padding.
+fn column_box(column: &Column, content: El) -> El {
+    row()
+        .px(space::S3)
+        .center_y()
+        .grow(column.drawn)
+        .min_w(column.least)
+        .child(content)
+}
+
+/// A table: its header and rows in a box at least as wide as its columns
+/// need. A window narrower than that scrolls the table sideways, so no title
+/// is cut and no cell sits on its neighbour.
+fn table(key: &str, columns: &[Column], rows: Vec<El>, k: &Kit) -> El {
+    let mut header = row()
         .w_full()
         .h(size::TH)
         .center_y()
         .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base);
-    for (title, width) in columns {
-        // A title sets its column in the drawing's table layout, so it is
-        // never cut; a sub-point rounding difference spills into the padding.
-        line = line.child(column_box(
-            *width,
-            text(*title).font(k.ty.small).color(k.c.text_faint),
+    for column in columns {
+        header = header.child(column_box(
+            column,
+            text(column.title).font(k.ty.small).color(k.c.text_faint),
         ));
     }
-    line
+    // The scroller needs its own width bound: as a flex item it would
+    // otherwise take its content's width and push the column (and the
+    // alert and headings beside it) out with it.
+    // The scroller's content is at least the viewport's width (Rune's
+    // `min-width: 100%`) and at least the columns' least: a wide window fills
+    // the row in the drawing's proportions, a narrow one scrolls. The table
+    // states its least as a fixed strut, since a min width of its own would
+    // replace the 100% floor.
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .min_w(0.0)
+        .scroll_x()
+        .child(
+            col()
+                .w_full()
+                .child(el().w(table_min(columns)).h(0.0))
+                .child(header)
+                .children(rows),
+        )
 }
 
 fn table_row(
-    columns: &[(&str, f32)],
+    columns: &[Column],
     cells: Vec<El>,
     selected: bool,
     on_press: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
@@ -1084,8 +1156,8 @@ fn table_row(
         .fill(if selected { k_selected() } else { k_none() })
         .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k_line())
         .on_press_tx(on_press);
-    for ((_, width), cell_el) in columns.iter().zip(cells) {
-        line = line.child(column_box(*width, cell_el));
+    for (column, cell_el) in columns.iter().zip(cells) {
+        line = line.child(column_box(column, cell_el));
     }
     line
 }
@@ -1101,6 +1173,15 @@ fn k_none() -> rune::Color {
 fn k_line() -> rune::Color {
     rune::color::hex("#222222").expect("row line")
 }
+
+/// Quiet text that keeps its width: a count or a time at a row's right end.
+fn fixed(value: String, k: &Kit) -> El {
+    text(value).font(k.ty.small).color(k.c.text_faint)
+}
+
+/// The unit list's id column: the share the overview table gives its unit
+/// column, so both lists start their content at about the same place.
+const UNIT_ID_SHARE: f32 = 0.32;
 
 fn cell(value: impl Into<String>, ink: rune::Color, k: &Kit) -> El {
     text(value.into()).font(k.ty.small).color(ink).truncate()
@@ -1168,7 +1249,7 @@ fn mono_cell(value: &str, ink: rune::Color, k: &Kit) -> El {
 }
 
 fn inspector(state: &AppState, k: &Kit) -> El {
-    let mut body = col().w_full().gap(space::S1).padding(space::S4);
+    let mut body = col().w_full().gap(space::S1);
     match &state.ops_selected {
         Some(OpsSelection::MetaRun(run_id)) => {
             let run = state.meta_runs.iter().find(|run| &run.run_id == run_id);
@@ -1186,15 +1267,19 @@ fn inspector(state: &AppState, k: &Kit) -> El {
         }
         Some(OpsSelection::Node(_)) | None => body = node_detail(state, k),
     }
+    // The inspector keeps the drawing's 400 while the window has room and
+    // gives way (to a reading width of its own) before the tables do.
     col()
         .key("ops-detail")
         .w(measure::OPS_DETAIL)
+        .shrink()
+        .min_w(measure::DETAIL_MIN)
         .min_h(0.0)
-        .padding(space::S4)
         .border_sides([0.0, 0.0, 0.0, size::HAIRLINE], k.c.border_base)
         .fill(k.c.bg_base)
         .scroll(ScrollSpec::default())
-        .child(body)
+        // The inset is the content's, so it is there at the scroll's end too.
+        .child(body.padding(space::S4))
 }
 
 fn detail_head(title: &str, tint: Option<rune::Color>, k: &Kit) -> El {
@@ -1254,16 +1339,15 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             k,
         ));
     for project in &node.projects {
-        body = body.child(kv_el(
+        body = body.child(kv(
             if project.project_id.is_empty() {
                 "プロジェクト"
             } else {
                 &project.project_id
             },
-            text(project.local_path.clone().unwrap_or_else(|| "—".to_owned()))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
+            project.local_path.as_deref().unwrap_or("—"),
             measure::KV_KEY_OPS,
+            false,
             k,
         ));
     }
@@ -1295,33 +1379,28 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
     if let Some(config) = &node.config {
         body = body.child(detail_head("設定", None, k));
         body = body
-            .child(kv_el(
+            .child(kv(
                 "observer",
-                row()
-                    .gap(space::S2)
-                    .child(muted(
-                        match &config.observer_gate_model {
-                            Some(_) => config.observer_mode.clone(),
-                            None => format!("{} · off", config.observer_mode),
-                        },
-                        k,
-                    ))
-                    .child(
-                        text(format!(
-                            "gate {} / 判定 {}",
-                            config
-                                .observer_gate_model
-                                .clone()
-                                .unwrap_or_else(|| "未設定".to_owned()),
-                            config
-                                .observer_model
-                                .clone()
-                                .unwrap_or_else(|| "セッション".to_owned()),
-                        ))
-                        .font(k.ty.mono)
-                        .color(k.c.text_faint),
-                    ),
+                &match &config.observer_gate_model {
+                    Some(_) => config.observer_mode.clone(),
+                    None => format!("{} · off", config.observer_mode),
+                },
                 measure::KV_KEY_OPS,
+                false,
+                k,
+            ))
+            .child(kv(
+                "gate",
+                config.observer_gate_model.as_deref().unwrap_or("未設定"),
+                measure::KV_KEY_OPS,
+                true,
+                k,
+            ))
+            .child(kv(
+                "判定",
+                config.observer_model.as_deref().unwrap_or("セッション"),
+                measure::KV_KEY_OPS,
+                true,
                 k,
             ))
             .child(kv(
@@ -1398,41 +1477,31 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             .child(kv_el(
                 "プロセス",
                 text(state.local_node_status.summary())
-                    .font(k.ty.small)
+                    .font(k.ty.small.lh(size::KV_LINE))
                     .color(if state.local_node_status.is_failing() {
                         k.c.danger.fg
                     } else {
                         k.c.text_base
-                    }),
+                    })
+                    .wrap_anywhere(),
                 measure::KV_KEY_OPS,
                 k,
             ))
             // A path cut short points nowhere, so it wraps; the button
             // carries it to a terminal or an editor.
-            .child(
-                row()
-                    .w_full()
-                    .gap(space::S3)
-                    .child(
-                        text("ログ")
-                            .font(k.ty.small)
-                            .color(k.c.text_faint)
-                            .w(measure::KV_KEY_OPS),
-                    )
-                    .child(
-                        text(crate::local_node::log_path().display().to_string())
-                            .font(k.ty.mono)
-                            .color(k.c.text_base)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .wrap_anywhere(),
-                    ),
-            )
+            .child(kv(
+                "ログ",
+                &crate::local_node::log_path().display().to_string(),
+                measure::KV_KEY_OPS,
+                true,
+                k,
+            ))
             .child(
                 row()
                     .w_full()
                     .mt(space::S4)
                     .gap(space::S3)
+                    .flex_wrap()
                     .child(
                         Button::new("ローカル pi-node を再起動")
                             .variant(ButtonVariant::Outline)

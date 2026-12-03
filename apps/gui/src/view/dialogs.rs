@@ -17,6 +17,7 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
     let mut nav = col()
         .key("settings-nav")
         .w(SETTINGS_NAV)
+        .min_w(SETTINGS_NAV)
         .h_full()
         .py(space::S3)
         .px(space::S2)
@@ -60,14 +61,13 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         SettingsSection::Notifications => notifications_page(state, k),
         SettingsSection::About => about_page(state, k),
     };
-    let mut page = col()
-        .key("settings-page")
-        .w(SETTINGS_WIDTH - SETTINGS_NAV)
-        .min_w(0.0)
-        .h_full()
+    // The padding belongs to the scrolled content, not the viewport: a page
+    // scrolled to its end keeps the same 16 below its last line as above its
+    // title, instead of ending flush on the dialog's edge.
+    let mut content = col()
+        .w_full()
         .padding(space::S5)
         .gap(space::S4)
-        .scroll(ScrollSpec::default())
         .child(
             text(state.settings_section.title())
                 .font(k.ty.ui_medium)
@@ -75,17 +75,28 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         )
         .children(page);
     if let Some(error) = &state.settings_error {
-        page = page.child(note(
+        content = content.child(note(
             &format!("設定を保存できませんでした: {error}"),
             k.c.danger.fg,
             k,
         ));
     }
+    let page = col()
+        .key("settings-page")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .child(content);
 
+    // The body is 440 tall where the window has the room and shorter where
+    // it does not: the dialog stays inside the window and the page scrolls.
     let body = row()
         .key("settings-body")
         .w_full()
         .h(SETTINGS_HEIGHT)
+        .shrink()
+        .min_h(0.0)
         .border_sides([size::HAIRLINE, 0.0, 0.0, 0.0], k.c.border_base)
         .child(nav)
         .child(page);
@@ -133,6 +144,7 @@ fn credential_dialog(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
                 )
                 .child(
                     TextInput::new(&state.credential_input)
+                        .width(None)
                         .secure()
                         .placeholder("API キー")
                         .on_edit(|s: &mut AppState| &mut s.credential_input)
@@ -205,6 +217,14 @@ fn restart_confirm_dialog(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+/// A settings combobox's trigger: the value column of a dialog at its drawn
+/// width. The field lays it out at most this wide and narrower when the
+/// dialog is.
+const COMBO_WIDTH: f32 = SETTINGS_WIDTH - SETTINGS_NAV - FIELD_KEY - space::S5 * 2.0 - space::S4;
+
+/// The voice model rows' choice column: as wide as its widest label (使用中).
+const VOICE_CHOICE: f32 = 64.0;
+
 const SETTINGS_WIDTH: f32 = 760.0;
 const SETTINGS_HEIGHT: f32 = 440.0;
 const SETTINGS_NAV: f32 = 180.0;
@@ -226,6 +246,7 @@ fn connection_page(state: &AppState, k: &Kit) -> Vec<El> {
         field(
             "Hub URL",
             TextInput::new(&state.hub_url_input)
+                .width(None)
                 .placeholder("http://127.0.0.1:8080")
                 .on_edit(|s: &mut AppState| &mut s.hub_url_input)
                 .build(k)
@@ -236,6 +257,7 @@ fn connection_page(state: &AppState, k: &Kit) -> Vec<El> {
         field(
             "UI トークン",
             TextInput::new(&state.token_input)
+                .width(None)
                 .placeholder("hub:ui スコープのトークン")
                 .secure()
                 .on_edit(|s: &mut AppState| &mut s.token_input)
@@ -349,6 +371,7 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
             .center_y()
             .child(
                 TextInput::new(&state.observer_gate_model_input)
+                    .width(None)
                     .placeholder("provider/model（空なら observer は動かない）")
                     .on_edit(|s: &mut AppState| &mut s.observer_gate_model_input)
                     .on_submit(|s: &mut AppState, _tx| s.apply_observer_gate_model())
@@ -372,6 +395,7 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
             .center_y()
             .child(
                 TextInput::new(&state.observer_model_input)
+                    .width(None)
                     .placeholder("provider/model（空ならセッションモデル）")
                     .on_edit(|s: &mut AppState| &mut s.observer_model_input)
                     .on_submit(|s: &mut AppState, _tx| s.apply_observer_model())
@@ -421,6 +445,7 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
             .gap(space::S1)
             .child(
                 TextInput::new(&state.guard_allow_input)
+                    .width(None)
                     .placeholder("例: git.push, gh.pr.create（空なら何も許可しない）")
                     .on_edit(|s: &mut AppState| &mut s.guard_allow_input)
                     .on_submit(|s: &mut AppState, _tx| s.apply_guard_allow())
@@ -513,7 +538,7 @@ fn models_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
     .search_placeholder("モデル名・プロバイダで検索")
     .empty_message("一致するモデルがありません")
     .current(current.as_deref())
-    .width(SETTINGS_WIDTH - SETTINGS_NAV - FIELD_KEY - space::S5 * 2.0 - space::S4)
+    .width(COMBO_WIDTH)
     .max_height(280.0)
     .disabled(!state.ws_ready() || !online)
     .on_choose(|s: &mut AppState, id: &str, _tx| s.choose_default_model(id.to_owned()))
@@ -575,6 +600,7 @@ fn auth_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
             .min_h(size::ROW)
             .gap(space::S3)
             .center_y()
+            .flex_wrap()
             .child(text("接続済み").font(k.ty.small).color(k.c.success.fg))
             .child(
                 text(format!("{models} モデル · {source}"))
@@ -634,7 +660,7 @@ fn auth_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
     .placeholder("プロバイダを選んでキーを登録…")
     .search_placeholder("プロバイダ名で検索")
     .empty_message("一致するプロバイダがありません")
-    .width(SETTINGS_WIDTH - SETTINGS_NAV - FIELD_KEY - space::S5 * 2.0 - space::S4)
+    .width(COMBO_WIDTH)
     .max_height(280.0)
     .on_choose(|s: &mut AppState, id: &str, _tx| s.open_credential_prompt(id.to_owned()))
     .build(k, layer);
@@ -810,6 +836,7 @@ fn voice_page(state: &AppState, k: &Kit) -> Vec<El> {
             .center_y()
             .child(
                 TextInput::new(&state.voice_language_input)
+                    .width(None)
                     .placeholder("ja / en / 空で自動")
                     .on_edit(|s: &mut AppState| &mut s.voice_language_input)
                     .on_submit(|s: &mut AppState, _tx| s.apply_voice_language())
@@ -870,11 +897,13 @@ fn local_voice_models(state: &AppState, k: &Kit, out: &mut Vec<El>) {
             ),
             _ => "ランタイムを準備中…".to_owned(),
         };
+        // Under the runtime's value: indented by the label column only.
         out.push(
-            row().w_full().px(FIELD_KEY + space::S4).child(
+            row().w_full().pl(FIELD_KEY + space::S4).child(
                 Progress::new(state.voice_ui.progress("transcribe-runtime"))
                     .label(label)
-                    .build(k),
+                    .build(k)
+                    .grow(1.0),
             ),
         );
     }
@@ -928,23 +957,36 @@ fn voice_model_row(state: &AppState, model: &'static crate::voice::LocalModel, k
             .on_press(move |s: &mut AppState| s.set_voice_local_model(select_id.clone()))
             .build(k)
     };
+    // Every row holds its choice button in one column of one width, so the
+    // model names start on one line whether the row says 選択 or 使用中.
     let row = row()
         .key(format!("voice-model:{}", model.id))
         .w_full()
         .padding(space::S3)
-        .gap(space::S2)
+        .gap(space::S3)
         .center_y()
         .radius(radius::R1)
         .fill(if selected { k.c.pressed } else { k.c.layer_01 })
         .border(size::HAIRLINE, k.c.border_base)
         .hover_fill(if selected { k.c.pressed } else { k.c.hover })
-        .child(select)
+        .child(
+            row()
+                .w(VOICE_CHOICE)
+                .min_w(VOICE_CHOICE)
+                .justify_center()
+                .child(select),
+        )
         .child(
             col()
                 .gap(0.0)
                 .min_w(0.0)
                 .grow(1.0)
-                .child(text(model.name).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(
+                    text(model.name)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .wrap_anywhere(),
+                )
                 .child(
                     text(format!(
                         "{} · {}",
@@ -1008,6 +1050,7 @@ fn cloud_voice(state: &AppState, k: &Kit, out: &mut Vec<El>) {
     out.push(field(
         "Base URL",
         TextInput::new(&state.voice_cloud_url_input)
+            .width(None)
             .placeholder("https://api.openai.com/v1")
             .on_edit(|s: &mut AppState| &mut s.voice_cloud_url_input)
             .on_submit(|s: &mut AppState, _tx| s.apply_voice_cloud())
@@ -1018,6 +1061,7 @@ fn cloud_voice(state: &AppState, k: &Kit, out: &mut Vec<El>) {
     out.push(field(
         "モデル",
         TextInput::new(&state.voice_cloud_model_input)
+            .width(None)
             .placeholder("gpt-4o-mini-transcribe")
             .on_edit(|s: &mut AppState| &mut s.voice_cloud_model_input)
             .on_submit(|s: &mut AppState, _tx| s.apply_voice_cloud())
@@ -1045,6 +1089,7 @@ fn cloud_voice(state: &AppState, k: &Kit, out: &mut Vec<El>) {
             .gap(space::S2)
             .child(
                 TextInput::new(&state.voice_key_input)
+                    .width(None)
                     .placeholder("API キーを入力")
                     .secure()
                     .on_edit(|s: &mut AppState| &mut s.voice_key_input)
@@ -1148,24 +1193,37 @@ fn about_page(state: &AppState, k: &Kit) -> Vec<El> {
 }
 
 /// One labelled setting: the label in a fixed column, the control after it.
+/// The label stands level with the control's first line (a 28pt control
+/// row), so a control that grows downward (a wrapped note, a second line)
+/// keeps its label at its top.
 fn field(label: &str, control: El, k: &Kit) -> El {
     row()
         .w_full()
         .min_h(size::ROW)
         .gap(space::S4)
-        .center_y()
+        .items_start()
         .child(
-            text(label)
-                .font(k.ty.small)
-                .color(k.c.text_muted)
+            row()
                 .w(FIELD_KEY)
-                .shrink(),
+                .min_w(FIELD_KEY)
+                .h(size::ROW)
+                .center_y()
+                .child(
+                    text(label)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
         )
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
+                .min_h(size::ROW)
+                .justify_center()
                 .child(control.max_w(f32::MAX)),
         )
 }

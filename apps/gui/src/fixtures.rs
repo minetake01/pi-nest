@@ -56,30 +56,30 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 .as_ref()
                 .and_then(|composer| composer.node_id.clone())
                 .expect("new-session fixture picks an online node");
-            let listing = crate::model::parse_nodes_models(&json!({
-                "models": [
-                    { "provider": "opencode-go", "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
-                      "reasoning": true, "thinking_levels": ["off", "high"],
-                      "auth": { "configured": true, "source": "stored" } },
-                    { "provider": "opencode-go", "id": "kimi-k3", "name": "Kimi K3",
-                      "reasoning": true, "thinking_levels": ["off", "high"],
-                      "auth": { "configured": true, "source": "stored" } },
-                    { "provider": "anthropic", "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5",
-                      "reasoning": true, "thinking_levels": ["off", "high"],
-                      "auth": { "configured": true, "source": "environment" } },
-                    { "provider": "openai-codex", "id": "gpt-5-codex", "name": "GPT-5 Codex",
-                      "reasoning": true, "thinking_levels": ["off", "high"],
-                      "auth": { "configured": false, "source": null } }
-                ],
-                "providers": [],
-                "defaults": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" }
-            }))
-            .expect("new-session fixture listing parses");
             state
                 .node_models
-                .insert(node_id, crate::model::NodeModelsState::Loaded(listing));
+                .insert(node_id, crate::model::NodeModelsState::Loaded(few_models()));
         }
-        "conversation" => conversation(state),
+        "conversation" => {
+            conversation(state);
+            // The chat's model picker lists the owning node's models, as it
+            // would once `_hub/nodes.models` answered.
+            state.node_models.insert(
+                "node-win".to_owned(),
+                crate::model::NodeModelsState::Loaded(many_models()),
+            );
+        }
+        "model-picker" => {
+            // The chat's model menu open over a catalogue longer than the
+            // window: the menu must stay inside the window and scroll.
+            conversation(state);
+            state.node_models.insert(
+                "node-win".to_owned(),
+                crate::model::NodeModelsState::Loaded(many_models()),
+            );
+            state.model_picker_open = Some("s-conv".to_owned());
+        }
+        "stress" => stress(state),
         "voice" => {
             conversation(state);
             state.voice_ui.status = crate::voice::Status::Recording;
@@ -237,6 +237,272 @@ fn settings_models(state: &mut AppState) {
     state
         .node_models
         .insert(node_id, crate::model::NodeModelsState::Loaded(listing));
+}
+
+/// A node listing with a handful of models, one without a credential.
+fn few_models() -> crate::model::NodeModels {
+    crate::model::parse_nodes_models(&json!({
+        "models": [
+            { "provider": "opencode-go", "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": true, "source": "stored" } },
+            { "provider": "opencode-go", "id": "kimi-k3", "name": "Kimi K3",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": true, "source": "stored" } },
+            { "provider": "anthropic", "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": true, "source": "environment" } },
+            { "provider": "openai-codex", "id": "gpt-5-codex", "name": "GPT-5 Codex",
+              "reasoning": true, "thinking_levels": ["off", "high"],
+              "auth": { "configured": false, "source": null } }
+        ],
+        "providers": [],
+        "defaults": { "provider": "opencode-go", "model": "deepseek-v4.1-flash" }
+    }))
+    .expect("fixture listing parses")
+}
+
+/// A node listing longer than any window is tall, as a provider with a whole
+/// catalogue answers it: the menus that list it must scroll, not overflow.
+fn many_models() -> crate::model::NodeModels {
+    let mut models = Vec::new();
+    for (index, name) in [
+        "Claude Haiku 5.5",
+        "MiniMax-M3",
+        "Qwen3.7 Plus",
+        "Qwen3.8 Flash",
+        "Qwen3.8 Max",
+        "Qwen4 Max",
+        "Gemini 4 Argon",
+        "Beam Free",
+        "DeepSeek V4 Pro",
+        "DeepSeek V4.1 Flash 1017",
+        "DeepSeek V4.1 Flash",
+        "Kimi K3",
+        "GLM 5.2",
+        "GPT-5.5 Codex Mini",
+        "Grok 5 Fast Reasoning with an unusually long display name",
+        "Mistral Large 4",
+        "Llama 5 405B Instruct",
+        "Command R++",
+        "Phi-5 Medium",
+        "Nova Premier",
+        "Sonar Deep Research",
+        "Jamba 2 Large",
+        "Ernie 6 Turbo",
+        "Hunyuan T2",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = name.to_lowercase().replace([' ', '.'], "-");
+        models.push(json!({
+            "provider": if index % 3 == 0 { "opencode-go" } else { "openrouter-provider-with-a-long-identifier" },
+            "id": id,
+            "name": name,
+            "reasoning": true,
+            "thinking_levels": ["off", "high"],
+            "auth": { "configured": index != 7, "source": "stored" }
+        }));
+    }
+    crate::model::parse_nodes_models(&json!({
+        "models": models,
+        "providers": [
+            { "id": "opencode-go", "name": "OpenCode Go",
+              "auth": { "configured": true, "source": "stored" }, "login_methods": ["api_key"] },
+            { "id": "openrouter-provider-with-a-long-identifier", "name": "OpenRouter",
+              "auth": { "configured": true, "source": "stored" }, "login_methods": ["api_key"] }
+        ],
+        "defaults": { "provider": "opencode-go", "model": "deepseek-v4-1-flash" }
+    }))
+    .expect("fixture listing parses")
+}
+
+/// Everything at the length that breaks a layout: long titles, project and
+/// node names, a long model, long errors and notices under the composer, many
+/// attachments with long names, long tool summaries and a long guard reason.
+/// It exists so the layout checks see the content a live Hub can produce, not
+/// only the drawing's tidy copy.
+fn stress(state: &mut AppState) {
+    let long_project = "an-extremely-long-project-name-that-keeps-going-and-going";
+    let long_node = "build-agent-windows-arm64-east-japan-datacenter-07";
+    let session = "s-stress-with-a-long-identifier";
+    // A title as a first message can make it: a blank line first, then
+    // several lines. The header and the inbox show it on one line.
+    let title = "\n\nとても長いセッションのタイトルで、\nヘッダーとサイドバーの両方で省略されることを確認するための文章です\n2 行目";
+    let mut events = vec![meta_event(session, long_node, "C:\\work\\long")];
+    events.push(user_event(
+        session,
+        "st-u1",
+        long_node,
+        T0,
+        &format!(
+            "{title}。{}",
+            "折り返しの確認のために同じ内容を繰り返します。".repeat(6)
+        ),
+    ));
+    events.push(user_event(
+        session,
+        "st-u2",
+        long_node,
+        T0,
+        "https://example.com/an/extremely/long/url/without/any/spaces/that/must/wrap/anywhere/inside/the/bubble/rather/than/overflow/its/edge/0123456789",
+    ));
+    events.push(assistant_event(
+        session,
+        "st-a1",
+        long_node,
+        T1,
+        json!([
+            { "type": "text", "text": "長い引数のツール呼び出しを並べます。" },
+            { "type": "toolCall", "id": "st-c1", "name": "a_tool_with_a_rather_long_name", "arguments": { "path": "packages/an/extremely/deeply/nested/directory/structure/that/goes/on/and/on/file.ts" } },
+            { "type": "toolCall", "id": "st-c2", "name": "bash", "arguments": { "command": "git push --force-with-lease origin feature/an-extremely-long-branch-name-for-testing-layout" } }
+        ]),
+        "toolUse",
+    ));
+    events.push(tool_result_event(
+        session,
+        "st-t1",
+        "st-a1",
+        long_node,
+        T2,
+        "st-c1",
+        "a_tool_with_a_rather_long_name",
+        "ok",
+        false,
+    ));
+    events.push(tool_result_event(
+        session,
+        "st-t2",
+        "st-a1",
+        long_node,
+        T2,
+        "st-c2",
+        "bash",
+        "error: rejected",
+        true,
+    ));
+    events.push(event(
+        "st-guard",
+        session,
+        T2,
+        "guard",
+        "guard_decision",
+        json!({
+            "mode": "active",
+            "outcome": "block",
+            "action": "git.push.force",
+            "detail": "人間のレビュー前に force push はできません。保護されたブランチへの強制プッシュは履歴を書き換えるため、レビューを経てから実行してください。",
+            "tool_name": "bash",
+            "tool_call_id": "st-c2",
+            "command": "git push --force-with-lease origin feature/an-extremely-long-branch-name-for-testing-layout"
+        }),
+        long_node,
+        Some("p-long"),
+    ));
+    events.push(event(
+        "st-proxy",
+        session,
+        T3,
+        "proxy",
+        "proxy_decision",
+        json!({
+            "mode": "shadow",
+            "stage": 2,
+            "decision": "needs_human",
+            "hook": "turn_end",
+            "summary": "このステップは保護されたブランチの履歴を書き換えます。続行する前に人間の確認が必要です。判断の材料として、直前のレビュー結果と CI の状態を確認してください。",
+            "evidence": [
+                { "event_id": "st-u1", "quote": "とても長いセッションのタイトルで、ヘッダーとサイドバーの両方で省略されることを確認するための文章です。引用も長くなります。" }
+            ],
+            "unit_ids": ["an-extremely-long-memory-unit-identifier-one", "another-memory-unit-identifier-two"],
+            "options": [
+                "レビューを依頼してから force push する（推奨・時間がかかる）",
+                "force push をやめて新しいブランチに push する",
+                "このまま続行する"
+            ]
+        }),
+        long_node,
+        Some("p-long"),
+    ));
+    events.push(event(
+        "st-compaction",
+        session,
+        T3,
+        "system",
+        "entry",
+        entry_payload(
+            "st-compaction",
+            None,
+            T3,
+            json!({
+                "type": "compaction",
+                "id": "st-compaction",
+                "timestamp": T3,
+                "summary": "これまでの会話の要約がとても長い場合でも、境界線の中央の文字列は一行に収まり、両側の破線が残る必要があります。",
+                "tokensBefore": 214_000,
+                "tokensAfter": 18_000
+            }),
+            "これまでの会話の要約がとても長い場合でも、境界線の中央の文字列は一行に収まり、両側の破線が残る必要があります。",
+            Vec::new(),
+        ),
+        long_node,
+        Some("p-long"),
+    ));
+    state.install_session(
+        node(
+            long_node,
+            "windows",
+            true,
+            vec![(
+                "p-long",
+                Some("C:\\work\\an-extremely-long-project-name-that-keeps-going-and-going"),
+            )],
+        ),
+        Some(project("p-long", long_project)),
+        summary(
+            session,
+            long_node,
+            Some("p-long"),
+            "needs_human",
+            true,
+            Some("C:\\work\\long"),
+            T4,
+        ),
+        &events,
+        true,
+    );
+    if let Some(data) = state.data.get_mut(session) {
+        data.summary.title = Some(title.to_owned());
+        data.model = Some(
+            "openrouter-provider-with-a-long-identifier/an-extremely-long-model-identifier-v4.1-preview-2026-11"
+                .to_owned(),
+        );
+    }
+    if let Some(summary) = state
+        .sessions
+        .iter_mut()
+        .find(|summary| summary.session_id == session)
+    {
+        summary.title = Some(title.to_owned());
+    }
+    for index in 0..5 {
+        state.attachments.push(ComposerAttachment {
+            path: format!("C:\\work\\long\\a-very-long-attachment-file-name-number-{index}.md"),
+            name: format!("a-very-long-attachment-file-name-number-{index}.md"),
+            kind: AttachmentKind::Text("x".to_owned()),
+        });
+    }
+    state.composer_error = Some(
+        "送信できませんでした: ノードが応答しません。接続を確認してから、もう一度送信してください。エラーの詳細: connection reset by peer (os error 10054) while writing the request body".to_owned(),
+    );
+    state.resume_needs_node = true;
+    state.composer_notice = Some(
+        "添付ファイルのうち 2 件はテキストとして読めなかったため、画像として送ります。大きな画像はノード側で縮小されます。".to_owned(),
+    );
+    state.last_error = Some(
+        "Hub への要求が失敗しました: _hub/sessions.list がタイムアウトしました (30 秒)。ネットワークの状態を確認してください。".repeat(2),
+    );
 }
 
 fn project(project_id: &str, name: &str) -> Project {

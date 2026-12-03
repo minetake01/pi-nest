@@ -114,6 +114,14 @@ fn scene_inbox_many(state: &mut app::AppState) {
     fixtures::apply_scene(state, "inbox-many");
 }
 
+fn scene_model_picker(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "model-picker");
+}
+
+fn scene_stress(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "stress");
+}
+
 fn scene_design(state: &mut app::AppState) {
     fixtures::apply_scene(state, "design");
 }
@@ -175,6 +183,8 @@ fn main() {
         ("ops-meta", scene_ops_meta),
         ("inbox-many", scene_inbox_many),
         ("design", scene_design),
+        ("stress", scene_stress),
+        ("model-picker", scene_model_picker),
     ];
     spec.setup = Some(|state, waker| state.setup(waker));
     spec.poll = Some(|state, now, tx| state.poll(now, tx));

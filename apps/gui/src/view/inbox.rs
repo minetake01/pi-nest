@@ -14,7 +14,7 @@ use crate::model::InboxRow;
 use crate::model::truncate;
 use crate::tokens::{radius, size, space};
 use crate::view::icons;
-use crate::view::widgets::{Tone, badge_small, dot, relative_time, section, spinner};
+use crate::view::widgets::{Tone, badge_small, dot, relative_time, search_field, section, spinner};
 
 const GEAR: f32 = 12.0;
 const GEAR_HIT: f32 = 24.0;
@@ -99,27 +99,16 @@ fn search(state: &AppState, k: &Kit) -> El {
         .px(space::S4)
         .pb(space::S3)
         .child(
-            // The design's field: one border, the lens inside it, then the
-            // placeholder. Rune's plain field gives the field without a border.
-            row()
-                .w_full()
-                .h(26.0)
-                .px(space::S3)
-                .gap(space::S2)
-                .center_y()
-                .radius(radius::R1)
-                .border(size::HAIRLINE, k.c.border_base)
-                .child(rune::icon(&icons::SEARCH, 12.0).color(k.c.text_faint))
-                .child(
-                    TextInput::new(&state.inbox_query)
-                        .plain()
-                        .placeholder("セッションを検索")
-                        .on_edit(|s: &mut AppState| &mut s.inbox_query)
-                        .on_change(|s: &mut AppState, _tx| s.query_changed())
-                        .build(k)
-                        .key("inbox-search")
-                        .grow(1.0),
-                ),
+            search_field(
+                "inbox-search",
+                TextInput::new(&state.inbox_query)
+                    .placeholder("セッションを検索")
+                    .on_edit(|s: &mut AppState| &mut s.inbox_query)
+                    .on_change(|s: &mut AppState, _tx| s.query_changed()),
+                26.0,
+                k,
+            )
+            .w_full(),
         )
 }
 

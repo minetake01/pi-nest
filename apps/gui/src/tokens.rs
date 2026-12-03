@@ -89,6 +89,10 @@ pub mod measure {
     /// A compaction line keeps room for its rule even in a narrow window.
     pub const TRAJ_BOUNDARY_TEXT: f32 = 520.0;
     pub const OPS_DETAIL: f32 = 400.0;
+    /// The narrowest an inspector gets when the window is too narrow for
+    /// both it and the list at their drawn widths: a key column and a value
+    /// of about twenty characters.
+    pub const DETAIL_MIN: f32 = 300.0;
     pub const TRAJ_SEARCH: f32 = 200.0;
     /// The widest a lane track gets (a 2560pt window less the sidebar, the
     /// label column and the padding), which bounds the observer lane's bars.

@@ -59,6 +59,31 @@ pub fn badge_small(label: &str, tone: Tone, k: &Kit) -> El {
         .child(text(label).font(k.ty.small).color(ink))
 }
 
+/// The design's search field: one hairline box, the lens inside it, then the
+/// field. The field is exactly the box's inner height, so the text and the
+/// lens share one centre line whatever the box's height.
+pub fn search_field(key: &str, input: rune_kit::TextInput, height: f32, k: &Kit) -> El {
+    let inner = height - size::HAIRLINE * 2.0;
+    row()
+        .h(height)
+        .px(space::S3)
+        .gap(space::S2)
+        .center_y()
+        .radius(radius::R1)
+        .border(size::HAIRLINE, k.c.border_base)
+        .child(rune::icon(&crate::view::icons::SEARCH, 12.0).color(k.c.text_faint))
+        .child(
+            input
+                .plain()
+                .width(None)
+                .height(inner)
+                .build(k)
+                .key(key.to_owned())
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
 /// A filter chip: a pill, taller when it stands alone in a tool row.
 pub fn chip(label: String, on: bool, tall: bool, k: &Kit, key: &str) -> El {
     let height = if tall { size::CHIP_TALL } else { size::CHIP };
@@ -110,51 +135,51 @@ pub fn section(label: &str, count: Option<usize>, tone: Option<Color>, k: &Kit) 
 }
 
 /// One key/value pair. `key_width` is 88 in the trajectory and 96 in ops.
+///
+/// The value wraps: an inspector is where a value is read whole, so a long
+/// one takes more lines instead of being cut at the panel's edge.
 pub fn kv(key: &str, value: &str, key_width: f32, mono: bool, k: &Kit) -> El {
-    // The drawing's `.kv` is a grid of 20pt lines (body line-height), so a
-    // row is one line tall whatever the type size, and key and value share it.
-    row()
-        .w_full()
-        .min_h(size::KV_LINE)
-        .center_y()
-        .gap(space::S3)
-        .child(
-            text(key)
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .w(key_width)
-                .shrink(),
-        )
-        .child(if mono {
-            text(value)
-                .font(k.ty.mono)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate()
-        } else {
-            text(value)
-                .font(k.ty.small)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate()
-        })
+    let font = if mono { k.ty.mono } else { k.ty.small };
+    kv_el(
+        key,
+        text(value)
+            .font(font.lh(size::KV_LINE))
+            .color(k.c.text_base)
+            .wrap_anywhere(),
+        key_width,
+        k,
+    )
 }
 
 /// A row whose value is made of more than one piece (a model and a timeout, a
 /// path and a name).
+///
+/// The drawing's `.kv` is a grid of 20pt lines (the body's line height): the
+/// key sits on the first line, top-aligned, so a value of several lines
+/// keeps its key level with its first line, and the key column never gives
+/// way to a long value.
 pub fn kv_el(key: &str, value: El, key_width: f32, k: &Kit) -> El {
     row()
         .w_full()
         .min_h(size::KV_LINE)
+        .items_start()
         .gap(space::S3)
         .child(
             text(key)
-                .font(k.ty.small)
+                .font(k.ty.small.lh(size::KV_LINE))
                 .color(k.c.text_faint)
                 .w(key_width)
-                .shrink(),
+                .min_w(key_width)
+                .truncate(),
         )
-        .child(value.grow(1.0))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(size::KV_LINE)
+                .center_y()
+                .child(value.grow(1.0).min_w(0.0)),
+        )
 }
 
 /// A quoted statement with where it came from: evidence, or the reply an agent
@@ -193,17 +218,22 @@ pub fn quote(body: &str, source: Option<&str>, tint: Color, fill: Color, k: &Kit
 
 /// Evidence chips: one chip per quoted statement, each opening the event.
 pub fn evidence_chips(evidence: &[SteeringEvidence], k: &Kit, scope: &str) -> El {
-    let mut chips = row().w_full().gap(space::S2).flex_wrap();
+    let mut chips = row().w_full().min_w(0.0).gap(space::S2).flex_wrap();
     for (index, item) in evidence.iter().enumerate() {
         let event_id = item.event_id.clone();
         let quote = item.quote.clone();
         chips = chips.child(
+            // A chip is never wider than its row: the quote gives way, the
+            // event it opens keeps its name.
             row()
                 .key(format!("{scope}:evidence:{index}"))
                 .h(size::CHIP)
                 .px(space::S3)
                 .gap(space::S2)
                 .center_y()
+                .shrink()
+                .min_w(0.0)
+                .max_w(f32::MAX)
                 .radius(radius::PILL)
                 .fill(k.c.layer_03)
                 .child(
@@ -214,7 +244,10 @@ pub fn evidence_chips(evidence: &[SteeringEvidence], k: &Kit, scope: &str) -> El
                 .child(
                     text(truncate(&quote, 56))
                         .font(k.ty.small)
-                        .color(k.c.text_faint),
+                        .color(k.c.text_faint)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
                 )
                 .on_press(move |s: &mut crate::app::AppState| {
                     s.open_evidence(event_id.clone(), quote.clone())
@@ -339,16 +372,30 @@ pub fn uptime(ts: &str, now: f64) -> String {
 pub fn stamp(ts: &str) -> String {
     local_stamp(ts, "%H:%M:%S")
 }
-/// A full-width strip that carries one message for the whole screen.
-pub fn banner_row(message: &str, fg: Color, bg: Color, k: &Kit) -> El {
-    row()
+/// A full-width strip that carries one message for the whole screen, with
+/// the one thing to do about it at its right. A long message wraps; the
+/// action stays level with the strip's middle.
+pub fn banner_row(message: &str, fg: Color, bg: Color, action: Option<El>, k: &Kit) -> El {
+    let mut line = row()
         .w_full()
-        .min_h(size::SEC)
+        .min_h(size::HEAD - 14.0)
         .px(space::S5)
         .py(space::S2)
+        .gap(space::S3)
         .center_y()
         .fill(bg)
-        .child(text(message).font(k.ty.small).color(fg).grow(1.0))
+        .child(
+            text(message)
+                .font(k.ty.small.lh(size::KV_LINE))
+                .color(fg)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
+    if let Some(action) = action {
+        line = line.child(action);
+    }
+    line
 }
 
 /// A session's state as the badge the design draws for it.
@@ -362,6 +409,54 @@ pub fn status_chip(status: &str, needs_human: bool, k: &Kit) -> El {
             _ => badge("待機", Tone::Plain, k),
         }
     }
+}
+
+/// The screen's title bar: the title, then what describes it, then the
+/// actions at the far right, clear of the window's caption buttons. Every
+/// screen's header is this one, so their titles stand on the same line.
+/// The title gives way first and the description after it; the actions never
+/// do.
+pub fn title_bar(
+    key: &str,
+    title: El,
+    describe: Vec<El>,
+    actions: Option<El>,
+    caption: f32,
+    k: &Kit,
+) -> El {
+    let mut line = row()
+        .key(key.to_owned())
+        // With no title bar above, the header is where the window is held.
+        .window_drag()
+        .w_full()
+        .h(size::HEAD)
+        .pl(space::S5)
+        .pr(space::S5 + caption)
+        .gap(space::S3)
+        .center_y()
+        .fill(k.c.bg_base)
+        .child(title.shrink().min_w(0.0));
+    for piece in describe {
+        line = line.child(piece);
+    }
+    line = line.child(rune::spacer());
+    if let Some(actions) = actions {
+        line = line.child(actions);
+    }
+    line
+}
+
+/// A tab strip: the tabs on the strip's own hairline, 16 apart.
+pub fn tab_strip(key: &str, tabs: Vec<El>, k: &Kit) -> El {
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .h(size::TABS)
+        .px(space::S5)
+        .gap(space::S5)
+        .fill(k.c.bg_base)
+        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
+        .children(tabs)
 }
 
 /// A tab strip's tab, as the design draws it: plain text, the selected one dark

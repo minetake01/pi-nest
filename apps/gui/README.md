@@ -24,7 +24,9 @@ node directly.
   where the session runs; ⋯ copies the session id, opens its node on the ops
   screen, or closes the session. An idle session resumes on send; when the Hub
   cannot tell which node should run it, the composer offers the online nodes.
-  - The chat is a 760-point reading column with a drag rail on each edge: the
+  - The chat is a 760-point reading column with a drag rail on each edge (it
+    narrows with a window too small for it; the composer and the line under it
+    share its edges): the
     transcript, runs of tool calls folded after six, a guard stop as a red rail
     under the call it stopped, compaction as a boundary, and one line of numbers
     (turns, steps, tokens, cache, cost) under the composer.
@@ -54,7 +56,7 @@ node directly.
   Pi's own `<file name="…">` block; png/jpeg/gif/webp images ride ACP image
   blocks, which the node's Pi session resizes before the provider call. A
   running turn refuses attachments because `_session/steering` carries text
-  only. Chips above the input remove a file before it is sent.
+  only. Chips under the input remove a file before it is sent.
 - Slash commands: typing `/` on the first line opens the command list. The
   client answers Pi's editor commands it can perform itself (`/model`,
   `/thinking`, `/name`, `/session`, `/new`, `/settings`, `/copy`); the node
@@ -64,8 +66,9 @@ node directly.
   ordinary prompt, so Pi expands it exactly as it does in its terminal editor.
   Built-in terminal-only commands that have no client counterpart are not
   listed.
-- Model picker: the model line under the composer opens the owning node's
-  model list, fetched through `_hub/nodes.models`; a choice rides the standard
+- Model picker: the model in the composer's bar opens a menu of the owning
+  node's models over the box (it stays inside the window and scrolls a long
+  list), fetched through `_hub/nodes.models`; a choice rides the standard
   `session/set_config_option` and applies to that session only. A running turn
   disables it — the node would refuse the switch. The node's default model is
   edited in the settings dialog's モデル page (`_hub/nodes.set_defaults`, no
@@ -306,7 +309,10 @@ cargo run --release --features visual-testing -- `
 Scenes: `empty`, `settings`, `settings-models`, `settings-auth`,
 `settings-voice`, `settings-voice-cloud`, `voice`, `mixed`, `new-session`,
 `conversation`, `commands`, `proxy`, `needs-human`, `streaming`, `closed`,
-`long`, `trajectory`, `ops`, `ops-memory`, `ops-meta`, `inbox-many`, `design`.
+`long`, `trajectory`, `ops`, `ops-memory`, `ops-meta`, `inbox-many`, `design`,
+`stress`, `model-picker`. `stress` puts every string at the length that breaks a
+layout (titles, names, a model id, errors, attachments, a guard reason);
+`model-picker` opens the chat's model menu over a list longer than the window.
 `design` reproduces the drawing's own content (two nodes, four sections, the
 drawn transcript), which is what the layout verification measures. `--list-scenes` prints them.
 
@@ -368,11 +374,12 @@ invents a number.
 Icons are SVG paths (`src/view/icons.rs`, `rune::icon`): the bundled families
 have no ▸ ▾ ◫ ⌕ or ⚙, and a missing glyph in a UI mark is a hole.
 
-Two checks keep the screens on the design:
+Three checks keep the screens on the design:
 
 ```powershell
 pwsh -File scripts/verify-layout.ps1   # design numbers vs the app's element tree
 cargo test --test visual               # every scene renders and says what it must
+cargo test --test layout               # every scene, at three sizes, keeps its layout
 ```
 
 `scripts/verify-layout.ps1` renders `design`, `trajectory` and `ops` and compares
@@ -382,6 +389,13 @@ drawings' coordinates are the window's. The `design` scene
 reproduces the drawing's own content — two nodes, four sections, the folded run,
 the compaction boundary, the drawn transcript — so a screenshot of it can be
 held beside the drawing.
+
+`tests/layout.rs` holds what must be true whatever the content and the window:
+it renders every scene, and the menus a press opens, at 980×640 (the smallest
+window), 1440×900 and 2200×1300, and fails when two labels overlap, a label is
+cut by a box that does not scroll, something sticks out of the box that holds
+it, a one-line strip's text is off its middle, or a menu or dialog leaves the
+window.
 
 `scripts/diff-design.py <design.png> <app.png> <out-dir>` overlays the two
 renders as edge maps (design red, app green, agreement yellow) and reports, per

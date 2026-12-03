@@ -14,7 +14,7 @@ mod ops;
 pub mod trajectory;
 mod widgets;
 
-use rune::{Cursor, Cx, El, Phase, col, el, row, spacer, text};
+use rune::{Cursor, Cx, El, Phase, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Connection, SessionTab};
@@ -140,7 +140,7 @@ fn shell(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(session_banner(state, k))
             .child(last_error_banner(state, k))
             .child(match state.session_tab {
-                SessionTab::Chat => chat::body(state, k),
+                SessionTab::Chat => chat::body(state, k, layer),
                 SessionTab::Trajectory => trajectory::body(state, k),
             })
     };
@@ -198,6 +198,9 @@ pub fn connection_text(state: &AppState) -> String {
     }
 }
 
+/// The most of a header's "project · node" it shows, in characters.
+const SUBTITLE_CHARS: usize = 40;
+
 fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
     let data = state.selected_data();
     let summary = state.selected_summary();
@@ -222,46 +225,37 @@ fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> 
 
     // What a session needs while it is read is nothing: resuming happens on
     // send, and the rarer acts (closing it, copying its id) wait behind ⋯.
-    let mut actions = row().gap(space::S4).center_y();
-    let status_source = data.map(|data| &data.summary).or(summary);
     // A new session starts from the sidebar's ＋ 新規 alone.
-    if let Some(data) = data {
-        actions = actions.child(session_menu(state, data, k, layer));
-    }
+    let status_source = data.map(|data| &data.summary).or(summary);
+    let actions = data.map(|data| session_menu(state, data, k, layer));
 
     // The design's title bar is one line: the title, the state badge, which
     // project and node it belongs to, then the actions at the far right.
-    row()
-        .key("main-header")
-        // With no title bar above, the header is where the window is held.
-        .window_drag()
-        .w_full()
-        .h(size::HEAD)
-        .pl(space::S5)
-        .pr(space::S5 + caption)
-        .gap(space::S3)
-        .center_y()
-        .fill(k.c.bg_base)
-        .child(
-            text(title)
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .shrink()
-                .truncate(),
-        )
-        .child(match status_source {
-            Some(summary) => status_chip(&summary.status, summary.needs_human, k),
-            None => rune::el().w(0.0).h(0.0),
-        })
-        .child(
-            text(subtitle)
+    let mut describe = Vec::new();
+    if let Some(summary) = status_source {
+        describe.push(status_chip(&summary.status, summary.needs_human, k));
+    }
+    if !subtitle.is_empty() {
+        // Where the session runs is read whole: it keeps its width and the
+        // title gives way instead. Its words are capped, so a very long
+        // project or node name cannot take the line from the title.
+        describe.push(
+            text(truncate(&subtitle, SUBTITLE_CHARS))
                 .font(k.ty.small)
-                .color(k.c.text_muted)
-                .shrink()
-                .truncate(),
-        )
-        .child(spacer())
-        .child(actions)
+                .color(k.c.text_muted),
+        );
+    }
+    widgets::title_bar(
+        "main-header",
+        text(title)
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base)
+            .truncate(),
+        describe,
+        actions,
+        caption,
+        k,
+    )
 }
 /// The session's ⋯ menu: what a person does to a session rather than in it.
 fn session_menu(
@@ -326,45 +320,49 @@ fn tab_strip(state: &AppState, k: &Kit) -> El {
         SessionTab::Chat => "chat",
         SessionTab::Trajectory => "trajectory",
     };
-    row()
-        .key("session-tabs")
-        .w_full()
-        .h(size::TABS)
-        .px(space::S5)
-        .gap(space::S5)
-        .fill(k.c.bg_base)
-        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_base)
-        .child(widgets::tab(
-            "チャット",
-            selected == "chat",
-            "tab-chat",
-            |s: &mut AppState, tx| s.set_session_tab(SessionTab::Chat, tx),
-            k,
-        ))
-        .child(widgets::tab(
-            "軌跡",
-            selected == "trajectory",
-            "tab-trajectory",
-            |s: &mut AppState, tx| s.set_session_tab(SessionTab::Trajectory, tx),
-            k,
-        ))
+    widgets::tab_strip(
+        "session-tabs",
+        vec![
+            widgets::tab(
+                "チャット",
+                selected == "chat",
+                "tab-chat",
+                |s: &mut AppState, tx| s.set_session_tab(SessionTab::Chat, tx),
+                k,
+            ),
+            widgets::tab(
+                "軌跡",
+                selected == "trajectory",
+                "tab-trajectory",
+                |s: &mut AppState, tx| s.set_session_tab(SessionTab::Trajectory, tx),
+                k,
+            ),
+        ],
+        k,
+    )
 }
 fn connection_banner(state: &AppState, k: &Kit) -> El {
     match &state.connection {
         Connection::Ready | Connection::Disconnected => rune::el().h(0.0),
-        Connection::Connecting => {
-            banner_row("Hub に再接続しています…", k.c.warning.fg, k.c.warning.bg, k)
-        }
+        Connection::Connecting => banner_row(
+            "Hub に再接続しています…",
+            k.c.warning.fg,
+            k.c.warning.bg,
+            None,
+            k,
+        ),
         Connection::Initializing => banner_row(
             "Hub と ACP を初期化しています…",
             k.c.warning.fg,
             k.c.warning.bg,
+            None,
             k,
         ),
         Connection::Error(error) => banner_row(
             &format!("接続エラー: {error}"),
             k.c.danger.fg,
             k.c.danger.bg,
+            None,
             k,
         ),
     }
@@ -382,25 +380,24 @@ fn session_banner(state: &AppState, k: &Kit) -> El {
             "このセッションは終了済みです（読み取り専用）。",
             k.c.text_muted,
             k.c.layer_02,
+            None,
             k,
         );
     }
     if let Some(error) = &data.error {
-        return row()
-            .w_full()
-            .min_h(32.0)
-            .px(space::S5)
-            .py(space::S3)
-            .gap(space::S3)
-            .center_y()
-            .fill(k.c.danger.bg)
-            .child(text(error).font(k.ty.small).color(k.c.danger.fg).w_full())
-            .child(
+        return banner_row(
+            error,
+            k.c.danger.fg,
+            k.c.danger.bg,
+            Some(
                 Button::new("再読込")
                     .variant(ButtonVariant::Outline)
                     .on_press_tx(|s: &mut AppState, tx| s.retry_selected(tx))
                     .build(k),
-            );
+            ),
+            k,
+        )
+        .key("session-error");
     }
     rune::el().h(0.0)
 }
@@ -409,27 +406,19 @@ fn last_error_banner(state: &AppState, k: &Kit) -> El {
     let Some(error) = &state.last_error else {
         return rune::el().h(0.0);
     };
-    row()
-        .key("last-error")
-        .w_full()
-        .min_h(30.0)
-        .px(space::S5)
-        .py(space::S2)
-        .gap(space::S3)
-        .center_y()
-        .fill(k.c.danger.bg)
-        .child(
-            text(truncate(error, 180))
-                .font(k.ty.small)
-                .color(k.c.danger.fg)
-                .grow(1.0),
-        )
-        .child(
+    banner_row(
+        &truncate(error, 180),
+        k.c.danger.fg,
+        k.c.danger.bg,
+        Some(
             Button::new("閉じる")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppState| s.clear_last_error())
                 .build(k),
-        )
+        ),
+        k,
+    )
+    .key("last-error")
 }
 
 fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
@@ -439,7 +428,8 @@ fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
         .py(space::S4)
         .gap(space::S2)
         .fill(k.c.warning.bg)
-        .border(1.0, k.c.warning.border)
+        // A strip under the tab strip's hairline: only its lower edge is new.
+        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.warning.border)
         .child(
             row()
                 .w_full()
@@ -460,7 +450,8 @@ fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
             text(&info.summary)
                 .font(k.ty.ui)
                 .color(k.c.text_base)
-                .w_full(),
+                .w_full()
+                .wrap_anywhere(),
         );
     if !info.options.is_empty() {
         body = body.child(crate::view::widgets::option_buttons(

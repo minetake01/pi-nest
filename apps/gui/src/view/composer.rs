@@ -19,26 +19,20 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
         return rune::el().h(0.0);
     };
 
-    let header = row()
-        .key("composer-header")
-        .window_drag()
-        .w_full()
-        .h(size::HEAD)
-        .pl(space::S5)
-        .pr(space::S5 + caption)
-        .center_y()
-        .fill(k.c.bg_base)
-        .child(
-            text("新規セッション")
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base),
-        )
-        .child(spacer());
+    let header = crate::view::widgets::title_bar(
+        "composer-header",
+        text("新規セッション")
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base)
+            .truncate(),
+        Vec::new(),
+        None,
+        caption,
+        k,
+    );
 
     let mut stack = col()
         .key("composer-column")
-        .w(state.chat_width)
-        .min_w(0.0)
         .gap(space::S3)
         .child(toolbar(state, composer, k, layer));
 
@@ -75,37 +69,30 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
     if let Some(line) = voice_status_line(state, k) {
         stack = stack.child(line);
     }
-
     if let Some(error) = &composer.error {
-        stack = stack.child(
-            row().key("composer-error").w_full().px(space::S2).child(
-                text(error)
-                    .font(k.ty.small)
-                    .color(k.c.danger.fg)
-                    .wrap_anywhere(),
-            ),
-        );
+        stack = stack.child(composer_note("composer-error", error, k.c.danger.fg, k));
     }
     if let Some(notice) = &state.composer_notice {
-        stack = stack.child(
-            row().key("composer-notice").w_full().px(space::S2).child(
-                text(notice)
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap_anywhere(),
-            ),
-        );
+        stack = stack.child(composer_note("composer-notice", notice, k.c.text_muted, k));
     }
 
+    // The composer sits in the chat's reading lane, so a session's first
+    // message is written in the box its later ones are, at the same edges.
+    // The 48 below lifts the block to the pane's optical centre.
     let center = col()
         .key("composer-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(space::S5)
         .pb(48.0)
-        .center()
-        .child(stack);
+        .justify_center()
+        .child(crate::view::chat::reading_lane(
+            "composer-lane",
+            state,
+            k,
+            stack,
+            false,
+        ));
 
     col()
         .key("composer-screen")
@@ -118,15 +105,246 @@ pub fn body(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El 
         .child(center)
 }
 
+/// One line under the composer: why a send could not go, or what happened.
+/// It starts where the box's contents start, under the `+`.
+pub fn composer_note(key: &str, message: &str, ink: rune::Color, k: &Kit) -> El {
+    row().key(key.to_owned()).w_full().px(BOX_INSET).child(
+        text(message)
+            .font(k.ty.small.lh(size::KV_LINE))
+            .color(ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap_anywhere(),
+    )
+}
+
+/// The composer box's inner inset: the drawing's 8×12 padding inside a 1pt
+/// border (`box-sizing: border-box`).
+const BOX_INSET: f32 = space::S4 + size::HAIRLINE;
+
+/// The composer box both screens write in: the field, the files it will
+/// carry, and one bar of controls under it — attach and model at the left,
+/// voice and send at the right. The model control gives way (it truncates)
+/// before anything at the right does.
+pub fn message_box(state: &AppState, key: &str, input: El, model: El, send: El, k: &Kit) -> El {
+    let mut bar = row()
+        .w_full()
+        .h(26.0)
+        .gap(space::S3)
+        .center_y()
+        .child(attach_button(state, k))
+        .child(model)
+        .child(spacer());
+    if let Some(voice) = voice_button(state, k) {
+        bar = bar.child(voice);
+    }
+    let mut box_ = col()
+        .key(key.to_owned())
+        .w_full()
+        .pt(space::S3 + size::HAIRLINE)
+        .pb(space::S3 + size::HAIRLINE)
+        .px(BOX_INSET)
+        .radius(radius::R2)
+        .fill(k.c.layer_01)
+        .border(size::HAIRLINE, k.c.border_base)
+        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
+        .on_key_preview(AppState::slash_key)
+        .child(input);
+    if let Some(files) = attachment_row(state, k) {
+        box_ = box_.child(files.pb(space::S2));
+    }
+    box_.child(bar.child(send))
+}
+
+/// The drawing's `.send`: a 26pt accent circle with a white arrow. It stays
+/// the same shape when there is nothing to send, only dimmer; a box that can
+/// take nothing at all greys it out.
+pub fn send_button(
+    key: &str,
+    can_send: bool,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
+    k: &Kit,
+) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label("送信")
+        .w(26.0)
+        .h(26.0)
+        .min_w(26.0)
+        .center()
+        .radius(13.0)
+        .fill(if can_send {
+            k.c.bg_accent
+        } else {
+            k.c.border_base
+        })
+        .opacity(if enabled || !can_send { 1.0 } else { 0.85 })
+        .hit()
+        .disabled(!enabled)
+        .on_press_tx(on_press)
+        .child(rune::icon(&icons::ARROW_UP, 14.0).color(k.c.text_contrast))
+}
+
+/// The model control in the composer's bar: the model's name and a chevron,
+/// cut short before it can push the bar's right end out.
+pub fn model_trigger(
+    key: &str,
+    label: &str,
+    open: bool,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+    k: &Kit,
+) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(format!("モデル: {label}"))
+        .h(20.0)
+        .px(space::S2)
+        .gap(space::S1)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .radius(radius::R1)
+        .fill(if open { k.c.pressed } else { k.c.layer_01 })
+        .hover_fill(if open { k.c.pressed } else { k.c.hover })
+        .hit()
+        .disabled(!enabled)
+        .on_press(on_press)
+        .child(
+            text(label.to_owned())
+                .font(k.ty.small)
+                .color(if enabled {
+                    k.c.text_muted
+                } else {
+                    k.c.text_faint
+                })
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(rune::icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.text_faint))
+}
+
+/// A model menu's rows from a node's listing: its status while there is no
+/// list to choose from, otherwise one row per model with the current one
+/// checked. A model whose provider has no credential is shown but cannot be
+/// picked.
+pub fn model_items(
+    key: &str,
+    listing: Option<&NodeModelsState>,
+    current: Option<&str>,
+    scope: &str,
+    on_pick: OnPick,
+) -> Vec<MenuItem> {
+    let Some(models) = listing else {
+        return vec![
+            MenuItem::new("モデル一覧を取得できません")
+                .key(format!("{key}-missing"))
+                .description("ノードの接続を確認してください")
+                .disabled(true),
+        ];
+    };
+    if let Some(status) = models.status_line() {
+        return vec![
+            MenuItem::new(status)
+                .key(format!("{key}-status"))
+                .danger(matches!(models, NodeModelsState::Failed(_)))
+                .disabled(true),
+        ];
+    }
+    let listing = models.loaded().expect("status_line was None");
+    listing
+        .models
+        .iter()
+        .map(|model| {
+            let value = format!("{}/{}", model.provider, model.id);
+            // A menu is as wide as its widest row, so the rows carry words
+            // of bounded length: the name, and the id cut to a reading width
+            // (the whole id is the row's accessible name).
+            let item = MenuItem::new(crate::model::truncate(&model.name, MENU_TEXT))
+                .key(format!("{key}-{value}"))
+                .a11y_label(format!("{} ({value})", model.name))
+                .checked(current == Some(value.as_str()));
+            if models.is_selectable(model) {
+                let pick = on_pick.clone();
+                item.description(crate::model::truncate(
+                    &format!("{value} · {scope}"),
+                    MENU_TEXT,
+                ))
+                .on_select(move |s: &mut AppState| pick(s, value.clone()))
+            } else {
+                item.description(crate::model::truncate(
+                    &format!("{value} · 認証が未設定"),
+                    MENU_TEXT,
+                ))
+                .disabled(true)
+            }
+        })
+        .collect()
+}
+
+/// What a model menu does with the provider/model a row picked.
+pub type OnPick = std::rc::Rc<dyn Fn(&mut AppState, String)>;
+
+/// The characters a model menu row shows of a name or an id before it is cut:
+/// about the menu's 300pt at the small type.
+const MENU_TEXT: usize = 52;
+
+/// The pickers above the box. Their fill shows only on hover and while open,
+/// so at rest what lines up is their content: the folder icon stands over the
+/// box's `+`, the trigger's own inset pulled back out to the box's edge.
 fn toolbar(state: &AppState, composer: &NewSessionComposer, k: &Kit, layer: &mut Vec<El>) -> El {
     row()
         .key("composer-toolbar")
         .w_full()
+        .pl(BOX_INSET - TRIGGER_INSET)
         .gap(space::S2)
         .center_y()
         .child(project_picker(state, composer, k, layer))
         .child(node_picker(state, composer, k, layer))
-        .child(spacer())
+}
+
+/// A picker trigger's inner inset, the room its hover fill takes.
+const TRIGGER_INSET: f32 = space::S3;
+
+/// A picker trigger over the box: a lead mark, the current choice cut short
+/// when the lane is narrow, and a chevron.
+fn picker_trigger(
+    key: &str,
+    label: &str,
+    lead: El,
+    ink: rune::Color,
+    open: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+    k: &Kit,
+) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .h(size::ROW)
+        .px(TRIGGER_INSET)
+        .gap(space::S2)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .radius(radius::R1)
+        .fill(if open { k.c.pressed } else { k.c.page })
+        .hover_fill(if open { k.c.pressed } else { k.c.hover })
+        .on_press(on_press)
+        .child(lead)
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui)
+                .color(ink)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.text_faint))
 }
 
 fn project_picker(
@@ -151,21 +369,15 @@ fn project_picker(
     };
 
     let open = composer.project_menu_open;
-    let trigger = row()
-        .key("composer-project-trigger")
-        .role("button")
-        .label(format!("プロジェクト: {label}"))
-        .h(size::ROW)
-        .px(space::S3)
-        .gap(space::S2)
-        .center_y()
-        .radius(radius::R1)
-        .fill(if open { k.c.pressed } else { k.c.page })
-        .hover_fill(if open { k.c.pressed } else { k.c.hover })
-        .on_press(|s: &mut AppState| s.toggle_composer_project_menu())
-        .child(rune::icon(&icons::FOLDER, 13.0).color(k.c.text_muted))
-        .child(text(label).font(k.ty.ui).color(k.c.text_base))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.text_faint));
+    let trigger = picker_trigger(
+        "composer-project-trigger",
+        &label,
+        rune::icon(&icons::FOLDER, 13.0).color(k.c.text_muted),
+        k.c.text_base,
+        open,
+        |s: &mut AppState| s.toggle_composer_project_menu(),
+        k,
+    );
 
     let mut menu = Menu::new("composer-project-menu")
         .label("プロジェクトを選択")
@@ -230,7 +442,9 @@ fn project_picker(
             .on_select_tx(|s: &mut AppState, tx| s.choose_composer_path(tx)),
     );
 
-    menu.build(k, layer)
+    // The menu wraps its trigger in an anchor of its own; that wrapper is
+    // what the bar lays out, so it is the one that has to give way.
+    menu.build(k, layer).shrink().min_w(0.0)
 }
 
 fn node_picker(
@@ -246,29 +460,23 @@ fn node_picker(
     };
 
     let open = composer.node_menu_open;
-    let trigger = row()
-        .key("composer-node-trigger")
-        .role("button")
-        .label(format!("ノード: {label}"))
-        .h(size::ROW)
-        .px(space::S3)
-        .gap(space::S2)
-        .center_y()
-        .radius(radius::R1)
-        .fill(if open { k.c.pressed } else { k.c.page })
-        .hover_fill(if open { k.c.pressed } else { k.c.hover })
-        .on_press(|s: &mut AppState| s.toggle_composer_node_menu())
-        .child(dot(if online {
+    let trigger = picker_trigger(
+        "composer-node-trigger",
+        &label,
+        dot(if online {
             k.c.success.fg
         } else {
             k.c.text_faint
-        }))
-        .child(text(label).font(k.ty.ui).color(if online {
+        }),
+        if online {
             k.c.text_base
         } else {
             k.c.text_muted
-        }))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.text_faint));
+        },
+        open,
+        |s: &mut AppState| s.toggle_composer_node_menu(),
+        k,
+    );
 
     let mut menu = Menu::new("composer-node-menu")
         .label("ノードを選択")
@@ -306,7 +514,9 @@ fn node_picker(
         }
     }
 
-    menu.build(k, layer)
+    // The menu wraps its trigger in an anchor of its own; that wrapper is
+    // what the bar lays out, so it is the one that has to give way.
+    menu.build(k, layer).shrink().min_w(0.0)
 }
 
 fn composer_box(
@@ -319,7 +529,7 @@ fn composer_box(
     let enabled =
         can_send && (!state.draft.text.trim().is_empty() || !state.attachments.is_empty());
 
-    let send_button = if composer.creating {
+    let send = if composer.creating {
         row()
             .key("composer-send-button")
             .h(26.0)
@@ -331,64 +541,35 @@ fn composer_box(
             .child(spinner(k))
             .child(text("作成中…").font(k.ty.small).color(k.c.text_muted))
     } else {
-        row()
-            .key("composer-send-button")
-            .role("button")
-            .label("送信")
-            .w(26.0)
-            .h(26.0)
-            .center()
-            .radius(13.0)
-            .fill(if can_send {
-                k.c.bg_accent
-            } else {
-                k.c.border_base
-            })
-            .opacity(if enabled || !can_send { 1.0 } else { 0.85 })
-            .hit()
-            .disabled(!enabled)
-            .on_press_tx(|s: &mut AppState, tx| s.send_composer(tx))
-            .child(rune::icon(&icons::ARROW_UP, 14.0).color(k.c.text_contrast))
+        send_button(
+            "composer-send-button",
+            can_send,
+            enabled,
+            |s: &mut AppState, tx| s.send_composer(tx),
+            k,
+        )
     };
 
-    col()
-        .key("composer-send")
-        .w_full()
-        .py(space::S3 + size::HAIRLINE)
-        .px(space::S4 + size::HAIRLINE)
-        .gap(space::S2)
-        .radius(radius::R2)
-        .fill(k.c.layer_01)
-        .border(size::HAIRLINE, k.c.border_base)
-        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
-        .on_key_preview(AppState::slash_key)
-        .child(
-            TextArea::new(&state.draft)
-                .plain()
-                .auto_grow(3, 10)
-                .width(None)
-                .label("Message")
-                .placeholder("指示を入力…")
-                .on_edit(|s: &mut AppState| &mut s.draft)
-                .on_input_paste(|s: &mut AppState, content, _tx| s.paste_clipboard(content))
-                .on_submit(|s: &mut AppState, tx| s.send_composer(tx))
-                .build(k)
-                .key("composer-draft")
-                .min_h(76.0),
-        )
-        .child(attachment_row(state, k))
-        .child(
-            row()
-                .w_full()
-                .h(26.0)
-                .gap(space::S3)
-                .center_y()
-                .child(attach_button(state, k))
-                .child(model_picker(state, composer, k, layer))
-                .child(spacer())
-                .child(voice_button(state, k))
-                .child(send_button),
-        )
+    let input = TextArea::new(&state.draft)
+        .plain()
+        .auto_grow(3, 10)
+        .width(None)
+        .label("Message")
+        .placeholder("指示を入力…")
+        .on_edit(|s: &mut AppState| &mut s.draft)
+        .on_input_paste(|s: &mut AppState, content, _tx| s.paste_clipboard(content))
+        .on_submit(|s: &mut AppState, tx| s.send_composer(tx))
+        .build(k)
+        .key("composer-draft")
+        .min_h(76.0);
+    message_box(
+        state,
+        "composer-send",
+        input,
+        model_picker(state, composer, k, layer),
+        send,
+        k,
+    )
 }
 
 /// The new session's model picker, next to the send button: the model the
@@ -402,18 +583,18 @@ fn model_picker(
     k: &Kit,
     layer: &mut Vec<El>,
 ) -> El {
-    let Some(node_id) = composer.node_id.as_deref() else {
-        return text("モデル: ノード未選択")
-            .font(k.ty.small)
-            .color(k.c.text_faint);
+    let node = composer.node_id.as_deref().and_then(|id| state.node(id));
+    let Some(node) = node else {
+        return model_trigger(
+            "composer-model-trigger",
+            "ノード未選択",
+            false,
+            false,
+            |_: &mut AppState| {},
+            k,
+        );
     };
-    let Some(node) = state.node(node_id) else {
-        return text("モデル: ノード未選択")
-            .font(k.ty.small)
-            .color(k.c.text_faint);
-    };
-
-    let listing = state.node_models_of(node_id);
+    let listing = state.node_models_of(&node.node_id);
     let label = match (&composer.model, listing) {
         (Some(model), _) => model.clone(),
         (None, Some(NodeModelsState::Loaded(listing))) => match listing.default_reference() {
@@ -422,179 +603,121 @@ fn model_picker(
         },
         (None, _) => "デフォルト".to_owned(),
     };
-
     let open = composer.model_menu_open && node.online;
-    let trigger = row()
-        .key("composer-model-trigger")
-        .role("button")
-        .label(format!("モデル: {label}"))
-        .h(20.0)
-        .px(space::S2)
-        .gap(space::S1)
-        .center_y()
-        .radius(radius::R1)
-        .fill(if open { k.c.pressed } else { k.c.layer_01 })
-        .hover_fill(if open { k.c.pressed } else { k.c.hover })
-        .hit()
-        .disabled(!node.online || !state.ws_ready())
-        .on_press(|s: &mut AppState| s.toggle_composer_model_menu())
-        .child(text(label).font(k.ty.small).color(if node.online {
-            k.c.text_base
-        } else {
-            k.c.text_faint
-        }))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.text_faint));
+    let trigger = model_trigger(
+        "composer-model-trigger",
+        &label,
+        open,
+        node.online && state.ws_ready(),
+        |s: &mut AppState| s.toggle_composer_model_menu(),
+        k,
+    );
 
     let mut menu = Menu::new("composer-model-menu")
         .label("初回ターンのモデルを選択")
         .trigger(trigger)
         .placement(Placement::TopStart)
-        .min_width(300.0)
+        .min_width(MODEL_MENU_WIDTH)
         .open(open)
         .on_close(|s: &mut AppState| s.close_composer_menus());
-
-    match listing {
-        None => {
-            menu = menu.item(
-                MenuItem::new("モデル一覧を取得できません")
-                    .key("composer-model-missing")
-                    .description("ノードの接続を確認してください")
-                    .disabled(true),
-            );
-        }
-        Some(models) => {
-            // The one status line the listing states (loading, failed, empty);
-            // a pickable listing falls through to the choices.
-            if let Some(status) = models.status_line() {
-                let failed = matches!(models, NodeModelsState::Failed(_));
-                let mut item = MenuItem::new(status.clone())
-                    .key("composer-model-status")
-                    .disabled(true);
-                if failed {
-                    item = item.danger(true);
-                }
-                menu = menu.item(item);
-                if !matches!(models, NodeModelsState::Loading) {
-                    return menu.build(k, layer);
-                }
-                return menu.build(k, layer);
-            }
-            let listing = models.loaded().expect("status_line was None");
-            // The node default is the value an absent choice means.
-            menu = menu.item(
+    // The node default is the value an absent choice means; it is offered
+    // only when there is a list to choose from at all.
+    if listing.is_some_and(|models| models.status_line().is_none()) {
+        menu = menu
+            .item(
                 MenuItem::new("ノードのデフォルトに従う")
                     .key("composer-model-default")
                     .description("ノード設定の既定モデルで開始")
                     .checked(composer.model.is_none())
                     .on_select(|s: &mut AppState| s.set_composer_model(None)),
-            );
-            menu = menu.separator();
-            for model in &listing.models {
-                let value = format!("{}/{}", model.provider, model.id);
-                let on = models.is_selectable(model);
-                let current = composer.model.as_deref() == Some(value.as_str());
-                let mut item = MenuItem::new(model.name.clone())
-                    .key(format!("composer-model-{value}"))
-                    .description(format!("{value} · 初回ターンのみに適用"))
-                    .checked(current);
-                if on {
-                    let picked = value.clone();
-                    item = item.on_select(move |s: &mut AppState| {
-                        s.set_composer_model(Some(picked.clone()))
-                    });
-                } else {
-                    item = item
-                        .description(format!("{value} · 認証が未設定"))
-                        .disabled(true);
-                }
-                menu = menu.item(item);
-            }
-        }
+            )
+            .separator();
     }
-
-    menu.build(k, layer)
+    for item in model_items(
+        "composer-model",
+        listing,
+        composer.model.as_deref(),
+        "初回ターンのみに適用",
+        std::rc::Rc::new(|s: &mut AppState, value: String| s.set_composer_model(Some(value))),
+    ) {
+        menu = menu.item(item);
+    }
+    // The menu wraps its trigger in an anchor of its own; that wrapper is
+    // what the bar lays out, so it is the one that has to give way.
+    menu.build(k, layer).shrink().min_w(0.0)
 }
 
-/// The model list under the chat composer: one row per model the owning node
-/// reported, with the session's current selection checked. A press switches
-/// the session's model; the switch rides the standard `session/
-/// set_config_option`, so the change lands in the record like any other.
-pub fn chat_model_list(state: &AppState, k: &Kit) -> El {
-    let mut list = col()
-        .key("model-picker")
-        .w_full()
-        .pt(space::S1)
-        .gap(0.0)
-        .max_h(240.0);
-    let listing = state
-        .model_picker_node()
-        .and_then(|node_id| state.node_models_of(&node_id));
-    match listing {
-        None => {
-            list = list.child(
-                text("このセッションのノードが分かりません")
-                    .font(k.ty.small)
-                    .color(k.c.danger.fg),
-            );
-        }
-        Some(models) => {
-            if let Some(status) = models.status_line() {
-                let failed = matches!(models, NodeModelsState::Failed(_));
-                list = list.child(
-                    text(status)
-                        .font(k.ty.small)
-                        .color(if failed {
-                            k.c.danger.fg
-                        } else {
-                            k.c.text_muted
-                        })
-                        .wrap_anywhere(),
-                );
+/// The width the model menus open at: wide enough for a provider/model id on
+/// its description line.
+const MODEL_MENU_WIDTH: f32 = 300.0;
+
+/// The chat composer's model picker: the session's model, and a menu of the
+/// owning node's models over the box. A press switches the session's model;
+/// the switch rides the standard `session/set_config_option`, so the change
+/// lands in the record like any other. While a turn runs the node would
+/// refuse it, so the trigger is disabled. Reopening re-reads the list, so a
+/// credential added meanwhile shows without a restart.
+pub fn chat_model_picker(
+    state: &AppState,
+    data: &crate::model::SessionData,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let model = data
+        .model
+        .clone()
+        .unwrap_or_else(|| "モデル不明".to_owned());
+    let session_id = data.summary.session_id.clone();
+    let open = state.model_picker_open.as_deref() == Some(session_id.as_str());
+    let enabled = !data.is_running() && !data.closed && state.ws_ready();
+    let toggle = session_id.clone();
+    let trigger = model_trigger(
+        "model-picker-button",
+        &model,
+        open,
+        enabled,
+        move |s: &mut AppState| {
+            if s.model_picker_open.as_deref() == Some(toggle.as_str()) {
+                s.model_picker_open = None;
             } else {
-                let listing = models.loaded().expect("status_line was None");
-                for model in &listing.models {
-                    let value = format!("{}/{}", model.provider, model.id);
-                    let on = models.is_selectable(model);
-                    list = list.child(
-                        row()
-                            .key(format!("model-picker:{}", value))
-                            .role("button")
-                            .label(format!("モデル {value}"))
-                            .w_full()
-                            .h(size::ROW)
-                            .px(space::S3)
-                            .gap(space::S2)
-                            .center_y()
-                            .radius(radius::R1)
-                            .hover_fill(k.c.hover)
-                            .hit()
-                            .disabled(!on)
-                            .on_press(move |s: &mut AppState| {
-                                s.set_session_model(value.clone());
-                            })
-                            .child(text(model.name.clone()).font(k.ty.ui).color(if on {
-                                k.c.text_base
-                            } else {
-                                k.c.text_faint
-                            }))
-                            .child(spacer())
-                            .child(
-                                text(model.provider.clone())
-                                    .font(k.ty.small)
-                                    .color(k.c.text_faint),
-                            ),
-                    );
+                s.model_picker_open = Some(toggle.clone());
+                if let Some(node_id) = s.model_picker_node() {
+                    s.request_node_models(node_id);
                 }
             }
-        }
+        },
+        k,
+    );
+    let listing = state.node_models_of(&data.summary.node_id);
+    let mut menu = Menu::new("model-picker")
+        .label("このセッションのモデルを選択")
+        .trigger(trigger)
+        .placement(Placement::TopStart)
+        .min_width(MODEL_MENU_WIDTH)
+        .open(open && enabled)
+        .on_close(|s: &mut AppState| s.model_picker_open = None);
+    for item in model_items(
+        "model-picker",
+        listing,
+        data.model.as_deref(),
+        "このセッションに適用",
+        std::rc::Rc::new(|s: &mut AppState, value: String| s.set_session_model(value)),
+    ) {
+        menu = menu.item(item);
     }
-    list
+    // The menu wraps its trigger in an anchor of its own; that wrapper is
+    // what the bar lays out, so it is the one that has to give way.
+    menu.build(k, layer).shrink().min_w(0.0)
 }
 
 /// The files the next prompt will carry, as chips the user can take back off.
 /// This is the visible half of `@path`: the prompt itself gets Pi's own
-/// `<file name="…">` block or an image block.
-pub fn attachment_row(state: &AppState, k: &Kit) -> El {
+/// `<file name="…">` block or an image block. Nothing is drawn when there is
+/// nothing attached, so the box keeps its own spacing.
+pub fn attachment_row(state: &AppState, k: &Kit) -> Option<El> {
+    if state.attachments.is_empty() {
+        return None;
+    }
     let mut chips = row()
         .key("composer-attachments")
         .w_full()
@@ -605,9 +728,13 @@ pub fn attachment_row(state: &AppState, k: &Kit) -> El {
             row()
                 .key(format!("attachment-{index}"))
                 .h(22.0)
-                .px(space::S2)
+                .pl(space::S2)
+                .pr(space::S1)
                 .gap(space::S1)
                 .center_y()
+                .shrink()
+                .min_w(0.0)
+                .max_w(ATTACHMENT_MAX)
                 .radius(radius::R1)
                 .fill(k.c.layer_03)
                 .child(rune::icon(&icons::PAPERCLIP, 11.0).color(k.c.text_muted))
@@ -615,6 +742,8 @@ pub fn attachment_row(state: &AppState, k: &Kit) -> El {
                     text(attachment.name.clone())
                         .font(k.ty.small)
                         .color(k.c.text_base)
+                        .shrink()
+                        .min_w(0.0)
                         .truncate(),
                 )
                 .child(
@@ -624,6 +753,7 @@ pub fn attachment_row(state: &AppState, k: &Kit) -> El {
                         .label(format!("{} を外す", attachment.name))
                         .w(16.0)
                         .h(16.0)
+                        .min_w(16.0)
                         .center()
                         .radius(radius::R1)
                         .hover_fill(k.c.hover)
@@ -633,19 +763,23 @@ pub fn attachment_row(state: &AppState, k: &Kit) -> El {
                 ),
         );
     }
-    chips
+    Some(chips)
 }
+
+/// A chip never takes more than this, so one long file name cannot push the
+/// others out of the row.
+const ATTACHMENT_MAX: f32 = 240.0;
 
 /// The microphone beside the attach button. Its shape says what a press will
 /// do: start listening, stop, or wait for the model; it is absent only when
 /// the person turned voice input off.
-pub fn voice_button(state: &AppState, k: &Kit) -> El {
+pub fn voice_button(state: &AppState, k: &Kit) -> Option<El> {
     if !state.settings.voice_enabled {
-        return rune::el().w(0.0).h(0.0);
+        return None;
     }
     let closed = state.screen == crate::app::Screen::Session
         && state.selected_data().is_some_and(|data| data.closed);
-    match state.voice_ui.status {
+    Some(match state.voice_ui.status {
         crate::voice::Status::Recording => row()
             .key("voice-button")
             .gap(space::S2)
@@ -705,7 +839,7 @@ pub fn voice_button(state: &AppState, k: &Kit) -> El {
             } else {
                 k.c.text_muted
             })),
-    }
+    })
 }
 
 /// One line under the composer for the state a person needs to know: what the
@@ -752,13 +886,7 @@ pub fn voice_status_line(state: &AppState, k: &Kit) -> Option<El> {
             }
         }
     };
-    Some(
-        row()
-            .key("voice-status")
-            .w_full()
-            .px(space::S2)
-            .child(text(message).font(k.ty.small).color(color).wrap_anywhere()),
-    )
+    Some(composer_note("voice-status", &message, color, k))
 }
 
 /// The `+` button that sits immediately left of the model picker.
@@ -781,38 +909,43 @@ pub fn attach_button(state: &AppState, k: &Kit) -> El {
 /// The slash-command menu while the first line names a command. Pi's built-in
 /// terminal commands are not here; these are the extension commands, prompt
 /// templates and skills `prompt` itself accepts.
+///
+/// It sits over the box it completes and never grows past a third of the
+/// window: a long list scrolls, the keyboard's row kept in view. Rows are
+/// inset as the box's own contents are, so the command starts over the text.
 pub fn slash_menu(state: &AppState, k: &Kit) -> Option<El> {
     state.slash_prefix()?;
     let candidates = state.slash_candidates();
     let selected = state.slash_selected();
-    let mut menu = col()
-        .key("slash-menu")
+    let head = row()
         .w_full()
-        .gap(0.0)
-        .radius(radius::R2)
-        .fill(k.c.layer_02)
-        .border(size::HAIRLINE, k.c.border_base)
+        .h(24.0)
+        .px(BOX_INSET)
+        .gap(space::S3)
+        .center_y()
+        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.border_muted)
         .child(
-            row()
-                .w_full()
-                .h(24.0)
-                .px(space::S3)
-                .gap(space::S2)
-                .center_y()
-                .child(text("/ コマンド").font(k.ty.small).color(k.c.text_faint))
-                .child(spacer())
-                .child(
-                    text("↑↓ 選択 · Tab/Enter 決定 · Esc 閉じる")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                ),
+            text("/ コマンド")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .min_w(0.0),
+        )
+        .child(spacer())
+        .child(
+            text("↑↓ 選択 · Tab/Enter 決定 · Esc 閉じる")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         );
+    let mut list = col().key("slash-rows").w_full().gap(0.0);
     if candidates.is_empty() {
         let loaded = state
             .selected_data()
             .is_some_and(|data| data.commands_loaded);
-        menu = menu.child(
-            row().w_full().h(size::ROW).px(space::S3).center_y().child(
+        list = list.child(
+            row().w_full().h(size::ROW).px(BOX_INSET).center_y().child(
                 text(if loaded {
                     "一致するコマンドがありません".to_owned()
                 } else {
@@ -820,10 +953,12 @@ pub fn slash_menu(state: &AppState, k: &Kit) -> Option<El> {
                         .to_owned()
                 })
                 .font(k.ty.small)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
             ),
         );
-        return Some(menu);
     }
     for (index, command) in candidates.iter().enumerate() {
         let name = command.name.clone();
@@ -833,8 +968,8 @@ pub fn slash_menu(state: &AppState, k: &Kit) -> Option<El> {
             .label(format!("/{} {}", command.name, command.description))
             .w_full()
             .h(size::ROW)
-            .px(space::S3)
-            .gap(space::S2)
+            .px(BOX_INSET)
+            .gap(space::S3)
             .center_y()
             .fill(if index == selected {
                 k.c.pressed
@@ -847,7 +982,10 @@ pub fn slash_menu(state: &AppState, k: &Kit) -> Option<El> {
             .child(
                 text(format!("/{}", command.name))
                     .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
+                    .color(k.c.text_base)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
             )
             .child(spacer());
         if !command.description.is_empty() {
@@ -855,13 +993,38 @@ pub fn slash_menu(state: &AppState, k: &Kit) -> Option<El> {
                 text(command.description.clone())
                     .font(k.ty.small)
                     .color(k.c.text_muted)
+                    .shrink()
+                    .min_w(0.0)
                     .truncate(),
             );
         }
         if let Some(source) = command.source_label() {
             item = item.child(text(source).font(k.ty.small).color(k.c.text_faint));
         }
-        menu = menu.child(item);
+        list = list.child(item);
     }
-    Some(menu)
+    Some(
+        col()
+            .key("slash-menu")
+            .w_full()
+            .max_h(SLASH_MENU_MAX)
+            .clip_rounded(radius::R2)
+            .radius(radius::R2)
+            .fill(k.c.layer_02)
+            .border(size::HAIRLINE, k.c.border_base)
+            .child(head)
+            .child(
+                col()
+                    .key("slash-scroll")
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(list),
+            ),
+    )
 }
+
+/// The slash menu's ceiling: the header and eight rows. Past that the list
+/// scrolls, so the transcript above keeps its room.
+const SLASH_MENU_MAX: f32 = 24.0 + size::ROW * 8.0 + size::HAIRLINE * 2.0;

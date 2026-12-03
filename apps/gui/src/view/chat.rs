@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, spacer, text};
+use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, Kit, Markdown, MarkdownStyle, TextArea};
 
 use crate::app::AppState;
@@ -18,7 +18,7 @@ use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
 use crate::view::widgets::{Tone, badge, call_duration, evidence_chips, short_duration};
 
-pub fn body(state: &AppState, k: &Kit) -> El {
+pub fn body(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
     col()
         .key("chat")
         .w_full()
@@ -26,7 +26,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
         .child(transcript(state, k))
-        .child(composer(state, k))
+        .child(composer(state, k, layer))
         .child(under(state, k))
 }
 
@@ -64,23 +64,19 @@ fn transcript(state: &AppState, k: &Kit) -> El {
     // over the blank beside the column scrolls the transcript, as one over the
     // column itself does. The pane holds no presses; `.hit()` is only what lets
     // a wheel chain start here and `wheel_scrolls` name where it goes.
-    row()
-        .key("chat-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .hit()
-        .wheel_scrolls("chat-column")
-        .justify_center()
-        .child(rail(state, k, -1.0))
-        .child(
-            col()
-                .key("chat-column")
-                .w(state.chat_width)
-                .min_h(0.0)
-                .py(space::S5)
-                .scroll(ScrollSpec::stick_bottom())
-                .child(
+    reading_lane(
+        "chat-body",
+        state,
+        k,
+        // The 16 above the first row and below the last belong to the
+        // scrolled content, so the transcript scrolled to its end stops 16
+        // short of the composer rather than touching it.
+        col()
+            .key("chat-column")
+            .min_h(0.0)
+            .scroll(ScrollSpec::stick_bottom())
+            .child(
+                col().w_full().py(space::S5).child(
                     col()
                         .key("chat-rows")
                         .w_full()
@@ -93,18 +89,49 @@ fn transcript(state: &AppState, k: &Kit) -> El {
                         )
                         .virtual_rows_version(version),
                 ),
-        )
-        .child(rail(state, k, 1.0))
+            ),
+        true,
+    )
+    .min_h(0.0)
+    .grow(1.0)
+    .hit()
+    .wheel_scrolls("chat-column")
+}
+
+/// The reading lane: the column between its two drag rails, centred in the
+/// pane. The column is as wide as the person set it, and narrower when the
+/// window cannot give it that much; it never runs past the rails. Everything
+/// that lines up with the transcript (the composer, the line under it, the
+/// empty states) is laid out in this same lane, so its edges are the column's
+/// edges whatever the window's width.
+pub fn reading_lane(key: &str, state: &AppState, k: &Kit, column: El, rails: bool) -> El {
+    let side = measure::GRIP + measure::GRIP_OFFSET * 2.0;
+    let edge = |direction: f32| {
+        if rails {
+            rail(k, direction)
+        } else {
+            el().w(side).min_w(side)
+        }
+    };
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .justify_center()
+        .child(edge(-1.0))
+        .child(column.grow(1.0).shrink().min_w(0.0).max_w(state.chat_width))
+        .child(edge(1.0))
 }
 
 /// The drag rail: 6 points wide, 16 points outside the column, with the 2×36
 /// bar the design draws only while the pointer is on it.
-fn rail(state: &AppState, k: &Kit, direction: f32) -> El {
-    let _ = state;
+fn rail(k: &Kit, direction: f32) -> El {
     let side = if direction < 0.0 { "left" } else { "right" };
+    let width = measure::GRIP + measure::GRIP_OFFSET * 2.0;
     col()
         .key(format!("rail-{side}"))
-        .w(measure::GRIP + measure::GRIP_OFFSET * 2.0)
+        .w(width)
+        .min_w(width)
+        .self_stretch()
         .center()
         .hit()
         .hover_group()
@@ -439,11 +466,11 @@ fn tool_line(
             .action
             .clone()
             .unwrap_or_else(|| guard.tool_name.clone());
-        let line = |value: String, font: rune::TextStyle| {
-            text(value)
-                .font(font.lh(size::KV_LINE))
-                .color(k.c.text_base)
-        };
+        // One sentence with the action set in mono inside it, so a reason
+        // that runs onto a second line starts that line at the rail, as
+        // prose does.
+        let lead = "guard: ";
+        let sentence = format!("{lead}{action} は{}（{}）", guard.detail, guard.mode);
         let rail = row()
             .grow(1.0)
             .min_w(0.0)
@@ -452,14 +479,15 @@ fn tool_line(
             .fill(color::guard_fill())
             .py(space::S2)
             .px(space::S3)
-            .child(line("guard: ".to_owned(), k.ty.text_xsmall))
-            .child(line(action, k.ty.mono))
             .child(
-                line(
-                    format!(" は{}（{}）", guard.detail, guard.mode),
-                    k.ty.text_xsmall,
+                rune::rich(
+                    sentence,
+                    vec![rune::Span::new(lead.len(), lead.len() + action.len()).mono()],
                 )
+                .font(k.ty.text_xsmall.lh(size::KV_LINE))
+                .color(k.c.text_base)
                 .grow(1.0)
+                .min_w(0.0)
                 .wrap_anywhere(),
             );
         block = block.child(
@@ -759,41 +787,27 @@ fn dashed_rule(k: &Kit) -> El {
         .border_dash(3.0, 3.0)
 }
 
-fn composer(state: &AppState, k: &Kit) -> El {
+fn composer(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(data) = state.selected_data() else {
         return el().h(0.0);
     };
     let running = data.is_running();
     let closed = data.closed;
     let can_send = !closed && state.ws_ready();
-    let button = if running {
+    let send = if running {
         Button::new("停止")
             .variant(ButtonVariant::Danger)
             .on_press(|s: &mut AppState| s.cancel_turn())
             .build(k)
+            .key("stop")
     } else {
-        // The drawing's `.send`: a 26pt accent circle with a white arrow. It
-        // stays the same shape when there is nothing to send, only dimmer; a
-        // session that can take nothing at all greys it out.
-        let enabled = can_send && !state.draft.text.trim().is_empty();
-        row()
-            .key("send")
-            .role("button")
-            .label("送信")
-            .w(26.0)
-            .h(26.0)
-            .center()
-            .radius(13.0)
-            .fill(if can_send {
-                k.c.bg_accent
-            } else {
-                k.c.border_base
-            })
-            .opacity(if enabled || !can_send { 1.0 } else { 0.85 })
-            .hit()
-            .disabled(!enabled)
-            .on_press_tx(|s: &mut AppState, tx| s.send_current(tx))
-            .child(rune::icon(&icons::ARROW_UP, 14.0).color(k.c.text_contrast))
+        crate::view::composer::send_button(
+            "send",
+            can_send,
+            can_send && !state.draft.text.trim().is_empty(),
+            |s: &mut AppState, tx| s.send_current(tx),
+            k,
+        )
     };
     let placeholder = if closed {
         "このセッションは終了済みです"
@@ -802,87 +816,32 @@ fn composer(state: &AppState, k: &Kit) -> El {
     } else {
         "指示を入力…"
     };
-    // The model the session runs on. Pressing it opens the picker; the list
-    // comes from the owning node's `_hub/nodes.models`, and a switch rides the
-    // standard `session/set_config_option`. While a turn runs, the node would
-    // refuse it, so the picker does not open.
-    let model = data
-        .model
-        .clone()
-        .unwrap_or_else(|| "モデル不明".to_owned());
-    let session_id = data.summary.session_id.clone();
-    let picker_open = state.model_picker_open.as_deref() == Some(session_id.as_str());
-    let model_button = row()
-        .key("model-picker-button")
-        .role("button")
-        .label("モデルを選択")
-        .gap(space::S1)
-        .center_y()
-        .hit()
-        .disabled(running || closed || !state.ws_ready())
-        .on_press(move |s: &mut AppState| {
-            // Toggle; reopening for the same session re-fetches the list, so a
-            // credential added meanwhile shows without a restart.
-            if s.model_picker_open.as_deref() == Some(session_id.as_str()) {
-                s.model_picker_open = None;
-            } else {
-                s.model_picker_open = Some(session_id.clone());
-                if let Some(node_id) = s.model_picker_node() {
-                    s.request_node_models(node_id);
-                }
-            }
-        })
-        .child(text(model.clone()).font(k.ty.small).color(k.c.text_muted))
-        .child(rune::icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.text_muted));
-
-    let mut box_ = col()
-        .key("composer")
-        .w(state.chat_width)
-        // ox-sizing: border-box with a 1pt border: the padding sits inside it.
-        .py(space::S3 + size::HAIRLINE)
-        .px(space::S4 + size::HAIRLINE)
-        .gap(0.0)
-        .radius(radius::R2)
-        .fill(k.c.layer_01)
-        .border(size::HAIRLINE, k.c.border_base)
-        .on_drop_files(|s: &mut AppState, files, _tx| s.attach_files(files))
-        .on_key_preview(AppState::slash_key)
-        .child(
-            TextArea::new(&state.draft)
-                .plain()
-                .auto_grow(1, 8)
-                .width(None)
-                .label("Message")
-                .placeholder(placeholder)
-                .on_edit(|s: &mut AppState| &mut s.draft)
-                .on_input_paste(|s: &mut AppState, content, _tx| s.paste_clipboard(content))
-                .read_only(closed)
-                .on_submit(|s: &mut AppState, tx| s.send_current(tx))
-                .build(k)
-                .key("composer-input")
-                // The drawing's .ph is a 40pt field above the bar.
-                .min_h(40.0),
-        )
-        .child(crate::view::composer::attachment_row(state, k))
-        .child(
-            row()
-                .w_full()
-                .h(26.0)
-                .gap(space::S3)
-                .center_y()
-                .child(crate::view::composer::attach_button(state, k))
-                .child(model_button)
-                .child(spacer())
-                .child(crate::view::composer::voice_button(state, k))
-                .child(button),
-        );
-    if picker_open {
-        box_ = box_.child(crate::view::composer::chat_model_list(state, k));
-    }
+    let input = TextArea::new(&state.draft)
+        .plain()
+        .auto_grow(1, 8)
+        .width(None)
+        .label("Message")
+        .placeholder(placeholder)
+        .on_edit(|s: &mut AppState| &mut s.draft)
+        .on_input_paste(|s: &mut AppState, content, _tx| s.paste_clipboard(content))
+        .read_only(closed)
+        .on_submit(|s: &mut AppState, tx| s.send_current(tx))
+        .build(k)
+        .key("composer-input")
+        // The drawing's .ph is a 40pt field above the bar.
+        .min_h(40.0);
+    let box_ = crate::view::composer::message_box(
+        state,
+        "composer",
+        input,
+        crate::view::composer::chat_model_picker(state, data, k, layer),
+        send,
+        k,
+    );
     // A send that could not go says why right under the box it came from,
     // and when the Hub could not pick a node to resume on, offers the ones
     // that are online.
-    let mut column = col().w(state.chat_width).gap(space::S2);
+    let mut column = col().gap(space::S2);
     if let Some(menu) = crate::view::composer::slash_menu(state, k) {
         column = column.child(menu);
     }
@@ -891,92 +850,96 @@ fn composer(state: &AppState, k: &Kit) -> El {
         column = column.child(line);
     }
     if let Some(error) = &state.composer_error {
-        let mut line = row()
-            .key("composer-error")
-            .w_full()
-            .gap(space::S3)
-            .center_y()
-            .flex_wrap()
-            .child(
-                text(error)
-                    .font(k.ty.small)
-                    .color(k.c.danger.fg)
-                    .wrap_anywhere(),
-            );
+        column = column.child(crate::view::composer::composer_note(
+            "composer-error",
+            error,
+            k.c.danger.fg,
+            k,
+        ));
         if state.resume_needs_node {
-            if !state.nodes.iter().any(|node| node.online) {
-                line = line.child(
-                    text("オンラインのノードがありません。pi-node を起動すると、ここで選べます。")
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                );
-            }
-            for node in state.nodes.iter().filter(|node| node.online) {
-                let node_id = node.node_id.clone();
-                line = line.child(
-                    Button::new(format!("{node_id} で再開"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press_tx(move |s: &mut AppState, tx| {
-                            s.resume_selected_on(node_id.clone(), tx)
-                        })
-                        .build(k),
-                );
-            }
+            column = column.child(resume_choices(state, k));
         }
-        column = column.child(line);
     }
     if let Some(notice) = &state.composer_notice {
-        column = column.child(
-            row().key("composer-notice").w_full().px(space::S2).child(
-                text(notice)
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap_anywhere(),
-            ),
+        column = column.child(crate::view::composer::composer_note(
+            "composer-notice",
+            notice,
+            k.c.text_muted,
+            k,
+        ));
+    }
+    reading_lane("composer-lane", state, k, column, false)
+}
+
+/// The online nodes a session could resume on when the Hub could not pick
+/// one, as buttons under the composer's error.
+fn resume_choices(state: &AppState, k: &Kit) -> El {
+    let mut line = row()
+        .key("composer-resume")
+        .w_full()
+        .px(space::S4 + size::HAIRLINE)
+        .gap(space::S2)
+        .center_y()
+        .flex_wrap();
+    if !state.nodes.iter().any(|node| node.online) {
+        return line.child(
+            text("オンラインのノードがありません。pi-node を起動すると、ここで選べます。")
+                .font(k.ty.small.lh(size::KV_LINE))
+                .color(k.c.text_muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
         );
     }
-    row().w_full().px(space::S5).justify_center().child(column)
+    for node in state.nodes.iter().filter(|node| node.online) {
+        let node_id = node.node_id.clone();
+        // A button's label does not shrink, so the name is cut before it
+        // is drawn; the full id rides the help text.
+        line = line.child(
+            Button::new(format!("{} で再開", crate::model::truncate(&node_id, 28)))
+                .help(node_id.clone())
+                .variant(ButtonVariant::Neutral)
+                .on_press_tx(move |s: &mut AppState, tx| s.resume_selected_on(node_id.clone(), tx))
+                .build(k),
+        );
+    }
+    line
 }
 
 /// One line of numbers under the composer, as the design draws it: turns and
-/// steps, tokens and cache, cost.
+/// steps, tokens and cache, cost. It is centred under the composer, so it
+/// stays centred on the column however wide the window is; a narrow column
+/// wraps it onto a second line rather than cutting a number.
 fn under(state: &AppState, k: &Kit) -> El {
     let Some(data) = state.selected_data() else {
         return el().h(0.0);
     };
     let stats = data.stats();
     let turns = stats.usage.turns.max(data.turn as u64);
-    row()
+    let fact = |value: String| {
+        text(value)
+            .font(k.ty.small.lh(size::KV_LINE))
+            .color(k.c.text_faint)
+    };
+    let mut line = row()
         .key("chat-under")
-        .w_full()
         // .under: one 20pt line (the body's), 4 above and 8 below, items 12 apart.
-        .h(size::KV_LINE)
+        .min_h(size::KV_LINE)
         .mt(space::S2)
         .mb(space::S3)
         .center_y()
         .justify_center()
-        .gap(space::S4)
-        .child(
-            text(format!("{turns} ターン · {} ステップ", stats.steps))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .child(if stats.usage.total_tokens > 0 {
-            text(format!(
+        .gaps(0.0, space::S4)
+        .flex_wrap()
+        .child(fact(format!("{turns} ターン · {} ステップ", stats.steps)));
+    if stats.usage.total_tokens > 0 {
+        line = line
+            .child(fact(format!(
                 "{} tok · キャッシュ {}%",
                 stats.usage.short_tokens(),
                 stats.usage.cache_share()
-            ))
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-        } else {
-            el().w(0.0).h(0.0)
-        })
-        .child(if stats.usage.total_tokens > 0 {
-            text(stats.usage.cost())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-        } else {
-            el().w(0.0).h(0.0)
-        })
+            )))
+            .child(fact(stats.usage.cost()));
+    }
+    reading_lane("chat-under-lane", state, k, line, false)
 }
