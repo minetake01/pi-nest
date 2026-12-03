@@ -875,7 +875,10 @@ fn memory_units_table(state: &AppState, k: &Kit) -> El {
         .sum();
     let mut meta = format!("{summary} · 読み取り専用");
     if let Some(ts) = updated {
-        meta = format!("{meta} · 最終更新 {}", crate::view::widgets::local_time(&ts));
+        meta = format!(
+            "{meta} · 最終更新 {}",
+            crate::view::widgets::local_time(&ts)
+        );
     }
     let mut right = vec![muted(meta, k)];
     if history_count > 0 {
