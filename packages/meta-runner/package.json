@@ -15,7 +15,7 @@
   },
   "files": ["dist"],
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
     "@pi-nest/hub-sync": "workspace:*",
     "@pi-nest/memory": "workspace:*",
     "@pi-nest/pi-node": "workspace:*",
