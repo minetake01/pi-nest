@@ -19,7 +19,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "7e4730f0559b16
 chrono = { version = "0.4", features = ["clock"] }
 # Microphone capture (WASAPI/CoreAudio) and 16 kHz resampling for the composer's
 # voice input. Rune's own Recorder records on macOS only.
-cpal = "0.16"
+cpal = "0.18"
 rubato = "0.16"
 # The local ASR runtime is downloaded as a shared library; libloading keeps the
 # C ABI out of the binary's import table until a model is actually used.
