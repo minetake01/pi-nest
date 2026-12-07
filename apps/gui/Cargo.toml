@@ -23,7 +23,7 @@ cpal = "0.16"
 rubato = "0.16"
 # The local ASR runtime is downloaded as a shared library; libloading keeps the
 # C ABI out of the binary's import table until a model is actually used.
-libloading = "0.8"
+libloading = "0.9"
 # Unpacking the pinned transcribe.cpp release archives.
 flate2 = "1"
 tar = "0.4"
