@@ -150,5 +150,5 @@ export type EventKind =
 | `PI_NEST_META_TOKEN` | 必須 | `hub:meta` + `hub:read` トークン |
 | `PI_NEST_META_HARNESS` | `pi` | 使用するハーネス（`pi` / `dsh` / `agy` / `claude` / `custom`） |
 | `PI_NEST_META_MODEL` | - | モデル指定 |
-| `PI_NEST_META_INTERVAL_MS` | `60000` | ポーリング間隔（ms） |
+| `PI_NEST_META_INTERVAL_MS` | `300000` | ポーリング間隔（ms） |
 | `PI_NEST_META_ONLY_WHEN_IDLE` | `true` | Hub にアクティブセッションがないときだけ実行 |
