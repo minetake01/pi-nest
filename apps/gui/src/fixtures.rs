@@ -359,7 +359,7 @@ fn stress(state: &mut AppState) {
         T0,
         "https://example.com/an/extremely/long/url/without/any/spaces/that/must/wrap/anywhere/inside/the/bubble/rather/than/overflow/its/edge/0123456789",
     ));
-    events.push(assistant_event(
+    events.extend(assistant_event(
         session,
         "st-a1",
         long_node,
@@ -393,70 +393,40 @@ fn stress(state: &mut AppState) {
         "error: rejected",
         true,
     ));
-    events.push(event(
+    events.push(permission_event(
         "st-guard",
         session,
         T2,
-        "guard",
-        "guard_decision",
-        json!({
-            "mode": "active",
-            "outcome": "block",
-            "action": "git.push.force",
-            "detail": "人間のレビュー前に force push はできません。保護されたブランチへの強制プッシュは履歴を書き換えるため、レビューを経てから実行してください。",
-            "tool_name": "bash",
-            "tool_call_id": "st-c2",
-            "command": "git push --force-with-lease origin feature/an-extremely-long-branch-name-for-testing-layout"
-        }),
+        "st-c2",
+        "git push --force-with-lease origin feature/an-extremely-long-branch-name-for-testing-layout",
+        "人間のレビュー前に force push はできません。保護されたブランチへの強制プッシュは履歴を書き換えるため、レビューを経てから実行してください。",
         long_node,
         Some("p-long"),
     ));
-    events.push(event(
+    events.push(observer_event(
         "st-proxy",
         session,
         T3,
-        "proxy",
-        "proxy_decision",
-        json!({
-            "mode": "shadow",
-            "stage": 2,
-            "decision": "needs_human",
-            "hook": "turn_end",
-            "summary": "このステップは保護されたブランチの履歴を書き換えます。続行する前に人間の確認が必要です。判断の材料として、直前のレビュー結果と CI の状態を確認してください。",
-            "evidence": [
-                { "event_id": "st-u1", "quote": "とても長いセッションのタイトルで、ヘッダーとサイドバーの両方で省略されることを確認するための文章です。引用も長くなります。" }
-            ],
-            "unit_ids": ["an-extremely-long-memory-unit-identifier-one", "another-memory-unit-identifier-two"],
-            "options": [
-                "レビューを依頼してから force push する（推奨・時間がかかる）",
-                "force push をやめて新しいブランチに push する",
-                "このまま続行する"
-            ]
-        }),
+        "shadow",
+        "ui_only",
+        "このステップは保護されたブランチの履歴を書き換えます。続行する前に人間の確認が必要です。判断の材料として、直前のレビュー結果と CI の状態を確認してください。",
+        &[SteeringEvidence {
+            event_id: "st-u1".to_owned(),
+            quote: "とても長いセッションのタイトルで、ヘッダーとサイドバーの両方で省略されることを確認するための文章です。引用も長くなります。".to_owned(),
+        }],
+        &[
+            "an-extremely-long-memory-unit-identifier-one",
+            "another-memory-unit-identifier-two",
+        ],
+        None,
         long_node,
         Some("p-long"),
     ));
-    events.push(event(
+    events.push(compaction_event(
         "st-compaction",
         session,
         T3,
-        "system",
-        "entry",
-        entry_payload(
-            "st-compaction",
-            None,
-            T3,
-            json!({
-                "type": "compaction",
-                "id": "st-compaction",
-                "timestamp": T3,
-                "summary": "これまでの会話の要約がとても長い場合でも、境界線の中央の文字列は一行に収まり、両側の破線が残る必要があります。",
-                "tokensBefore": 214_000,
-                "tokensAfter": 18_000
-            }),
-            "これまでの会話の要約がとても長い場合でも、境界線の中央の文字列は一行に収まり、両側の破線が残る必要があります。",
-            Vec::new(),
-        ),
+        "これまでの会話の要約がとても長い場合でも、境界線の中央の文字列は一行に収まり、両側の破線が残る必要があります。",
         long_node,
         Some("p-long"),
     ));
@@ -585,27 +555,6 @@ fn event(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn entry_payload(
-    entry_id: &str,
-    parent_id: Option<&str>,
-    ts: &str,
-    entry: Value,
-    text: &str,
-    evidence: Vec<SteeringEvidence>,
-) -> Value {
-    json!({
-        "entry": entry,
-        "blob": null,
-        "text": text,
-        "entry_id": entry_id,
-        "entry_type": "message",
-        "parent_id": parent_id,
-        "timestamp": ts,
-        "evidence": evidence,
-    })
-}
-
 fn user_event(
     session_id: &str,
     event_id: &str,
@@ -613,69 +562,66 @@ fn user_event(
     ts: &str,
     text: &str,
 ) -> CanonicalEvent {
-    let entry = json!({
-        "type": "message",
-        "id": event_id,
-        "parentId": null,
-        "timestamp": ts,
-        "message": { "role": "user", "content": text }
-    });
     event(
         event_id,
         session_id,
         ts,
         "user",
-        "entry",
-        entry_payload(event_id, None, ts, entry, text, Vec::new()),
+        "user_message",
+        json!({ "text": text, "source": "user" }),
         node_id,
         None,
     )
 }
 
+/// What a turn of the agent records, in the order a node writes it: the
+/// thought, the text, then each tool call. `content` is the agent's blocks
+/// (`thinking`, `text`, `toolCall`) so a fixture reads as the turn it stands for;
+/// each block becomes one canonical event. The stop reason is not recorded.
 fn assistant_event(
     session_id: &str,
     event_id: &str,
     node_id: &str,
     ts: &str,
     content: Value,
-    stop_reason: &str,
-) -> CanonicalEvent {
-    let entry = json!({
-        "type": "message",
-        "id": event_id,
-        "parentId": null,
-        "timestamp": ts,
-        "message": {
-            "role": "assistant",
-            "content": content,
-            "stopReason": stop_reason,
-            "usage": {
-                "input": 1200,
-                "output": 340,
-                "cacheRead": 0,
-                "cacheWrite": 0,
-                "totalTokens": 1540,
-                "cost": { "input": 0.01, "output": 0.02, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.03 }
-            }
-        }
-    });
-    event(
-        event_id,
-        session_id,
-        ts,
-        "agent",
-        "entry",
-        entry_payload(event_id, None, ts, entry, "", Vec::new()),
-        node_id,
-        None,
-    )
+    _stop_reason: &str,
+) -> Vec<CanonicalEvent> {
+    let blocks = content.as_array().cloned().unwrap_or_default();
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let id = if index == 0 {
+                event_id.to_owned()
+            } else {
+                format!("{event_id}-{index}")
+            };
+            let (kind, payload) = match block.get("type").and_then(Value::as_str)? {
+                "thinking" => ("thought", json!({ "text": block["thinking"] })),
+                "text" => ("assistant_message", json!({ "text": block["text"] })),
+                "toolCall" => (
+                    "tool_call",
+                    json!({
+                        "tool_call_id": block["id"],
+                        "name": block["name"],
+                        "kind": "other",
+                        "input": block["arguments"]
+                    }),
+                ),
+                _ => return None,
+            };
+            Some(event(
+                &id, session_id, ts, "agent", kind, payload, node_id, None,
+            ))
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn tool_result_event(
     session_id: &str,
     event_id: &str,
-    parent_id: &str,
+    _parent_id: &str,
     node_id: &str,
     ts: &str,
     tool_call_id: &str,
@@ -683,28 +629,111 @@ fn tool_result_event(
     text: &str,
     is_error: bool,
 ) -> CanonicalEvent {
-    let entry = json!({
-        "type": "message",
-        "id": event_id,
-        "parentId": parent_id,
-        "timestamp": ts,
-        "message": {
-            "role": "toolResult",
-            "toolCallId": tool_call_id,
-            "toolName": tool_name,
-            "content": [{ "type": "text", "text": text }],
-            "isError": is_error
-        }
-    });
     event(
         event_id,
         session_id,
         ts,
         "agent",
-        "entry",
-        entry_payload(event_id, Some(parent_id), ts, entry, text, Vec::new()),
+        "tool_result",
+        json!({
+            "tool_call_id": tool_call_id,
+            "name": tool_name,
+            "status": if is_error { "failed" } else { "completed" },
+            "text": text
+        }),
         node_id,
         None,
+    )
+}
+
+/// A compaction boundary, as `CompactionPayload` records it.
+fn compaction_event(
+    event_id: &str,
+    session_id: &str,
+    ts: &str,
+    summary: &str,
+    node_id: &str,
+    project_id: Option<&str>,
+) -> CanonicalEvent {
+    event(
+        event_id,
+        session_id,
+        ts,
+        "system",
+        "compaction",
+        json!({ "summary": summary }),
+        node_id,
+        project_id,
+    )
+}
+
+/// A guard decision on a tool call, as `PermissionPayload` records it. The
+/// gate's rejections are blocks; the call id ties it to the call it stopped.
+#[allow(clippy::too_many_arguments)]
+fn permission_event(
+    event_id: &str,
+    session_id: &str,
+    ts: &str,
+    tool_call_id: &str,
+    command: &str,
+    reason: &str,
+    node_id: &str,
+    project_id: Option<&str>,
+) -> CanonicalEvent {
+    event(
+        event_id,
+        session_id,
+        ts,
+        "gate",
+        "permission",
+        json!({
+            "request_id": tool_call_id,
+            "tool_name": "bash",
+            "title": command,
+            "command": command,
+            "decision": "reject",
+            "decided_by": "gate",
+            "reason": reason
+        }),
+        node_id,
+        project_id,
+    )
+}
+
+/// An observer note, as `ObserverNotePayload` records it.
+#[allow(clippy::too_many_arguments)]
+fn observer_event(
+    event_id: &str,
+    session_id: &str,
+    ts: &str,
+    mode: &str,
+    delivered: &str,
+    content: &str,
+    evidence: &[SteeringEvidence],
+    unit_ids: &[&str],
+    target_event_id: Option<&str>,
+    node_id: &str,
+    project_id: Option<&str>,
+) -> CanonicalEvent {
+    let mut payload = json!({
+        "mode": mode,
+        "delivered": delivered,
+        "content": content,
+        "unit_ids": unit_ids,
+        "evidence": evidence
+    });
+    if let Some(target) = target_event_id {
+        payload["target_event_id"] = json!(target);
+    }
+    event(
+        event_id,
+        session_id,
+        ts,
+        "observer",
+        "observer_note",
+        payload,
+        node_id,
+        project_id,
     )
 }
 
@@ -897,13 +926,11 @@ fn conversation_events(session_id: &str, node_id: &str, cwd: &str) -> Vec<Canoni
         ]),
         "stop",
     );
-    vec![
-        meta_event(session_id, node_id, cwd),
-        user,
-        assistant,
-        result,
-        assistant2,
-    ]
+    let mut events = vec![meta_event(session_id, node_id, cwd), user];
+    events.extend(assistant);
+    events.push(result);
+    events.extend(assistant2);
+    events
 }
 
 fn proxy(state: &mut AppState) {
@@ -925,93 +952,54 @@ fn proxy(state: &mut AppState) {
         T0,
         "既存の方針を確認して、UI の境界を壊さないでください。",
     ));
-    events.push(event(
+    events.push(observer_event(
         "pd-shadow",
         "s-proxy",
         T1,
-        "proxy",
-        "proxy_decision",
-        json!({
-            "mode": "shadow",
-            "stage": 2,
-            "decision": "steer",
-            "hook": "turn_end",
-            "signal": "contradiction",
-            "content": "Hub DB へ直接アクセスしようとしている。ACP/HTTP の境界に戻すべき。",
-            "evidence": evidence,
-            "unit_ids": ["mem-boundary-1"],
-            "reason": "設計原則「単方向依存とホスト非依存」に反する"
-        }),
+        "shadow",
+        "shadow",
+        "Hub DB へ直接アクセスしようとしている。ACP/HTTP の境界に戻すべき。",
+        &evidence,
+        &["mem-boundary-1"],
+        None,
         "node-win",
         Some("p-pinest"),
     ));
-    events.push(event(
+    events.push(observer_event(
         "pd-active",
         "s-proxy",
         T2,
-        "proxy",
-        "proxy_decision",
-        json!({
-            "mode": "active",
-            "stage": 2,
-            "decision": "steer",
-            "hook": "turn_end",
-            "signal": "contradiction",
-            "content": "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。",
-            "evidence": evidence,
-            "unit_ids": ["mem-boundary-1"],
-            "reason": "既存の境界を維持する"
-        }),
+        "active",
+        "steer",
+        "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。",
+        &evidence,
+        &["mem-boundary-1"],
+        None,
         "node-win",
         Some("p-pinest"),
     ));
-    let steer_entry = json!({
-        "type": "message",
-        "id": "steer-a",
-        "parentId": null,
-        "timestamp": T2,
-        "message": { "role": "user", "content": "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。" }
-    });
+    // The steer the observer delivered is recorded as a user message of the
+    // observer's source; the person's own follow-up is an ordinary one.
     events.push(event(
         "steer-a",
         "s-proxy",
         T2,
-        "proxy",
-        "steer",
-        entry_payload(
-            "steer-a",
-            None,
-            T2,
-            steer_entry,
-            "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。",
-            evidence,
-        ),
+        "observer",
+        "user_message",
+        json!({
+            "text": "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。",
+            "source": "observer_steer",
+            "evidence": evidence
+        }),
         "node-win",
         Some("p-pinest"),
     ));
-    let human_steer = json!({
-        "type": "message",
-        "id": "steer-human",
-        "parentId": null,
-        "timestamp": T3,
-        "message": { "role": "user", "content": "いったん shadow の提案だけ残して、active は次回にしてください。" }
-    });
-    events.push(event(
-        "steer-human",
+    events.push(user_event(
         "s-proxy",
-        T3,
-        "user",
-        "steer",
-        entry_payload(
-            "steer-human",
-            None,
-            T3,
-            human_steer,
-            "いったん shadow の提案だけ残して、active は次回にしてください。",
-            Vec::new(),
-        ),
+        "steer-human",
         "node-win",
-        Some("p-pinest"),
+        T3,
+        "いったん shadow の提案だけ残して、active は次回にしてください。",
     ));
     state.install_session(
         node(
@@ -1124,20 +1112,12 @@ fn streaming(state: &mut AppState) {
 }
 
 fn closed(state: &mut AppState) {
-    let mut events = vec![
+    // No canonical event ends a session any more; the scene sets the flag the
+    // read-only view keys on, so that view stays drawn and checked.
+    let events = vec![
         meta_event("s-closed", "node-win", "C:\\work\\pinest"),
         user_event("s-closed", "c-u", "node-win", T0, "終了したセッション"),
     ];
-    events.push(event(
-        "c-end",
-        "s-closed",
-        T4,
-        "system",
-        "session_end",
-        json!({ "reason": "closed" }),
-        "node-win",
-        Some("p-pinest"),
-    ));
     state.install_session(
         node(
             "node-win",
@@ -1158,6 +1138,9 @@ fn closed(state: &mut AppState) {
         &events,
         true,
     );
+    if let Some(data) = state.data.get_mut("s-closed") {
+        data.closed = true;
+    }
 }
 
 fn long(state: &mut AppState) {
@@ -1173,7 +1156,7 @@ fn long(state: &mut AppState) {
             &ts,
             &format!("質問 {index}: 長い履歴のスクロールと日本語の折り返しを確認します。"),
         ));
-        events.push(assistant_event(
+        events.extend(assistant_event(
             "s-long",
             &assistant_id,
             "node-win",
@@ -1222,7 +1205,7 @@ fn trajectory(state: &mut AppState) {
         "リリース前に何を確認すべき？",
     ));
     // Pi records the call (with its arguments) before its result.
-    events.push(assistant_event(
+    events.extend(assistant_event(
         session,
         "t1-call",
         node_id,
@@ -1230,90 +1213,40 @@ fn trajectory(state: &mut AppState) {
         json!([{ "type": "toolCall", "id": "call-guard", "name": "bash", "arguments": { "command": "git push origin main" } }]),
         "toolUse",
     ));
-    events.push(event(
-        "t1-tool",
+    events.push(tool_result_event(
         session,
-        T1,
-        "agent",
-        "entry",
-        entry_payload(
-            "t1-tool",
-            None,
-            T1,
-            json!({
-                "type": "message",
-                "id": "t1-tool",
-                "parentId": "t1-u",
-                "timestamp": T1,
-                "message": {
-                    "role": "toolResult",
-                    "toolCallId": "call-guard",
-                    "toolName": "bash",
-                    "content": [{ "type": "text", "text": "release blocked" }],
-                    "isError": false
-                }
-            }),
-            "release blocked",
-            Vec::new(),
-        ),
+        "t1-tool",
+        "t1-call",
         node_id,
-        None,
+        T1,
+        "call-guard",
+        "bash",
+        "release blocked",
+        true,
     ));
-    events.push(event(
+    events.push(permission_event(
         "t1-guard",
         session,
         T2,
-        "guard",
-        "guard_decision",
-        json!({
-            "mode": "active",
-            "outcome": "block",
-            "action": "git.push",
-            "detail": "人間のレビュー前に release 操作はできません",
-            "tool_name": "bash",
-            "tool_call_id": "call-guard",
-            "command": "git push origin main"
-        }),
+        "call-guard",
+        "git push origin main",
+        "人間のレビュー前に release 操作はできません",
         node_id,
         None,
     ));
-    events.push(event(
+    events.push(observer_event(
         "t1-judge-ok",
         session,
         T2,
-        "proxy",
-        "proxy_decision",
-        json!({
-            "mode": "shadow",
-            "stage": 2,
-            "decision": "silent",
-            "hook": "tool_call",
-            "evidence": [{ "event_id": "t1-u", "quote": "リリース前に何を確認すべき？" }],
-            "unit_ids": ["global-release-checklist"],
-            "summary": "妥当な確認手順",
-            "duration_ms": 1200,
-            "target_event_id": "t1-tool"
-        }),
-        node_id,
-        None,
-    ));
-    events.push(event(
-        "t1-judge-fail",
-        session,
-        T3,
-        "proxy",
-        "proxy_decision",
-        json!({
-            "mode": "shadow",
-            "stage": 1,
-            "decision": "silent",
-            "hook": "turn_end",
-            "evidence": [],
-            "unit_ids": [],
-            "error": "judge returned no JSON object",
-            "duration_ms": 8000,
-            "target_event_id": "t1-tool"
-        }),
+        "shadow",
+        "ui_only",
+        "リリース前チェックリスト: タグ付けの前に CI とレビューを確認する",
+        &[SteeringEvidence {
+            event_id: "t1-u".to_owned(),
+            quote: "リリース前に何を確認すべき？".to_owned(),
+        }],
+        &["global-release-checklist"],
+        Some("t1-call"),
         node_id,
         None,
     ));
@@ -1338,27 +1271,11 @@ fn trajectory(state: &mut AppState) {
         node_id,
         None,
     ));
-    events.push(event(
+    events.push(compaction_event(
         "t1-compaction",
         session,
         T3,
-        "system",
-        "entry",
-        entry_payload(
-            "t1-compaction",
-            None,
-            T3,
-            json!({
-                "type": "compaction",
-                "id": "t1-compaction",
-                "timestamp": T3,
-                "summary": "214k → 18k tok",
-                "tokensBefore": 214_000,
-                "tokensAfter": 18_000
-            }),
-            "214k → 18k tok",
-            Vec::new(),
-        ),
+        "214k → 18k tok",
         node_id,
         None,
     ));
@@ -1410,7 +1327,7 @@ fn trajectory(state: &mut AppState) {
         });
     }
     state.session_tab = crate::app::SessionTab::Trajectory;
-    state.traj_selected = Some("t1-guard:guard".to_owned());
+    state.traj_selected = Some("t1-guard:permission".to_owned());
 }
 
 fn util_user_event(session_id: &str, node_id: &str, ts: &str) -> CanonicalEvent {
@@ -1644,32 +1561,6 @@ fn ops(state: &mut AppState) {
     state.meta_cursor = crate::model::MetaCursor::At(1124);
     if let Some(node) = state.nodes.first_mut() {
         node.sessions = vec!["s-conv".to_owned()];
-    }
-    // A judge that keeps failing is one problem, not one per decision; the ops
-    // screen says so once. Give it something to say.
-    if let Some(data) = state.data.get_mut("s-conv") {
-        data.apply_event(
-            &event(
-                "ops-judge-fail",
-                "s-conv",
-                T3,
-                "proxy",
-                "proxy_decision",
-                json!({
-                    "mode": "shadow",
-                    "stage": 1,
-                    "decision": "silent",
-                    "hook": "turn_end",
-                    "evidence": [],
-                    "unit_ids": [],
-                    "error": "judge returned no JSON object",
-                    "duration_ms": 8000
-                }),
-                "node-win",
-                Some("p-pinest"),
-            ),
-            true,
-        );
     }
     if let Some(data) = state.data.get_mut("s-active") {
         data.ownership = Some(crate::model::SessionOwnership {
@@ -1981,7 +1872,7 @@ fn design(state: &mut AppState) {
         calls.push(json!({ "type": "toolCall", "id": format!("call-x{index}"), "name": "read", "arguments": { "path": "src/lib.rs" } }));
     }
     calls.push(json!({ "type": "toolCall", "id": "call-3", "name": "bash", "arguments": { "command": "git push origin main" } }));
-    events.push(assistant_event(
+    events.extend(assistant_event(
         session,
         "d-a1",
         node_id,
@@ -2006,50 +1897,47 @@ fn design(state: &mut AppState) {
         );
     }
     result("d-t3", "call-3", "bash", at(14), "blocked");
-    events.push(event(
+    // A node records each call when it starts, and Pi runs one message's calls
+    // in turn: a call starts when the one before it finished.
+    let finished: std::collections::HashMap<String, String> = events
+        .iter()
+        .filter(|event| event.kind == "tool_result")
+        .filter_map(|event| {
+            let id = event.payload.get("tool_call_id")?.as_str()?;
+            Some((id.to_owned(), event.ts.clone()))
+        })
+        .collect();
+    let mut previous: Option<String> = None;
+    for event in events.iter_mut().filter(|event| event.kind == "tool_call") {
+        let id = event.payload["tool_call_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(started) = previous.as_ref().and_then(|call| finished.get(call)) {
+            event.ts = started.clone();
+        }
+        previous = Some(id);
+    }
+    events.push(permission_event(
         "d-guard",
         session,
         &stamp(9),
-        "guard",
-        "guard_decision",
-        json!({
-            "mode": "active",
-            "outcome": "block",
-            "action": "git.push",
-            "detail": "人間のレビュー前に実行できません",
-            "tool_name": "bash",
-            "tool_call_id": "call-3",
-            "command": "git push origin main"
-        }),
+        "call-3",
+        "git push origin main",
+        "人間のレビュー前に実行できません",
         node_id,
         Some("p-pinest"),
     ));
     // A compaction boundary, as the drawing marks one.
-    events.push(event(
+    events.push(compaction_event(
         "d-compaction",
         session,
         &stamp(8),
-        "system",
-        "entry",
-        entry_payload(
-            "d-compaction",
-            None,
-            &stamp(8),
-            json!({
-                "type": "compaction",
-                "id": "d-compaction",
-                "timestamp": stamp(8),
-                "summary": "214k → 18k tok",
-                "tokensBefore": 214_000,
-                "tokensAfter": 18_000
-            }),
-            "214k → 18k tok",
-            Vec::new(),
-        ),
+        "214k → 18k tok",
         node_id,
         Some("p-pinest"),
     ));
-    events.push(assistant_event(
+    events.extend(assistant_event(
         session,
         "d-a2",
         node_id,

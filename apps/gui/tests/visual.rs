@@ -149,10 +149,13 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&proxy, "既存の方針を確認して"));
     assert!(has(&proxy, "#u-proxy"));
 
+    // A session waiting on a person is one whose agent asked for permission
+    // the gate would not grant: the request and its options are drawn.
     let needs_human = run_scene(&dir, "needs-human");
-    assert!(has(&needs_human, "needs_human"));
-    assert!(has(&needs_human, "人間の判断待ち"));
-    assert!(has(&needs_human, "最後の event_id を正にする"));
+    assert!(has(&needs_human, "承認待ち"));
+    assert!(has(&needs_human, "bash · git push origin main"));
+    assert!(has(&needs_human, "1回許可"));
+    assert!(has(&needs_human, "拒否"));
 
     let streaming = run_scene(&dir, "streaming");
     assert!(has(&streaming, "停止"));
@@ -197,14 +200,8 @@ fn scenes_have_the_expected_structure_and_text() {
     // Settings are a dialog of sections; the first one is the connection,
     // and it says where each value it shows came from.
     let settings = run_scene(&dir, "settings");
-    for section in [
-        "接続",
-        "ローカル pi-node",
-        "表示",
-        "音声入力",
-        "通知",
-        "情報",
-    ] {
+    for section in ["接続", "ローカルノード", "表示", "音声入力", "通知", "情報"]
+    {
         assert!(has(&settings, section), "settings section {section}");
     }
     assert!(has(&settings, "UI トークン"));
@@ -247,8 +244,11 @@ fn scenes_have_the_expected_structure_and_text() {
     // compaction marked, so the drawing and the window can be held together.
     let design = run_scene(&dir, "design");
     assert!(has(&design, "ほか 12 件のツール呼び出し · 1m04s"));
-    assert!(has(&design, "git.push"));
-    assert!(has(&design, "は人間のレビュー前に実行できません（active）"));
+    assert!(has(&design, "guard で停止"));
+    assert!(has(
+        &design,
+        "git push origin main は人間のレビュー前に実行できません（gate）"
+    ));
     assert!(has(&design, "compaction · 214k → 18k tok"));
     assert!(has(&design, "GUI 改善のための現状分析"));
     assert!(has(&design, "要対応"));
@@ -260,13 +260,13 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(!has(&empty, "入力待ち"));
 
     // The trajectory: turns with their numbers, and the verdicts under the step
-    // they judged, including a failed one.
+    // they judged. The observer no longer records a failed judgment (the node
+    // logs it), so there is none to show.
     let trajectory = run_scene(&dir, "trajectory");
     assert!(has(&trajectory, "ターン 1"));
     assert!(has(&trajectory, "ターン 2"));
     assert!(has(&trajectory, "1 ツール"));
     assert!(has(&trajectory, "guard"));
-    assert!(has(&trajectory, "判定失敗"));
     assert!(has(&trajectory, "文脈"));
     assert!(has(&trajectory, "エージェントへの返答"));
     assert!(has(&trajectory, "異常"));
@@ -279,7 +279,6 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&ops, "Memory"));
     assert!(has(&ops, "オンライン"));
     assert!(has(&ops, "epoch"));
-    assert!(has(&ops, "の判定が"));
     assert!(has(&ops, "実行中のセッション"));
     assert!(has(&ops, "実行中のセッション"));
 

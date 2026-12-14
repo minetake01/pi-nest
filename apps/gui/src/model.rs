@@ -1605,11 +1605,10 @@ impl SessionData {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let steer = event
-                    .payload
-                    .get("steer")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                // `UserMessagePayload.source`: the observer's steering is
+                // recorded as a user message of its own source.
+                let steer =
+                    event.payload.get("source").and_then(Value::as_str) == Some("observer_steer");
                 if !steer {
                     self.turn = self.turn.saturating_add(1);
                 }
@@ -1719,17 +1718,19 @@ impl SessionData {
                     .and_then(Value::as_str)
                     .unwrap_or("tool")
                     .to_owned();
+                // The record's shape is `@pi-nest/shared`'s `ToolResultPayload`:
+                // the output is `text`, and a call that did not complete says so
+                // in `status`.
                 let output = event
                     .payload
-                    .get("output")
+                    .get("text")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let is_error = event
-                    .payload
-                    .get("is_error")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let is_error = matches!(
+                    event.payload.get("status").and_then(Value::as_str),
+                    Some("failed" | "cancelled")
+                );
                 let status = if is_error {
                     ToolStatus::Failed
                 } else {
@@ -1782,6 +1783,13 @@ impl SessionData {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 self.clear_permission(request_id);
+                // `PermissionPayload`: who decided (`gate` or `user`) and what
+                // (`allow`, `reject`, `cancelled`). A rejection is a block.
+                let decision = event
+                    .payload
+                    .get("decision")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
                 let info = GuardInfo {
                     event_id: event.event_id.clone(),
                     mode: event
@@ -1790,17 +1798,12 @@ impl SessionData {
                         .and_then(Value::as_str)
                         .unwrap_or("gate")
                         .to_owned(),
-                    outcome: event
-                        .payload
-                        .get("outcome")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned(),
-                    action: event
-                        .payload
-                        .get("action")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    outcome: match decision {
+                        "reject" => "block",
+                        other => other,
+                    }
+                    .to_owned(),
+                    action: None,
                     detail: event
                         .payload
                         .get("reason")
@@ -1814,7 +1817,24 @@ impl SessionData {
                         .and_then(Value::as_str)
                         .unwrap_or("tool")
                         .to_owned(),
-                    tool_call_id: None,
+                    // `PermissionPayload` names the request, not the call; the
+                    // call it gated is the latest one that ran the same command.
+                    tool_call_id: event
+                        .payload
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .and_then(|command| {
+                            self.items.iter().rev().find_map(|item| match &item.kind {
+                                ItemKind::Tool {
+                                    tool_call_id, args, ..
+                                } if args.get("command").and_then(Value::as_str)
+                                    == Some(command) =>
+                                {
+                                    Some(tool_call_id.clone())
+                                }
+                                _ => None,
+                            })
+                        }),
                     command: event
                         .payload
                         .get("command")
@@ -3666,8 +3686,8 @@ mod tests {
             json!({
                 "tool_call_id": "c1",
                 "name": "read",
-                "output": "file contents",
-                "is_error": false
+                "status": "completed",
+                "text": "file contents"
             }),
             "agent",
         );
@@ -3763,8 +3783,8 @@ mod tests {
                 "request_id": "perm-1",
                 "tool_name": "bash",
                 "title": "git push origin main",
-                "decided_by": "human",
-                "outcome": "allow_once"
+                "decided_by": "user",
+                "decision": "allow"
             }),
             "user",
         );

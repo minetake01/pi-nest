@@ -465,6 +465,7 @@ fn tool_line(
         let action = guard
             .action
             .clone()
+            .or_else(|| guard.command.clone())
             .unwrap_or_else(|| guard.tool_name.clone());
         // One sentence with the action set in mono inside it, so a reason
         // that runs onto a second line starts that line at the rail, as
@@ -551,6 +552,7 @@ fn observer_line(
     let body = info
         .error
         .clone()
+        .or_else(|| info.content.clone())
         .or_else(|| info.summary.clone())
         .or_else(|| info.reason.clone())
         .unwrap_or_default();
