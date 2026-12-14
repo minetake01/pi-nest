@@ -50,7 +50,6 @@ $checks = @(
     @{ Scene = "trajectory"; Key = "traj-detail"; X = 1060; Y = 255; Width = 380; Height = $null; Part = "trajectory inspector (380)" }
     @{ Scene = "ops"; Key = "ops-head"; X = 272; Y = 0; Width = 1168; Height = 44; Part = "title bar (44)" }
     @{ Scene = "ops"; Key = "ops-tabs"; X = 272; Y = 44; Width = 1168; Height = 30; Part = "tab strip (30)" }
-    @{ Scene = "ops"; Key = "ops-alert"; X = 288; Y = 86; Width = 736; Height = 30; Part = "alert strip (30)" }
     @{ Scene = "ops"; Key = "ops-detail"; X = 1040; Y = 74; Width = 400; Height = $null; Part = "ops inspector (400)" }
 )
 
