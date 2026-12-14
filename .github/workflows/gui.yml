@@ -67,7 +67,7 @@ jobs:
       - run: cargo test
       - name: bundle PiNest.app
         run: bash scripts/make-macos-app.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PiNest-macos
           path: apps/gui/dist/PiNest.app
