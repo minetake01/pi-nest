@@ -37,7 +37,7 @@ impl Capture {
         let supported = device
             .default_input_config()
             .map_err(|error| format!("マイクの構成を読めません: {error}"))?;
-        let sample_rate = supported.sample_rate().0;
+        let sample_rate = supported.sample_rate();
         let channels = supported.channels() as usize;
         let format = supported.sample_format();
         let config: StreamConfig = supported.config();
@@ -227,7 +227,7 @@ where
     let channels = channels.max(1);
     device
         .build_input_stream(
-            config,
+            *config,
             move |data: &[T], _| {
                 if let Ok(mut target) = samples.lock() {
                     let mut peak = 0.0f32;
