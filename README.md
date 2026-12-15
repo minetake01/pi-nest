@@ -36,13 +36,49 @@ pnpm node        # ビルド済み Node を起動
 pnpm meta        # ビルド済み Meta Runner を起動
 ```
 
-`apps/gui` の検証:
+### 再ビルドとテスト
+
+変更した範囲に合わせて使い分けます。
+
+| やりたいこと | コマンド | 内容 |
+| --- | --- | --- |
+| TypeScript 全体を検証 | `pnpm check` | `typecheck` → `build` → `test`（CI の typescript ジョブと同じ順） |
+| TypeScript だけビルド | `pnpm build` | `tsc -b` の差分ビルド |
+| GUI だけビルド | `pnpm build:gui` | debug の `apps/gui/target/debug/pinest-gui.exe` を更新 |
+| 両方をビルド | `pnpm build:all` | `pnpm build && pnpm build:gui` |
+| GUI を起動 | `pnpm gui` | GUI をビルドして実行（引数は `--` の後ろ） |
+| GUI のユニットテスト | `pnpm test:gui:unit` | 画面を描画しないので速い |
+| GUI の全テスト | `pnpm test:gui` | シーン描画・レイアウト・ローカル node のガードも含む |
+| 全部の検証 | `pnpm test:all` | `pnpm check` + `pnpm test:gui` |
+
+- `pnpm test` はワークスペースのパッケージを `dist` 経由で import するため、実行するなら `pnpm build` の後。`pnpm check` はその順序を守る。
+- GUI の全テストは実際に `pinest-gui` をヘッドレスで起動して全シーンを描画する。D3D12（なければ WARP）が必要で、GPU のない環境では `PINEST_SKIP_VISUAL=1` を付けると描画テストを飛ばす。
+- GUI のテストが作る一時ファイルは `apps/gui/target/tmp/` に置かれる。
+
+`apps/gui` を直接触るときの検証:
 
 ```sh
 cargo fmt --manifest-path apps/gui/Cargo.toml -- --check
 cargo clippy --manifest-path apps/gui/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path apps/gui/Cargo.toml
 ```
+
+### ローカルだけで動かす
+
+通常の Hub や GUI の設定に触れず、使い捨ての Hub + Node + GUI をこの PC に立てるには:
+
+```sh
+pnpm dev
+```
+
+- Hub は `http://127.0.0.1:8090`（データは `data/dev/hub/`）、Node は `dev-node`（状態は `data/dev/node/`）。トークンは起動ごとに生成され、`data/dev/env.json` に書かれる。`data/` 以下は git に入らない。
+- ビルドしてから起動するので、変更を反映したいときはそのまま `pnpm dev` でよい。`--no-build` でビルドを省略、`--port 8091` でポートを変更できる。
+- GUI は `--no-local-node` で起動し、Node はスクリプトが管理する。`--hub-url` と `--token` が通常の接続情報より優先され、GUI の設定は `data/dev/appdata/` に隔離されるので、普段の `gui-config.json` は書き換わらない。ただし OS の資格情報ストアは共有なので、dev の GUI の設定画面から接続を保存すると普段の UI トークンが置き換わる。
+- GUI を閉じる（トレイから完全終了）か Ctrl+C で Hub と Node も止まる。ウィンドウを閉じるだけではトレイに残る（通常起動と同じ）。
+- PiNest GUI は単一インスタンスなので、別の GUI が起動していると新しい窓は開かない。先に閉じてから実行する。
+- GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にあり、GUI を後から繋ぐなら:
+  `pnpm gui -- --hub-url http://127.0.0.1:8090 --token <ui token> --no-local-node`
+- 組み込み `pi` などの認証は通常どおり `~/.pi-nest/agent/` を使う（`PI_NEST_NODE_AGENT_DIR` で変更できる）。
 
 ## 構成
 
@@ -58,6 +94,8 @@ packages/
   meta-runner/            # 非同期 Memory 更新ランナー（ACP + Hub /mcp）
 apps/
   gui/                    # Rust / Rune のネイティブ UI（Hub HTTP / WS のみ利用）
+tools/
+  dev.mjs                 # 使い捨ての Hub + Node + GUI を立てる pnpm dev
 ```
 
 ## Canonical Event Store

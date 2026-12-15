@@ -16,7 +16,15 @@
     "test:watch": "vitest",
     "hub": "node packages/hub/dist/main.js",
     "node": "node packages/node/dist/main.js",
-    "meta": "node packages/meta-runner/dist/main.js"
+    "meta": "node packages/meta-runner/dist/main.js",
+    "check": "pnpm typecheck && pnpm build && pnpm test",
+    "build:all": "pnpm build && pnpm build:gui",
+    "build:gui": "cargo build --manifest-path apps/gui/Cargo.toml",
+    "gui": "cargo run --manifest-path apps/gui/Cargo.toml --",
+    "test:gui": "cargo test --manifest-path apps/gui/Cargo.toml",
+    "test:gui:unit": "cargo test --manifest-path apps/gui/Cargo.toml --bin pinest-gui",
+    "test:all": "pnpm check && pnpm test:gui",
+    "dev": "node tools/dev.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
