@@ -164,7 +164,12 @@ mod tests {
     #[test]
     fn a_download_is_hashed_before_it_gets_its_final_name() {
         let (port, server) = serve(b"voice bytes");
-        let dir = std::env::temp_dir().join(format!("pinest-download-{}", std::process::id()));
+        // Scratch files live under target/tmp: the system temp directory is
+        // not writable from a sandboxed checkout (and need not be).
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("tmp")
+            .join(format!("pinest-download-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("model.gguf");
         let sha = hex(Sha256::digest(b"voice bytes").as_slice());

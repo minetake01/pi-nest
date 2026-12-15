@@ -11,7 +11,10 @@ use std::process::Command;
 #[test]
 fn headless_scene_and_no_connect_never_touch_the_local_node_log() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let temp = std::env::temp_dir().join(format!("pinest-gui-guard-{}", std::process::id()));
+    let temp = root
+        .join("target")
+        .join("tmp")
+        .join(format!("pinest-gui-guard-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     fs::create_dir_all(&temp).unwrap();
     let log_dir = temp.join("logs");

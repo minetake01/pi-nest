@@ -44,7 +44,12 @@ fn binary() -> &'static str {
 }
 
 fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pinest-layout-{}", std::process::id()));
+    // Keep scratch files inside the checkout: target/tmp is writable even
+    // when the system temp directory is not.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("tmp")
+        .join(format!("pinest-layout-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create test directory");
     dir
