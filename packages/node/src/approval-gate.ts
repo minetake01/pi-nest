@@ -4,7 +4,7 @@ import type {
   PermissionRequestedNotification,
 } from "@pi-nest/shared";
 import { evaluatePermissionCommand, type ApprovalPolicy } from "@pi-nest/guard";
-import type { AcpPermissionPrompt } from "./acp-client.js";
+import type { PiPermissionPrompt } from "./pi-runtime.js";
 
 interface PendingHumanApproval {
   sessionId: string;
@@ -21,10 +21,10 @@ export interface ApprovalGateOptions {
 }
 
 /**
- * Node-side approval gate for ACP `session/request_permission`.
- * Safe commands are resolved locally by policy; ambiguous or supervised
- * requests are escalated to the UI over PiNest's internal protocol and wait
- * until a human responds (or the session cancels).
+ * Node-side approval gate for Pi's tool calls. Safe commands are resolved
+ * locally by policy; ambiguous or supervised requests are escalated to the UI
+ * over PiNest's internal protocol and wait until a human responds (or the
+ * session cancels).
  */
 export class ApprovalGate {
   private readonly options: ApprovalGateOptions;
@@ -36,7 +36,7 @@ export class ApprovalGate {
 
   async handle(
     sessionId: string,
-    prompt: AcpPermissionPrompt,
+    prompt: PiPermissionPrompt,
   ): Promise<PermissionOptionKind | "cancelled"> {
     const verdict = evaluatePermissionCommand(
       prompt.command,

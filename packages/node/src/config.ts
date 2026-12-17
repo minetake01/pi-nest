@@ -14,9 +14,6 @@ export interface NodeConfig {
   guardAllow: GuardAction[];
   observerMode: PolicyMode;
   observerModel: string | null;
-  dshPatchPath?: string;
-  customAcpCommand?: string;
-  customAcpArgs?: string[];
 }
 
 export function defaultAgentDir(): string {
@@ -74,12 +71,6 @@ export function loadNodeConfig(
     rawObsMode === "active" ? "active" : "shadow";
   const observerModel = env["PI_NEST_NODE_OBSERVER_MODEL"]?.trim() || null;
 
-  const dshPatchPath = env["PI_NEST_NODE_DSH_PATCH"]?.trim() || undefined;
-  const customAcpCommand = env["PI_NEST_NODE_CUSTOM_ACP_CMD"]?.trim() || undefined;
-  const customAcpArgs = env["PI_NEST_NODE_CUSTOM_ACP_ARGS"]
-    ? env["PI_NEST_NODE_CUSTOM_ACP_ARGS"].split(" ").filter(Boolean)
-    : undefined;
-
   return {
     hubUrl,
     hubToken,
@@ -91,8 +82,5 @@ export function loadNodeConfig(
     guardAllow,
     observerMode,
     observerModel,
-    ...(dshPatchPath === undefined ? {} : { dshPatchPath }),
-    ...(customAcpCommand === undefined ? {} : { customAcpCommand }),
-    ...(customAcpArgs === undefined ? {} : { customAcpArgs }),
   };
 }

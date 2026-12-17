@@ -50,9 +50,9 @@ export const EVENT_READ_SCOPES: readonly HubScope[] = [
 /**
  * The scopes that may connect at all. `hub:meta` is absent on purpose: the
  * meta runner is an unattended HTTP-only host — it has no session to route and
- * no ACP conversation to join, so the WebSocket relay is closed to it. A
- * runner that one day needs the socket should arrive as a reason, not as an
- * edit to this list.
+ * no live session to join, so the WebSocket relay is closed to it. A runner
+ * that one day needs the socket should arrive as a reason, not as an edit to
+ * this list.
  */
 export const WS_CONNECT_SCOPES: readonly HubScope[] = [
   "hub:read",

@@ -10,8 +10,5 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
-  "dependencies": {
-    "@agentclientprotocol/sdk": "^2.12.0"
-  }
+  "files": ["dist"]
 }

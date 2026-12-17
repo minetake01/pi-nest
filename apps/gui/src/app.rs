@@ -189,10 +189,6 @@ enum Pending {
     NodeHarnesses {
         node_id: String,
     },
-    /// `nodes.set_agents_md`.
-    SetAgentsMd {
-        node_id: String,
-    },
     /// `nodes.auth_login`.
     AuthLogin {
         node_id: String,
@@ -246,8 +242,6 @@ pub enum ComposerTarget {
 
 pub struct NewSessionComposer {
     pub node_id: Option<String>,
-    pub harness: String,
-    pub harness_menu_open: bool,
     pub target: ComposerTarget,
     pub path_input: TextEdit,
     pub project_menu_open: bool,
@@ -264,8 +258,6 @@ impl NewSessionComposer {
     pub fn unattached(node_id: Option<String>) -> Self {
         Self {
             node_id,
-            harness: "pi".to_owned(),
-            harness_menu_open: false,
             target: ComposerTarget::None,
             path_input: TextEdit::new(""),
             project_menu_open: false,
@@ -279,7 +271,7 @@ impl NewSessionComposer {
 }
 
 /// A file the composer carries into its next prompt. Text files enter the
-/// prompt as Pi's `<file name="…">` block; images ride the prompt as ACP image
+/// prompt as Pi's `<file name="…">` block; images ride the prompt as image
 /// blocks, exactly as Pi's own `@path` arguments do.
 #[derive(Clone, Debug)]
 pub enum AttachmentKind {
@@ -1528,7 +1520,7 @@ impl AppState {
                 }
                 true
             }
-            Pending::SetAgentsMd { node_id } | Pending::AuthLogin { node_id } => {
+            Pending::AuthLogin { node_id } => {
                 self.settings_error = None;
                 self.request_node_harnesses(node_id);
                 true
@@ -1668,9 +1660,7 @@ impl AppState {
             Pending::PermissionRespond { .. } => {
                 self.composer_error = Some(format!("承認応答に失敗しました: {message}"));
             }
-            Pending::NodeHarnesses { .. }
-            | Pending::SetAgentsMd { .. }
-            | Pending::AuthLogin { .. } => {
+            Pending::NodeHarnesses { .. } | Pending::AuthLogin { .. } => {
                 self.settings_error = Some(format!("ノード操作に失敗しました: {message}"));
             }
         }
@@ -2372,9 +2362,7 @@ impl AppState {
             Pending::PermissionRespond { .. } => {
                 self.composer_error = Some("承認応答がタイムアウトしました".to_owned());
             }
-            Pending::NodeHarnesses { .. }
-            | Pending::SetAgentsMd { .. }
-            | Pending::AuthLogin { .. } => {
+            Pending::NodeHarnesses { .. } | Pending::AuthLogin { .. } => {
                 self.settings_error = Some("ノード操作がタイムアウトしました".to_owned());
             }
         }
@@ -3231,32 +3219,11 @@ impl AppState {
         );
     }
 
-    pub fn set_composer_harness(&mut self, harness: String) {
-        if let Some(dialog) = self.new_session.as_mut() {
-            dialog.harness = harness;
-            dialog.harness_menu_open = false;
-        }
-    }
-
     pub fn request_node_harnesses(&mut self, node_id: String) {
         self.send_request(
             protocol::NODES_HARNESSES,
             json!({ "node_id": node_id }),
             Pending::NodeHarnesses { node_id },
-            Some(Duration::from_secs(20)),
-        );
-    }
-
-    #[allow(dead_code)]
-    pub fn set_agents_md_mode(&mut self, node_id: String, harness: String, mode: String) {
-        self.send_request(
-            protocol::NODES_SET_AGENTS_MD,
-            json!({
-                "node_id": node_id,
-                "harness": harness,
-                "mode": mode,
-            }),
-            Pending::SetAgentsMd { node_id },
             Some(Duration::from_secs(20)),
         );
     }
@@ -3448,16 +3415,6 @@ impl AppState {
             composer.node_menu_open = !composer.node_menu_open;
             composer.project_menu_open = false;
             composer.model_menu_open = false;
-            composer.harness_menu_open = false;
-        }
-    }
-
-    pub fn toggle_composer_harness_menu(&mut self) {
-        if let Some(composer) = self.new_session.as_mut() {
-            composer.harness_menu_open = !composer.harness_menu_open;
-            composer.project_menu_open = false;
-            composer.node_menu_open = false;
-            composer.model_menu_open = false;
         }
     }
 
@@ -3491,7 +3448,6 @@ impl AppState {
             composer.project_menu_open = false;
             composer.node_menu_open = false;
             composer.model_menu_open = false;
-            composer.harness_menu_open = false;
         }
     }
 
@@ -3582,7 +3538,6 @@ impl AppState {
         }
         let mut params = json!({
             "node_id": node_id,
-            "harness": dialog.harness,
         });
         match dialog.target.clone() {
             ComposerTarget::Project(project_id) => {
@@ -4500,7 +4455,7 @@ fn read_attachment(path: &Path) -> Result<ComposerAttachment, String> {
 }
 
 /// The prompt Pi's own `@file` arguments produce: text files become
-/// `<file name="…">` blocks in the user text, images become ACP image blocks
+/// `<file name="…">` blocks in the user text, images become image blocks
 /// beside it. `<file>` blocks at the end keep a slash command on the first line.
 fn compose_prompt(text: &str, attachments: &[ComposerAttachment]) -> (String, Vec<Value>) {
     let mut body = text.to_owned();

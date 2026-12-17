@@ -20,8 +20,7 @@ export {
 } from "./state.js";
 
 /**
- * Formats global memory units as plain Markdown for syncing into harness
- * AGENTS.md / CLAUDE.md files.
+ * Formats global memory units as plain Markdown for Pi's system prompt.
  */
 export function formatGlobalMemoryMarkdown(
   units: readonly MemoryUnit[],

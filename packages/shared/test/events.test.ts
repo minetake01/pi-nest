@@ -3,7 +3,6 @@ import {
   createCanonicalEvent,
   extractEventText,
   parseCanonicalEvent,
-  parseNodesSetAgentsMdParams,
   parsePermissionsRespondParams,
   parseSessionsCreateParams,
   PROTOCOL_METHODS,
@@ -92,10 +91,17 @@ describe("normalized canonical events", () => {
     expect(PROTOCOL_METHODS.sessionsCreate).toBe("sessions.create");
     const created = parseSessionsCreateParams({
       node_id: "win-main",
-      harness: "dsh",
+      harness: "pi",
       project_id: "proj-1",
     });
-    expect(created.harness).toBe("dsh");
+    expect(created.harness).toBe("pi");
+    expect(() =>
+      parseSessionsCreateParams({
+        node_id: "win-main",
+        harness: "dsh",
+        project_id: "proj-1",
+      }),
+    ).toThrow(/harness/);
 
     const perm = parsePermissionsRespondParams({
       session_id: "sess-1",
@@ -103,12 +109,5 @@ describe("normalized canonical events", () => {
       decision: "allow_once",
     });
     expect(perm.decision).toBe("allow_once");
-
-    const agentsMd = parseNodesSetAgentsMdParams({
-      node_id: "win-main",
-      harness: "agy",
-      mode: "append_ref",
-    });
-    expect(agentsMd.mode).toBe("append_ref");
   });
 });

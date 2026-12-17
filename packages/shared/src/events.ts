@@ -31,9 +31,9 @@ export const ACTORS = ["user", "agent", "observer", "gate", "system"] as const;
 export type Actor = (typeof ACTORS)[number];
 
 /**
- * Harness-agnostic canonical event kinds. Every ACP agent projects its updates
- * onto this single normalized vocabulary so the Hub, Memory, Observer, Meta,
- * and GUI never depend on any specific agent's internal session format.
+ * Canonical event kinds. Pi session updates project onto this single normalized
+ * vocabulary so the Hub, Memory, Observer, Meta, and GUI never depend on Pi's
+ * internal session format.
  */
 export const EVENT_KINDS = [
   "user_message",

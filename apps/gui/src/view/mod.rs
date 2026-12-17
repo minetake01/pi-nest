@@ -355,7 +355,7 @@ fn connection_banner(state: &AppState, k: &Kit) -> El {
             k,
         ),
         Connection::Initializing => banner_row(
-            "Hub と ACP を初期化しています…",
+            "Hub と Pi を初期化しています…",
             k.c.warning.fg,
             k.c.warning.bg,
             None,

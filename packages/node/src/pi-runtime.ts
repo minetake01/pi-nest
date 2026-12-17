@@ -10,21 +10,95 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type {
-  AgentsMdMode,
   AvailableSlashCommand,
   HarnessSummary,
   NodesAuthLoginResult,
+  PermissionOption,
+  PermissionOptionKind,
   PromptBlock,
   SessionConfigOption,
   ToolKind,
+  ToolResultStatus,
 } from "@pi-nest/shared";
-import { defaultAgentsMdPath } from "../agents-md.js";
-import type { AcpMcpServerSpec } from "../acp-client.js";
-import type {
-  AgentSessionHandle,
-  HarnessAdapter,
-  SpawnSessionOptions,
-} from "./types.js";
+
+export interface McpServerSpec {
+  type: "http" | "stdio";
+  name: string;
+  url?: string;
+  headers?: Array<{ name: string; value: string }>;
+  command?: string;
+  args?: string[];
+}
+
+export interface PiPermissionPrompt {
+  request_id: string;
+  tool_name: string;
+  title: string;
+  description?: string;
+  command?: string;
+  options: PermissionOption[];
+}
+
+export type PiUpdateEvent =
+  | { kind: "thought_chunk"; text: string }
+  | { kind: "text_chunk"; text: string }
+  | {
+      kind: "tool_call";
+      tool_call_id: string;
+      name: string;
+      tool_kind: ToolKind;
+      title?: string;
+      input?: unknown;
+    }
+  | {
+      kind: "tool_result";
+      tool_call_id: string;
+      status: ToolResultStatus;
+      text: string;
+    }
+  | {
+      kind: "usage";
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_tokens: number;
+      cache_write_tokens: number;
+      total_tokens: number;
+      cost_usd: number;
+    }
+  | { kind: "commands"; commands: AvailableSlashCommand[] }
+  | { kind: "config"; config_options: SessionConfigOption[] };
+
+export interface PiSpawnOptions {
+  cwd: string;
+  sessionId: string;
+  model?: string;
+  mcpServers: McpServerSpec[];
+  /** Injected into Pi's system prompt; never written to a harness file. */
+  appendSystemPrompt?: readonly string[];
+  /** Built-in tool allowlist (empty array for the Meta clean profile). */
+  tools?: readonly string[];
+  onUpdate: (event: PiUpdateEvent) => void;
+  onPermissionRequest: (
+    req: PiPermissionPrompt,
+  ) => Promise<PermissionOptionKind | "cancelled">;
+  logger?: (message: string) => void;
+}
+
+export interface PiSessionHandle {
+  readonly canSteer: boolean;
+  readonly configOptions: SessionConfigOption[];
+  readonly availableCommands: AvailableSlashCommand[];
+  prompt(blocks: readonly PromptBlock[]): Promise<{ stopReason: string }>;
+  steer(
+    text: string,
+  ): Promise<{ accepted: boolean; delivered: "steer" | "unsupported" }>;
+  cancel(): Promise<void>;
+  setConfigOption(
+    configId: string,
+    value: string,
+  ): Promise<SessionConfigOption[]>;
+  close(): Promise<void>;
+}
 
 function piToolKind(name: string): ToolKind {
   switch (name) {
@@ -46,7 +120,7 @@ function piToolKind(name: string): ToolKind {
 }
 
 async function callHttpMcp(
-  server: AcpMcpServerSpec,
+  server: McpServerSpec,
   method: string,
   params: Record<string, unknown>,
 ): Promise<unknown> {
@@ -76,11 +150,10 @@ async function callHttpMcp(
 }
 
 /**
- * Bridges Hub HTTP MCP tools into an in-process Pi session so Pi uses the exact
- * same PiNest MCP surface as external ACP agents (`dsh`, `agy`, `claude`).
+ * Bridges Hub HTTP MCP tools into the in-process Pi session.
  */
 async function buildMcpExtensionFactory(
-  mcpServers: readonly AcpMcpServerSpec[],
+  mcpServers: readonly McpServerSpec[],
 ): Promise<ExtensionFactory[]> {
   const factories: ExtensionFactory[] = [];
   for (const server of mcpServers) {
@@ -174,28 +247,24 @@ function buildConfigOptions(
   return options;
 }
 
-export interface PiHarnessAdapterOptions {
+export interface PiRuntimeOptions {
   agentDir?: string;
-  agentsMdMode?: AgentsMdMode;
 }
 
 /**
- * Built-in default thin harness backed by `@earendil-works/pi-coding-agent`.
- * Serves both normal execution and clean-profile Meta/Observer runs.
+ * PiNest's only execution backend, built directly on
+ * `@earendil-works/pi-coding-agent`. It serves normal Sessions and the clean
+ * Meta profile without an adapter or harness-selection layer.
  */
-export class PiHarnessAdapter implements HarnessAdapter {
+export class PiRuntime {
   readonly id = "pi" as const;
   readonly name = "Pi (Built-in)";
-  agentsMdMode: AgentsMdMode;
-  agentsMdPath: string | null;
   private readonly agentDir: string;
   private runtimePromise: Promise<ModelRuntime> | null = null;
 
-  constructor(options: PiHarnessAdapterOptions = {}) {
+  constructor(options: PiRuntimeOptions = {}) {
     this.agentDir =
       options.agentDir ?? join(homedir(), ".pi-nest", "agent");
-    this.agentsMdMode = options.agentsMdMode ?? "manage";
-    this.agentsMdPath = defaultAgentsMdPath("pi");
   }
 
   private getRuntime(): Promise<ModelRuntime> {
@@ -218,8 +287,6 @@ export class PiHarnessAdapter implements HarnessAdapter {
       available: true,
       version: "built-in",
       supports_steering: true,
-      agents_md_mode: this.agentsMdMode,
-      agents_md_path: this.agentsMdPath,
       auth: {
         authenticated: availableModels.length > 0,
         method: "api_key",
@@ -253,8 +320,8 @@ export class PiHarnessAdapter implements HarnessAdapter {
   }
 
   async spawnSession(
-    options: SpawnSessionOptions,
-  ): Promise<AgentSessionHandle> {
+    options: PiSpawnOptions,
+  ): Promise<PiSessionHandle> {
     const runtime = await this.getRuntime();
     await runtime.refresh({ allowNetwork: false });
     const settingsManager = SettingsManager.create(options.cwd, this.agentDir);
@@ -297,6 +364,9 @@ export class PiHarnessAdapter implements HarnessAdapter {
       noContextFiles: false,
       noThemes: true,
       extensionFactories: [permissionFactory, ...mcpFactories],
+      ...(options.appendSystemPrompt === undefined
+        ? {}
+        : { appendSystemPrompt: [...options.appendSystemPrompt] }),
     });
     await resourceLoader.reload();
 
@@ -389,8 +459,7 @@ export class PiHarnessAdapter implements HarnessAdapter {
       }),
     );
 
-    const handle: AgentSessionHandle = {
-      harness: "pi",
+    const handle: PiSessionHandle = {
       canSteer: true,
       configOptions: buildConfigOptions(session, runtime),
       availableCommands: commands,

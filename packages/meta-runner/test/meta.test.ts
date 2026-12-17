@@ -12,7 +12,7 @@ import {
 } from "@pi-nest/hub";
 import { MetaRunner } from "../src/index.js";
 
-describe("MetaRunner (ACP + Hub MCP)", () => {
+describe("MetaRunner (Pi + Hub MCP)", () => {
   it("skips when Hub is busy, processes unprocessed events via MCP when idle, and advances cursor via CAS", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pinest-meta-"));
     const hub = await Hub.open({
@@ -45,7 +45,6 @@ describe("MetaRunner (ACP + Hub MCP)", () => {
         config: {
           hubUrl,
           metaToken: "meta-tok",
-          harness: "pi",
           cursorName: "meta/global",
           intervalMs: 60_000,
           onlyWhenIdle: true,

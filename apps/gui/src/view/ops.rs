@@ -457,9 +457,9 @@ fn probe_section(state: &AppState, k: &Kit) -> El {
         let status = if !h.available {
             "未導入".to_owned()
         } else if h.auth.authenticated {
-            format!("利用可 · 認証済 ({})", h.agents_md_mode)
+            "利用可 · 認証済".to_owned()
         } else {
-            format!("利用可 · 未認証 ({})", h.agents_md_mode)
+            "利用可 · 未認証".to_owned()
         };
         rows = rows.child(kv(&h.name, &status, measure::KV_KEY_OPS, false, k));
     }
@@ -1430,16 +1430,10 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
         for h in &node.harnesses {
             let desc = if !h.available {
                 "未導入".to_owned()
+            } else if h.auth.authenticated {
+                "認証済".to_owned()
             } else {
-                format!(
-                    "{} · AGENTS.md: {}",
-                    if h.auth.authenticated {
-                        "認証済"
-                    } else {
-                        "未認証"
-                    },
-                    h.agents_md_mode
-                )
+                "未認証".to_owned()
             };
             body = body.child(kv(&h.id, &desc, measure::KV_KEY_OPS, false, k));
         }

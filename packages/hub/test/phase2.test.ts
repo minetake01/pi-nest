@@ -80,7 +80,7 @@ describe("Hub internal protocol, epoch fencing, and scopes", () => {
       ui.send(
         jsonRpcRequest(11, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
-          harness: "dsh",
+          harness: "pi",
           local_path: "/work",
         }),
       );
@@ -93,14 +93,14 @@ describe("Hub internal protocol, epoch fencing, and scopes", () => {
       node.send(
         jsonRpcResultResponse(createReq.id, {
           session_id: "session-1",
-          harness: "dsh",
+          harness: "pi",
           project_id: "p1",
           cwd: "/work",
         }),
       );
       expect(result(await ui.next(isResponse(11)))).toMatchObject({
         session_id: "session-1",
-        harness: "dsh",
+        harness: "pi",
         project_id: "p1",
       });
 
@@ -109,7 +109,7 @@ describe("Hub internal protocol, epoch fencing, and scopes", () => {
         sessions: [
           expect.objectContaining({
             session_id: "session-1",
-            harness: "dsh",
+            harness: "pi",
           }),
         ],
       });

@@ -44,7 +44,7 @@ import {
  * by what went wrong (the `code` string), and each transport projects that
  * classification onto its own wire format:
  *
- * - WebSocket (JSON-RPC): a numeric code inside ACP's server-error window plus
+ * - WebSocket (JSON-RPC): a numeric code inside the server-error window plus
  *   the meaning code as `data.kind`.
  * - HTTP: a status code plus the meaning code in the error envelope.
  *

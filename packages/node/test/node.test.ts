@@ -1,65 +1,56 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MemoryUnit } from "@pi-nest/shared";
-import { ApprovalGate, syncHarnessAgentsMd } from "../src/index.js";
+import {
+  ApprovalGate,
+  PiRuntime,
+  systemPromptForGlobalMemory,
+} from "../src/index.js";
 
-const SAMPLE_UNITS: MemoryUnit[] = [
-  {
-    id: "fail-fast",
-    scope: "global",
-    content: "Prefer Fail-Fast over silent fallbacks.",
-    sources: [
-      {
-        event_id: "ev-1",
-        stated_at: "2026-01-01T00:00:00.000Z",
-        quote: "Fail-Fast",
-      },
-    ],
-    supersedes: [],
-  },
-];
-
-describe("syncHarnessAgentsMd", () => {
-  it("supports manage, import_and_manage, and idempotent append_ref modes", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pinest-agents-md-"));
+describe("PiRuntime", () => {
+  it("is the sole built-in backend and writes no harness instruction files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pinest-pi-runtime-"));
     try {
-      const dshPath = join(dir, "dsh-AGENTS.md");
-      await writeFile(dshPath, "# Existing Manual Rule\nKeep commits small.\n", "utf8");
-
-      const imported = await syncHarnessAgentsMd({
-        harness: "dsh",
-        mode: "import_and_manage",
-        targetPath: dshPath,
-        units: SAMPLE_UNITS,
-        homeDir: dir,
+      const pi = new PiRuntime({ agentDir: dir });
+      const summary = await pi.inspect();
+      expect(summary).toMatchObject({
+        id: "pi",
+        name: "Pi (Built-in)",
+        available: true,
+        supports_steering: true,
       });
-      expect(imported.imported_existing).toContain("Keep commits small.");
-      expect(await readFile(dshPath, "utf8")).toContain("Prefer Fail-Fast");
-
-      const claudePath = join(dir, "CLAUDE.md");
-      await writeFile(claudePath, "# My Claude Rules\n", "utf8");
-      await syncHarnessAgentsMd({
-        harness: "claude",
-        mode: "append_ref",
-        targetPath: claudePath,
-        units: SAMPLE_UNITS,
-        homeDir: dir,
-      });
-      await syncHarnessAgentsMd({
-        harness: "claude",
-        mode: "append_ref",
-        targetPath: claudePath,
-        units: SAMPLE_UNITS,
-        homeDir: dir,
-      });
-      const claudeContent = await readFile(claudePath, "utf8");
-      expect(claudeContent).toContain("# My Claude Rules");
-      expect(claudeContent.match(/@~\/\.pi-nest\/global-memory\.md/g)?.length).toBe(1);
+      expect(summary).not.toHaveProperty("agents_md_mode");
+      expect(summary).not.toHaveProperty("agents_md_path");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("global memory injection", () => {
+  it("formats Global Memory for Pi's system prompt and emits nothing when empty", () => {
+    expect(systemPromptForGlobalMemory([])).toBeUndefined();
+    const units: MemoryUnit[] = [
+      {
+        id: "fail-fast",
+        scope: "global",
+        content: "Prefer Fail-Fast over silent fallbacks.",
+        sources: [
+          {
+            event_id: "ev-1",
+            stated_at: "2026-01-01T00:00:00.000Z",
+            quote: "Fail-Fast",
+          },
+        ],
+        supersedes: [],
+      },
+    ];
+    const prompt = systemPromptForGlobalMemory(units);
+    expect(prompt).toHaveLength(1);
+    expect(prompt?.[0]).toContain("# PiNest Global Memory");
+    expect(prompt?.[0]).toContain("Prefer Fail-Fast over silent fallbacks.");
   });
 });
 

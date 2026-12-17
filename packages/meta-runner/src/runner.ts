@@ -11,10 +11,10 @@ import {
   type MetaRunPayload,
 } from "@pi-nest/shared";
 import {
-  HarnessRegistry,
   detectHostOs,
-  type AcpMcpServerSpec,
-  type AgentSessionHandle,
+  PiRuntime,
+  type McpServerSpec,
+  type PiSessionHandle,
 } from "@pi-nest/node";
 import type { MetaRunnerConfig } from "./config.js";
 
@@ -36,12 +36,12 @@ export interface MetaRunResult {
 
 export interface MetaRunnerOptions {
   config: MetaRunnerConfig;
-  registry?: HarnessRegistry;
+  pi?: PiRuntime;
   /** Optional hook for deterministic tests. */
   runAgent?: (input: {
     runId: string;
     prompt: string;
-    mcpServer: AcpMcpServerSpec;
+    mcpServer: McpServerSpec;
   }) => Promise<{ model: string; totalTokens: number; tools: Record<string, number> }>;
   logger?: (message: string) => void;
 }
@@ -75,14 +75,13 @@ function buildMetaPrompt(
 }
 
 /**
- * Scale 3 (Meta) runner: executes any configured ACP harness (default: built-in
- * clean-profile Pi; swappable to `agy`, `dsh`, `claude`) connected solely to
- * the Hub's `/mcp` server to curate Global and Project Memory.
+ * Scale 3 (Meta) runner: executes a clean-profile Pi session connected solely
+ * to the Hub's `/mcp` server to curate Global and Project Memory.
  */
 export class MetaRunner {
   private readonly config: MetaRunnerConfig;
   private readonly client: HubHttpClient;
-  private readonly registry: HarnessRegistry;
+  private readonly pi: PiRuntime;
   private readonly runAgentOverride?: MetaRunnerOptions["runAgent"];
   private readonly logger: (message: string) => void;
   private running = false;
@@ -94,14 +93,8 @@ export class MetaRunner {
       baseUrl: this.config.hubUrl,
       token: this.config.metaToken,
     });
-    this.registry =
-      options.registry ??
-      new HarnessRegistry({
-        agentDir: this.config.agentDir,
-        ...(this.config.dshPatchPath === undefined
-          ? {}
-          : { dshPatchPath: this.config.dshPatchPath }),
-      });
+    this.pi =
+      options.pi ?? new PiRuntime({ agentDir: this.config.agentDir });
     if (options.runAgent !== undefined) {
       this.runAgentOverride = options.runAgent;
     }
@@ -142,7 +135,7 @@ export class MetaRunner {
       const startedAt = nowRfc3339();
       const sessionCount = new Set(events.map((e) => e.session_id)).size;
 
-      const mcpServer: AcpMcpServerSpec = {
+      const mcpServer: McpServerSpec = {
         type: "http",
         name: "pi-nest-meta",
         url: `${this.client.baseUrl}/mcp`,
@@ -155,7 +148,7 @@ export class MetaRunner {
         const prompt = buildMetaPrompt(runId, events);
         const turnSummary = this.runAgentOverride
           ? await this.runAgentOverride({ runId, prompt, mcpServer })
-          : await this.executeAcpMetaTurn(runId, prompt, mcpServer);
+          : await this.executePiMetaTurn(runId, prompt, mcpServer);
 
         await this.client.setCursor(
           this.config.cursorName,
@@ -177,7 +170,7 @@ export class MetaRunner {
           finished_at: nowRfc3339(),
           memory_ops: [],
           turn: {
-            harness: this.config.harness,
+            harness: "pi",
             model: turnSummary.model,
             total_tokens: turnSummary.totalTokens,
             tools: turnSummary.tools,
@@ -223,21 +216,20 @@ export class MetaRunner {
     }
   }
 
-  private async executeAcpMetaTurn(
+  private async executePiMetaTurn(
     runId: string,
     prompt: string,
-    mcpServer: AcpMcpServerSpec,
+    mcpServer: McpServerSpec,
   ): Promise<{
     model: string;
     totalTokens: number;
     tools: Record<string, number>;
   }> {
     await mkdir(this.config.workDir, { recursive: true });
-    const adapter = this.registry.get(this.config.harness);
     const tools: Record<string, number> = {};
     let totalTokens = 0;
 
-    const handle: AgentSessionHandle = await adapter.spawnSession({
+    const handle: PiSessionHandle = await this.pi.spawnSession({
       cwd: this.config.workDir,
       sessionId: `${runId}-${newUuidv7()}`,
       ...(this.config.model === undefined ? {} : { model: this.config.model }),
@@ -262,7 +254,7 @@ export class MetaRunner {
         handle.configOptions.find((o) => o.category === "model")
           ?.current_value ??
         this.config.model ??
-        this.config.harness;
+        "pi";
       return { model, totalTokens, tools };
     } finally {
       await handle.close();

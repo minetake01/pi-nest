@@ -16,8 +16,8 @@ export function describeGuardBlock(
 }
 
 /**
- * Evaluates a `session/request_permission` command request from an ACP agent
- * against the node's approval policy.
+ * Evaluates a shell command permission request from Pi against the node's
+ * approval policy.
  *
  * - `allow_all`: auto-approves everything.
  * - `supervised`: escalates every request to the human UI (still rejecting

@@ -291,26 +291,24 @@ describe("WebSocket transport", () => {
         jsonRpcResultResponse(inspectReq.id, {
           harnesses: [
             {
-              id: "dsh",
-              display_name: "DSH",
+              id: "pi",
+              name: "Pi (Built-in)",
               available: true,
-              supports_steer: false,
-              supports_mcp_http: true,
-              agents_md_mode: "manage",
-              auth: { configured: true },
+              supports_steering: true,
+              auth: { authenticated: true, method: "api_key" },
             },
           ],
         }),
       );
       expect(resultOf(await ui.next(isResponseWithId(10)))).toMatchObject({
-        harnesses: [{ id: "dsh", available: true }],
+        harnesses: [{ id: "pi", available: true }],
       });
 
       // Create a session and emit a permission request from Node to UI.
       ui.send(
         jsonRpcRequest(11, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
-          harness: "dsh",
+          harness: "pi",
           local_path: "/work",
         }),
       );
@@ -321,7 +319,7 @@ describe("WebSocket transport", () => {
       node.send(
         jsonRpcResultResponse(createReq.id, {
           session_id: "sess-perm",
-          harness: "dsh",
+          harness: "pi",
           project_id: null,
           cwd: "/work",
         }),
@@ -392,8 +390,6 @@ describe("WebSocket transport", () => {
               name: "Pi (built-in)",
               available: true,
               supports_steering: true,
-              agents_md_mode: "manage",
-              agents_md_path: null,
               auth: { authenticated: true, method: "api_key" },
             },
           ],

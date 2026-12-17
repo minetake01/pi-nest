@@ -1,10 +1,3 @@
-import type {
-  AnyMessage,
-  AnyNotification,
-  AnyRequest,
-  AnyResponse,
-  JsonRpcId,
-} from "@agentclientprotocol/sdk";
 import { ValidationError } from "./errors.js";
 import {
   expectRecord,
@@ -12,7 +5,37 @@ import {
   isRecord,
 } from "./validation.js";
 
-export type { AnyMessage, AnyNotification, AnyRequest, AnyResponse, JsonRpcId };
+export type JsonRpcId = string | number | null;
+
+export interface JsonRpcRequest {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  method: string;
+  params?: unknown;
+}
+
+export interface JsonRpcNotification {
+  jsonrpc: "2.0";
+  method: string;
+  params?: unknown;
+}
+
+export interface JsonRpcErrorResponse {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  error: JsonRpcErrorObject;
+}
+
+export interface JsonRpcSuccessResponse {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  result: unknown;
+}
+
+export type AnyRequest = JsonRpcRequest;
+export type AnyNotification = JsonRpcNotification;
+export type AnyResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
+export type AnyMessage = AnyRequest | AnyNotification | AnyResponse;
 
 export interface JsonRpcErrorObject {
   code: number;
@@ -29,8 +52,8 @@ export const JSON_RPC_ERROR_CODES = {
 } as const;
 
 /**
- * Implementation-defined server errors. ACP reserves -32000..-32099 for
- * implementation-specific failures, so Hub failures stay inside that window.
+ * Implementation-defined server errors live inside JSON-RPC's reserved
+ * -32000..-32099 window.
  */
 export const HUB_ERROR_CODES = {
   forbidden: -32003,

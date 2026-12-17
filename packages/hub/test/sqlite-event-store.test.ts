@@ -224,8 +224,8 @@ describe("SqliteHubDatabase event log", () => {
         project_id: "p1",
         payload: {
           cwd: "/work",
-          title: "DSH Run",
-          harness: "dsh",
+          title: "Pi Run",
+          harness: "pi",
           generation: 1,
         },
       }),
@@ -236,8 +236,8 @@ describe("SqliteHubDatabase event log", () => {
     expect(sessions[0]).toMatchObject({
       session_id: "session-2",
       status: "idle",
-      harness: "dsh",
-      title: "DSH Run",
+      harness: "pi",
+      title: "Pi Run",
       project_id: "p1",
     });
     expect(sessions[1]).toMatchObject({

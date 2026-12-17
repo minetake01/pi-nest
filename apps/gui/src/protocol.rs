@@ -1,8 +1,7 @@
 //! PiNest internal JSON-RPC 2.0 protocol surface between GUI and Hub.
 //!
 //! All methods use one consistent `snake_case` namespace matching
-//! `packages/shared/src/protocol.ts`. Standard ACP stays strictly inside each
-//! Node (Node ↔ external coding agent).
+//! `packages/shared/src/protocol.ts`.
 
 use serde_json::{Value, json};
 
@@ -11,8 +10,6 @@ pub const NODES_LIST: &str = "nodes.list";
 pub const NODES_HARNESSES: &str = "nodes.harnesses";
 #[allow(dead_code)]
 pub const NODES_AUTH_LOGIN: &str = "nodes.auth_login";
-#[allow(dead_code)]
-pub const NODES_SET_AGENTS_MD: &str = "nodes.set_agents_md";
 pub const SESSIONS_LIST: &str = "sessions.list";
 pub const SESSIONS_CREATE: &str = "sessions.create";
 pub const SESSIONS_SUBSCRIBE: &str = "sessions.subscribe";

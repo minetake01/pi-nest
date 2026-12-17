@@ -6,8 +6,8 @@ Native Windows client for the PiNest Hub, built with
 
 The UI talks only to the Hub: PiNest's internal JSON-RPC 2.0 protocol over the
 WebSocket (`/ws`) and the Hub HTTP API (`/api/...`). It never opens the Hub
-SQLite database and never talks to a node directly. ACP is confined to each
-node and its external coding-agent subprocesses; it is not a GUI protocol.
+SQLite database and never talks to a node directly. The node runs Pi in-process;
+there is no ACP subprocess layer.
 
 ## What it does
 
@@ -55,7 +55,7 @@ node and its external coding-agent subprocesses; it is not a GUI protocol.
 - Files: the `+` button left of the model picker or a drop adds files to the
   next prompt. Text files ride
   Pi's own `<file name="…">` block; png/jpeg/gif/webp images ride the prompt's
-  image blocks, which the node hands to the session's harness. A running turn
+  image blocks, which the node hands to Pi. A running turn
   refuses attachments because `sessions.steer` carries text only. Chips under
   the input remove a file before it is sent.
 - Slash commands: typing `/` on the first line opens the command list. The

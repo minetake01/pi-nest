@@ -164,38 +164,19 @@ fn node(
         epoch: 18,
         registered_at: T0.to_owned(),
         last_seen_at: if online { T4 } else { T1 }.to_owned(),
-        harnesses: vec![
-            HarnessSummary {
-                id: "pi".to_owned(),
-                name: "Pi (built-in)".to_owned(),
-                available: true,
-                version: Some("0.1.0".to_owned()),
-                supports_steering: true,
-                agents_md_mode: "manage".to_owned(),
-                agents_md_path: None,
-                auth: HarnessAuthInfo {
-                    authenticated: true,
-                    method: "api_key".to_owned(),
-                    detail: None,
-                },
-                error: None,
+        harnesses: vec![HarnessSummary {
+            id: "pi".to_owned(),
+            name: "Pi (built-in)".to_owned(),
+            available: true,
+            version: Some("0.1.0".to_owned()),
+            supports_steering: true,
+            auth: HarnessAuthInfo {
+                authenticated: true,
+                method: "api_key".to_owned(),
+                detail: None,
             },
-            HarnessSummary {
-                id: "dsh".to_owned(),
-                name: "DSH (ACP)".to_owned(),
-                available: true,
-                version: Some("0.2.2".to_owned()),
-                supports_steering: false,
-                agents_md_mode: "manage".to_owned(),
-                agents_md_path: None,
-                auth: HarnessAuthInfo {
-                    authenticated: true,
-                    method: "cli".to_owned(),
-                    detail: None,
-                },
-                error: None,
-            },
-        ],
+            error: None,
+        }],
         config: Some(NodeRuntime {
             approval_mode: "auto_safe".to_owned(),
             observer_mode: "active".to_owned(),
@@ -942,7 +923,7 @@ fn proxy(state: &mut AppState) {
         },
         SteeringEvidence {
             event_id: "u-proxy".to_owned(),
-            quote: "ACP over WebSocket と HTTP API だけで完結させる".to_owned(),
+            quote: "Pi over WebSocket と HTTP API だけで完結させる".to_owned(),
         },
     ];
     events.push(user_event(
@@ -958,7 +939,7 @@ fn proxy(state: &mut AppState) {
         T1,
         "shadow",
         "shadow",
-        "Hub DB へ直接アクセスしようとしている。ACP/HTTP の境界に戻すべき。",
+        "Hub DB へ直接アクセスしようとしている。Pi/HTTP の境界に戻すべき。",
         &evidence,
         &["mem-boundary-1"],
         None,

@@ -34,7 +34,6 @@ import {
 /**
  * PiNest's single internal JSON-RPC 2.0 protocol over WebSocket, used between
  * GUI ↔ Hub and Hub ↔ Node. Every method and field is `snake_case`.
- * Standard ACP is strictly confined to Node ↔ external coding agent subprocesses.
  */
 export const PROTOCOL_METHODS = {
   hubHello: "hub.hello",
@@ -44,7 +43,6 @@ export const PROTOCOL_METHODS = {
   nodesList: "nodes.list",
   nodesHarnesses: "nodes.harnesses",
   nodesAuthLogin: "nodes.auth_login",
-  nodesSetAgentsMd: "nodes.set_agents_md",
   sessionsList: "sessions.list",
   sessionsCreate: "sessions.create",
   sessionsBind: "sessions.bind",
@@ -64,7 +62,6 @@ export const PROTOCOL_METHODS = {
   agentPermissionRespond: "agent.permission_respond",
   agentHarnessesInspect: "agent.harnesses_inspect",
   agentAuthLogin: "agent.auth_login",
-  agentSetAgentsMd: "agent.set_agents_md",
   // Server -> Client notifications
   hubEvent: "hub.event",
   hubNodesChanged: "hub.nodes_changed",
@@ -74,14 +71,6 @@ export const PROTOCOL_METHODS = {
 } as const;
 
 export const PROTOCOL_VERSION = 2;
-
-export const AGENTS_MD_MODES = [
-  "manage",
-  "import_and_manage",
-  "append_ref",
-  "off",
-] as const;
-export type AgentsMdMode = (typeof AGENTS_MD_MODES)[number];
 
 export const APPROVAL_MODES = [
   "supervised",
@@ -122,8 +111,6 @@ export interface HarnessSummary {
   available: boolean;
   version?: string | null;
   supports_steering: boolean;
-  agents_md_mode: AgentsMdMode;
-  agents_md_path: string | null;
   auth: HarnessAuthInfo;
   error?: string;
 }
@@ -331,18 +318,6 @@ export interface NodesAuthLoginResult {
   auth_url?: string;
 }
 
-export interface NodesSetAgentsMdParams {
-  node_id: string;
-  harness: HarnessId;
-  mode: AgentsMdMode;
-}
-
-export interface NodesSetAgentsMdResult {
-  harness: HarnessId;
-  mode: AgentsMdMode;
-  synced_path: string | null;
-}
-
 export interface SessionEventNotification {
   event: CanonicalEvent;
 }
@@ -415,15 +390,6 @@ export function parseHarnessSummary(
     supports_steering: expectBoolean(
       record["supports_steering"],
       `${path}.supports_steering`,
-    ),
-    agents_md_mode: expectEnum(
-      record["agents_md_mode"],
-      `${path}.agents_md_mode`,
-      AGENTS_MD_MODES,
-    ),
-    agents_md_path: expectNullableString(
-      record["agents_md_path"],
-      `${path}.agents_md_path`,
     ),
     auth: {
       authenticated: expectBoolean(
@@ -774,18 +740,6 @@ export function parseNodesAuthLoginParams(
     harness: expectEnum(record["harness"], `${path}.harness`, HARNESS_IDS),
     ...(apiKey === undefined ? {} : { api_key: apiKey }),
     ...(provider === undefined ? {} : { provider }),
-  };
-}
-
-export function parseNodesSetAgentsMdParams(
-  value: unknown,
-  path = "params",
-): NodesSetAgentsMdParams {
-  const record = expectRecord(value, path);
-  return {
-    node_id: expectString(record["node_id"], `${path}.node_id`),
-    harness: expectEnum(record["harness"], `${path}.harness`, HARNESS_IDS),
-    mode: expectEnum(record["mode"], `${path}.mode`, AGENTS_MD_MODES),
   };
 }
 

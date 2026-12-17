@@ -115,7 +115,7 @@ describe("Hub session listing", () => {
           host_os: "linux",
           projects: [{ project_id: "p1", local_path: "/work" }],
           sessions: [
-            { session_id: "session-new", project_id: "p1", harness: "dsh" },
+            { session_id: "session-new", project_id: "p1", harness: "pi" },
           ],
         });
 
@@ -124,7 +124,7 @@ describe("Hub session listing", () => {
             session_id: "session-new",
             node_id: "node-a",
             project_id: "p1",
-            harness: "dsh",
+            harness: "pi",
             status: "idle",
           }),
         ]);

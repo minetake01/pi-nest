@@ -23,7 +23,6 @@ import {
   parseNodeStatusParams,
   parseNodesAuthLoginParams,
   parseNodesHarnessesParams,
-  parseNodesSetAgentsMdParams,
   parsePermissionsRespondParams,
   parseSessionsBindParams,
   parseSessionsCancelParams,
@@ -124,7 +123,6 @@ function failUpgrade(socket: Duplex, status: number, message: string): void {
 
 /**
  * PiNest internal JSON-RPC 2.0 WebSocket relay (GUI ↔ Hub ↔ Node).
- * Standard ACP stays strictly inside each Node (Node ↔ external agent).
  */
 export class WebSocketRelay {
   private readonly hub: Hub;
@@ -608,19 +606,6 @@ export class WebSocketRelay {
         return;
       }
 
-      case PROTOCOL_METHODS.nodesSetAgentsMd: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = parseNodesSetAgentsMdParams(request.params);
-        const result = await this.callNode(
-          params.node_id,
-          PROTOCOL_METHODS.agentSetAgentsMd,
-          { harness: params.harness, mode: params.mode },
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
       case PROTOCOL_METHODS.sessionsList: {
         requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         this.requireRole(client, "ui");
@@ -657,7 +642,7 @@ export class WebSocketRelay {
           60_000,
         )) as {
           session_id: string;
-          harness: "pi" | "dsh" | "agy" | "claude" | "custom";
+          harness: "pi";
           project_id: string | null;
           cwd: string;
           config_options?: unknown[];

@@ -4,32 +4,44 @@ import {
   PROTOCOL_METHODS,
   memoryScopesForProject,
   newUuidv7,
-  type AgentsMdMode,
-  type HarnessId,
+  type MemoryUnit,
   type NodeRuntimeConfig,
   type PromptBlock,
 } from "@pi-nest/shared";
-import { BlobMemoryProvider } from "@pi-nest/memory";
+import {
+  BlobMemoryProvider,
+  formatGlobalMemoryMarkdown,
+} from "@pi-nest/memory";
 import { MemoryRecallObserver } from "@pi-nest/observer";
-import type { AcpMcpServerSpec, AcpUpdateEvent } from "./acp-client.js";
-import { HarnessRegistry } from "./adapters/registry.js";
-import type { AgentSessionHandle } from "./adapters/types.js";
-import { syncHarnessAgentsMd } from "./agents-md.js";
 import { ApprovalGate } from "./approval-gate.js";
 import { SessionBinding } from "./binding.js";
 import { deriveWsUrl, type NodeConfig } from "./config.js";
 import { NodeIdentityStore } from "./identity.js";
+import {
+  PiRuntime,
+  type McpServerSpec,
+  type PiSessionHandle,
+  type PiUpdateEvent,
+} from "./pi-runtime.js";
 import { ProjectResolver, readGitInfo } from "./project-resolver.js";
 import { EventRecorder } from "./recorder.js";
 import { ScratchWorkspaces } from "./scratch.js";
 import { NodeTransport } from "./ws-client.js";
 
+/** Global Memory enters Pi's system prompt; no harness file is written. */
+export function systemPromptForGlobalMemory(
+  units: readonly MemoryUnit[],
+): string[] | undefined {
+  return units.length === 0
+    ? undefined
+    : [formatGlobalMemoryMarkdown(units)];
+}
+
 interface LiveSession {
   sessionId: string;
-  harness: HarnessId;
   cwd: string;
   binding: SessionBinding;
-  handle: AgentSessionHandle;
+  handle: PiSessionHandle;
   recorder: EventRecorder;
   observer: MemoryRecallObserver;
   thoughtBuf: string;
@@ -39,21 +51,20 @@ interface LiveSession {
 
 export interface NodeRuntimeOptions {
   config: NodeConfig;
-  registry?: HarnessRegistry;
+  pi?: PiRuntime;
   logger?: (message: string) => void;
 }
 
 /**
- * Generic PiNest Node runtime.
- * Connects outbound to the Hub via PiNest's internal protocol, drives any
- * registered ACP harness (`pi`, `dsh`, `agy`, `claude`, `custom`), records
- * normalized canonical events, gates `session/request_permission`, syncs
- * global memory to `AGENTS.md`, and runs the memory-recall Observer.
+ * PiNest Node runtime. Connects outbound to the Hub via PiNest's internal
+ * protocol, drives the in-process Pi runtime, records normalized canonical
+ * events, gates Pi tool permission requests, injects Global Memory into Pi's
+ * system prompt, and runs the memory-recall Observer.
  */
 export class NodeRuntime {
   readonly config: NodeConfig;
   readonly client: HubHttpClient;
-  readonly registry: HarnessRegistry;
+  readonly pi: PiRuntime;
   private identity: NodeIdentityStore | null = null;
   private readonly projects: ProjectResolver;
   private readonly scratch: ScratchWorkspaces;
@@ -69,20 +80,8 @@ export class NodeRuntime {
       baseUrl: this.config.hubUrl,
       token: this.config.hubToken,
     });
-    this.registry =
-      options.registry ??
-      new HarnessRegistry({
-        agentDir: this.config.agentDir,
-        ...(this.config.dshPatchPath === undefined
-          ? {}
-          : { dshPatchPath: this.config.dshPatchPath }),
-        ...(this.config.customAcpCommand === undefined
-          ? {}
-          : { customCommand: this.config.customAcpCommand }),
-        ...(this.config.customAcpArgs === undefined
-          ? {}
-          : { customArgs: this.config.customAcpArgs }),
-      });
+    this.pi =
+      options.pi ?? new PiRuntime({ agentDir: this.config.agentDir });
 
     this.projects = new ProjectResolver({
       client: this.client,
@@ -121,12 +120,12 @@ export class NodeRuntime {
         this.client.setNodeEpoch(epoch);
       },
       getProjects: async () => this.projects.knownProjects(),
-      getHarnesses: () => this.registry.inspectAll(),
+      getHarnesses: async () => [await this.pi.inspect()],
       getSessions: async () =>
         [...this.sessions.values()].map((s) => ({
           session_id: s.sessionId,
           project_id: s.binding.projectId,
-          harness: s.harness,
+          harness: "pi",
           generation: 1,
         })),
       getConfig: () => this.runtimeConfig(),
@@ -146,11 +145,6 @@ export class NodeRuntime {
 
   async start(): Promise<void> {
     this.identity = await NodeIdentityStore.open(this.config.stateDir);
-    await this.syncAllAgentsMd().catch((err) => {
-      this.logger(
-        `[node] initial AGENTS.md sync skipped: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
     await this.transport.start();
   }
 
@@ -163,26 +157,7 @@ export class NodeRuntime {
     await this.transport.stop();
   }
 
-  async syncAllAgentsMd(): Promise<void> {
-    const provider = new BlobMemoryProvider({
-      reader: this.client,
-      blobs: this.client,
-      projectId: () => null,
-      readScopes: ["global"],
-    });
-    const units = await provider.getGlobalCore();
-    if (units.length === 0) return;
-    for (const adapter of this.registry.all()) {
-      await syncHarnessAgentsMd({
-        harness: adapter.id,
-        mode: adapter.agentsMdMode,
-        targetPath: adapter.agentsMdPath,
-        units,
-      });
-    }
-  }
-
-  private mcpServerFor(projectId: string | null): AcpMcpServerSpec {
+  private mcpServerFor(projectId: string | null): McpServerSpec {
     const qs =
       projectId === null ? "" : `?project_id=${encodeURIComponent(projectId)}`;
     return {
@@ -201,14 +176,11 @@ export class NodeRuntime {
   ): Promise<unknown> {
     switch (method) {
       case PROTOCOL_METHODS.agentHarnessesInspect: {
-        const harnesses = await this.registry.inspectAll();
-        return { node_id: this.config.nodeId, harnesses };
+        return { node_id: this.config.nodeId, harnesses: [await this.pi.inspect()] };
       }
 
       case PROTOCOL_METHODS.agentAuthLogin: {
-        const harness = (params["harness"] as HarnessId) ?? "pi";
-        const adapter = this.registry.get(harness);
-        const res = await adapter.login({
+        const res = await this.pi.login({
           ...(typeof params["api_key"] === "string"
             ? { api_key: params["api_key"] }
             : {}),
@@ -216,36 +188,17 @@ export class NodeRuntime {
             ? { provider: params["provider"] }
             : {}),
         });
-        const harnesses = await this.registry.inspectAll();
-        await this.transport.reportStatus(harnesses, this.runtimeConfig());
+        await this.transport.reportStatus([await this.pi.inspect()], this.runtimeConfig());
         return res;
       }
 
-      case PROTOCOL_METHODS.agentSetAgentsMd: {
-        const harness = params["harness"] as HarnessId;
-        const mode = params["mode"] as AgentsMdMode;
-        const adapter = this.registry.get(harness);
-        adapter.agentsMdMode = mode;
-        const provider = new BlobMemoryProvider({
-          reader: this.client,
-          blobs: this.client,
-          projectId: () => null,
-          readScopes: ["global"],
-        });
-        const units = await provider.getGlobalCore().catch(() => []);
-        const res = await syncHarnessAgentsMd({
-          harness,
-          mode,
-          targetPath: adapter.agentsMdPath,
-          units,
-        });
-        const harnesses = await this.registry.inspectAll();
-        await this.transport.reportStatus(harnesses, this.runtimeConfig());
-        return { harness, mode, synced_path: res.synced_path };
-      }
-
       case PROTOCOL_METHODS.agentSessionCreate: {
-        const harness = (params["harness"] as HarnessId) ?? "pi";
+        const requestedHarness = params["harness"];
+        if (requestedHarness !== undefined && requestedHarness !== "pi") {
+          throw new Error(
+            `PiNest is Pi-only; unsupported harness: ${String(requestedHarness)}`,
+          );
+        }
         const sessionId = newUuidv7();
         const cwd =
           typeof params["cwd"] === "string" && params["cwd"].length > 0
@@ -288,16 +241,26 @@ export class NodeRuntime {
           reader: this.client,
         });
 
-        const adapter = this.registry.get(harness);
+        let appendSystemPrompt: string[] | undefined;
+        try {
+          const globalCore = await memory.getGlobalCore();
+          appendSystemPrompt = systemPromptForGlobalMemory(globalCore);
+        } catch (error) {
+          this.logger(
+            `[node] global memory load skipped: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+
         let liveRef: LiveSession | null = null;
 
-        const handle = await adapter.spawnSession({
+        const handle = await this.pi.spawnSession({
           cwd,
           sessionId,
           ...(typeof params["model"] === "string"
             ? { model: params["model"] }
             : {}),
           mcpServers: [this.mcpServerFor(binding.projectId)],
+          ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt }),
           onUpdate: (ev) => {
             if (liveRef !== null) {
               this.handleAgentUpdate(liveRef, ev);
@@ -309,7 +272,6 @@ export class NodeRuntime {
 
         liveRef = {
           sessionId,
-          harness,
           cwd,
           binding,
           handle,
@@ -324,7 +286,7 @@ export class NodeRuntime {
         await recorder.recordSessionMeta({
           cwd,
           title: null,
-          harness,
+          harness: "pi",
           model:
             handle.configOptions.find((o) => o.category === "model")
               ?.current_value ?? null,
@@ -334,7 +296,7 @@ export class NodeRuntime {
 
         return {
           session_id: sessionId,
-          harness,
+          harness: "pi",
           project_id: binding.projectId,
           cwd,
           config_options: handle.configOptions,
@@ -440,7 +402,7 @@ export class NodeRuntime {
     }
   }
 
-  private handleAgentUpdate(live: LiveSession, ev: AcpUpdateEvent): void {
+  private handleAgentUpdate(live: LiveSession, ev: PiUpdateEvent): void {
     switch (ev.kind) {
       case "thought_chunk":
         live.thoughtBuf += ev.text;

@@ -84,10 +84,6 @@ pub struct HarnessSummary {
     #[serde(default)]
     pub supports_steering: bool,
     #[serde(default)]
-    pub agents_md_mode: String,
-    #[serde(default)]
-    pub agents_md_path: Option<String>,
-    #[serde(default)]
     pub auth: HarnessAuthInfo,
     #[serde(default)]
     pub error: Option<String>,
@@ -183,9 +179,8 @@ pub struct NodeAuthInfo {
     pub source: Option<String>,
 }
 
-/// One slash command the session's prompt accepts, as ACP's
-/// `available_commands_update` names it. Built-in terminal commands are not
-/// here: Pi handles those in its editor, not through `prompt`.
+/// One slash command the session's prompt accepts. Built-in terminal commands
+/// are not here: Pi handles those in its editor, not through `prompt`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SlashCommand {
     pub name: String,

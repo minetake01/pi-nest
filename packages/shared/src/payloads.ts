@@ -18,7 +18,7 @@ import {
   isRecord,
 } from "./validation.js";
 
-export const HARNESS_IDS = ["pi", "dsh", "agy", "claude", "custom"] as const;
+export const HARNESS_IDS = ["pi"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
 export const TOOL_KINDS = [

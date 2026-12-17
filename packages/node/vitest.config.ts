@@ -13,10 +13,6 @@ const observerEntry = fileURLToPath(
 const guardEntry = fileURLToPath(
   new URL("../plugins/guard/src/index.ts", import.meta.url),
 );
-const hubEntry = fileURLToPath(
-  new URL("../hub/src/index.ts", import.meta.url),
-);
-
 export default defineConfig({
   resolve: {
     alias: {
@@ -24,7 +20,6 @@ export default defineConfig({
       "@pi-nest/memory": memoryEntry,
       "@pi-nest/observer": observerEntry,
       "@pi-nest/guard": guardEntry,
-      "@pi-nest/hub": hubEntry,
     },
   },
   test: {

@@ -187,8 +187,8 @@ function asHubBlobs(hub: Hub): HubBlobStore {
 
 /**
  * Standard Streamable HTTP MCP JSON-RPC 2.0 handler hosted directly by the Hub
- * at `POST /mcp`. Every ACP agent (`dsh`, `agy`, `claude`, built-in `pi`)
- * connects here to share one memory and cross-session query surface.
+ * at `POST /mcp`. The Pi runtime connects here to share one memory and
+ * cross-session query surface.
  */
 export async function handleMcpRequest(
   hub: Hub,
