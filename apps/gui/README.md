@@ -4,9 +4,10 @@ Native Windows client for the PiNest Hub, built with
 [anomalyco/rune](https://github.com/anomalyco/rune) at
 `7e4730f0559b16639bad57ebc3eb5d2bf8b58217`.
 
-The UI talks only to the ACP WebSocket (`/ws`) and the Hub HTTP API
-(`/api/...`). It never opens the Hub SQLite database and never talks to a Pi
-node directly.
+The UI talks only to the Hub: PiNest's internal JSON-RPC 2.0 protocol over the
+WebSocket (`/ws`) and the Hub HTTP API (`/api/...`). It never opens the Hub
+SQLite database and never talks to a node directly. ACP is confined to each
+node and its external coding-agent subprocesses; it is not a GUI protocol.
 
 ## What it does
 
@@ -42,9 +43,9 @@ node directly.
   writer lock and fencing generation of running sessions, the Memory each scope
   holds with its units and retirements, and the meta runs with their cursor.
   Everything there is read-only, and the inspector follows the row you select.
-- Composer: `session/prompt` while idle, `_session/steering` while a turn is
-  running, `session/cancel` via the Stop button. Enter sends, Shift+Enter adds a
-  newline, and IME composition is respected.
+- Composer: `sessions.prompt` while idle, `sessions.steer` while a turn is
+  running, `sessions.cancel` via the Stop button. Enter sends, Shift+Enter adds
+  a newline, and IME composition is respected.
 - Voice input: the microphone left of the send button records, a second press
   stops and transcribes, and the text is inserted at the caret.
   `設定 → 音声入力` chooses a local model, or one OpenAI-compatible cloud
@@ -53,26 +54,25 @@ node directly.
   `Recorder`.
 - Files: the `+` button left of the model picker or a drop adds files to the
   next prompt. Text files ride
-  Pi's own `<file name="…">` block; png/jpeg/gif/webp images ride ACP image
-  blocks, which the node's Pi session resizes before the provider call. A
-  running turn refuses attachments because `_session/steering` carries text
-  only. Chips under the input remove a file before it is sent.
+  Pi's own `<file name="…">` block; png/jpeg/gif/webp images ride the prompt's
+  image blocks, which the node hands to the session's harness. A running turn
+  refuses attachments because `sessions.steer` carries text only. Chips under
+  the input remove a file before it is sent.
 - Slash commands: typing `/` on the first line opens the command list. The
   client answers Pi's editor commands it can perform itself (`/model`,
   `/thinking`, `/name`, `/session`, `/new`, `/settings`, `/copy`); the node
-  supplies extension commands, prompt templates, and skills through ACP's
-  `available_commands_update` and the session responses. Up/Down move, Tab or
-  Enter completes, Esc dismisses, and the selected command is sent as an
-  ordinary prompt, so Pi expands it exactly as it does in its terminal editor.
-  Built-in terminal-only commands that have no client counterpart are not
-  listed.
+  supplies extension commands, prompt templates, and skills through the
+  `commands` variant of `session.stream` and the session responses. Up/Down
+  move, Tab or Enter completes, Esc dismisses, and the selected command is sent
+  as an ordinary prompt, so Pi expands it exactly as it does in its terminal
+  editor. Built-in terminal-only commands that have no client counterpart are
+  not listed.
 - Model picker: the model in the composer's bar opens a menu of the owning
   node's models over the box (it stays inside the window and scrolls a long
-  list), fetched through `_hub/nodes.models`; a choice rides the standard
-  `session/set_config_option` and applies to that session only. A running turn
-  disables it — the node would refuse the switch. The node's default model is
-  edited in the settings dialog's モデル page (`_hub/nodes.set_defaults`, no
-  restart), and the 認証 page shows each provider's credential state and can
+  list); a choice rides `sessions.set_config` and applies to that session only.
+  A running turn disables it — the node would refuse the switch. The node's
+  default model is edited in the settings dialog's モデル page (no restart),
+  and the 認証 page shows each provider's credential state and can
   add or remove a key on the local node: the key is typed into a dialog and
   passed to the node's `auth set` child on stdin, so it never lands in a file
   the GUI writes or a message the Hub sees.
@@ -338,13 +338,12 @@ cargo run -- --snap out/live.png --tree out/live.json `
 ```
 
 The client first pages `GET /api/events?session_id=...`, then calls
-`_hub/sessions.subscribe` with the last `event_id`, then polls
-`_hub/sessions.list` every 3 seconds. Offloaded entries are fetched after the
-last history page and for every live `_hub/event`, one blob per HTTP GET on the
-single HTTP worker. Canonical `_hub/event`s are the
-transcript; `session/update` is a transient streaming overlay. Live events do
-not carry `seq`, so arrival order is authoritative and `ts` is never used to
-sort.
+`sessions.subscribe` with the last event id as `after_event_id`, then polls
+`sessions.list` every 3 seconds. Offloaded entries are fetched after the last
+history page and for every live `hub.event`, one blob per HTTP GET on the single
+HTTP worker. Canonical `hub.event`s are the transcript; `session.stream` is a
+transient streaming overlay. Live events do not carry `seq`, so arrival order
+is authoritative and `ts` is never used to sort.
 
 ## Tests
 
@@ -410,14 +409,12 @@ here and there.
   start in 500-event pages; the UI keeps subscriptions for visited sessions
   until the WebSocket closes. A very long session costs a full history read.
 - There is no node/session/turn push. Nodes and sessions are polled (3 s / 10 s).
-- `session/load` is not used because its replay is broadcast to every
-  subscriber. `session/resume` is used lazily when a prompt fails with
-  `session_not_found` / `node_offline`, or from the header's 再開 action, and
-  never while a turn is active.
+- There is no session-resume operation in the internal protocol yet; a session
+  whose node is offline cannot be resumed from the GUI.
 - Offloaded entry blobs are fetched one HTTP GET per entry after a session's
   last history page, so a long session still reads the whole history first.
 - Images/attachments are not part of the v1 composer.
-- `_hub/sessions.list` is limited to 1000 sessions and has no pagination.
+- `sessions.list` is limited to 1000 sessions and has no pagination.
 - `SessionSummary.title` is normally null; the sidebar derives a title from the
   first user entry (or the cwd basename / session id).
 - The local node stop path is intentionally forceful (`TerminateJobObject`).
