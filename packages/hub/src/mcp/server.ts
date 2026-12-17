@@ -90,6 +90,45 @@ const READ_TOOLS: McpToolDefinition[] = [
       required: ["session_id"],
     },
   },
+  {
+    name: "session_context",
+    description:
+      "Read the events surrounding one event in its session, in chronological order. Event text is capped at 2000 characters; use event_get for one event's complete text.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        event_id: {
+          type: "string",
+          description: "The event at the center of the window.",
+        },
+        before: {
+          type: "integer",
+          minimum: 0,
+          maximum: 20,
+          description: "Number of preceding events to include. Defaults to 3.",
+        },
+        after: {
+          type: "integer",
+          minimum: 0,
+          maximum: 20,
+          description: "Number of following events to include. Defaults to 3.",
+        },
+      },
+      required: ["event_id"],
+    },
+  },
+  {
+    name: "event_get",
+    description:
+      "Fetch one canonical event by id with its complete payload and extracted text, without truncation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        event_id: { type: "string" },
+      },
+      required: ["event_id"],
+    },
+  },
 ];
 
 const META_TOOLS: McpToolDefinition[] = [
@@ -134,6 +173,37 @@ function summarizeEvent(event: CanonicalEvent): Record<string, unknown> {
     project_id: event.meta.project_id,
     text: extractEventText(event).slice(0, 2000),
   };
+}
+
+function requiredStringArgument(
+  args: Record<string, unknown>,
+  name: string,
+): string {
+  const value = args[name];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`${name} is required`);
+  }
+  return value;
+}
+
+function windowArgument(
+  args: Record<string, unknown>,
+  name: string,
+  fallback: number,
+): number {
+  const value = args[name];
+  if (value === undefined) {
+    return fallback;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > 20
+  ) {
+    throw new Error(`${name} must be an integer between 0 and 20`);
+  }
+  return value;
 }
 
 function asHubReader(hub: Hub): HubReader {
@@ -332,6 +402,49 @@ async function executeMcpTool(
       const id = typeof args["id"] === "string" ? args["id"] : "";
       const unit = await provider.getById(id);
       return { unit };
+    }
+    case "event_get": {
+      const eventId = requiredStringArgument(args, "event_id");
+      const event = await hub.getEvent(eventId);
+      return {
+        event:
+          event === null
+            ? null
+            : { ...event, text: extractEventText(event) },
+      };
+    }
+    case "session_context": {
+      const eventId = requiredStringArgument(args, "event_id");
+      const before = windowArgument(args, "before", 3);
+      const after = windowArgument(args, "after", 3);
+      const target = await hub.getEvent(eventId);
+      if (target === null) {
+        throw new Error(`Event not found: ${eventId}`);
+      }
+      if (target.seq === undefined) {
+        throw new Error(`Event ${eventId} has no Hub sequence`);
+      }
+      const preceding =
+        before === 0
+          ? []
+          : await hub.readEvents({
+              session_id: target.session_id,
+              before_seq: target.seq,
+              limit: before,
+            });
+      const following =
+        after === 0
+          ? []
+          : await hub.readEvents({
+              session_id: target.session_id,
+              after_seq: target.seq,
+              limit: after,
+            });
+      return {
+        event_id: target.event_id,
+        session_id: target.session_id,
+        events: [...preceding, target, ...following].map(summarizeEvent),
+      };
     }
     case "session_list": {
       const limit = typeof args["limit"] === "number" ? args["limit"] : 30;

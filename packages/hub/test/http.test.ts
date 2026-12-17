@@ -210,6 +210,17 @@ describe("HTTP transport", () => {
       events: [{ event_id: event.event_id }],
     });
 
+    const later = makeEvent({ text: "later through http" });
+    await testHub.hub.appendEvent(later);
+    const preceding = await httpJson(
+      testHub.baseUrl,
+      "/api/events?session_id=session-1&before_seq=2",
+    );
+    expect(preceding.status).toBe(200);
+    expect(preceding.body).toMatchObject({
+      events: [{ event_id: event.event_id }],
+    });
+
     const update = await httpJson(
       testHub.baseUrl,
       `/api/events/${event.event_id}`,

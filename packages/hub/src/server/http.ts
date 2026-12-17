@@ -179,8 +179,8 @@ function parseRepeated(url: URL, name: string): string[] {
     .filter((value) => value.length > 0);
 }
 
-function parseAfterSeq(url: URL): number | undefined {
-  const raw = url.searchParams.get("after_seq");
+function parseSeqParameter(url: URL, name: string): number | undefined {
+  const raw = url.searchParams.get(name);
   if (raw === null) {
     return undefined;
   }
@@ -189,7 +189,7 @@ function parseAfterSeq(url: URL): number | undefined {
     throw new HttpError(
       400,
       "invalid_request",
-      "after_seq must be a non-negative integer",
+      `${name} must be a non-negative integer`,
     );
   }
   return value;
@@ -553,7 +553,8 @@ async function route(
       const sessionId = optionalQueryString(url, "session_id");
       const projectId = optionalQueryString(url, "project_id");
       const afterEventId = optionalQueryString(url, "after_event_id");
-      const afterSeq = parseAfterSeq(url);
+      const afterSeq = parseSeqParameter(url, "after_seq");
+      const beforeSeq = parseSeqParameter(url, "before_seq");
       const kinds = parseRepeated(url, "kind").map((kind) =>
         parseEventKind(kind, "kind"),
       );
@@ -565,6 +566,7 @@ async function route(
         ...(sessionId === undefined ? {} : { session_id: sessionId }),
         ...(projectId === undefined ? {} : { project_id: projectId }),
         ...(afterSeq === undefined ? {} : { after_seq: afterSeq }),
+        ...(beforeSeq === undefined ? {} : { before_seq: beforeSeq }),
         ...(afterEventId === undefined
           ? {}
           : { after_event_id: afterEventId }),

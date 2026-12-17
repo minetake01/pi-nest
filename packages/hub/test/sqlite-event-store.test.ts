@@ -38,6 +38,28 @@ describe("SqliteHubDatabase event log", () => {
       after_event_id: second.event_id,
     });
     expect(tail.map((event) => event.event_id)).toEqual([third.event_id]);
+
+    const preceding = await database.readEvents({
+      session_id: "session-1",
+      before_seq: 3,
+      limit: 1,
+    });
+    expect(preceding.map((event) => event.event_id)).toEqual([second.event_id]);
+    const before = await database.readEvents({
+      session_id: "session-1",
+      before_seq: 3,
+    });
+    expect(before.map((event) => event.event_id)).toEqual([
+      first.event_id,
+      second.event_id,
+    ]);
+    await expect(
+      database.readEvents({
+        session_id: "session-1",
+        after_seq: 1,
+        before_seq: 3,
+      }),
+    ).rejects.toThrow(/cannot be combined/);
     await database.close();
   });
 

@@ -18,13 +18,9 @@ import {
 } from "@pi-nest/node";
 import type { MetaRunnerConfig } from "./config.js";
 
-const RELEVANT_EVENT_KINDS: EventKind[] = [
-  "user_message",
-  "assistant_message",
-  "permission",
-  "session_meta",
-  "session_workspace",
-];
+/** Only user speech enters the automatic Meta context. */
+const AUTO_CONTEXT_EVENT_KINDS: EventKind[] = ["user_message"];
+const AUTO_CONTEXT_LIMIT = 120;
 
 export interface MetaRunResult {
   ran: boolean;
@@ -51,25 +47,32 @@ function buildMetaPrompt(
   events: readonly CanonicalEvent[],
 ): string {
   const digest = events
-    .slice(0, 120)
-    .map((e) => {
-      const text = extractEventText(e).replace(/\s+/gu, " ").slice(0, 300);
-      return `- [seq=${e.seq} id=${e.event_id} session=${e.session_id} project=${e.meta.project_id ?? "global"} actor=${e.actor} kind=${e.kind} ts=${e.ts}] ${text}`;
-    })
-    .join("\n");
+    .map((e) =>
+      [
+        `### user_message [event_id=${e.event_id} seq=${String(e.seq)} ts=${e.ts} session_id=${e.session_id} project_id=${e.meta.project_id ?? "null"}]`,
+        extractEventText(e),
+      ].join("\n"),
+    )
+    .join("\n\n");
 
   return [
     `You are PiNest Meta (run_id: ${runId}).`,
-    "Review the unprocessed events below and update PiNest Memory via MCP (`memory_search`, `memory_get`, `memory_apply_patch`).",
+    "Review the unprocessed user messages below and update PiNest Memory via MCP (`memory_search`, `memory_get`, `memory_apply_patch`).",
+    "",
+    "Context rules:",
+    "- The messages below are the complete, unmodified text of `user_message` events across every project. No assistant, tool, permission, or session events are included.",
+    "- Session context is fetched on demand. The PiNest MCP server also exposes `session_list`, `session_search`, `session_read`, `session_context`, `event_get`, and `events_after`.",
+    "- If a message is short, ambiguous, refers to earlier work, or depends on what the assistant did, read the surrounding session before deciding. Do not fill gaps by assumption.",
+    "- `session_read`, `session_search`, and `session_context` cap event text at 2000 characters; use `event_get` for one event's complete payload and text before citing it.",
     "",
     "Strict curation rules:",
     "1. Store ONLY durable higher-level user intent, standing preferences, environment/infra capabilities (SSH, tools, host paths), and project-specific invariants or pitfalls.",
     "2. Do NOT store transient implementation logs, test run counts, commit hashes, or intermediate debugging play-by-play.",
-    "3. Keep `global` and `project:<id>` scopes strictly separated.",
+    "3. Choose the scope by reach: `global` for durable knowledge that is not specific to one project, `project:<id>` for knowledge specific to that project. Keep the two scopes strictly separated.",
     "4. Every `put` MUST cite exact `event_id`, `stated_at` (= event `ts`), and verbatim `quote` substring from the source event.",
     "5. Use `patch_id` prefixed with `${runId}:` for idempotency. If nothing durable changed, make no patch.",
     "",
-    "Unprocessed events:",
+    "Unprocessed user messages:",
     digest,
   ].join("\n");
 }
@@ -117,12 +120,11 @@ export class MetaRunner {
       const afterSeq = cursor?.seq ?? 0;
       const expectedEventId = cursor?.last_processed_event_id ?? null;
 
-      const rawEvents = await this.client.readEvents({
+      const events = await this.client.readEvents({
         after_seq: afterSeq,
-        kinds: RELEVANT_EVENT_KINDS,
-        limit: 500,
+        kinds: AUTO_CONTEXT_EVENT_KINDS,
+        limit: AUTO_CONTEXT_LIMIT,
       });
-      const events = rawEvents.filter((e) => e.session_id !== META_RUN_SESSION);
       if (events.length === 0) {
         return { ran: false, skippedReason: "no_new_events" };
       }

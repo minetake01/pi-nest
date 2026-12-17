@@ -366,6 +366,10 @@ export class PostgresHubDatabase implements HubDatabase {
       parameters.push(checked.afterSeq);
       conditions.push(`seq > $${parameters.length}`);
     }
+    if (checked.beforeSeq !== null) {
+      parameters.push(checked.beforeSeq);
+      conditions.push(`seq < $${parameters.length}`);
+    }
 
     if (query.after_event_id !== undefined) {
       const cursor = await this.driver.query<{
@@ -397,16 +401,18 @@ export class PostgresHubDatabase implements HubDatabase {
     const limit = readLimit(query.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT);
     parameters.push(limit);
     const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
+    const backwards = checked.beforeSeq !== null;
 
     const result = await this.driver.query<EventRow>(
       `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind, payload, meta
        FROM canonical_events
        ${where}
-       ORDER BY seq ASC
+       ORDER BY seq ${backwards ? "DESC" : "ASC"}
        LIMIT $${parameters.length}`,
       parameters,
     );
-    return result.rows.map((row) => this.toEvent(row));
+    const events = result.rows.map((row) => this.toEvent(row));
+    return backwards ? events.reverse() : events;
   }
 
   async searchEvents(query: EventSearchQuery): Promise<CanonicalEvent[]> {

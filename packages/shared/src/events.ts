@@ -79,6 +79,12 @@ export interface EventReadQuery {
   session_id?: string;
   project_id?: string;
   after_seq?: number;
+  /**
+   * Read backwards from this sequence: the closest `limit` events before it,
+   * returned in append order. Cannot be combined with after_seq or
+   * after_event_id.
+   */
+  before_seq?: number;
   after_event_id?: string;
   kinds?: EventKind[];
   actors?: Actor[];

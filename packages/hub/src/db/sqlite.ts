@@ -304,6 +304,10 @@ export class SqliteHubDatabase implements HubDatabase {
       conditions.push("seq > ?");
       parameters.push(checked.afterSeq);
     }
+    if (checked.beforeSeq !== null) {
+      conditions.push("seq < ?");
+      parameters.push(checked.beforeSeq);
+    }
 
     if (query.after_event_id !== undefined) {
       const cursor = this.db
@@ -332,18 +336,20 @@ export class SqliteHubDatabase implements HubDatabase {
 
     const limit = readLimit(query.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT);
     const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
+    const backwards = checked.beforeSeq !== null;
     const rows = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
                 payload_json, node_id, host_os, project_id, git_head, generation
          FROM canonical_events
          ${where}
-         ORDER BY seq ASC
+         ORDER BY seq ${backwards ? "DESC" : "ASC"}
          LIMIT ?`,
       )
       .all(...parameters, limit);
 
-    return rows.map((row) => this.toEvent(row));
+    const events = rows.map((row) => this.toEvent(row));
+    return backwards ? events.reverse() : events;
   }
 
   async searchEvents(query: EventSearchQuery): Promise<CanonicalEvent[]> {

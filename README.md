@@ -10,11 +10,11 @@
 
 - **実行バックエンド**: 組み込み Pi（`@earendil-works/pi-coding-agent`）を Node プロセス内で直接駆動します。外部 ACP エージェントやハーネス切替は持ちません。
 - **GUI ↔ Hub ↔ Node**: 単一の **内部 `snake_case` JSON-RPC 2.0 プロトコル**（WebSocket `/ws`）および HTTP API。
-- **PiNest MCP Server**: Hub が `POST /mcp`（Streamable HTTP JSON-RPC 2.0）でホストし、Pi セッションへ `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` を提供します。`hub:meta` トークンには加えて `events_after` / `memory_apply_patch` を公開します。
+- **PiNest MCP Server**: Hub が `POST /mcp`（Streamable HTTP JSON-RPC 2.0）でホストし、Pi セッションへ `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` / `session_context` / `event_get` を提供します。`hub:meta` トークンには加えて `events_after` / `memory_apply_patch` を公開します。
 - **Global Memory 初期注入**: Global Memory を Markdown に整形し、Pi セッションの `appendSystemPrompt` へ注入します。`AGENTS.md` や `CLAUDE.md` などのグローバル設定ファイルは書き換えません。
 - **承認ゲート（`ApprovalGate`）**: Pi のツール呼び出し（`bash` / `powershell`）の許可要求を `@pi-nest/guard` で評価します（`auto_safe` / `supervised` / `allow_all`）。判定できない操作は GUI へ通知し、人間が許可・拒否できます。
 - **Observer（記憶想起補助）**: `@pi-nest/observer` がセッション途中のツール呼び出し・ステップに対して Global / Project Memory の関連知識を照合し、根拠検証（`verifyEvidence`）を通過した内容のみを実行中の Pi セッションへ `steer` 注入、それ以外は `ui_only` ノートとして提示します。
-- **Meta Runner**: `@pi-nest/meta-runner` が Hub がアイドル状態のときにカーソル CAS で新規イベントを走査し、クリーンプロファイルの Pi セッションを Hub `/mcp` に接続して Memory を冪等に更新します。
+- **Meta Runner**: `@pi-nest/meta-runner` が Hub がアイドル状態のときにカーソル CAS で新規の `user_message` を走査し、その全文だけを自動文脈としてクリーンプロファイルの Pi セッションへ渡します。前後の文脈や全文は Pi が Hub `/mcp` の `session_*` / `event_get` で取得し、Memory を冪等に更新します。
 
 ## 要件
 
@@ -146,7 +146,7 @@ export type EventKind =
 | POST | `/mcp` | PiNest MCP Server（Streamable HTTP JSON-RPC 2.0） |
 | GET | `/api/memory` | Memory の全スコープ読み取り |
 | GET | `/api/nodes/identity` | 認証済みトークンの束縛 `node_id` |
-| POST / GET | `/api/events` | イベント追記・読み取り（`session_id`, `project_id`, `after_event_id`, `after_seq`, `kind`, `actor`） |
+| POST / GET | `/api/events` | イベント追記・読み取り（`session_id`, `project_id`, `after_event_id`, `after_seq`, `before_seq`, `kind`, `actor`） |
 | GET | `/api/events/search` | テキスト検索 |
 | GET | `/api/sessions` | セッション一覧 |
 | GET / POST | `/api/projects` | プロジェクト一覧・作成・alias 解決 |

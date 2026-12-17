@@ -99,6 +99,9 @@ export class HubHttpClient implements HubClient {
     if (query.after_seq !== undefined) {
       params.set("after_seq", String(query.after_seq));
     }
+    if (query.before_seq !== undefined) {
+      params.set("before_seq", String(query.before_seq));
+    }
     if (query.after_event_id !== undefined) {
       params.set("after_event_id", query.after_event_id);
     }

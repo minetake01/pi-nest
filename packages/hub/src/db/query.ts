@@ -50,6 +50,7 @@ export interface CheckedEventQuery {
   sessionId: string | null;
   projectId: string | null;
   afterSeq: number | null;
+  beforeSeq: number | null;
   kinds: string[] | null;
   actors: string[] | null;
 }
@@ -66,10 +67,27 @@ export function checkReadQuery(
       "cannot be combined with after_event_id",
     );
   }
+  if (
+    (query.after_seq !== undefined || query.after_event_id !== undefined) &&
+    query.before_seq !== undefined
+  ) {
+    throw new ValidationError(
+      "before_seq",
+      "cannot be combined with after_seq or after_event_id",
+    );
+  }
   if (query.after_seq !== undefined) {
     if (!Number.isSafeInteger(query.after_seq) || query.after_seq < 0) {
       throw new ValidationError(
         "after_seq",
+        "must be a non-negative integer",
+      );
+    }
+  }
+  if (query.before_seq !== undefined) {
+    if (!Number.isSafeInteger(query.before_seq) || query.before_seq < 0) {
+      throw new ValidationError(
+        "before_seq",
         "must be a non-negative integer",
       );
     }
@@ -106,6 +124,7 @@ export function checkReadQuery(
     sessionId: query.session_id ?? null,
     projectId: query.project_id ?? null,
     afterSeq: query.after_seq ?? null,
+    beforeSeq: query.before_seq ?? null,
     kinds: query.kinds ?? null,
     actors: query.actors ?? null,
   };
