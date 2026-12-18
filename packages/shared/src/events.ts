@@ -11,7 +11,7 @@ import {
   parseUserMessagePayload,
   type HarnessId,
 } from "./payloads.js";
-import { parseMetaRunPayload } from "./meta.js";
+import { parseMemoryRunPayload } from "./memory-run.js";
 import { newUuidv7 } from "./ids.js";
 import { expectRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
@@ -32,8 +32,8 @@ export type Actor = (typeof ACTORS)[number];
 
 /**
  * Canonical event kinds. Pi session updates project onto this single normalized
- * vocabulary so the Hub, Memory, Observer, Meta, and GUI never depend on Pi's
- * internal session format.
+ * vocabulary so the Hub, Memory, Observer, Memory Runner, Session Monitor,
+ * and GUI never depend on Pi's internal session format.
  */
 export const EVENT_KINDS = [
   "user_message",
@@ -47,7 +47,7 @@ export const EVENT_KINDS = [
   "compaction",
   "session_meta",
   "session_workspace",
-  "meta_run",
+  "memory_run",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -265,8 +265,8 @@ export function parseCanonicalEvent<T = unknown>(
           payloadPath,
         ) as T;
         break;
-      case "meta_run":
-        payload = parseMetaRunPayload(record["payload"], payloadPath) as T;
+      case "memory_run":
+        payload = parseMemoryRunPayload(record["payload"], payloadPath) as T;
         break;
     }
   }

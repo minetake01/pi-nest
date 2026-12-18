@@ -162,16 +162,16 @@ function setup(options: { projectId?: string | null } = {}): {
 }
 
 describe("BlobMemoryProvider evidence verification", () => {
-  it("refuses a meta run record as evidence", async () => {
+  it("refuses a Memory Runner record as evidence", async () => {
     const { reader, provider } = setup();
     const record = reader.add({
       ...createCanonicalEvent({
-        event_id: "meta-event-1",
-        session_id: "meta/runner",
+        event_id: "memory-event-1",
+        session_id: "memory/runner",
         actor: "system",
-        kind: "meta_run",
+        kind: "memory_run",
         payload: {
-          run_id: "meta-1-4",
+          run_id: "memory-1-4",
           status: "completed",
           from_seq: 1,
           to_seq: 4,
@@ -183,14 +183,10 @@ describe("BlobMemoryProvider evidence verification", () => {
           started_at: "2026-01-01T00:00:00.000Z",
           finished_at: "2026-01-01T00:00:02.000Z",
           memory_ops: [],
-          harness: "none",
-          test: "skipped",
-          shadow: "skipped",
-          promotion: "none",
         },
         ts: "2026-01-01T00:00:02.000Z",
         meta: {
-          node_id: "meta-runner",
+          node_id: "memory-runner",
           host_os: "linux",
           project_id: null,
           git_head: null,
@@ -205,13 +201,13 @@ describe("BlobMemoryProvider evidence verification", () => {
         patch([
           {
             op: "put",
-            unit: unit("unit-meta", "global", "The runner decided this.", [
-              evidence(record, "meta-1-4"),
+            unit: unit("unit-memory", "global", "The runner decided this.", [
+              evidence(record, "memory-1-4"),
             ]),
           },
         ]),
       ),
-    ).rejects.toThrow(/meta run record/);
+    ).rejects.toThrow(/Memory Runner record/);
   });
 
   it("stores a unit whose source exists, matches stated_at, and contains the quote", async () => {
@@ -911,4 +907,3 @@ describe("BlobMemoryProvider scopes, history, and concurrency", () => {
     await expect(provider.getGlobalCore()).rejects.toThrow(/corrupt/);
   });
 });
-

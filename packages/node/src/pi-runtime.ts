@@ -75,7 +75,7 @@ export interface PiSpawnOptions {
   mcpServers: McpServerSpec[];
   /** Injected into Pi's system prompt; never written to a harness file. */
   appendSystemPrompt?: readonly string[];
-  /** Built-in tool allowlist (empty array for the Meta clean profile). */
+  /** Built-in tool allowlist (empty array for the Memory Runner clean profile). */
   tools?: readonly string[];
   onUpdate: (event: PiUpdateEvent) => void;
   onPermissionRequest: (
@@ -254,7 +254,7 @@ export interface PiRuntimeOptions {
 /**
  * PiNest's only execution backend, built directly on
  * `@earendil-works/pi-coding-agent`. It serves normal Sessions and the clean
- * Meta profile without an adapter or harness-selection layer.
+ * Memory Runner profile without an adapter or harness-selection layer.
  */
 export class PiRuntime {
   readonly id = "pi" as const;

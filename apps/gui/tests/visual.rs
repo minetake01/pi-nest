@@ -307,31 +307,29 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&trajectory, "異常"));
     assert!(has(&trajectory, "すべて"));
 
-    // The ops screen: nodes with their probe and epoch, meta runs, Memory.
+    // The ops screen: nodes with their probe and epoch, Memory Runner runs, Memory.
     let ops = run_scene(&dir, "ops");
     assert!(has(&ops, "ノード"));
-    assert!(has(&ops, "meta-runner"));
+    assert!(has(&ops, "Memory Runner"));
     assert!(has(&ops, "Memory"));
     assert!(has(&ops, "オンライン"));
     assert!(has(&ops, "epoch"));
     assert!(has(&ops, "実行中のセッション"));
     assert!(has(&ops, "実行中のセッション"));
 
-    // The drawing's meta view: the overview with the branched run picked.
-    let meta = run_scene(&dir, "ops-meta");
-    assert!(has(&meta, "meta/global"));
-    assert!(has(&meta, "確認待ち"));
-    assert!(has(&meta, "中断 · timeout"));
-    assert!(has(&meta, "meta/835-1079"));
-    assert!(has(&meta, "差分あり"));
+    // The overview with a completed Memory Runner run picked.
+    let runner = run_scene(&dir, "ops-memory-runner");
+    assert!(has(&runner, "memory/global"));
+    assert!(has(&runner, "中断 · timeout"));
+    assert!(has(&runner, "memory-835-1079"));
+    assert!(has(&runner, "完了"));
     // What the record now carries: scopes, lineage, evidence and the turn.
-    assert!(has(&meta, "project +2 · 置換 1"));
-    assert!(has(&meta, "← 置換 implementation-status-pi-nest"));
-    assert!(has(&meta, "最終的に起動からこのセッションの流し込みまで"));
-    assert!(has(&meta, "pnpm test · 41s"));
-    assert!(has(&meta, "2 files +18 −4"));
-    assert!(has(&meta, "session_read 14"));
-    assert!(has(&meta, "v0.1.0 · 稼働"));
+    assert!(has(&runner, "project +2 · 置換 1"));
+    assert!(has(&runner, "← 置換 implementation-status-pi-nest"));
+    assert!(has(&runner, "最終的に起動からこのセッションの流し込みまで"));
+    assert!(has(&runner, "Memory Runner の実行"));
+    assert!(has(&runner, "session_read 14"));
+    assert!(has(&runner, "v0.1.0 · 稼働"));
 
     let memory = run_scene(&dir, "ops-memory");
     assert!(has(&memory, "global-engineering-principles"));

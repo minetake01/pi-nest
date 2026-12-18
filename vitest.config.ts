@@ -35,7 +35,7 @@ export default defineConfig({
       "packages/plugins/memory",
       "packages/plugins/observer",
       "packages/plugins/guard",
-      "packages/meta-runner",
+      "packages/memory-runner",
     ],
     testTimeout: 10_000,
     hookTimeout: 10_000,

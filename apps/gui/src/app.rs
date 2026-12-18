@@ -17,7 +17,7 @@ use crate::config::{self, HubEndpoints, StartupConfig};
 
 use crate::local_node::{LocalNodeHandle, LocalNodeStatus, NodeConfig};
 use crate::model::{
-    CanonicalEvent, MetaCursor, NodeSummary, Project, SessionData, SessionSummary, short_id,
+    CanonicalEvent, MemoryRunCursor, NodeSummary, Project, SessionData, SessionSummary, short_id,
     truncate,
 };
 use crate::net::{NetEvent, NetHandle};
@@ -31,7 +31,7 @@ const PAGE_SIZE: usize = 500;
 const SESSION_POLL: f64 = 3.0;
 const NODE_POLL: f64 = 10.0;
 const PROJECT_POLL: f64 = 60.0;
-/// Ops state (Memory, meta runs) changes only when a run finishes, so it polls
+/// Ops state (Memory, Memory Runner runs) changes only when a run finishes, so it polls
 /// far slower than the inbox.
 const OPS_POLL: f64 = 30.0;
 
@@ -45,7 +45,7 @@ pub enum Connection {
 }
 
 /// Which of the three screens the window shows. The sidebar stays; the main
-/// pane changes. Ops is not a session tab because nodes, meta runs and Memory
+/// pane changes. Ops is not a session tab because nodes, Memory Runner runs and Memory
 /// are not project-scoped, and the composer is not a dialog because a new
 /// session begins with its first message, not with a form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub enum SessionTab {
 pub enum OpsTab {
     Overview,
     Nodes,
-    Meta,
+    MemoryRunner,
     Memory,
 }
 
@@ -112,12 +112,12 @@ impl SettingsSection {
     }
 }
 
-/// What the ops inspector shows: the node a table row selected, the meta run
+/// What the ops inspector shows: the node a table row selected, the Memory Runner run
 /// whose record the detail pane holds, or a Memory unit read in full.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpsSelection {
     Node(String),
-    MetaRun(String),
+    MemoryRun(String),
     MemoryUnit { scope: String, id: String },
 }
 
@@ -212,11 +212,11 @@ enum HttpPending {
     },
     Projects,
     Memory,
-    MetaCursor,
+    MemoryRunCursor,
     /// Every run is listed, so the read walks the pages and shows them once
     /// the last arrives; `gathered` holds the earlier pages, newest first.
-    MetaRuns {
-        gathered: Vec<crate::model::MetaRun>,
+    MemoryRuns {
+        gathered: Vec<crate::model::MemoryRun>,
     },
     HubInfo,
     Blob {
@@ -414,15 +414,16 @@ pub struct AppState {
     /// Ops screen data, fetched when the screen opens and on the slow poll.
     pub memory: Vec<crate::model::MemoryScope>,
     pub memory_error: Option<String>,
-    pub meta_runs: Vec<crate::model::MetaRun>,
+    pub memory_runs: Vec<crate::model::MemoryRun>,
     /// Which Hub this is and since when, or why that is not known.
     pub hub_info: Result<crate::model::HubInfo, String>,
-    pub meta_error: Option<String>,
-    pub meta_cursor: MetaCursor,
+    /// Why the Memory Runner run history or cursor could not be read.
+    pub memory_runner_error: Option<String>,
+    pub memory_cursor: MemoryRunCursor,
     /// The node the ops inspector is showing.
     pub ops_node: Option<String>,
     memory_inflight: bool,
-    meta_inflight: bool,
+    memory_runs_inflight: bool,
     /// The flattened inbox, rebuilt when sessions, filter or search change.
     pub inbox: Vec<crate::model::InboxRow>,
     inbox_dirty: bool,
@@ -586,13 +587,13 @@ impl AppState {
             last_error: tray_error,
             memory: Vec::new(),
             memory_error: None,
-            meta_runs: Vec::new(),
+            memory_runs: Vec::new(),
             hub_info: Err("未取得".to_owned()),
-            meta_error: None,
-            meta_cursor: MetaCursor::Unknown,
+            memory_runner_error: None,
+            memory_cursor: MemoryRunCursor::Unknown,
             ops_node: None,
             memory_inflight: false,
-            meta_inflight: false,
+            memory_runs_inflight: false,
             inbox: Vec::new(),
             inbox_dirty: true,
             now: 0.0,
@@ -2410,12 +2411,12 @@ impl AppState {
                 self.memory_inflight = false;
                 self.memory_error = Some(error);
             }
-            HttpPending::MetaCursor => {
-                self.meta_cursor = MetaCursor::Failed(error);
+            HttpPending::MemoryRunCursor => {
+                self.memory_cursor = MemoryRunCursor::Failed(error);
             }
-            HttpPending::MetaRuns { .. } => {
-                self.meta_inflight = false;
-                self.meta_error = Some(error);
+            HttpPending::MemoryRuns { .. } => {
+                self.memory_runs_inflight = false;
+                self.memory_runner_error = Some(error);
             }
             HttpPending::HubInfo => {
                 self.hub_info = Err(error);
@@ -2475,13 +2476,14 @@ impl AppState {
                     self.memory_inflight = false;
                     self.memory_error = Some("メモリの取得がタイムアウトしました".to_owned());
                 }
-                HttpPending::MetaCursor => {
-                    self.meta_cursor =
-                        MetaCursor::Failed("カーソルの取得がタイムアウトしました".to_owned());
+                HttpPending::MemoryRunCursor => {
+                    self.memory_cursor =
+                        MemoryRunCursor::Failed("カーソルの取得がタイムアウトしました".to_owned());
                 }
-                HttpPending::MetaRuns { .. } => {
-                    self.meta_inflight = false;
-                    self.meta_error = Some("メタ実行の取得がタイムアウトしました".to_owned());
+                HttpPending::MemoryRuns { .. } => {
+                    self.memory_runs_inflight = false;
+                    self.memory_runner_error =
+                        Some("Memory Runner の実行記録の取得がタイムアウトしました".to_owned());
                 }
                 HttpPending::HubInfo => {
                     self.hub_info = Err("Hub 情報の取得がタイムアウトしました".to_owned());
@@ -2649,8 +2651,8 @@ impl AppState {
                 }
                 true
             }
-            HttpPending::MetaCursor => {
-                self.meta_cursor = crate::model::parse_meta_cursor(status, body);
+            HttpPending::MemoryRunCursor => {
+                self.memory_cursor = crate::model::parse_memory_cursor(status, body);
                 true
             }
             HttpPending::Memory => {
@@ -2676,8 +2678,8 @@ impl AppState {
                 }
                 true
             }
-            HttpPending::MetaRuns { mut gathered } => {
-                match body.and_then(|body| crate::model::parse_meta_runs(&body)) {
+            HttpPending::MemoryRuns { mut gathered } => {
+                match body.and_then(|body| crate::model::parse_memory_runs(&body)) {
                     Ok(page) => {
                         let full = page.len() >= PAGE_SIZE;
                         let after = page.first().map(|run| run.seq);
@@ -2686,18 +2688,18 @@ impl AppState {
                         gathered.splice(0..0, page);
                         match after {
                             Some(after) if full => {
-                                self.request_meta_page(after, gathered);
+                                self.request_memory_run_page(after, gathered);
                             }
                             _ => {
-                                self.meta_inflight = false;
-                                self.meta_error = None;
-                                self.meta_runs = gathered;
+                                self.memory_runs_inflight = false;
+                                self.memory_runner_error = None;
+                                self.memory_runs = gathered;
                             }
                         }
                     }
                     Err(error) => {
-                        self.meta_inflight = false;
-                        self.meta_error = Some(error);
+                        self.memory_runs_inflight = false;
+                        self.memory_runner_error = Some(error);
                     }
                 }
                 true
@@ -3865,7 +3867,7 @@ impl AppState {
         tx.request_poll();
     }
 
-    /// Evidence and meta records point at a statement: open its session's
+    /// Evidence and Memory Runner records point at a statement: open its session's
     /// trajectory with that event picked. The history may still be loading,
     /// so the event is held until a row carries it.
     pub fn open_event_in_trajectory(&mut self, session_id: String, event_id: String, tx: &mut Tx) {
@@ -3931,7 +3933,7 @@ impl AppState {
     }
 
     pub fn select_ops_run(&mut self, run_id: String, tx: &mut Tx) {
-        self.ops_selected = Some(OpsSelection::MetaRun(run_id));
+        self.ops_selected = Some(OpsSelection::MemoryRun(run_id));
         tx.request_poll();
     }
 
@@ -4135,7 +4137,7 @@ impl AppState {
             .count()
     }
 
-    /// The ops screen's data: what Memory holds and what the meta runner did.
+    /// The ops screen's data: what Memory holds and what Memory Runner did.
     pub fn request_ops(&mut self) {
         // A scene run holds its own ops data; asking a Hub would replace it
         // with whatever (or nothing) is there.
@@ -4143,8 +4145,8 @@ impl AppState {
             return;
         }
         self.request_memory();
-        self.request_meta_runs();
-        self.request_meta_cursor();
+        self.request_memory_runs();
+        self.request_memory_cursor();
         self.request_hub_info();
     }
 
@@ -4165,7 +4167,7 @@ impl AppState {
     /// The runner's cursor is the Hub's own record; deriving it from the last
     /// successful run would go stale exactly when a run advanced the cursor and
     /// then failed to record itself.
-    fn request_meta_cursor(&mut self) {
+    fn request_memory_cursor(&mut self) {
         let Some(endpoints) = self.endpoints.clone() else {
             return;
         };
@@ -4173,8 +4175,8 @@ impl AppState {
             return;
         }
         self.send_http(
-            endpoints.http("/api/cursors/meta%2Fglobal"),
-            HttpPending::MetaCursor,
+            endpoints.http("/api/cursors/memory%2Fglobal"),
+            HttpPending::MemoryRunCursor,
             Duration::from_secs(30),
         );
     }
@@ -4202,28 +4204,28 @@ impl AppState {
         }
     }
 
-    fn request_meta_runs(&mut self) {
-        if self.meta_inflight {
+    fn request_memory_runs(&mut self) {
+        if self.memory_runs_inflight {
             return;
         }
         if self.endpoints.is_none() || self.token.trim().is_empty() {
             return;
         }
-        self.meta_inflight = true;
-        self.request_meta_page(0, Vec::new());
+        self.memory_runs_inflight = true;
+        self.request_memory_run_page(0, Vec::new());
     }
 
-    fn request_meta_page(&mut self, after_seq: u64, gathered: Vec<crate::model::MetaRun>) {
+    fn request_memory_run_page(&mut self, after_seq: u64, gathered: Vec<crate::model::MemoryRun>) {
         let Some(endpoints) = self.endpoints.clone() else {
-            self.meta_inflight = false;
-            self.meta_error = Some("Hub URL が設定から消えました".to_owned());
+            self.memory_runs_inflight = false;
+            self.memory_runner_error = Some("Hub URL が設定から消えました".to_owned());
             return;
         };
         self.send_http(
             endpoints.http(&format!(
-                "/api/events?kind=meta_run&after_seq={after_seq}&limit={PAGE_SIZE}"
+                "/api/events?kind=memory_run&after_seq={after_seq}&limit={PAGE_SIZE}"
             )),
-            HttpPending::MetaRuns { gathered },
+            HttpPending::MemoryRuns { gathered },
             Duration::from_secs(30),
         );
     }

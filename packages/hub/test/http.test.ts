@@ -514,7 +514,7 @@ describe("HTTP transport", () => {
     });
   });
 
-  it("limits hub:meta to reads, cursors, and memory blobs", async () => {
+  it("limits hub:memory to reads, cursors, and memory blobs", async () => {
     await testHub.close();
     testHub = await startTestHub({
       tokens: [
@@ -524,15 +524,15 @@ describe("HTTP transport", () => {
           scopes: ["hub:read", "hub:write", "hub:node", "hub:ui"],
         },
         {
-          token: "meta",
-          subject: "meta",
-          scopes: ["hub:read", "hub:meta"],
+          token: "memory",
+          subject: "memory",
+          scopes: ["hub:read", "hub:memory"],
         },
       ],
     });
     const event = makeEvent({
       ts: "2026-01-01T00:00:00.000Z",
-      text: "meta read",
+      text: "memory read",
     });
     expect(
       (
@@ -548,18 +548,18 @@ describe("HTTP transport", () => {
       (
         await httpJson(testHub.baseUrl, "/api/events", {
           method: "POST",
-          token: "meta",
+          token: "memory",
           body: makeEvent({ ts: "2026-01-01T00:00:01.000Z" }),
         })
       ).status,
     ).toBe(403);
     const runRecord = makeEvent({
       ts: "2026-01-01T00:00:02.000Z",
-      session_id: "meta/runner",
+      session_id: "memory/runner",
       actor: "system",
-      kind: "meta_run",
+      kind: "memory_run",
       payload: {
-        run_id: "meta-1-4",
+        run_id: "memory-1-4",
         status: "completed",
         from_seq: 1,
         to_seq: 4,
@@ -571,17 +571,13 @@ describe("HTTP transport", () => {
         started_at: "2026-01-01T00:00:00.000Z",
         finished_at: "2026-01-01T00:00:02.000Z",
         memory_ops: [],
-        harness: "none",
-        test: "skipped",
-        shadow: "skipped",
-        promotion: "none",
       },
     });
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/events", {
           method: "POST",
-          token: "meta",
+          token: "memory",
           body: runRecord,
         })
       ).status,
@@ -593,19 +589,19 @@ describe("HTTP transport", () => {
       (listed.body as { sessions: { session_id: string }[] }).sessions.map(
         (session) => session.session_id,
       ),
-    ).not.toContain("meta/runner");
+    ).not.toContain("memory/runner");
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/events?after_seq=0", {
-          token: "meta",
+          token: "memory",
         })
       ).status,
     ).toBe(200);
     expect(
       (
-        await httpJson(testHub.baseUrl, "/api/cursors/meta%2Fglobal", {
+        await httpJson(testHub.baseUrl, "/api/cursors/memory%2Fglobal", {
           method: "PUT",
-          token: "meta",
+          token: "memory",
           body: {
             last_processed_event_id: event.event_id,
             expected_event_id: null,
@@ -617,7 +613,7 @@ describe("HTTP transport", () => {
       (
         await httpJson(testHub.baseUrl, "/api/blobs/memory%2Fv1%2Fstate.json", {
           method: "PUT",
-          token: "meta",
+          token: "memory",
           body: { state: true },
         })
       ).status,
@@ -626,7 +622,7 @@ describe("HTTP transport", () => {
       (
         await httpJson(testHub.baseUrl, "/api/blobs/events%2Fs1%2Fpayload.json", {
           method: "PUT",
-          token: "meta",
+          token: "memory",
           body: { state: true },
         })
       ).status,
@@ -667,7 +663,7 @@ describe("HTTP transport", () => {
     await testHub.hub.appendEvent(first);
     expect(
       (
-        await httpJson(testHub.baseUrl, "/api/cursors/meta%2Fglobal", {
+        await httpJson(testHub.baseUrl, "/api/cursors/memory%2Fglobal", {
           method: "PUT",
           token: "admin",
           body: {
@@ -679,7 +675,7 @@ describe("HTTP transport", () => {
     ).toBe(200);
     const read = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta%2Fglobal",
+      "/api/cursors/memory%2Fglobal",
       { token: "ui" },
     );
     expect(read.status).toBe(200);
@@ -696,13 +692,13 @@ describe("HTTP transport", () => {
 
     const missing = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta-runner",
+      "/api/cursors/memory-runner",
     );
     expect(missing.status).toBe(404);
 
     const created = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta-runner",
+      "/api/cursors/memory-runner",
       {
         method: "PUT",
         body: {
@@ -714,7 +710,7 @@ describe("HTTP transport", () => {
     expect(created.status).toBe(200);
     expect(created.body).toMatchObject({
       cursor: {
-        name: "meta-runner",
+        name: "memory-runner",
         last_processed_event_id: first.event_id,
         seq: 1,
       },
@@ -722,7 +718,7 @@ describe("HTTP transport", () => {
 
     const advanced = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta-runner",
+      "/api/cursors/memory-runner",
       {
         method: "PUT",
         body: {
@@ -735,11 +731,11 @@ describe("HTTP transport", () => {
 
     const read = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta-runner",
+      "/api/cursors/memory-runner",
     );
     expect(read.body).toMatchObject({
       cursor: {
-        name: "meta-runner",
+        name: "memory-runner",
         last_processed_event_id: second.event_id,
         seq: 2,
       },
@@ -747,7 +743,7 @@ describe("HTTP transport", () => {
 
     const stale = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta-runner",
+      "/api/cursors/memory-runner",
       {
         method: "PUT",
         body: {
@@ -763,7 +759,7 @@ describe("HTTP transport", () => {
 
     const regressed = await httpJson(
       testHub.baseUrl,
-      "/api/cursors/meta-runner",
+      "/api/cursors/memory-runner",
       {
         method: "PUT",
         body: {

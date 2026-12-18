@@ -443,9 +443,9 @@ fn record_line(entry_type: &str, entry: &Value) -> String {
     truncate(&format!("{entry_type} {payload}"), 160)
 }
 
-/// Where the meta-runner's `meta/global` cursor stands, as far as the GUI knows.
+/// Where Memory Runner's `memory/global` cursor stands, as far as the GUI knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MetaCursor {
+pub enum MemoryRunCursor {
     /// Not asked yet.
     Unknown,
     /// The Hub has no such cursor: the runner has never committed a range.
@@ -454,30 +454,30 @@ pub enum MetaCursor {
     Failed(String),
 }
 
-/// Reads the `GET /api/cursors/meta%2Fglobal` answer.
+/// Reads the `GET /api/cursors/memory%2Fglobal` answer.
 ///
 /// 404 is the Hub's way of saying the cursor was never written, which is a
 /// state, not a failure; anything else without `cursor.seq` is a failure the
 /// cursor section has to say out loud.
-pub fn parse_meta_cursor(status: u16, body: Result<Vec<u8>, String>) -> MetaCursor {
+pub fn parse_memory_cursor(status: u16, body: Result<Vec<u8>, String>) -> MemoryRunCursor {
     let body = match body {
         Ok(body) => body,
-        Err(error) => return MetaCursor::Failed(error),
+        Err(error) => return MemoryRunCursor::Failed(error),
     };
     if status == 404 {
-        return MetaCursor::NotCreated;
+        return MemoryRunCursor::NotCreated;
     }
     let value = match serde_json::from_slice::<Value>(&body) {
         Ok(value) => value,
-        Err(error) => return MetaCursor::Failed(format!("cursor: {error}")),
+        Err(error) => return MemoryRunCursor::Failed(format!("cursor: {error}")),
     };
     match value
         .get("cursor")
         .and_then(|cursor| cursor.get("seq"))
         .and_then(Value::as_u64)
     {
-        Some(seq) if status == 200 => MetaCursor::At(seq),
-        _ => MetaCursor::Failed(format!("HTTP {status}: カーソルを読めませんでした")),
+        Some(seq) if status == 200 => MemoryRunCursor::At(seq),
+        _ => MemoryRunCursor::Failed(format!("HTTP {status}: カーソルを読めませんでした")),
     }
 }
 
@@ -546,13 +546,13 @@ pub struct MemoryTombstone {
     pub retired_at: String,
 }
 
-/// One `meta_run` record: what the meta runner did with a range of events.
+/// One `memory_run` record: what Memory Runner did with a range of events.
 ///
-/// The Hub validates the payload on the way in and out (`parseMetaRunPayload`),
+/// The Hub validates the payload on the way in and out (`parseMemoryRunPayload`),
 /// so every field the contract requires is required here too: a record that
 /// does not parse is a contract break to report, not a row to fill with blanks.
 #[derive(Clone, Debug, Deserialize)]
-pub struct MetaRun {
+pub struct MemoryRun {
     /// From the event envelope, not the payload.
     #[serde(default)]
     pub event_id: String,
@@ -571,31 +571,20 @@ pub struct MetaRun {
     pub session_count: u64,
     pub started_at: String,
     pub finished_at: String,
-    pub memory_ops: Vec<MetaMemoryOp>,
-    pub turn: Option<MetaTurn>,
-    pub harness: String,
-    pub branch: Option<String>,
-    pub commit: Option<String>,
-    pub diff: Option<MetaDiff>,
-    pub test: String,
-    pub test_command: Option<String>,
-    pub test_ms: Option<u64>,
-    pub shadow: String,
-    /// `none`, `pending` (waits for a human) or `rejected`.
-    pub promotion: String,
-    pub report: Option<String>,
+    pub memory_ops: Vec<MemoryRunOp>,
+    pub turn: Option<MemoryRunTurn>,
     pub error: Option<String>,
 }
 
 /// One Memory operation a run asserted.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
-pub enum MetaMemoryOp {
+pub enum MemoryRunOp {
     Put {
         id: String,
         scope: String,
         supersedes: Vec<String>,
-        sources: Vec<MetaMemorySource>,
+        sources: Vec<MemoryRunSource>,
     },
     Retire {
         id: String,
@@ -605,7 +594,7 @@ pub enum MetaMemoryOp {
 
 /// Where a unit's evidence was said.
 #[derive(Clone, Debug, Deserialize)]
-pub struct MetaMemorySource {
+pub struct MemoryRunSource {
     pub event_id: String,
     pub session_id: String,
     pub actor: String,
@@ -613,33 +602,26 @@ pub struct MetaMemorySource {
     pub quote: String,
 }
 
-/// The meta agent's own turn.
+/// Memory Runner's own model turn.
 #[derive(Clone, Debug, Deserialize)]
-pub struct MetaTurn {
+pub struct MemoryRunTurn {
     pub model: String,
     pub total_tokens: u64,
     /// Calls per tool, in the order the record lists them.
     pub tools: serde_json::Map<String, Value>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct MetaDiff {
-    pub files: u64,
-    pub insertions: u64,
-    pub deletions: u64,
-}
-
-/// Reads one page of `GET /api/events?kind=meta_run`, newest first (the run
+/// Reads one page of `GET /api/events?kind=memory_run`, newest first (the run
 /// someone asks about is the last one). One record that does not parse fails
 /// the whole read with the run it was: a dropped row would hide a contract
 /// break.
-pub fn parse_meta_runs(body: &[u8]) -> Result<Vec<MetaRun>, String> {
+pub fn parse_memory_runs(body: &[u8]) -> Result<Vec<MemoryRun>, String> {
     let value: Value =
-        serde_json::from_slice(body).map_err(|error| format!("meta runs: {error}"))?;
+        serde_json::from_slice(body).map_err(|error| format!("Memory Runner: {error}"))?;
     let events = value
         .get("events")
         .and_then(Value::as_array)
-        .ok_or_else(|| "meta runs: the answer has no events".to_owned())?;
+        .ok_or_else(|| "Memory Runner: the answer has no events".to_owned())?;
     let mut runs = events
         .iter()
         .map(|event| {
@@ -650,14 +632,14 @@ pub fn parse_meta_runs(body: &[u8]) -> Result<Vec<MetaRun>, String> {
             let payload = event
                 .get("payload")
                 .cloned()
-                .ok_or_else(|| format!("meta run {event_id}: no payload"))?;
-            let mut run: MetaRun = serde_json::from_value(payload)
-                .map_err(|error| format!("meta run {event_id}: {error}"))?;
+                .ok_or_else(|| format!("Memory Runner run {event_id}: no payload"))?;
+            let mut run: MemoryRun = serde_json::from_value(payload)
+                .map_err(|error| format!("Memory Runner run {event_id}: {error}"))?;
             run.event_id = event_id.to_owned();
             run.seq = event
                 .get("seq")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| format!("meta run {event_id}: no seq"))?;
+                .ok_or_else(|| format!("Memory Runner run {event_id}: no seq"))?;
             run.ts = event
                 .get("ts")
                 .and_then(Value::as_str)
@@ -1918,7 +1900,7 @@ impl SessionData {
                     },
                 );
             }
-            "meta_run" => {
+            "memory_run" => {
                 let status = event
                     .payload
                     .get("status")
@@ -1926,10 +1908,10 @@ impl SessionData {
                     .unwrap_or("completed");
                 self.push(
                     event,
-                    "meta_run",
+                    "memory_run",
                     ItemKind::System {
-                        kind: "meta_run".to_owned(),
-                        text: format!("Meta 実行（{status}）"),
+                        kind: "memory_run".to_owned(),
+                        text: format!("Memory Runner（{status}）"),
                     },
                 );
             }
@@ -3462,7 +3444,7 @@ fn now_marker() -> u128 {
 }
 
 #[cfg(test)]
-mod meta_run_tests {
+mod memory_run_tests {
     use super::*;
     use serde_json::json;
 
@@ -3480,40 +3462,36 @@ mod meta_run_tests {
                   "sources": [{ "event_id": "ev-2", "session_id": "s", "actor": "user",
                                 "stated_at": "2026-01-01T00:00:01.000Z", "quote": "q" }] },
                 { "op": "retire", "id": "old", "reason": "replaced" }
-            ],
-            "harness": "none", "test": "skipped", "shadow": "skipped", "promotion": "none"
+            ]
         })
     }
 
     #[test]
     fn reads_the_records_newest_first_with_their_memory_ops() {
         let body = json!({ "events": [
-            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("meta-1-4") },
-            { "event_id": "e2", "seq": 2, "ts": "t2", "payload": record("meta-5-9") },
+            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("memory-1-4") },
+            { "event_id": "e2", "seq": 2, "ts": "t2", "payload": record("memory-5-9") },
         ]});
-        let runs = parse_meta_runs(body.to_string().as_bytes()).expect("parses");
-        assert_eq!(runs[0].run_id, "meta-5-9");
+        let runs = parse_memory_runs(body.to_string().as_bytes()).expect("parses");
+        assert_eq!(runs[0].run_id, "memory-5-9");
         assert_eq!(runs[0].event_id, "e2");
         assert!(matches!(
             &runs[1].memory_ops[0],
-            MetaMemoryOp::Put { scope, sources, .. }
+            MemoryRunOp::Put { scope, sources, .. }
                 if scope == "project:p" && sources[0].session_id == "s"
         ));
-        assert!(matches!(
-            &runs[1].memory_ops[1],
-            MetaMemoryOp::Retire { .. }
-        ));
+        assert!(matches!(&runs[1].memory_ops[1], MemoryRunOp::Retire { .. }));
     }
 
     #[test]
     fn a_record_that_breaks_the_contract_fails_the_read_by_name() {
-        let mut broken = record("meta-5-9");
+        let mut broken = record("memory-5-9");
         broken.as_object_mut().unwrap().remove("session_count");
         let body = json!({ "events": [
-            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("meta-1-4") },
+            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("memory-1-4") },
             { "event_id": "e2", "seq": 2, "ts": "t2", "payload": broken },
         ]});
-        let error = parse_meta_runs(body.to_string().as_bytes()).unwrap_err();
+        let error = parse_memory_runs(body.to_string().as_bytes()).unwrap_err();
         assert!(
             error.contains("e2") && error.contains("session_count"),
             "{error}"
@@ -3522,27 +3500,33 @@ mod meta_run_tests {
 }
 
 #[cfg(test)]
-mod meta_cursor_tests {
+mod memory_cursor_tests {
     use super::*;
 
     #[test]
     fn a_missing_cursor_is_a_state_not_an_error() {
         let body = br#"{"error":{"code":"cursor_not_found"}}"#.to_vec();
-        assert_eq!(parse_meta_cursor(404, Ok(body)), MetaCursor::NotCreated);
+        assert_eq!(
+            parse_memory_cursor(404, Ok(body)),
+            MemoryRunCursor::NotCreated
+        );
     }
 
     #[test]
     fn reads_the_position() {
-        let body = br#"{"cursor":{"name":"meta/global","seq":1124}}"#.to_vec();
-        assert_eq!(parse_meta_cursor(200, Ok(body)), MetaCursor::At(1124));
+        let body = br#"{"cursor":{"name":"memory/global","seq":1124}}"#.to_vec();
+        assert_eq!(
+            parse_memory_cursor(200, Ok(body)),
+            MemoryRunCursor::At(1124)
+        );
     }
 
     #[test]
     fn a_body_without_a_cursor_is_reported() {
         let body = br#"{"error":{"code":"internal"}}"#.to_vec();
         assert!(matches!(
-            parse_meta_cursor(500, Ok(body)),
-            MetaCursor::Failed(_)
+            parse_memory_cursor(500, Ok(body)),
+            MemoryRunCursor::Failed(_)
         ));
     }
 }

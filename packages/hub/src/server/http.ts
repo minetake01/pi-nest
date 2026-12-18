@@ -211,12 +211,12 @@ function requireBlobScope(
   key: string,
   write: boolean,
 ): void {
-  if (principal.scopes.includes("hub:meta")) {
+  if (principal.scopes.includes("hub:memory")) {
     if (!key.startsWith("memory/")) {
       throw new HttpError(
         403,
         "forbidden",
-        "hub:meta may only access memory blobs",
+        "hub:memory may only access memory blobs",
       );
     }
     return;
@@ -457,7 +457,7 @@ async function route(
       "hub:read",
       "hub:write",
       "hub:node",
-      "hub:meta",
+      "hub:memory",
       "hub:ui",
     ]);
     sendJson(response, 200, {
@@ -504,22 +504,22 @@ async function route(
 
   if (url.pathname === "/api/events") {
     if (method === "POST") {
-      // `hub:meta` may only record a meta run. The canonical log stays
-      // append-only for everyone, but a meta token must not be able to write a
-      // conversation entry it never had.
-      const isMetaPrincipal =
-        principal.scopes.includes("hub:meta") &&
+      // `hub:memory` may only record a Memory Runner run. The canonical log stays
+      // append-only for everyone, but a Memory Runner token must not be able
+      // to write a conversation entry it never had.
+      const isMemoryRunnerPrincipal =
+        principal.scopes.includes("hub:memory") &&
         !principal.scopes.includes("hub:write") &&
         !principal.scopes.includes("hub:node");
-      requireAnyScope(principal, ["hub:write", "hub:node", "hub:meta"]);
+      requireAnyScope(principal, ["hub:write", "hub:node", "hub:memory"]);
       const body = await readJsonBody(request);
-      if (isMetaPrincipal) {
+      if (isMemoryRunnerPrincipal) {
         const kind = (body as { kind?: unknown }).kind;
-        if (kind !== "meta_run") {
+        if (kind !== "memory_run") {
           throw new HttpError(
             403,
             "insufficient_scope",
-            "A hub:meta credential may only append meta_run events",
+            "A hub:memory credential may only append memory_run events",
           );
         }
       }
@@ -768,7 +768,7 @@ async function route(
         "hub:read",
         "hub:write",
         "hub:node",
-        "hub:meta",
+        "hub:memory",
         "hub:ui",
       ]);
       const cursor = await options.hub.getCursor(cursorName);
@@ -779,7 +779,7 @@ async function route(
       return;
     }
     if (method === "PUT") {
-      requireAnyScope(principal, ["hub:write", "hub:meta"]);
+      requireAnyScope(principal, ["hub:write", "hub:memory"]);
       const body = expectRecord(await readJsonBody(request), "body");
       const eventId = expectString(
         body["last_processed_event_id"],

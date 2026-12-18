@@ -26,8 +26,8 @@ function isRetryable(status: number): boolean {
 
 /**
  * HTTP transport for the Hub. It lives in `shared` because both `pi-node` and
- * `meta-runner` are hosts that need the same typed client, not because the
- * Hub owns a network-facing SDK.
+ * Memory Runner are hosts that need the same typed client, not because the Hub
+ * owns a network-facing SDK.
  */
 export class HubHttpClient implements HubClient {
   readonly baseUrl: string;

@@ -9,7 +9,7 @@ import {
   type Project,
   type RunnerCursor,
   type SessionSummary,
-  META_RUN_SESSION,
+  MEMORY_RUN_SESSION,
   ValidationError,
   nowRfc3339,
   parseCanonicalEvent,
@@ -443,7 +443,7 @@ export class Hub {
     });
 
     const filtered = withRuntimeState.filter((summary) => {
-      if (summary.session_id === META_RUN_SESSION) {
+      if (summary.session_id === MEMORY_RUN_SESSION) {
         return false;
       }
       if (

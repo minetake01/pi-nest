@@ -14,7 +14,7 @@
       "@pi-nest/observer": ["./packages/plugins/observer/src/index.ts"],
       "@pi-nest/guard": ["./packages/plugins/guard/src/index.ts"],
       "@pi-nest/node": ["./packages/node/src/index.ts"],
-      "@pi-nest/meta-runner": ["./packages/meta-runner/src/index.ts"]
+      "@pi-nest/memory-runner": ["./packages/memory-runner/src/index.ts"]
     }
   },
   "include": [
@@ -30,7 +30,7 @@
     "packages/plugins/guard/test/**/*.ts",
     "packages/node/src/**/*.ts",
     "packages/node/test/**/*.ts",
-    "packages/meta-runner/src/**/*.ts",
-    "packages/meta-runner/test/**/*.ts"
+    "packages/memory-runner/src/**/*.ts",
+    "packages/memory-runner/test/**/*.ts"
   ]
 }

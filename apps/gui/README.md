@@ -41,7 +41,7 @@ there is no ACP subprocess layer.
     of a record are in the inspector. Long blocks there open with すべて表示.
 - 運用 (a place, not a tab): node epochs, revisions and start-up probes, the
   writer lock and fencing generation of running sessions, the Memory each scope
-  holds with its units and retirements, and the meta runs with their cursor.
+  holds with its units and retirements, and Memory Runner's runs with their cursor.
   Everything there is read-only, and the inspector follows the row you select.
 - Composer: `sessions.prompt` while idle, `sessions.steer` while a turn is
   running, `sessions.cancel` via the Stop button. Enter sends, Shift+Enter adds
@@ -309,7 +309,7 @@ cargo run --release --features visual-testing -- `
 Scenes: `empty`, `settings`, `settings-models`, `settings-auth`,
 `settings-voice`, `settings-voice-cloud`, `voice`, `mixed`, `new-session`,
 `conversation`, `commands`, `proxy`, `needs-human`, `streaming`, `closed`,
-`long`, `trajectory`, `ops`, `ops-memory`, `ops-meta`, `inbox-many`, `design`,
+`long`, `trajectory`, `ops`, `ops-memory`, `ops-memory-runner`, `inbox-many`, `design`,
 `stress`, `model-picker`. `stress` puts every string at the length that breaks a
 layout (titles, names, a model id, errors, attachments, a guard reason);
 `model-picker` opens the chat's model menu over a list longer than the window.

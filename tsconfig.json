@@ -7,6 +7,6 @@
     { "path": "./packages/plugins/observer" },
     { "path": "./packages/hub" },
     { "path": "./packages/node" },
-    { "path": "./packages/meta-runner" }
+    { "path": "./packages/memory-runner" }
   ]
 }

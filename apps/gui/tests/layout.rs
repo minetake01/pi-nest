@@ -35,7 +35,7 @@ const PRESSES: &[(&str, &str, &[&str])] = &[
     ("new-model", "new-session", &["composer-model-trigger"]),
     ("stress-trajectory", "stress", &["tab-trajectory"]),
     ("ops-nodes", "ops", &["ops-tab:ノード"]),
-    ("ops-meta-tab", "ops", &["ops-tab:meta"]),
+    ("ops-memory-runner-tab", "ops", &["ops-tab:Memory Runner"]),
     ("commands-open", "commands", &[]),
 ];
 

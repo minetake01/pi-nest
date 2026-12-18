@@ -1,14 +1,14 @@
 import { mkdir } from "node:fs/promises";
 import {
   HubHttpClient,
-  META_RUN_SESSION,
+  MEMORY_RUN_SESSION,
   createCanonicalEvent,
   extractEventText,
   newUuidv7,
   nowRfc3339,
   type CanonicalEvent,
   type EventKind,
-  type MetaRunPayload,
+  type MemoryRunPayload,
 } from "@pi-nest/shared";
 import {
   detectHostOs,
@@ -16,13 +16,13 @@ import {
   type McpServerSpec,
   type PiSessionHandle,
 } from "@pi-nest/node";
-import type { MetaRunnerConfig } from "./config.js";
+import type { MemoryRunnerConfig } from "./config.js";
 
-/** Only user speech enters the automatic Meta context. */
+/** Only user speech enters the automatic Memory Runner context. */
 const AUTO_CONTEXT_EVENT_KINDS: EventKind[] = ["user_message"];
 const AUTO_CONTEXT_LIMIT = 120;
 
-export interface MetaRunResult {
+export interface MemoryRunResult {
   ran: boolean;
   skippedReason?: string;
   runId?: string;
@@ -30,8 +30,8 @@ export interface MetaRunResult {
   error?: string;
 }
 
-export interface MetaRunnerOptions {
-  config: MetaRunnerConfig;
+export interface MemoryRunnerOptions {
+  config: MemoryRunnerConfig;
   pi?: PiRuntime;
   /** Optional hook for deterministic tests. */
   runAgent?: (input: {
@@ -42,7 +42,7 @@ export interface MetaRunnerOptions {
   logger?: (message: string) => void;
 }
 
-function buildMetaPrompt(
+function buildMemoryPrompt(
   runId: string,
   events: readonly CanonicalEvent[],
 ): string {
@@ -56,7 +56,7 @@ function buildMetaPrompt(
     .join("\n\n");
 
   return [
-    `You are PiNest Meta (run_id: ${runId}).`,
+    `You are PiNest Memory Runner (run_id: ${runId}).`,
     "Review the unprocessed user messages below and update PiNest Memory via MCP (`memory_search`, `memory_get`, `memory_apply_patch`).",
     "",
     "Context rules:",
@@ -78,23 +78,23 @@ function buildMetaPrompt(
 }
 
 /**
- * Scale 3 (Meta) runner: executes a clean-profile Pi session connected solely
- * to the Hub's `/mcp` server to curate Global and Project Memory.
+ * Memory Runner: executes a clean-profile Pi session connected solely to the
+ * Hub's `/mcp` server to curate Global and Project Memory.
  */
-export class MetaRunner {
-  private readonly config: MetaRunnerConfig;
+export class MemoryRunner {
+  private readonly config: MemoryRunnerConfig;
   private readonly client: HubHttpClient;
   private readonly pi: PiRuntime;
-  private readonly runAgentOverride?: MetaRunnerOptions["runAgent"];
+  private readonly runAgentOverride?: MemoryRunnerOptions["runAgent"];
   private readonly logger: (message: string) => void;
   private running = false;
 
-  constructor(options: MetaRunnerOptions) {
+  constructor(options: MemoryRunnerOptions) {
     this.config = options.config;
     this.logger = options.logger ?? ((m) => console.info(m));
     this.client = new HubHttpClient({
       baseUrl: this.config.hubUrl,
-      token: this.config.metaToken,
+      token: this.config.memoryToken,
     });
     this.pi =
       options.pi ?? new PiRuntime({ agentDir: this.config.agentDir });
@@ -103,7 +103,7 @@ export class MetaRunner {
     }
   }
 
-  async runOnce(): Promise<MetaRunResult> {
+  async runOnce(): Promise<MemoryRunResult> {
     if (this.running) {
       return { ran: false, skippedReason: "already_running" };
     }
@@ -133,24 +133,24 @@ export class MetaRunner {
       const last = events[events.length - 1]!;
       const fromSeq = first.seq ?? afterSeq + 1;
       const toSeq = last.seq ?? fromSeq;
-      const runId = `meta-${fromSeq}-${toSeq}`;
+      const runId = `memory-${fromSeq}-${toSeq}`;
       const startedAt = nowRfc3339();
       const sessionCount = new Set(events.map((e) => e.session_id)).size;
 
       const mcpServer: McpServerSpec = {
         type: "http",
-        name: "pi-nest-meta",
+        name: "pi-nest-memory",
         url: `${this.client.baseUrl}/mcp`,
         headers: [
-          { name: "Authorization", value: `Bearer ${this.config.metaToken}` },
+          { name: "Authorization", value: `Bearer ${this.config.memoryToken}` },
         ],
       };
 
       try {
-        const prompt = buildMetaPrompt(runId, events);
+        const prompt = buildMemoryPrompt(runId, events);
         const turnSummary = this.runAgentOverride
           ? await this.runAgentOverride({ runId, prompt, mcpServer })
-          : await this.executePiMetaTurn(runId, prompt, mcpServer);
+          : await this.executePiMemoryRunTurn(runId, prompt, mcpServer);
 
         await this.client.setCursor(
           this.config.cursorName,
@@ -158,7 +158,7 @@ export class MetaRunner {
           expectedEventId,
         );
 
-        const payload: MetaRunPayload = {
+        const payload: MemoryRunPayload = {
           run_id: runId,
           status: "completed",
           from_seq: fromSeq,
@@ -178,11 +178,11 @@ export class MetaRunner {
             tools: turnSummary.tools,
           },
         };
-        await this.recordMetaRun(payload);
+        await this.recordMemoryRun(payload);
         return { ran: true, runId, eventCount: events.length };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const payload: MetaRunPayload = {
+        const payload: MemoryRunPayload = {
           run_id: runId,
           status: "failed",
           from_seq: fromSeq,
@@ -197,7 +197,7 @@ export class MetaRunner {
           memory_ops: [],
           error: message,
         };
-        await this.recordMetaRun(payload).catch(() => undefined);
+        await this.recordMemoryRun(payload).catch(() => undefined);
         return { ran: true, runId, eventCount: events.length, error: message };
       }
     } finally {
@@ -208,7 +208,7 @@ export class MetaRunner {
   private async isHubIdle(): Promise<boolean> {
     try {
       const res = await fetch(`${this.client.baseUrl}/api/hub`, {
-        headers: { Authorization: `Bearer ${this.config.metaToken}` },
+        headers: { Authorization: `Bearer ${this.config.memoryToken}` },
       });
       if (!res.ok) return true;
       const body = (await res.json()) as { idle?: boolean };
@@ -218,7 +218,7 @@ export class MetaRunner {
     }
   }
 
-  private async executePiMetaTurn(
+  private async executePiMemoryRunTurn(
     runId: string,
     prompt: string,
     mcpServer: McpServerSpec,
@@ -245,7 +245,7 @@ export class MetaRunner {
           totalTokens += ev.total_tokens;
         }
       },
-      // Reject all local side-effect permission prompts in Meta clean profile.
+      // Reject all local side-effect permission prompts in the clean memory profile.
       onPermissionRequest: async () => "reject_once",
       logger: this.logger,
     });
@@ -263,14 +263,14 @@ export class MetaRunner {
     }
   }
 
-  private async recordMetaRun(payload: MetaRunPayload): Promise<void> {
+  private async recordMemoryRun(payload: MemoryRunPayload): Promise<void> {
     const event = createCanonicalEvent({
-      session_id: META_RUN_SESSION,
+      session_id: MEMORY_RUN_SESSION,
       actor: "system",
-      kind: "meta_run",
+      kind: "memory_run",
       payload,
       meta: {
-        node_id: "meta-runner",
+        node_id: "memory-runner",
         host_os: detectHostOs(),
         project_id: null,
         git_head: null,

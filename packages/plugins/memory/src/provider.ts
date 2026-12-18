@@ -55,7 +55,7 @@ export interface BlobMemoryProviderOptions {
   projectId: () => string | null;
   prefix?: string;
   /**
-   * Fixed scope set for a reader that spans projects (the meta-runner); absent
+   * Fixed scope set for a reader that spans projects (Memory Runner); absent
    * means the session's own project.
    */
   readScopes?: readonly MemoryScope[];
@@ -512,16 +512,16 @@ export class BlobMemoryProvider implements MemoryProvider {
         `Evidence ${eventId} stated_at ${statedAt} does not match ${event.ts}`,
       );
     }
-    if (event.kind === "meta_run") {
+    if (event.kind === "memory_run") {
       throw new MemoryEvidenceError(
         eventId,
-        `Evidence ${eventId} is a meta run record, not a human statement`,
+        `Evidence ${eventId} is a Memory Runner record, not a human statement`,
       );
     }
     // Existence + quote containment are the shared citation checks; the
-    // checks above are memory's own additions (stated_at pinning, meta runs
-    // are never evidence). The shared failure is wrapped so callers keep the
-    // memory-flavored error.
+    // checks above are memory's own additions (stated_at pinning, Memory
+    // Runner records are never evidence). The shared failure is wrapped so
+    // callers keep the memory-flavored error.
     try {
       verifyEvidence(event, { event_id: eventId, quote });
     } catch (error) {

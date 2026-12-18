@@ -1,5 +1,5 @@
 {
-  "name": "@pi-nest/meta-runner",
+  "name": "@pi-nest/memory-runner",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
@@ -11,7 +11,7 @@
     }
   },
   "bin": {
-    "pi-nest-meta": "./dist/main.js"
+    "pi-nest-memory": "./dist/main.js"
   },
   "files": ["dist"],
   "dependencies": {

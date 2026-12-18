@@ -8,7 +8,7 @@ export * from "./http-client.js";
 export * from "./ids.js";
 export * from "./jsonrpc.js";
 export * from "./memory.js";
-export * from "./meta.js";
+export * from "./memory-run.js";
 export * from "./payloads.js";
 export * from "./projects.js";
 export * from "./protocol.js";

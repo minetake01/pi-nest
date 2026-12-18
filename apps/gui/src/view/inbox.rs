@@ -112,7 +112,7 @@ fn search(state: &AppState, k: &Kit) -> El {
         )
 }
 
-/// 運用 is a place, not a tab: nodes, meta runs and Memory belong to the Hub,
+/// 運用 is a place, not a tab: nodes, Memory Runner runs and Memory belong to the Hub,
 /// not to the session in front of you.
 fn nav_ops(state: &AppState, k: &Kit) -> El {
     let selected = state.screen == Screen::Ops;

@@ -156,13 +156,13 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 id: "global-engineering-principles".to_owned(),
             });
         }
-        "ops-meta" => {
+        "ops-memory-runner" => {
             mixed(state);
             ops(state);
-            // The drawing: the overview with the branched run picked.
+            // The overview with a completed run that contains Memory updates picked.
             state.ops_tab = crate::app::OpsTab::Overview;
-            state.ops_selected = Some(crate::app::OpsSelection::MetaRun(
-                "meta-835-1079".to_owned(),
+            state.ops_selected = Some(crate::app::OpsSelection::MemoryRun(
+                "memory-835-1079".to_owned(),
             ));
         }
         "inbox-many" => inbox_many(state),
@@ -1336,7 +1336,7 @@ fn util_user_event(session_id: &str, node_id: &str, ts: &str) -> CanonicalEvent 
 }
 
 /// The ops screen with something in every section: two nodes (one offline), a
-/// meta run that failed, Memory in two scopes with a retired unit.
+/// Memory Runner run that failed, Memory in two scopes with a retired unit.
 fn ops(state: &mut AppState) {
     state.screen = crate::app::Screen::Ops;
     // As a desktop window supervising its own node would see it.
@@ -1450,11 +1450,7 @@ fn ops(state: &mut AppState) {
                 "model": "deepseek-v4.1-flash",
                 "total_tokens": 1_400_000,
                 "tools": { "session_read": 14, "memory_search": 6, "memory_apply_patch": 1 }
-            },
-            "harness": "none",
-            "test": "skipped",
-            "shadow": "skipped",
-            "promotion": "none"
+            }
         })
     };
     let put = |id: &str,
@@ -1477,11 +1473,11 @@ fn ops(state: &mut AppState) {
             }]
         })
     };
-    let mut failed = record("meta-362-536", 362, 536, 175, 3, 25, 600);
+    let mut failed = record("memory-362-536", 362, 536, 175, 3, 25, 600);
     failed["status"] = json!("failed");
     failed["error"] = json!("timeout");
     failed.as_object_mut().expect("record").remove("turn");
-    let mut small = record("meta-537-592", 537, 592, 56, 1, 21, 101);
+    let mut small = record("memory-537-592", 537, 592, 56, 1, 21, 101);
     small["memory_ops"] = json!([put(
         "pinest-hub-cursor",
         "project:p-pinest",
@@ -1490,8 +1486,8 @@ fn ops(state: &mut AppState) {
         "履歴はカーソルから読む",
         T1
     )]);
-    let mut branched = record("meta-835-1079", 835, 1079, 245, 2, 5, 310);
-    branched["memory_ops"] = json!([
+    let mut detailed = record("memory-835-1079", 835, 1079, 245, 2, 5, 310);
+    detailed["memory_ops"] = json!([
         put(
             "pi-nest-implementation-status-2026-11-30",
             "project:p-pinest",
@@ -1510,18 +1506,7 @@ fn ops(state: &mut AppState) {
         ),
         { "op": "retire", "id": "implementation-status-pi-nest", "reason": "置換" }
     ]);
-    branched["turn"]["tools"]["harness_write_file"] = json!(2);
-    branched["harness"] = json!("branch");
-    branched["branch"] = json!("meta/835-1079");
-    branched["commit"] = json!("7c1e0a2f93b1");
-    branched["diff"] = json!({ "files": 2, "insertions": 18, "deletions": 4 });
-    branched["test"] = json!("passed");
-    branched["test_command"] = json!("pnpm test");
-    branched["test_ms"] = json!(41_000);
-    branched["shadow"] = json!("different");
-    branched["promotion"] = json!("pending");
-    branched["report"] = json!("meta-835-1079.md");
-    let mut newest = record("meta-1080-1124", 1080, 1124, 45, 1, 0, 292);
+    let mut newest = record("memory-1080-1124", 1080, 1124, 45, 1, 0, 292);
     newest["memory_ops"] = json!([
         put(
             "pinest-gui-density",
@@ -1540,26 +1525,26 @@ fn ops(state: &mut AppState) {
             T3
         ),
     ]);
-    let events: Vec<Value> = [failed, small, branched, newest]
+    let events: Vec<Value> = [failed, small, detailed, newest]
         .into_iter()
         .enumerate()
         .map(|(index, payload)| {
             json!({
-                "event_id": format!("meta-ev-{index}"),
+                "event_id": format!("memory-ev-{index}"),
                 "seq": 1125 + index,
                 "ts": payload["finished_at"].clone(),
                 "payload": payload
             })
         })
         .collect();
-    state.meta_runs =
-        crate::model::parse_meta_runs(json!({ "events": events }).to_string().as_bytes())
-            .expect("the fixture's meta runs follow the contract");
+    state.memory_runs =
+        crate::model::parse_memory_runs(json!({ "events": events }).to_string().as_bytes())
+            .expect("the fixture's Memory Runner runs follow the contract");
     state.hub_info = Ok(crate::model::HubInfo {
         version: "0.1.0".to_owned(),
         started_at: "2026-04-28T06:00:00.000Z".to_owned(),
     });
-    state.meta_cursor = crate::model::MetaCursor::At(1124);
+    state.memory_cursor = crate::model::MemoryRunCursor::At(1124);
     if let Some(node) = state.nodes.first_mut() {
         node.sessions = vec!["s-conv".to_owned()];
     }

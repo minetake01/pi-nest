@@ -3,7 +3,7 @@
 //!
 //! This screen is global, not project-scoped: node epochs and available harnesses,
 //! the writer lock of running sessions, the Memory each scope holds, and what
-//! the meta runner did and where its cursor stands. Everything here is read —
+//! Memory Runner did and where its cursor stands. Everything here is read —
 //! no button changes a node, a Memory unit or a run.
 
 use rune::{El, ScrollSpec, col, el, row, spacer, text};
@@ -11,7 +11,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, OpsSelection, OpsTab};
 use crate::model::{
-    MemoryScope, MetaCursor, MetaMemoryOp, MetaRun, NodeModels, NodeModelsState, NodeSummary,
+    MemoryRun, MemoryRunCursor, MemoryRunOp, MemoryScope, NodeModels, NodeModelsState, NodeSummary,
     truncate,
 };
 use crate::tokens::{color, measure, radius, size, space};
@@ -82,7 +82,7 @@ fn tabs(state: &AppState, k: &Kit) -> El {
     for tab in [
         OpsTab::Overview,
         OpsTab::Nodes,
-        OpsTab::Meta,
+        OpsTab::MemoryRunner,
         OpsTab::Memory,
     ]
     .into_iter()
@@ -90,7 +90,7 @@ fn tabs(state: &AppState, k: &Kit) -> El {
         let label = match tab {
             OpsTab::Overview => "概要",
             OpsTab::Nodes => "ノード",
-            OpsTab::Meta => "meta",
+            OpsTab::MemoryRunner => "Memory Runner",
             OpsTab::Memory => "Memory",
         };
         let on = state.ops_tab == tab;
@@ -165,14 +165,14 @@ fn column(state: &AppState, k: &Kit) -> El {
     body = match state.ops_tab {
         OpsTab::Overview => body
             .child(nodes_section(state, k))
-            .child(meta_section(state, Some(OVERVIEW_RUNS), k))
+            .child(memory_runner_section(state, Some(OVERVIEW_RUNS), k))
             .child(memory_table(state, k)),
         OpsTab::Nodes => body
             .child(nodes_section(state, k))
             .child(probe_section(state, k)),
-        OpsTab::Meta => body
+        OpsTab::MemoryRunner => body
             .child(cursor_section(state, k))
-            .child(meta_section(state, None, k)),
+            .child(memory_runner_section(state, None, k)),
         OpsTab::Memory => body.child(memory_units_table(state, k)),
     };
     col()
@@ -467,23 +467,29 @@ fn probe_section(state: &AppState, k: &Kit) -> El {
 }
 
 fn cursor_section(state: &AppState, k: &Kit) -> El {
-    let cursor = cursor_text(&state.meta_cursor);
+    let cursor = cursor_text(&state.memory_cursor);
     let unprocessed = state
-        .meta_runs
+        .memory_runs
         .first()
         .map(|run| run.event_count)
         .unwrap_or(0);
     let mut rows = col().w_full().gap(space::S1);
     rows = rows
-        .child(kv("カーソル", "meta/global", measure::KV_KEY_OPS, true, k))
+        .child(kv(
+            "カーソル",
+            "memory/global",
+            measure::KV_KEY_OPS,
+            true,
+            k,
+        ))
         .child(kv("位置", &cursor, measure::KV_KEY_OPS, true, k));
-    if let MetaCursor::Failed(error) = &state.meta_cursor {
+    if let MemoryRunCursor::Failed(error) = &state.memory_cursor {
         rows = rows.child(text(error).font(k.ty.small).color(k.c.danger.fg).w_full());
     }
     rows = rows
         .child(kv(
             "記録された実行",
-            &format!("{} 件", state.meta_runs.len()),
+            &format!("{} 件", state.memory_runs.len()),
             measure::KV_KEY_OPS,
             false,
             k,
@@ -501,50 +507,50 @@ fn cursor_section(state: &AppState, k: &Kit) -> El {
         .child(rows)
 }
 
-fn cursor_text(cursor: &MetaCursor) -> String {
+fn cursor_text(cursor: &MemoryRunCursor) -> String {
     match cursor {
-        MetaCursor::Unknown => "—".to_owned(),
-        MetaCursor::NotCreated => "未作成".to_owned(),
-        MetaCursor::At(seq) => format!("seq {seq}"),
-        MetaCursor::Failed(_) => "読めません".to_owned(),
+        MemoryRunCursor::Unknown => "—".to_owned(),
+        MemoryRunCursor::NotCreated => "未作成".to_owned(),
+        MemoryRunCursor::At(seq) => format!("seq {seq}"),
+        MemoryRunCursor::Failed(_) => "読めません".to_owned(),
     }
 }
 
-/// The overview shows the latest runs; the meta tab shows them all.
+/// The overview shows the latest runs; the Memory Runner tab shows them all.
 const OVERVIEW_RUNS: usize = 20;
 
-fn meta_section(state: &AppState, limit: Option<usize>, k: &Kit) -> El {
+fn memory_runner_section(state: &AppState, limit: Option<usize>, k: &Kit) -> El {
     let section = col().w_full().child(section_head(
-        "meta-runner",
+        "Memory Runner",
         vec![
-            muted("meta/global".to_owned(), k),
-            muted(cursor_text(&state.meta_cursor), k),
+            muted("memory/global".to_owned(), k),
+            muted(cursor_text(&state.memory_cursor), k),
         ],
         k,
     ));
-    if let Some(error) = &state.meta_error {
+    if let Some(error) = &state.memory_runner_error {
         return section.child(empty_row(error, k));
     }
     let mut rows = Vec::new();
-    if state.meta_runs.is_empty() {
+    if state.memory_runs.is_empty() {
         rows.push(empty_row("まだ実行記録がありません", k));
     }
-    let shown = limit.unwrap_or(usize::MAX).min(state.meta_runs.len());
-    for run in &state.meta_runs[..shown] {
-        rows.push(meta_row(state, run, k));
+    let shown = limit.unwrap_or(usize::MAX).min(state.memory_runs.len());
+    for run in &state.memory_runs[..shown] {
+        rows.push(memory_run_row(state, run, k));
     }
-    if state.meta_runs.len() > shown {
+    if state.memory_runs.len() > shown {
         rows.push(more_row(
-            "meta-more",
+            "memory-runner-more",
             &format!(
-                "ほか {} 件 · meta タブで一覧",
-                state.meta_runs.len() - shown
+                "ほか {} 件 · Memory Runner タブで一覧",
+                state.memory_runs.len() - shown
             ),
-            OpsTab::Meta,
+            OpsTab::MemoryRunner,
             k,
         ));
     }
-    section.child(table("ops-meta", META_COLUMNS, rows, k))
+    section.child(table("ops-memory-runner", MEMORY_RUNNER_COLUMNS, rows, k))
 }
 
 /// The overview's last row when a table holds more than it shows: how many
@@ -559,36 +565,20 @@ fn more_row(key: &str, message: &str, tab: OpsTab, k: &Kit) -> El {
         .on_press_tx(move |s: &mut AppState, tx| s.set_ops_tab(tab, tx))
 }
 
-fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
+fn memory_run_row(state: &AppState, run: &MemoryRun, k: &Kit) -> El {
     let selected = matches!(
         &state.ops_selected,
-        Some(OpsSelection::MetaRun(id)) if id == &run.run_id
+        Some(OpsSelection::MemoryRun(id)) if id == &run.run_id
     );
     let id = run.run_id.clone();
     let duration = crate::view::widgets::seconds_between(&run.started_at, &run.finished_at)
         .map(short_duration)
         .unwrap_or_else(|| "—".to_owned());
-    let failed = run.status == "failed";
     let dash = || muted("—".to_owned(), k);
     // "project +2 · 置換 1": what the run asserted, by scope kind, then what
     // it retired. A failed run asserted nothing.
-    let patch = meta_patch_text(run);
-    let harness = match &run.branch {
-        Some(branch) => mono_cell(branch, k.c.text_muted, k),
-        None if failed => dash(),
-        None => muted("変更なし".to_owned(), k),
-    };
-    let test = match run.test.as_str() {
-        "passed" => badge("合格", Tone::Ok, k),
-        "failed" => badge("不合格", Tone::Error, k),
-        _ => dash(),
-    };
-    let shadow = match run.shadow.as_str() {
-        "error" => badge("エラー", Tone::Error, k),
-        "skipped" => dash(),
-        other => cell(shadow_text(other), k.c.text_base, k),
-    };
-    let last = if failed {
+    let patch = memory_patch_text(run);
+    let status = if run.status == "failed" {
         cell(
             run.error
                 .as_deref()
@@ -598,10 +588,10 @@ fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             k,
         )
     } else {
-        run_state_badge(run, k).unwrap_or_else(dash)
+        badge("完了", Tone::Ok, k)
     };
     table_row(
-        META_COLUMNS,
+        MEMORY_RUNNER_COLUMNS,
         vec![
             mono_cell(&run.run_id, k.c.text_base, k),
             cell(format!("{} 件", run.event_count), k.c.text_muted, k),
@@ -616,10 +606,7 @@ fn meta_row(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             } else {
                 cell(patch, k.c.text_base, k)
             },
-            harness,
-            test,
-            shadow,
-            last,
+            status,
         ],
         selected,
         move |s: &mut AppState, tx| s.select_ops_run(id.clone(), tx),
@@ -638,37 +625,22 @@ fn edge_id(id: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// The record's Shadow outcome, as the screen says it.
-fn shadow_text(shadow: &str) -> &'static str {
-    match shadow {
-        "identical" => "差分なし",
-        "different" => "差分あり",
-        "error" => "エラー",
-        _ => "—",
-    }
-}
-
-/// Where a run stands: 中断 when it failed, its promotion when it made a
-/// branch, nothing for a run that touched only Memory.
-fn run_state_badge(run: &MetaRun, k: &Kit) -> Option<El> {
+/// Where a run stands: failed runs are interrupted, completed runs succeeded.
+fn run_state_badge(run: &MemoryRun, k: &Kit) -> El {
     if run.status == "failed" {
-        return Some(badge("中断", Tone::Error, k));
+        return badge("中断", Tone::Error, k);
     }
-    match run.promotion.as_str() {
-        "pending" => Some(badge("確認待ち", Tone::Warn, k)),
-        "rejected" => Some(badge("却下", Tone::Error, k)),
-        _ => None,
-    }
+    badge("完了", Tone::Ok, k)
 }
 
 /// The Memory patch column, as the drawing writes it: `project +2 · 置換 1`
 /// — puts counted per scope kind, then how many earlier units they replace.
-fn meta_patch_text(run: &MetaRun) -> String {
+fn memory_patch_text(run: &MemoryRun) -> String {
     let mut global = 0;
     let mut project = 0;
     let mut replaced = 0;
     for op in &run.memory_ops {
-        if let MetaMemoryOp::Put {
+        if let MemoryRunOp::Put {
             scope, supersedes, ..
         } = op
         {
@@ -1058,16 +1030,13 @@ const NODE_COLUMNS: &[Column] = &[
     col_spec("最終応答", 60.0, 62.0),
     col_spec("epoch", 47.0, 50.0),
 ];
-const META_COLUMNS: &[Column] = &[
+const MEMORY_RUNNER_COLUMNS: &[Column] = &[
     col_spec("実行", 119.0, 104.0),
     col_spec("範囲", 53.0, 52.0),
     col_spec("開始", 48.0, 48.0),
     col_spec("所要", 62.0, 56.0),
-    col_spec("Memory patch", 122.0, 120.0),
-    col_spec("harness", 112.0, 96.0),
-    col_spec("テスト", 52.0, 52.0),
-    col_spec("Shadow", 67.0, 66.0),
-    col_spec("昇格", 101.0, 76.0),
+    col_spec("Memory 更新", 122.0, 120.0),
+    col_spec("結果", 101.0, 76.0),
 ];
 const MEMORY_COLUMNS: &[Column] = &[
     col_spec("スコープ", 60.0, 64.0),
@@ -1323,10 +1292,10 @@ fn mono_cell(value: &str, ink: rune::Color, k: &Kit) -> El {
 fn inspector(state: &AppState, k: &Kit) -> El {
     let mut body = col().w_full().gap(space::S1);
     match &state.ops_selected {
-        Some(OpsSelection::MetaRun(run_id)) => {
-            let run = state.meta_runs.iter().find(|run| &run.run_id == run_id);
+        Some(OpsSelection::MemoryRun(run_id)) => {
+            let run = state.memory_runs.iter().find(|run| &run.run_id == run_id);
             body = match run {
-                Some(run) => meta_detail(state, run, k),
+                Some(run) => memory_run_detail(state, run, k),
                 None => body.child(
                     text("この実行記録はまだ読み込まれていません")
                         .font(k.ty.small)
@@ -1632,26 +1601,26 @@ fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
     }
     block
 }
-fn memory_patch_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
+fn memory_patch_detail(state: &AppState, run: &MemoryRun, k: &Kit) -> El {
     let puts: Vec<_> = run
         .memory_ops
         .iter()
         .filter_map(|op| match op {
-            MetaMemoryOp::Put {
+            MemoryRunOp::Put {
                 id,
                 scope,
                 supersedes,
                 sources,
             } => Some((id, scope, supersedes, sources)),
-            MetaMemoryOp::Retire { .. } => None,
+            MemoryRunOp::Retire { .. } => None,
         })
         .collect();
     let retires: Vec<_> = run
         .memory_ops
         .iter()
         .filter_map(|op| match op {
-            MetaMemoryOp::Retire { id, reason } => Some((id, reason)),
-            MetaMemoryOp::Put { .. } => None,
+            MemoryRunOp::Retire { id, reason } => Some((id, reason)),
+            MemoryRunOp::Put { .. } => None,
         })
         .collect();
     let scopes: std::collections::BTreeSet<String> = puts
@@ -1785,64 +1754,7 @@ fn memory_patch_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
     block
 }
 
-/// The drawing's harness block: the branch, the commit and its size, the
-/// test with its command and time, the Shadow comparison, the report.
-fn harness_detail(run: &MetaRun, k: &Kit) -> El {
-    let mut commit = run.commit.clone().unwrap_or_else(|| "—".to_owned());
-    commit.truncate(7);
-    if let Some(diff) = &run.diff {
-        commit = format!(
-            "{commit} · {} files +{} −{}",
-            diff.files, diff.insertions, diff.deletions
-        );
-    }
-    let test_line = {
-        let mut line = row().gap(space::S2).center_y();
-        line = line.child(match run.test.as_str() {
-            "passed" => badge("合格", Tone::Ok, k),
-            "failed" => badge("不合格", Tone::Error, k),
-            _ => muted("—".to_owned(), k),
-        });
-        if let Some(command) = &run.test_command {
-            let took = run
-                .test_ms
-                .map(|ms| format!(" · {}", short_duration((ms / 1000) as i64)))
-                .unwrap_or_default();
-            line = line.child(
-                text(format!("{command}{took}"))
-                    .font(k.ty.small)
-                    .color(k.c.text_base),
-            );
-        }
-        line
-    };
-    let mut block = col()
-        .w_full()
-        .gap(space::S1)
-        .child(detail_head("harness", None, k))
-        .child(kv(
-            "ブランチ",
-            run.branch.as_deref().unwrap_or("—"),
-            measure::KV_KEY_OPS,
-            true,
-            k,
-        ))
-        .child(kv("commit", &commit, measure::KV_KEY_OPS, true, k))
-        .child(kv_el("テスト", test_line, measure::KV_KEY_OPS, k))
-        .child(kv(
-            "Shadow",
-            shadow_text(&run.shadow),
-            measure::KV_KEY_OPS,
-            false,
-            k,
-        ));
-    if let Some(report) = &run.report {
-        block = block.child(kv("レポート", report, measure::KV_KEY_OPS, true, k));
-    }
-    block
-}
-
-fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
+fn memory_run_detail(state: &AppState, run: &MemoryRun, k: &Kit) -> El {
     let duration = crate::view::widgets::seconds_between(&run.started_at, &run.finished_at)
         .map(short_duration)
         .unwrap_or_else(|| "—".to_owned());
@@ -1851,11 +1763,7 @@ fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             .font(k.ty.mono)
             .color(k.c.text_base),
     );
-    // The drawing heads the detail with where the run stands: its promotion
-    // when it made a branch, 中断 when it failed, nothing to say otherwise.
-    if let Some(state_badge) = run_state_badge(run, k) {
-        head = head.child(state_badge);
-    }
+    head = head.child(run_state_badge(run, k));
     let mut body = col().w_full().gap(space::S1).child(head.mt(0.0));
     // 入力 / 実行 / カーソル, as the drawing's first block.
     let mut ran = format!(
@@ -1903,9 +1811,6 @@ fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             k,
         ));
     body = body.child(memory_patch_detail(state, run, k));
-    if run.harness == "branch" {
-        body = body.child(harness_detail(run, k));
-    }
     if let Some(turn) = &run.turn {
         let tools = turn
             .tools
@@ -1913,19 +1818,21 @@ fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
             .map(|(name, count)| format!("{name} {}", count.as_u64().unwrap_or(0)))
             .collect::<Vec<_>>()
             .join(" · ");
-        body = body.child(detail_head("meta の会話", None, k)).child(kv_el(
-            "ツール",
-            text(if tools.is_empty() {
-                "なし".to_owned()
-            } else {
-                tools
-            })
-            .font(k.ty.small.lh(size::KV_LINE))
-            .color(k.c.text_base)
-            .wrap_anywhere(),
-            measure::KV_KEY_OPS,
-            k,
-        ));
+        body = body
+            .child(detail_head("Memory Runner の実行", None, k))
+            .child(kv_el(
+                "ツール",
+                text(if tools.is_empty() {
+                    "なし".to_owned()
+                } else {
+                    tools
+                })
+                .font(k.ty.small.lh(size::KV_LINE))
+                .color(k.c.text_base)
+                .wrap_anywhere(),
+                measure::KV_KEY_OPS,
+                k,
+            ));
     }
     if let Some(error) = &run.error {
         body = body.child(detail_head("結果", None, k)).child(quote(
@@ -1948,7 +1855,7 @@ fn meta_detail(state: &AppState, run: &MetaRun, k: &Kit) -> El {
                     s.open_event_in_trajectory(session.clone(), event.clone(), tx)
                 })
                 .build(k)
-                .key("meta-open-trajectory"),
+                .key("memory-runner-open-trajectory"),
         ),
     );
     body

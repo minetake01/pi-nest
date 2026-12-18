@@ -40,7 +40,7 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
 
-  packages/meta-runner:
+  packages/memory-runner:
     dependencies:
       '@pi-nest/memory':
         specifier: workspace:*

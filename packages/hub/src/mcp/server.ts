@@ -131,11 +131,11 @@ const READ_TOOLS: McpToolDefinition[] = [
   },
 ];
 
-const META_TOOLS: McpToolDefinition[] = [
+const MEMORY_RUNNER_TOOLS: McpToolDefinition[] = [
   {
     name: "events_after",
     description:
-      "Forward-scan canonical events across all sessions after a Hub seq cursor (Meta only).",
+      "Forward-scan canonical events across all sessions after a Hub seq cursor (Memory Runner only).",
     inputSchema: {
       type: "object",
       properties: {
@@ -150,7 +150,7 @@ const META_TOOLS: McpToolDefinition[] = [
   {
     name: "memory_apply_patch",
     description:
-      "Apply an idempotent MemoryPatch (put / retire) with Fail-Fast source citation verification (Meta only).",
+      "Apply an idempotent MemoryPatch (put / retire) with Fail-Fast source citation verification (Memory Runner only).",
     inputSchema: {
       type: "object",
       properties: {
@@ -284,7 +284,7 @@ export async function handleMcpRequest(
   };
   const id = req.id ?? null;
   const method = req.method;
-  const isMeta = principal.scopes.includes("hub:meta");
+  const isMemoryRunner = principal.scopes.includes("hub:memory");
 
   if (method === "notifications/initialized") {
     return { status: 202, payload: null };
@@ -306,7 +306,9 @@ export async function handleMcpRequest(
   }
 
   if (method === "tools/list") {
-    const tools = isMeta ? [...READ_TOOLS, ...META_TOOLS] : READ_TOOLS;
+    const tools = isMemoryRunner
+      ? [...READ_TOOLS, ...MEMORY_RUNNER_TOOLS]
+      : READ_TOOLS;
     return {
       status: 200,
       payload: { jsonrpc: "2.0", id, result: { tools } },
@@ -324,7 +326,7 @@ export async function handleMcpRequest(
     try {
       const result = await executeMcpTool(
         hub,
-        isMeta,
+        isMemoryRunner,
         defaultProjectId,
         name,
         args,
@@ -371,7 +373,7 @@ export async function handleMcpRequest(
 
 async function executeMcpTool(
   hub: Hub,
-  isMeta: boolean,
+  isMemoryRunner: boolean,
   defaultProjectId: string | null,
   name: string,
   args: Record<string, unknown>,
@@ -483,8 +485,8 @@ async function executeMcpTool(
       return { events: events.map(summarizeEvent) };
     }
     case "events_after": {
-      if (!isMeta) {
-        throw new Error("events_after requires hub:meta scope");
+      if (!isMemoryRunner) {
+        throw new Error("events_after requires hub:memory scope");
       }
       const afterSeq =
         typeof args["after_seq"] === "number" ? args["after_seq"] : 0;
@@ -503,8 +505,8 @@ async function executeMcpTool(
       return { events: events.map(summarizeEvent) };
     }
     case "memory_apply_patch": {
-      if (!isMeta) {
-        throw new Error("memory_apply_patch requires hub:meta scope");
+      if (!isMemoryRunner) {
+        throw new Error("memory_apply_patch requires hub:memory scope");
       }
       const patch = parseMemoryPatch(args, "arguments");
       const targetScopes = new Set<MemoryScope>(["global"]);
@@ -513,13 +515,13 @@ async function executeMcpTool(
           targetScopes.add(op.unit.scope);
         }
       }
-      const metaProvider = new BlobMemoryProvider({
+      const memoryProvider = new BlobMemoryProvider({
         reader,
         blobs,
         projectId: () => projectId,
         readScopes: [...targetScopes],
       });
-      return await metaProvider.applyPatch(patch);
+      return await memoryProvider.applyPatch(patch);
     }
     default:
       throw new Error(`Unknown MCP tool: ${name}`);

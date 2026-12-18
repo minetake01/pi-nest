@@ -2,7 +2,7 @@
 //!
 //! The sidebar is the inbox and stays put; the main pane is either the session
 //! (with its チャット and 軌跡 tabs) or the ops screen, which is a place of its
-//! own because what it shows — nodes, meta runs, Memory — is not scoped to the
+//! own because what it shows — nodes, Memory Runner runs, Memory — is not scoped to the
 //! session in front of you.
 
 pub mod chat;

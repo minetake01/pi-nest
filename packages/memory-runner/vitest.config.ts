@@ -28,6 +28,6 @@ export default defineConfig({
     },
   },
   test: {
-    name: "@pi-nest/meta-runner",
+    name: "@pi-nest/memory-runner",
   },
 });

@@ -18,39 +18,39 @@ import {
 } from "./validation.js";
 
 /**
- * The pseudo-session that holds the meta-runner's own history. It is a record
+ * The pseudo-session that holds the Memory Runner's own history. It is a record
  * stream, not a conversation, so the Hub keeps it out of the session list.
  */
-export const META_RUN_SESSION = "meta/runner";
+export const MEMORY_RUN_SESSION = "memory/runner";
 
-export const META_RUN_STATUSES = ["completed", "failed"] as const;
-export type MetaRunStatus = (typeof META_RUN_STATUSES)[number];
+export const MEMORY_RUN_STATUSES = ["completed", "failed"] as const;
+export type MemoryRunStatus = (typeof MEMORY_RUN_STATUSES)[number];
 
-export interface MetaMemorySource extends MemoryEvidence {
+export interface MemoryRunSource extends MemoryEvidence {
   session_id: string;
   actor: Actor;
 }
 
-export type MetaMemoryOp =
+export type MemoryRunOp =
   | {
       op: "put";
       id: string;
       scope: MemoryScope;
       supersedes: string[];
-      sources: MetaMemorySource[];
+      sources: MemoryRunSource[];
     }
   | { op: "retire"; id: string; reason: string };
 
-export interface MetaTurnSummary {
+export interface MemoryRunTurn {
   harness: string;
   model: string;
   total_tokens: number;
   tools: Record<string, number>;
 }
 
-export interface MetaRunPayload {
+export interface MemoryRunPayload {
   run_id: string;
-  status: MetaRunStatus;
+  status: MemoryRunStatus;
   from_seq: number;
   to_seq: number;
   from_event_id: string;
@@ -60,12 +60,12 @@ export interface MetaRunPayload {
   session_count: number;
   started_at: string;
   finished_at: string;
-  memory_ops: MetaMemoryOp[];
-  turn?: MetaTurnSummary;
+  memory_ops: MemoryRunOp[];
+  turn?: MemoryRunTurn;
   error?: string;
 }
 
-function parseMemorySource(value: unknown, path: string): MetaMemorySource {
+function parseMemorySource(value: unknown, path: string): MemoryRunSource {
   const record = expectRecord(value, path);
   return {
     event_id: expectString(record["event_id"], `${path}.event_id`),
@@ -79,7 +79,7 @@ function parseMemorySource(value: unknown, path: string): MetaMemorySource {
   };
 }
 
-function parseMemoryOp(value: unknown, path: string): MetaMemoryOp {
+function parseMemoryOp(value: unknown, path: string): MemoryRunOp {
   const record = expectRecord(value, path);
   const op = expectEnum(record["op"], `${path}.op`, ["put", "retire"] as const);
   if (op === "retire") {
@@ -100,7 +100,7 @@ function parseMemoryOp(value: unknown, path: string): MetaMemoryOp {
   };
 }
 
-function parseTurn(value: unknown, path: string): MetaTurnSummary {
+function parseTurn(value: unknown, path: string): MemoryRunTurn {
   const record = expectRecord(value, path);
   const tools = expectRecord(record["tools"], `${path}.tools`);
   return {
@@ -118,10 +118,10 @@ function parseTurn(value: unknown, path: string): MetaTurnSummary {
   };
 }
 
-export function parseMetaRunPayload(
+export function parseMemoryRunPayload(
   value: unknown,
   path = "payload",
-): MetaRunPayload {
+): MemoryRunPayload {
   const record = expectRecord(value, path);
   const error = expectOptionalString(record["error"], `${path}.error`);
   if (record["status"] === "failed" && error === undefined) {
@@ -132,7 +132,7 @@ export function parseMetaRunPayload(
   }
   return {
     run_id: expectString(record["run_id"], `${path}.run_id`),
-    status: expectEnum(record["status"], `${path}.status`, META_RUN_STATUSES),
+    status: expectEnum(record["status"], `${path}.status`, MEMORY_RUN_STATUSES),
     from_seq: expectInteger(record["from_seq"], `${path}.from_seq`, { min: 0 }),
     to_seq: expectInteger(record["to_seq"], `${path}.to_seq`, { min: 0 }),
     from_event_id: expectString(

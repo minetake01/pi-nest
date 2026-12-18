@@ -10,7 +10,7 @@ import {
 import { makeEvent, timestamp, withTempDir } from "./support/events.js";
 
 describe("Hub MCP server (/mcp)", () => {
-  it("exposes read tools to node tokens and write/scan tools only to meta tokens", async () => {
+  it("exposes read tools to node tokens and write/scan tools only to Memory Runner tokens", async () => {
     await withTempDir(async (dir) => {
       const hub = await Hub.open({
         database: new SqliteHubDatabase(join(dir, "hub.sqlite")),
@@ -18,7 +18,7 @@ describe("Hub MCP server (/mcp)", () => {
       });
       const verifier = new StaticBearerTokenVerifier([
         { token: "node-tok", subject: "win-main", scopes: ["hub:node", "hub:read"] },
-        { token: "meta-tok", subject: "meta", scopes: ["hub:meta", "hub:read"] },
+        { token: "memory-tok", subject: "memory", scopes: ["hub:memory", "hub:read"] },
       ]);
       const server = new HubServer({ hub, verifier, host: "127.0.0.1", port: 0 });
       const addr = await server.start();
@@ -54,12 +54,12 @@ describe("Hub MCP server (/mcp)", () => {
         expect(nodeToolNames).toContain("session_context");
         expect(nodeToolNames).toContain("event_get");
 
-        const metaList = await mcp("meta-tok", "tools/list", {});
-        const metaToolNames = (metaList.result["tools"] as Array<{ name: string }>).map((t) => t.name);
-        expect(metaToolNames).toContain("events_after");
-        expect(metaToolNames).toContain("memory_apply_patch");
+        const memoryList = await mcp("memory-tok", "tools/list", {});
+        const memoryToolNames = (memoryList.result["tools"] as Array<{ name: string }>).map((t) => t.name);
+        expect(memoryToolNames).toContain("events_after");
+        expect(memoryToolNames).toContain("memory_apply_patch");
 
-        const patched = await mcp("meta-tok", "tools/call", {
+        const patched = await mcp("memory-tok", "tools/call", {
           name: "memory_apply_patch",
           arguments: {
             patch_id: "patch-mcp-1",

@@ -21,16 +21,16 @@ describe("SqliteHubDatabase cursor store", () => {
     await database.appendEvent(first);
     await database.appendEvent(second);
 
-    expect(await database.getCursor("meta-runner")).toBeNull();
-    const created = await database.setCursor("meta-runner", first.event_id, null);
+    expect(await database.getCursor("memory-runner")).toBeNull();
+    const created = await database.setCursor("memory-runner", first.event_id, null);
     expect(created).toMatchObject({
-      name: "meta-runner",
+      name: "memory-runner",
       last_processed_event_id: first.event_id,
       seq: 1,
     });
 
     const advanced = await database.setCursor(
-      "meta-runner",
+      "memory-runner",
       second.event_id,
       first.event_id,
     );
@@ -40,7 +40,7 @@ describe("SqliteHubDatabase cursor store", () => {
     });
 
     expect(
-      await database.setCursor("meta-runner", second.event_id, second.event_id),
+      await database.setCursor("memory-runner", second.event_id, second.event_id),
     ).toMatchObject({ last_processed_event_id: second.event_id });
     await database.close();
   });
@@ -51,16 +51,16 @@ describe("SqliteHubDatabase cursor store", () => {
     const second = makeEvent({ ts: timestamp(1) });
     await database.appendEvent(first);
     await database.appendEvent(second);
-    await database.setCursor("meta-runner", second.event_id, null);
+    await database.setCursor("memory-runner", second.event_id, null);
 
     await expect(
-      database.setCursor("meta-runner", first.event_id, null),
+      database.setCursor("memory-runner", first.event_id, null),
     ).rejects.toBeInstanceOf(CursorConflictError);
     await expect(
-      database.setCursor("meta-runner", first.event_id, second.event_id),
+      database.setCursor("memory-runner", first.event_id, second.event_id),
     ).rejects.toBeInstanceOf(CursorRegressionError);
     await expect(
-      database.setCursor("meta-runner", "unknown-event", second.event_id),
+      database.setCursor("memory-runner", "unknown-event", second.event_id),
     ).rejects.toBeInstanceOf(CursorEventNotFoundError);
     await database.close();
   });

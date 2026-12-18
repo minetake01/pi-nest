@@ -114,8 +114,8 @@ fn scene_ops_memory(state: &mut app::AppState) {
     fixtures::apply_scene(state, "ops-memory");
 }
 
-fn scene_ops_meta(state: &mut app::AppState) {
-    fixtures::apply_scene(state, "ops-meta");
+fn scene_ops_memory_runner(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "ops-memory-runner");
 }
 
 fn scene_inbox_many(state: &mut app::AppState) {
@@ -193,7 +193,7 @@ fn main() {
         ("trajectory", scene_trajectory),
         ("ops", scene_ops),
         ("ops-memory", scene_ops_memory),
-        ("ops-meta", scene_ops_meta),
+        ("ops-memory-runner", scene_ops_memory_runner),
         ("inbox-many", scene_inbox_many),
         ("design", scene_design),
         ("stress", scene_stress),
