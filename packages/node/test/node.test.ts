@@ -1,12 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MemoryUnit } from "@pi-nest/shared";
+import { PROTOCOL_METHODS, type MemoryUnit } from "@pi-nest/shared";
 import {
   ApprovalGate,
+  NodeRuntime,
   PiRuntime,
   systemPromptForGlobalMemory,
+  type NodeConfig,
 } from "../src/index.js";
 
 describe("PiRuntime", () => {
@@ -23,6 +25,136 @@ describe("PiRuntime", () => {
       });
       expect(summary).not.toHaveProperty("agents_md_mode");
       expect(summary).not.toHaveProperty("agents_md_path");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PiRuntime node model settings", () => {
+  it("lists the models a provider credential enables and persists defaults", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pinest-pi-models-"));
+    const previous = process.env["ANTHROPIC_API_KEY"];
+    process.env["ANTHROPIC_API_KEY"] = "test-key-not-used";
+    try {
+      const pi = new PiRuntime({ agentDir: dir });
+      const listing = await pi.nodeModels();
+      const model =
+        listing.models.find((item) => item.id === "claude-haiku-5-5") ??
+        listing.models[0];
+      expect(model).toBeDefined();
+      if (model === undefined) return;
+      expect(model.provider).toBe("anthropic");
+      expect(model.thinking_levels.length).toBeGreaterThan(0);
+      expect(
+        listing.providers.find((provider) => provider.id === "anthropic"),
+      ).toMatchObject({
+        auth: { configured: true, source: "environment" },
+      });
+      expect(listing.defaults).toEqual({
+        provider: null,
+        model: null,
+        thinking_level: null,
+      });
+
+      const saved = await pi.setNodeDefaults({
+        provider: model.provider,
+        modelId: model.id,
+        thinkingLevel: "high",
+      });
+      expect(saved).toEqual({
+        provider: "anthropic",
+        model: model.id,
+        thinking_level: "high",
+      });
+
+      const reread = await new PiRuntime({ agentDir: dir }).nodeModels();
+      expect(reread.defaults).toEqual(saved);
+      await expect(
+        pi.setNodeDefaults({
+          provider: model.provider,
+          modelId: "does-not-exist",
+        }),
+      ).rejects.toThrow(/Unknown model/);
+    } finally {
+      if (previous === undefined) {
+        delete process.env["ANTHROPIC_API_KEY"];
+      } else {
+        process.env["ANTHROPIC_API_KEY"] = previous;
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("maps hub model RPCs onto the Pi runtime", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pinest-node-models-"));
+    const listing = {
+      models: [],
+      providers: [],
+      defaults: { provider: null, model: null, thinking_level: null },
+    };
+    const fakePi = {
+      nodeModels: vi.fn(async () => listing),
+      setNodeDefaults: vi.fn(
+        async (input: {
+          provider: string;
+          modelId: string;
+          thinkingLevel?: string;
+        }) => ({
+          provider: input.provider,
+          model: input.modelId,
+          thinking_level: input.thinkingLevel ?? null,
+        }),
+      ),
+    } as unknown as PiRuntime;
+    const config: NodeConfig = {
+      hubUrl: "http://hub.invalid",
+      hubToken: "node-token",
+      nodeId: "test-node",
+      hostOs: "windows",
+      stateDir: join(dir, "state"),
+      agentDir: join(dir, "agent"),
+      approvalMode: "auto_safe",
+      guardAllow: [],
+      observerMode: "shadow",
+      observerModel: null,
+      sessionMonitor: null,
+    };
+    const runtime = new NodeRuntime({
+      config,
+      pi: fakePi,
+      logger: () => undefined,
+    });
+    const request = (
+      runtime as unknown as {
+        handleHubRequest(
+          method: string,
+          params: Record<string, unknown>,
+        ): Promise<unknown>;
+      }
+    ).handleHubRequest.bind(runtime);
+    try {
+      await expect(
+        request(PROTOCOL_METHODS.agentNodeModels, {}),
+      ).resolves.toEqual(listing);
+      await expect(
+        request(PROTOCOL_METHODS.agentNodeSetDefaults, {
+          model: "anthropic/claude-haiku-5-5",
+          thinking_level: "high",
+        }),
+      ).resolves.toEqual({
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        thinking_level: "high",
+      });
+      expect(fakePi.setNodeDefaults).toHaveBeenCalledWith({
+        provider: "anthropic",
+        modelId: "claude-haiku-5-5",
+        thinkingLevel: "high",
+      });
+      await expect(
+        request(PROTOCOL_METHODS.agentNodeSetDefaults, { model: "no-slash" }),
+      ).rejects.toThrow(/provider\/model-id/);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

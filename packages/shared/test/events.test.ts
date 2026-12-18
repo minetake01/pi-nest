@@ -3,6 +3,10 @@ import {
   createCanonicalEvent,
   extractEventText,
   parseCanonicalEvent,
+  parseNodesModelsParams,
+  parseNodesModelsResult,
+  parseNodesSetDefaultsParams,
+  parseNodesSetDefaultsResult,
   parsePermissionsRespondParams,
   parseSessionsCreateParams,
   PROTOCOL_METHODS,
@@ -158,5 +162,89 @@ describe("normalized canonical events", () => {
       decision: "allow_once",
     });
     expect(perm.decision).toBe("allow_once");
+  });
+});
+
+describe("node model protocol", () => {
+  it("round-trips the model listing, providers, and defaults", () => {
+    expect(PROTOCOL_METHODS.nodesModels).toBe("nodes.models");
+    expect(PROTOCOL_METHODS.nodesSetDefaults).toBe("nodes.set_defaults");
+    expect(parseNodesModelsParams({ node_id: "dev-node" })).toEqual({
+      node_id: "dev-node",
+    });
+
+    const listing = parseNodesModelsResult({
+      models: [
+        {
+          provider: "anthropic",
+          id: "claude-haiku-5-5",
+          name: "Claude Haiku 5.5",
+          reasoning: true,
+          thinking_levels: ["off", "high"],
+          auth: { configured: true, source: "stored" },
+        },
+      ],
+      providers: [
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          auth: { configured: true, source: "stored" },
+          login_methods: ["api_key", "oauth"],
+        },
+      ],
+      defaults: {
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        thinking_level: "high",
+      },
+    });
+    expect(listing.models[0]).toMatchObject({
+      provider: "anthropic",
+      thinking_levels: ["off", "high"],
+    });
+    expect(listing.providers[0]?.login_methods).toEqual(["api_key", "oauth"]);
+    expect(listing.defaults.thinking_level).toBe("high");
+    expect(() =>
+      parseNodesModelsResult({
+        models: [],
+        providers: [],
+        defaults: { provider: null, model: null, thinking_level: "turbo" },
+      }),
+    ).toThrow(/thinking_level/);
+  });
+
+  it("requires a provider/model reference and a known thinking level", () => {
+    expect(
+      parseNodesSetDefaultsParams({
+        node_id: "dev-node",
+        model: "anthropic/claude-haiku-5-5",
+        thinking_level: "high",
+      }),
+    ).toEqual({
+      node_id: "dev-node",
+      model: "anthropic/claude-haiku-5-5",
+      thinking_level: "high",
+    });
+    expect(() =>
+      parseNodesSetDefaultsParams({ node_id: "dev-node", model: "no-provider" }),
+    ).toThrow(/provider\/model-id/);
+    expect(() =>
+      parseNodesSetDefaultsParams({
+        node_id: "dev-node",
+        model: "anthropic/claude-haiku-5-5",
+        thinking_level: "turbo",
+      }),
+    ).toThrow(/thinking_level/);
+    expect(
+      parseNodesSetDefaultsResult({
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        thinking_level: null,
+      }),
+    ).toEqual({
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      thinking_level: null,
+    });
   });
 });

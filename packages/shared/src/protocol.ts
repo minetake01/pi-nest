@@ -1,4 +1,5 @@
 import { ValidationError } from "./errors.js";
+import { splitModelReference } from "./decision.js";
 import {
   HOST_OSES,
   SESSION_STATUSES,
@@ -19,6 +20,7 @@ import {
   expectArray,
   expectBoolean,
   expectEnum,
+  expectEnumArray,
   expectInteger,
   expectNonBlankText,
   expectNullableString,
@@ -43,6 +45,8 @@ export const PROTOCOL_METHODS = {
   nodesList: "nodes.list",
   nodesHarnesses: "nodes.harnesses",
   nodesAuthLogin: "nodes.auth_login",
+  nodesModels: "nodes.models",
+  nodesSetDefaults: "nodes.set_defaults",
   sessionsList: "sessions.list",
   sessionsCreate: "sessions.create",
   sessionsBind: "sessions.bind",
@@ -62,6 +66,8 @@ export const PROTOCOL_METHODS = {
   agentPermissionRespond: "agent.permission_respond",
   agentHarnessesInspect: "agent.harnesses_inspect",
   agentAuthLogin: "agent.auth_login",
+  agentNodeModels: "agent.node_models",
+  agentNodeSetDefaults: "agent.node_set_defaults",
   // Server -> Client notifications
   hubEvent: "hub.event",
   hubNodesChanged: "hub.nodes_changed",
@@ -316,6 +322,78 @@ export interface NodesAuthLoginResult {
   ok: boolean;
   message: string;
   auth_url?: string;
+}
+
+export const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export interface NodeProviderAuthInfo {
+  configured: boolean;
+  source: string | null;
+}
+
+/** One model the node can run right now. */
+export interface NodeModelInfo {
+  provider: string;
+  id: string;
+  name: string;
+  reasoning: boolean;
+  thinking_levels: ThinkingLevel[];
+  auth: NodeProviderAuthInfo;
+}
+
+export const NODE_PROVIDER_LOGIN_METHODS = ["api_key", "oauth"] as const;
+export type NodeProviderLoginMethod =
+  (typeof NODE_PROVIDER_LOGIN_METHODS)[number];
+
+export interface NodeProviderInfo {
+  id: string;
+  name: string;
+  auth: NodeProviderAuthInfo;
+  login_methods: NodeProviderLoginMethod[];
+}
+
+/** The node's agent settings default; each part is null while unset. */
+export interface NodeDefaults {
+  provider: string | null;
+  model: string | null;
+  thinking_level: ThinkingLevel | null;
+}
+
+export interface NodesModelsParams {
+  node_id: string;
+}
+
+export interface NodesModelsResult {
+  /** Models the node can run right now (their provider has credentials). */
+  models: NodeModelInfo[];
+  /** Every provider the node knows, configured or not. */
+  providers: NodeProviderInfo[];
+  defaults: NodeDefaults;
+}
+
+export interface NodeSetDefaultsParams {
+  /** `provider/model-id`. */
+  model: string;
+  thinking_level?: ThinkingLevel;
+}
+
+export interface NodesSetDefaultsParams extends NodeSetDefaultsParams {
+  node_id: string;
+}
+
+export interface NodesSetDefaultsResult {
+  provider: string;
+  model: string;
+  thinking_level: ThinkingLevel | null;
 }
 
 export interface SessionEventNotification {
@@ -740,6 +818,150 @@ export function parseNodesAuthLoginParams(
     harness: expectEnum(record["harness"], `${path}.harness`, HARNESS_IDS),
     ...(apiKey === undefined ? {} : { api_key: apiKey }),
     ...(provider === undefined ? {} : { provider }),
+  };
+}
+
+function parseNodeProviderAuthInfo(
+  value: unknown,
+  path: string,
+): NodeProviderAuthInfo {
+  const record = expectRecord(value, path);
+  const source = record["source"];
+  return {
+    configured: expectBoolean(record["configured"], `${path}.configured`),
+    source:
+      source === undefined || source === null
+        ? null
+        : expectString(source, `${path}.source`),
+  };
+}
+
+export function parseNodesModelsParams(
+  value: unknown,
+  path = "params",
+): NodesModelsParams {
+  const record = expectRecord(value, path);
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+  };
+}
+
+export function parseNodesModelsResult(
+  value: unknown,
+  path = "result",
+): NodesModelsResult {
+  const record = expectRecord(value, path);
+  return {
+    models: expectArray(record["models"], `${path}.models`).map(
+      (model, index) => {
+        const modelPath = `${path}.models[${index}]`;
+        const entry = expectRecord(model, modelPath);
+        return {
+          provider: expectString(entry["provider"], `${modelPath}.provider`),
+          id: expectString(entry["id"], `${modelPath}.id`),
+          name: expectString(entry["name"], `${modelPath}.name`),
+          reasoning: expectBoolean(
+            entry["reasoning"],
+            `${modelPath}.reasoning`,
+          ),
+          thinking_levels: expectEnumArray(
+            entry["thinking_levels"],
+            `${modelPath}.thinking_levels`,
+            THINKING_LEVELS,
+          ),
+          auth: parseNodeProviderAuthInfo(
+            entry["auth"],
+            `${modelPath}.auth`,
+          ),
+        };
+      },
+    ),
+    providers: expectArray(record["providers"], `${path}.providers`).map(
+      (provider, index) => {
+        const providerPath = `${path}.providers[${index}]`;
+        const entry = expectRecord(provider, providerPath);
+        return {
+          id: expectString(entry["id"], `${providerPath}.id`),
+          name: expectString(entry["name"], `${providerPath}.name`),
+          auth: parseNodeProviderAuthInfo(
+            entry["auth"],
+            `${providerPath}.auth`,
+          ),
+          login_methods: expectEnumArray(
+            entry["login_methods"],
+            `${providerPath}.login_methods`,
+            NODE_PROVIDER_LOGIN_METHODS,
+          ),
+        };
+      },
+    ),
+    defaults: (() => {
+      const defaultsPath = `${path}.defaults`;
+      const entry = expectRecord(record["defaults"], defaultsPath);
+      const level = entry["thinking_level"];
+      return {
+        provider: expectNullableString(
+          entry["provider"],
+          `${defaultsPath}.provider`,
+        ),
+        model: expectNullableString(entry["model"], `${defaultsPath}.model`),
+        thinking_level:
+          level === null
+            ? null
+            : expectEnum(level, `${defaultsPath}.thinking_level`, THINKING_LEVELS),
+      };
+    })(),
+  };
+}
+
+export function parseNodeSetDefaultsParams(
+  value: unknown,
+  path = "params",
+): NodeSetDefaultsParams {
+  const record = expectRecord(value, path);
+  const model = expectString(record["model"], `${path}.model`);
+  if (splitModelReference(model) === null) {
+    throw new ValidationError(`${path}.model`, 'must be "provider/model-id"');
+  }
+  const thinkingLevel = record["thinking_level"];
+  return {
+    model,
+    ...(thinkingLevel === undefined
+      ? {}
+      : {
+          thinking_level: expectEnum(
+            thinkingLevel,
+            `${path}.thinking_level`,
+            THINKING_LEVELS,
+          ),
+        }),
+  };
+}
+
+export function parseNodesSetDefaultsParams(
+  value: unknown,
+  path = "params",
+): NodesSetDefaultsParams {
+  const record = expectRecord(value, path);
+  return {
+    node_id: expectString(record["node_id"], `${path}.node_id`),
+    ...parseNodeSetDefaultsParams(value, path),
+  };
+}
+
+export function parseNodesSetDefaultsResult(
+  value: unknown,
+  path = "result",
+): NodesSetDefaultsResult {
+  const record = expectRecord(value, path);
+  const level = record["thinking_level"];
+  return {
+    provider: expectString(record["provider"], `${path}.provider`),
+    model: expectString(record["model"], `${path}.model`),
+    thinking_level:
+      level === null || level === undefined
+        ? null
+        : expectEnum(level, `${path}.thinking_level`, THINKING_LEVELS),
   };
 }
 

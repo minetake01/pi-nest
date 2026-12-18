@@ -78,7 +78,8 @@ pnpm dev
 - GUI を閉じる（トレイから完全終了）か Ctrl+C で Hub と Node も止まる。ウィンドウを閉じるだけではトレイに残る（通常起動と同じ）。
 - PiNest GUI は単一インスタンスなので、別の GUI が起動していると新しい窓は開かない。先に閉じてから実行する。
 - GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にあり、GUI を後から繋ぐなら:
-  `pnpm gui -- --hub-url http://127.0.0.1:8090 --token <ui token> --no-local-node`
+  `pnpm gui -- --hub-url http://127.0.0.1:8090 --token <ui token> --node-id dev-node --no-local-node`
+- dev の GUI もローカルノードとして `dev-node` を見る（`--node-id dev-node`）。通常の `~/.pi-nest/runtime-env.json` にあるノード ID は使わない。
 - 組み込み Pi の認証は通常どおり `~/.pi-nest/agent/` を使う（`PI_NEST_NODE_AGENT_DIR` で変更できる）。
 
 ## 構成
@@ -128,6 +129,7 @@ export type EventKind =
 | `hub.hello` | UI → Hub | ハンドシェイク |
 | `node.register` / `node.heartbeat` / `node.status` | Node → Hub | ノード登録・生存確認・設定報告 |
 | `nodes.list` / `nodes.harnesses` | UI → Hub | オンラインノード一覧・Pi の利用可否照会 |
+| `nodes.models` / `nodes.set_defaults` | UI → Hub → Node | ノードのモデル一覧・既定モデルの保存 |
 | `nodes.auth_login` | UI → Hub → Node | Pi の認証ヘルパー |
 | `sessions.list` / `sessions.create` / `sessions.subscribe` | UI → Hub | セッション一覧・作成（`harness` 指定）・購読 |
 | `sessions.prompt` / `sessions.steer` / `sessions.cancel` | UI → Hub → Node | プロンプト送信・ステアリング・キャンセル |

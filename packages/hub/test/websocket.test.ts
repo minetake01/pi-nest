@@ -366,6 +366,108 @@ describe("WebSocket transport", () => {
     }
   });
 
+  it("relays node model listing and default saves to the addressed node", async () => {
+    const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
+          node_id: "node-a",
+          host_os: "linux",
+          epoch: 1,
+          projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+
+      ui.send(
+        jsonRpcRequest(10, PROTOCOL_METHODS.nodesModels, {
+          node_id: "node-a",
+        }),
+      );
+      const modelsReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentNodeModels),
+      );
+      if (!("id" in modelsReq) || !("method" in modelsReq)) {
+        throw new Error("expected model listing");
+      }
+      expect(modelsReq.params).toEqual({});
+      node.send(
+        jsonRpcResultResponse(modelsReq.id, {
+          models: [
+            {
+              provider: "anthropic",
+              id: "claude-haiku-5-5",
+              name: "Claude Haiku 5.5",
+              reasoning: true,
+              thinking_levels: ["off", "high"],
+              auth: { configured: true, source: "stored" },
+            },
+          ],
+          providers: [
+            {
+              id: "anthropic",
+              name: "Anthropic",
+              auth: { configured: true, source: "stored" },
+              login_methods: ["api_key"],
+            },
+          ],
+          defaults: {
+            provider: "anthropic",
+            model: "claude-haiku-5-5",
+            thinking_level: "high",
+          },
+        }),
+      );
+      expect(resultOf(await ui.next(isResponseWithId(10)))).toMatchObject({
+        models: [{ provider: "anthropic", id: "claude-haiku-5-5" }],
+        defaults: { provider: "anthropic", model: "claude-haiku-5-5" },
+      });
+
+      ui.send(
+        jsonRpcRequest(11, PROTOCOL_METHODS.nodesSetDefaults, {
+          node_id: "node-a",
+          model: "anthropic/claude-haiku-5-5",
+          thinking_level: "high",
+        }),
+      );
+      const defaultsReq = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentNodeSetDefaults),
+      );
+      if (!("id" in defaultsReq) || !("method" in defaultsReq)) {
+        throw new Error("expected default save");
+      }
+      expect(defaultsReq.params).toEqual({
+        model: "anthropic/claude-haiku-5-5",
+        thinking_level: "high",
+      });
+      node.send(
+        jsonRpcResultResponse(defaultsReq.id, {
+          provider: "anthropic",
+          model: "claude-haiku-5-5",
+          thinking_level: "high",
+        }),
+      );
+      expect(resultOf(await ui.next(isResponseWithId(11)))).toEqual({
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        thinking_level: "high",
+      });
+
+      node.send(
+        jsonRpcRequest(12, PROTOCOL_METHODS.nodesModels, {
+          node_id: "node-a",
+        }),
+      );
+      expect(await node.next(isResponseWithId(12))).toMatchObject({
+        error: { code: -32602 },
+      });
+    } finally {
+      await ui.close();
+      await node.close();
+    }
+  });
+
   it("publishes node harness list and runtime config via node.status", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);

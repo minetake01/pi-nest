@@ -156,7 +156,7 @@ pub struct NodeRuntime {
     pub guard_allow: Vec<String>,
 }
 
-/// One model a node can run, as `_hub/nodes.models` answered.
+/// One model a node can run, as `nodes.models` answered.
 #[derive(Clone, Debug, Deserialize)]
 pub struct NodeModelInfo {
     pub provider: String,
@@ -331,7 +331,7 @@ impl NodeModelsState {
     }
 }
 
-/// One node's `_hub/nodes.models` answer: the models it can run right now,
+/// One node's `nodes.models` answer: the models it can run right now,
 /// every provider it knows (configured or not), and its default selection.
 #[derive(Clone, Debug, Deserialize)]
 pub struct NodeModels {
@@ -357,7 +357,7 @@ pub struct NodeDefaults {
     pub model: Option<String>,
 }
 
-/// Reads the `_hub/nodes.models` answer. A malformed answer is an error, not
+/// Reads the `nodes.models` answer. A malformed answer is an error, not
 /// an empty list: an empty list would read as "nothing configured".
 pub fn parse_nodes_models(result: &Value) -> Result<NodeModels, String> {
     serde_json::from_value(result.clone()).map_err(|e| format!("models: {e}"))

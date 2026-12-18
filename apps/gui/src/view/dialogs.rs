@@ -461,7 +461,7 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
 }
 
 /// The local node's default model. The node's agent settings file is the one
-/// source; a choice writes it through `_hub/nodes.set_defaults`, so it needs
+/// source; a choice writes it through `nodes.set_defaults`, so it needs
 /// no restart and applies to the next session anywhere. The choices are the
 /// models the node can run right now, from every provider with a credential.
 fn models_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {

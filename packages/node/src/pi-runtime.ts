@@ -9,14 +9,18 @@ import {
   type AgentSession,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type {
   AvailableSlashCommand,
   HarnessSummary,
   NodesAuthLoginResult,
+  NodesModelsResult,
+  NodesSetDefaultsResult,
   PermissionOption,
   PermissionOptionKind,
   PromptBlock,
   SessionConfigOption,
+  ThinkingLevel,
   ToolKind,
   ToolResultStatus,
 } from "@pi-nest/shared";
@@ -316,6 +320,102 @@ export class PiRuntime {
     return {
       ok: true,
       message: `Saved API key for provider ${input.provider}`,
+    };
+  }
+
+  /** Every model this node can run now, and every provider it knows. */
+  async nodeModels(): Promise<NodesModelsResult> {
+    const runtime = await this.getRuntime();
+    await runtime.refresh({ allowNetwork: false });
+    const settings = SettingsManager.create(this.agentDir, this.agentDir, {
+      projectTrusted: false,
+    });
+    return {
+      models: runtime.getAvailableSnapshot().map((model) => ({
+        provider: model.provider,
+        id: model.id,
+        name: model.name,
+        reasoning: model.reasoning === true,
+        thinking_levels: [...getSupportedThinkingLevels(model)],
+        auth: {
+          configured: runtime.hasConfiguredAuth(model.provider),
+          source:
+            runtime.getProviderAuthStatus(model.provider).source ?? null,
+        },
+      })),
+      providers: runtime.getProviders().map((provider) => {
+        const status = runtime.getProviderAuthStatus(provider.id);
+        return {
+          id: provider.id,
+          name: provider.name,
+          auth: {
+            configured: status.configured,
+            source: status.source ?? null,
+          },
+          login_methods: [
+            ...(provider.auth.apiKey?.login === undefined
+              ? []
+              : (["api_key"] as const)),
+            ...(provider.auth.oauth === undefined
+              ? []
+              : (["oauth"] as const)),
+          ],
+        };
+      }),
+      defaults: {
+        provider: settings.getDefaultProvider() ?? null,
+        model: settings.getDefaultModel() ?? null,
+        thinking_level: settings.getDefaultThinkingLevel() ?? null,
+      },
+    };
+  }
+
+  /**
+   * The node-wide default model a new session starts on. The settings file is
+   * the one source; an existing session keeps the model it already runs.
+   */
+  async setNodeDefaults(input: {
+    provider: string;
+    modelId: string;
+    thinkingLevel?: ThinkingLevel;
+  }): Promise<NodesSetDefaultsResult> {
+    const runtime = await this.getRuntime();
+    await runtime.refresh({ allowNetwork: false });
+    const model = runtime.getModel(input.provider, input.modelId);
+    if (model === undefined) {
+      throw new Error(`Unknown model ${input.provider}/${input.modelId}`);
+    }
+    if (!runtime.hasConfiguredAuth(input.provider)) {
+      throw new Error(`No credentials for provider ${input.provider}`);
+    }
+    if (
+      input.thinkingLevel !== undefined &&
+      !(getSupportedThinkingLevels(model) as readonly string[]).includes(
+        input.thinkingLevel,
+      )
+    ) {
+      throw new Error(
+        `Model ${input.provider}/${input.modelId} does not support thinking level ${input.thinkingLevel}`,
+      );
+    }
+    const settings = SettingsManager.create(this.agentDir, this.agentDir, {
+      projectTrusted: false,
+    });
+    settings.setDefaultModelAndProvider(input.provider, input.modelId);
+    if (input.thinkingLevel !== undefined) {
+      settings.setDefaultThinkingLevel(input.thinkingLevel);
+    }
+    await settings.flush();
+    const errors = settings.drainErrors();
+    if (errors.length > 0) {
+      throw new Error(
+        `Could not save node defaults: ${errors.map((error) => error.error.message).join("; ")}`,
+      );
+    }
+    return {
+      provider: input.provider,
+      model: input.modelId,
+      thinking_level: settings.getDefaultThinkingLevel() ?? null,
     };
   }
 

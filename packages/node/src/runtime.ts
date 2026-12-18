@@ -4,6 +4,8 @@ import {
   PROTOCOL_METHODS,
   memoryScopesForProject,
   newUuidv7,
+  parseNodeSetDefaultsParams,
+  splitModelReference,
   type MemoryUnit,
   type NodeRuntimeConfig,
   type PromptBlock,
@@ -198,6 +200,25 @@ export class NodeRuntime {
         });
         await this.transport.reportStatus([await this.pi.inspect()], this.runtimeConfig());
         return res;
+      }
+
+      case PROTOCOL_METHODS.agentNodeModels: {
+        return await this.pi.nodeModels();
+      }
+
+      case PROTOCOL_METHODS.agentNodeSetDefaults: {
+        const input = parseNodeSetDefaultsParams(params);
+        const reference = splitModelReference(input.model);
+        if (reference === null) {
+          throw new Error(`Model must be "provider/model-id": ${input.model}`);
+        }
+        return await this.pi.setNodeDefaults({
+          provider: reference.provider,
+          modelId: reference.id,
+          ...(input.thinking_level === undefined
+            ? {}
+            : { thinkingLevel: input.thinking_level }),
+        });
       }
 
       case PROTOCOL_METHODS.agentSessionCreate: {

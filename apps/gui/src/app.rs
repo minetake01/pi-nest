@@ -166,8 +166,12 @@ enum Pending {
     Ownership {
         session_id: String,
     },
-    /// `_hub/nodes.models` for the open picker or the ops panel.
+    /// `nodes.models` for the open picker or the ops panel.
     NodeModels {
+        node_id: String,
+    },
+    /// `nodes.set_defaults`.
+    SetDefaults {
         node_id: String,
     },
     /// `sessions.set_config`; the response carries the full option set.
@@ -1682,6 +1686,11 @@ impl AppState {
                 self.node_models.insert(node_id, state);
                 true
             }
+            Pending::SetDefaults { node_id } => {
+                self.settings_error = None;
+                self.request_node_models(node_id);
+                true
+            }
             Pending::SetConfigOption { session_id } => {
                 if let Some(options) = result.get("config_options").and_then(Value::as_array)
                     && let Some(current) = options
@@ -1857,6 +1866,9 @@ impl AppState {
                 self.node_models
                     .insert(node_id, crate::model::NodeModelsState::Failed(message));
             }
+            Pending::SetDefaults { .. } => {
+                self.settings_error = Some(format!("既定モデルを保存できませんでした: {message}"));
+            }
             Pending::SetConfigOption { session_id } => {
                 self.composer_error = Some(format!("設定を変えられませんでした: {message}"));
                 let _ = session_id;
@@ -1908,6 +1920,10 @@ impl AppState {
                         "モデル一覧の取得中に Hub との接続が切れました".to_owned(),
                     ),
                 );
+            }
+            Pending::SetDefaults { .. } => {
+                self.settings_error =
+                    Some("既定モデルの保存中に Hub との接続が切れました".to_owned());
             }
             _ => {}
         }
@@ -2561,6 +2577,9 @@ impl AppState {
                         "モデル一覧の取得がタイムアウトしました".to_owned(),
                     ),
                 );
+            }
+            Pending::SetDefaults { .. } => {
+                self.settings_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
             }
             Pending::SetConfigOption { .. } => {
                 self.composer_error = Some("設定の変更がタイムアウトしました".to_owned());
@@ -4251,7 +4270,25 @@ impl AppState {
     }
 
     pub fn request_node_models(&mut self, node_id: String) {
-        self.request_node_harnesses(node_id);
+        let inflight = self.pending.values().any(
+            |entry| matches!(&entry.kind, Pending::NodeModels { node_id: id } if *id == node_id),
+        );
+        if inflight {
+            return;
+        }
+        let id = self.send_request(
+            protocol::NODES_MODELS,
+            json!({ "node_id": node_id }),
+            Pending::NodeModels {
+                node_id: node_id.clone(),
+            },
+            Some(Duration::from_secs(20)),
+        );
+        let state = match id {
+            Some(_) => crate::model::NodeModelsState::Loading,
+            None => crate::model::NodeModelsState::Failed("Hub に接続されていません".to_owned()),
+        };
+        self.node_models.insert(node_id, state);
     }
 
     /// Switches the open session's model. Session-scoped on purpose: the
@@ -4282,10 +4319,20 @@ impl AppState {
 
     pub fn set_node_defaults(
         &mut self,
-        _node_id: String,
-        _model: String,
-        _thinking_level: Option<String>,
+        node_id: String,
+        model: String,
+        thinking_level: Option<String>,
     ) {
+        let mut params = json!({ "node_id": node_id, "model": model });
+        if let Some(level) = thinking_level {
+            params["thinking_level"] = json!(level);
+        }
+        self.send_request(
+            protocol::NODES_SET_DEFAULTS,
+            params,
+            Pending::SetDefaults { node_id },
+            Some(Duration::from_secs(20)),
+        );
     }
 
     /// Makes a chosen `provider/model-id` the local node's default. The

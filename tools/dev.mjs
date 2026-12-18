@@ -232,7 +232,7 @@ async function main() {
     console.log(
       `[dev] Hub と Node を起動しました。Ctrl+C で両方止めます。\n` +
         `[dev] GUI を後から繋ぐ例:\n` +
-        `      pnpm gui -- --hub-url ${hubUrl} --token <env.json の tokens.ui> --no-local-node\n`,
+        `      pnpm gui -- --hub-url ${hubUrl} --token <env.json の tokens.ui> --node-id ${nodeId} --no-local-node\n`,
     );
     return;
   }
@@ -247,7 +247,7 @@ async function main() {
   const gui = start(
     "GUI",
     guiBin,
-    ["--hub-url", hubUrl, "--token", uiToken, "--no-local-node"],
+    ["--hub-url", hubUrl, "--token", uiToken, "--node-id", nodeId, "--no-local-node"],
     guiEnv,
   );
   const launchedAt = Date.now();

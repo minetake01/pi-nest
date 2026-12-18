@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 pub const HUB_HELLO: &str = "hub.hello";
 pub const NODES_LIST: &str = "nodes.list";
 pub const NODES_HARNESSES: &str = "nodes.harnesses";
+pub const NODES_MODELS: &str = "nodes.models";
+pub const NODES_SET_DEFAULTS: &str = "nodes.set_defaults";
 #[allow(dead_code)]
 pub const NODES_AUTH_LOGIN: &str = "nodes.auth_login";
 pub const SESSIONS_LIST: &str = "sessions.list";

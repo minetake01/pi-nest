@@ -83,7 +83,7 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
         "conversation" => {
             conversation(state);
             // The chat's model picker lists the owning node's models, as it
-            // would once `_hub/nodes.models` answered.
+            // would once `nodes.models` answered.
             state.node_models.insert(
                 "node-win".to_owned(),
                 crate::model::NodeModelsState::Loaded(many_models()),
@@ -215,7 +215,7 @@ fn node(
 }
 
 /// The local node online with one configured provider among several known
-/// ones, as `_hub/nodes.models` answers it.
+/// ones, as `nodes.models` answers it.
 fn settings_models(state: &mut AppState) {
     state.show_settings = true;
     let node_id = state.local_node_id();

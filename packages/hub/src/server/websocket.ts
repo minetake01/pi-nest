@@ -23,6 +23,8 @@ import {
   parseNodeStatusParams,
   parseNodesAuthLoginParams,
   parseNodesHarnessesParams,
+  parseNodesModelsParams,
+  parseNodesSetDefaultsParams,
   parsePermissionsRespondParams,
   parseSessionsBindParams,
   parseSessionsCancelParams,
@@ -601,6 +603,37 @@ export class WebSocketRelay {
               : { provider: params.provider }),
           },
           60_000,
+        );
+        this.send(client, jsonRpcResultResponse(request.id, result));
+        return;
+      }
+
+      case PROTOCOL_METHODS.nodesModels: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
+        this.requireRole(client, "ui");
+        const params = parseNodesModelsParams(request.params);
+        const result = await this.callNode(
+          params.node_id,
+          PROTOCOL_METHODS.agentNodeModels,
+          {},
+        );
+        this.send(client, jsonRpcResultResponse(request.id, result));
+        return;
+      }
+
+      case PROTOCOL_METHODS.nodesSetDefaults: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.requireRole(client, "ui");
+        const params = parseNodesSetDefaultsParams(request.params);
+        const result = await this.callNode(
+          params.node_id,
+          PROTOCOL_METHODS.agentNodeSetDefaults,
+          {
+            model: params.model,
+            ...(params.thinking_level === undefined
+              ? {}
+              : { thinking_level: params.thinking_level }),
+          },
         );
         this.send(client, jsonRpcResultResponse(request.id, result));
         return;
