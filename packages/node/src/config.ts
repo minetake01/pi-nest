@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalMode, HostOs, PolicyMode } from "@pi-nest/shared";
+import type { ApprovalMode, HostOs } from "@pi-nest/shared";
 import { isGuardAction, type GuardAction } from "@pi-nest/guard";
 
 export interface NodeConfig {
@@ -12,8 +12,6 @@ export interface NodeConfig {
   agentDir: string;
   approvalMode: ApprovalMode;
   guardAllow: GuardAction[];
-  observerMode: PolicyMode;
-  observerModel: string | null;
   /**
    * The Session Monitor's active model connection. Absent disables automatic
    * supplement delivery; the model type selects the OpenAI-compatible protocol.
@@ -82,10 +80,6 @@ export function loadNodeConfig(
     .map((s) => s.trim())
     .filter((s): s is GuardAction => s.length > 0 && isGuardAction(s));
 
-  const rawObsMode = (env["PI_NEST_NODE_OBSERVER_MODE"] ?? "shadow").trim();
-  const observerMode: PolicyMode =
-    rawObsMode === "active" ? "active" : "shadow";
-  const observerModel = env["PI_NEST_NODE_OBSERVER_MODEL"]?.trim() || null;
   const sessionMonitor = loadSessionMonitorConfig(env);
 
   return {
@@ -97,8 +91,6 @@ export function loadNodeConfig(
     agentDir,
     approvalMode,
     guardAllow,
-    observerMode,
-    observerModel,
     sessionMonitor,
   };
 }

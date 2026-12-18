@@ -6,15 +6,19 @@ import {
   expectInteger,
   expectRecord,
   expectString,
+  isRecord,
   isRfc3339Timestamp,
   memoryStateBlobKey,
   parseActor,
   parseCreateProjectInput,
   parseEventKind,
+  parseMemoryChanges,
   parseMemoryUnit,
+  parseMemoryRunPayload,
   type Actor,
   type EventReadQuery,
   type MemoryScope,
+  type MemoryChangeRecord,
   type SessionStatus,
 } from "@pi-nest/shared";
 import {
@@ -27,7 +31,6 @@ import { BlobNotFoundError } from "../errors.js";
 import { HttpError, toHttpFailure } from "./errors.js";
 import type { Hub } from "../hub.js";
 import type { HubInfo } from "./info.js";
-import type { SessionListQuery } from "../db/interfaces.js";
 import { handleMcpRequest } from "../mcp/server.js";
 import type { Logger } from "./logger.js";
 
@@ -389,6 +392,61 @@ async function readMemoryScope(
   }
 }
 
+/**
+ * The Memory Runner's own record does not copy what it changed. Its detail is
+ * read from the applied-patch history that already owns memory mutations.
+ */
+async function readMemoryRunChanges(
+  hub: Hub,
+  runId: string,
+): Promise<MemoryChangeRecord[]> {
+  const projects = await hub.listProjects();
+  const scopes: MemoryScope[] = [
+    "global",
+    ...projects.map((project): MemoryScope => `project:${project.project_id}`),
+  ];
+  const changes: MemoryChangeRecord[] = [];
+  for (const scope of scopes) {
+    let data: Uint8Array;
+    try {
+      data = (await hub.blobs.get(memoryStateBlobKey(scope))).data;
+    } catch (error) {
+      if (error instanceof BlobNotFoundError) continue;
+      throw error;
+    }
+    let state: Record<string, unknown>;
+    try {
+      state = expectRecord(
+        JSON.parse(Buffer.from(data).toString("utf8")),
+        "memory state",
+      );
+    } catch (error) {
+      throw new HttpError(
+        500,
+        "memory_state_corrupt",
+        `Memory state for ${scope} is not readable: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const history = expectArray(state["history"], "state.history");
+    for (const [index, raw] of history.entries()) {
+      if (!isRecord(raw) || raw["run_id"] !== runId) continue;
+      changes.push({
+        scope,
+        patch_id: expectString(raw["patch_id"], `history[${index}].patch_id`),
+        applied_at: expectString(
+          raw["applied_at"],
+          `history[${index}].applied_at`,
+        ),
+        run_id: runId,
+        ops: expectArray(raw["ops"], `history[${index}].ops`),
+      });
+    }
+  }
+  return parseMemoryChanges(changes);
+}
+
 async function resolveMemorySources(
   hub: Hub,
   scopes: readonly MemoryScopeView[],
@@ -475,11 +533,13 @@ async function route(
     requireAnyScope(principal, EVENT_READ_SCOPES);
     const body = await readJsonBody(request);
     const defaultProjectId = optionalQueryString(url, "project_id") ?? null;
+    const runId = optionalQueryString(url, "run_id") ?? null;
     const mcpResult = await handleMcpRequest(
       options.hub,
       principal,
       body,
       defaultProjectId,
+      runId,
     );
     if (mcpResult.payload === null) {
       response.statusCode = mcpResult.status;
@@ -504,25 +564,8 @@ async function route(
 
   if (url.pathname === "/api/events") {
     if (method === "POST") {
-      // `hub:memory` may only record a Memory Runner run. The canonical log stays
-      // append-only for everyone, but a Memory Runner token must not be able
-      // to write a conversation entry it never had.
-      const isMemoryRunnerPrincipal =
-        principal.scopes.includes("hub:memory") &&
-        !principal.scopes.includes("hub:write") &&
-        !principal.scopes.includes("hub:node");
-      requireAnyScope(principal, ["hub:write", "hub:node", "hub:memory"]);
+      requireAnyScope(principal, ["hub:write", "hub:node"]);
       const body = await readJsonBody(request);
-      if (isMemoryRunnerPrincipal) {
-        const kind = (body as { kind?: unknown }).kind;
-        if (kind !== "memory_run") {
-          throw new HttpError(
-            403,
-            "insufficient_scope",
-            "A hub:memory credential may only append memory_run events",
-          );
-        }
-      }
       const epochHeader = request.headers["x-pinest-node-epoch"];
       const rawEpoch = Array.isArray(epochHeader)
         ? epochHeader[0]
@@ -629,7 +672,11 @@ async function route(
     const projectId = optionalQueryString(url, "project_id");
     const status = parseStatus(url);
     const limit = parseLimit(url);
-    const query: SessionListQuery = {
+    const query: {
+      project_id?: string;
+      status?: SessionStatus;
+      limit?: number;
+    } = {
       ...(projectId === undefined ? {} : { project_id: projectId }),
       ...(status === undefined ? {} : { status }),
       ...(limit === undefined ? {} : { limit }),
@@ -712,6 +759,42 @@ async function route(
     );
     await resolveMemorySources(options.hub, summaries);
     sendJson(response, 200, { scopes: summaries });
+    return;
+  }
+
+  if (url.pathname === "/api/memory-runs") {
+    if (method === "POST") {
+      requireAnyScope(principal, ["hub:memory"]);
+      const payload = parseMemoryRunPayload(await readJsonBody(request));
+      const run = await options.hub.appendMemoryRun(payload);
+      sendJson(response, 201, { run });
+      return;
+    }
+    if (method === "GET") {
+      requireAnyScope(principal, EVENT_READ_SCOPES);
+      const limit = parseLimit(url, 500) ?? 100;
+      const runs = await options.hub.listMemoryRuns(limit);
+      sendJson(response, 200, { runs });
+      return;
+    }
+    methodNotAllowed(response, ["GET", "POST"]);
+    return;
+  }
+
+  const memoryRunChangesMatch =
+    /^\/api\/memory-runs\/([^/]+)\/changes$/.exec(url.pathname);
+  if (memoryRunChangesMatch !== null) {
+    if (method !== "GET") {
+      methodNotAllowed(response, ["GET"]);
+      return;
+    }
+    requireAnyScope(principal, EVENT_READ_SCOPES);
+    const runId = decodePathSegment(memoryRunChangesMatch[1]!, "run_id");
+    if ((await options.hub.getMemoryRun(runId)) === null) {
+      throw new HttpError(404, "run_not_found", "Memory run does not exist");
+    }
+    const changes = await readMemoryRunChanges(options.hub, runId);
+    sendJson(response, 200, { changes });
     return;
   }
 

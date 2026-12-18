@@ -1,12 +1,11 @@
 import {
-  EvidenceError,
   HubClientError,
   MEMORY_STATE_PREFIX,
   ValidationError,
+  extractEventText,
   memoryScopesForProject,
   nowRfc3339,
   parseMemoryPatch,
-  verifyEvidence,
   type CanonicalEvent,
   type HubBlobStore,
   type HubReader,
@@ -88,11 +87,10 @@ function stableJson(value: unknown): string {
 let processWriteTail: Promise<unknown> = Promise.resolve();
 
 /**
- * Phase 3 memory: one immutable-state blob per scope, verified against the
- * canonical event log on every write. Writes are serialized per process so two
- * sessions on the same node cannot lose each other's patch. Cross-process
- * writers are not fenced (the Blob API has no conditional put); Phase 3 keeps
- * memory writes on the node that owns the session.
+ * One immutable-state blob per scope, verified against the canonical event log
+ * on every write. The Hub is the single memory writer, and all providers in
+ * that process share one serialized write tail so concurrent runs cannot lose
+ * each other's patch.
  */
 export class BlobMemoryProvider implements MemoryProvider {
   private readonly options: BlobMemoryProviderOptions;
@@ -350,6 +348,7 @@ export class BlobMemoryProvider implements MemoryProvider {
       patch_id: patch.patch_id,
       applied_at: appliedAt,
       ops,
+      ...(patch.run_id === undefined ? {} : { run_id: patch.run_id }),
     });
 
     const bytes = Buffer.from(JSON.stringify(state), "utf8");
@@ -512,25 +511,11 @@ export class BlobMemoryProvider implements MemoryProvider {
         `Evidence ${eventId} stated_at ${statedAt} does not match ${event.ts}`,
       );
     }
-    if (event.kind === "memory_run") {
+    if (!extractEventText(event).includes(quote)) {
       throw new MemoryEvidenceError(
         eventId,
-        `Evidence ${eventId} is a Memory Runner record, not a human statement`,
+        `Evidence quote is not present in event ${eventId}`,
       );
-    }
-    // Existence + quote containment are the shared citation checks; the
-    // checks above are memory's own additions (stated_at pinning, Memory
-    // Runner records are never evidence). The shared failure is wrapped so
-    // callers keep the memory-flavored error.
-    try {
-      verifyEvidence(event, { event_id: eventId, quote });
-    } catch (error) {
-      if (error instanceof EvidenceError) {
-        throw new MemoryEvidenceError(error.eventId, error.message, {
-          cause: error,
-        });
-      }
-      throw error;
     }
     const projectId = projectIdOfScope(scope);
     if (projectId !== null && event.meta.project_id !== projectId) {

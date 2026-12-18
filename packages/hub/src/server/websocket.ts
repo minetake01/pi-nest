@@ -21,12 +21,9 @@ import {
   parseNodeHeartbeatParams,
   parseNodeRegisterParams,
   parseNodeStatusParams,
-  parseNodesAuthLoginParams,
-  parseNodesHarnessesParams,
   parseNodesModelsParams,
   parseNodesSetDefaultsParams,
   parsePermissionsRespondParams,
-  parseSessionsBindParams,
   parseSessionsCancelParams,
   parseSessionsCreateParams,
   parseSessionsListParams,
@@ -72,6 +69,7 @@ interface ClientState {
   epoch: number;
   lastSeenAt: number;
   subscriptions: Map<string, () => void>;
+  notificationTail: Promise<void>;
 }
 
 interface PendingNodeRequest {
@@ -211,6 +209,7 @@ export class WebSocketRelay {
       epoch: 0,
       lastSeenAt: Date.now(),
       subscriptions: new Map(),
+      notificationTail: Promise.resolve(),
     };
     this.clients.add(client);
 
@@ -344,7 +343,14 @@ export class WebSocketRelay {
     }
 
     if (isJsonRpcNotification(message)) {
-      this.handleNotification(client, message);
+      client.notificationTail = client.notificationTail
+        .then(() => this.handleNotification(client, message))
+        .catch((error) => {
+          this.logger.error(
+            `Node ${client.nodeId ?? "unknown"} notification failed`,
+            error,
+          );
+        });
       return;
     }
 
@@ -365,23 +371,35 @@ export class WebSocketRelay {
     }
   }
 
-  private handleNotification(
+  private async handleNotification(
     client: ClientState,
     notification: AnyNotification,
-  ): void {
+  ): Promise<void> {
     if (client.role !== "node") return;
     const params = isRecord(notification.params) ? notification.params : {};
     const sessionId =
       typeof params["session_id"] === "string" ? params["session_id"] : null;
+    if (sessionId === null) return;
+    const session = await this.hub.getSession(sessionId);
+    if (
+      client.nodeId === null ||
+      session === null ||
+      session.node_id !== client.nodeId
+    ) {
+      this.logger.error(
+        `Node ${client.nodeId ?? "unknown"} cannot emit events for session ${sessionId}`,
+      );
+      return;
+    }
 
-    if (notification.method === PROTOCOL_METHODS.sessionStream && sessionId) {
+    if (notification.method === PROTOCOL_METHODS.sessionStream) {
       this.broadcastToSession(sessionId, PROTOCOL_METHODS.sessionStream, params);
       return;
     }
 
     if (
       notification.method === PROTOCOL_METHODS.sessionPermissionRequested &&
-      sessionId
+      sessionId.length > 0
     ) {
       const req = params as unknown as PermissionRequestedNotification;
       this.hub.notePendingPermission(req);
@@ -394,17 +412,6 @@ export class WebSocketRelay {
       return;
     }
 
-    if (
-      notification.method === PROTOCOL_METHODS.sessionObserverNote &&
-      sessionId
-    ) {
-      this.broadcastToSession(
-        sessionId,
-        PROTOCOL_METHODS.sessionObserverNote,
-        params,
-      );
-      return;
-    }
   }
 
   private requireRole(client: ClientState, expected: "node" | "ui"): void {
@@ -414,6 +421,21 @@ export class WebSocketRelay {
       throw new ValidationError(
         "role",
         `Connection already bound to role ${client.role}`,
+      );
+    }
+  }
+
+  private requireNodeBinding(client: ClientState, nodeId: string): void {
+    if (client.nodeId === null) {
+      throw new AuthorizationError(
+        "Register a node before sending node-scoped operations",
+        ["hub:node"],
+      );
+    }
+    if (client.nodeId !== nodeId) {
+      throw new AuthorizationError(
+        `This connection belongs to node ${client.nodeId}, not ${nodeId}`,
+        ["hub:node"],
       );
     }
   }
@@ -481,6 +503,12 @@ export class WebSocketRelay {
             ["hub:node"],
           );
         }
+        if (client.nodeId !== null && client.nodeId !== params.node_id) {
+          throw new AuthorizationError(
+            `Connection is already bound to node ${client.nodeId}`,
+            ["hub:node"],
+          );
+        }
         const prev = this.nodeClients.get(params.node_id);
         await this.hub.registerNode(params);
         if (prev !== undefined && prev !== client) {
@@ -506,6 +534,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:node"]);
         this.requireRole(client, "node");
         const params = parseNodeHeartbeatParams(request.params);
+        this.requireNodeBinding(client, params.node_id);
         this.hub.nodes.heartbeat(params.node_id, params.epoch);
         this.send(
           client,
@@ -522,32 +551,11 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:node"]);
         this.requireRole(client, "node");
         const params = parseNodeStatusParams(request.params);
+        this.requireNodeBinding(client, params.node_id);
         this.hub.nodes.updateStatus(params.node_id, params.epoch, {
-          harnesses: params.harnesses,
           config: params.config,
         });
         this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
-        this.broadcastNodesChanged();
-        return;
-      }
-
-      case PROTOCOL_METHODS.sessionsBind: {
-        requireAnyScope(client.principal, ["hub:node"]);
-        this.requireRole(client, "node");
-        const params = parseSessionsBindParams(request.params);
-        await this.hub.joinProject(
-          params.session_id,
-          params.node_id,
-          params.project_id,
-          params.local_path,
-        );
-        this.send(
-          client,
-          jsonRpcResultResponse(request.id, {
-            session_id: params.session_id,
-            project_id: params.project_id,
-          }),
-        );
         this.broadcastNodesChanged();
         return;
       }
@@ -572,39 +580,6 @@ export class WebSocketRelay {
           client,
           jsonRpcResultResponse(request.id, { nodes: this.hub.nodes.list() }),
         );
-        return;
-      }
-
-      case PROTOCOL_METHODS.nodesHarnesses: {
-        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
-        this.requireRole(client, "ui");
-        const params = parseNodesHarnessesParams(request.params);
-        const result = await this.callNode(
-          params.node_id,
-          PROTOCOL_METHODS.agentHarnessesInspect,
-          {},
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
-      case PROTOCOL_METHODS.nodesAuthLogin: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = parseNodesAuthLoginParams(request.params);
-        const result = await this.callNode(
-          params.node_id,
-          PROTOCOL_METHODS.agentAuthLogin,
-          {
-            harness: params.harness,
-            ...(params.api_key === undefined ? {} : { api_key: params.api_key }),
-            ...(params.provider === undefined
-              ? {}
-              : { provider: params.provider }),
-          },
-          60_000,
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
         return;
       }
 
@@ -665,7 +640,6 @@ export class WebSocketRelay {
           params.node_id,
           PROTOCOL_METHODS.agentSessionCreate,
           {
-            harness: params.harness ?? "pi",
             ...(cwd === undefined ? {} : { cwd }),
             ...(params.project_id === undefined
               ? {}
@@ -675,28 +649,25 @@ export class WebSocketRelay {
           60_000,
         )) as {
           session_id: string;
-          harness: "pi";
           project_id: string | null;
           cwd: string;
           config_options?: unknown[];
           available_commands?: unknown[];
         };
-        await this.hub.bindSession(
-          created.session_id,
-          params.node_id,
-          created.project_id,
-          created.harness,
-          1,
-        );
+        await this.hub.registerSession({
+          session_id: created.session_id,
+          node_id: params.node_id,
+          project_id: created.project_id,
+          cwd: created.cwd,
+          created_at: nowRfc3339(),
+        });
         this.send(
           client,
           jsonRpcResultResponse(request.id, {
             session_id: created.session_id,
             node_id: params.node_id,
-            harness: created.harness,
             project_id: created.project_id,
             cwd: created.cwd,
-            generation: 1,
             ...(created.config_options === undefined
               ? {}
               : { config_options: created.config_options }),
@@ -761,7 +732,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parseSessionsPromptParams(request.params);
-        const nodeId = this.ownerNodeForSession(params.session_id);
+        const nodeId = await this.ownerNodeForSession(params.session_id);
         const lease = this.hub.locks.acquire(params.session_id, client.id);
         try {
           const result = await this.callNode(
@@ -781,7 +752,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parseSessionsSteerParams(request.params);
-        const nodeId = this.ownerNodeForSession(params.session_id);
+        const nodeId = await this.ownerNodeForSession(params.session_id);
         const result = await this.callNode(
           nodeId,
           PROTOCOL_METHODS.agentSessionSteer,
@@ -795,7 +766,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parseSessionsCancelParams(request.params);
-        const nodeId = this.ownerNodeForSession(params.session_id);
+        const nodeId = await this.ownerNodeForSession(params.session_id);
         const result = await this.callNode(
           nodeId,
           PROTOCOL_METHODS.agentSessionCancel,
@@ -809,7 +780,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parseSessionsSetConfigParams(request.params);
-        const nodeId = this.ownerNodeForSession(params.session_id);
+        const nodeId = await this.ownerNodeForSession(params.session_id);
         const result = await this.callNode(
           nodeId,
           PROTOCOL_METHODS.agentSessionSetConfig,
@@ -827,32 +798,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parseSessionsSetTitleParams(request.params);
-        const nodeId = this.ownerNodeForSession(params.session_id);
-        const owner = await this.hub.database.getSessionOwner(params.session_id);
-        const sessions = await this.hub.listSessions({});
-        const current = sessions.find((s) => s.session_id === params.session_id);
-        const event: CanonicalEvent = {
-          event_id: newUuidv7(),
-          session_id: params.session_id,
-          parent_session_id: null,
-          ts: nowRfc3339(),
-          actor: "user",
-          kind: "session_meta",
-          payload: {
-            cwd: current?.cwd ?? "",
-            title: params.title,
-            harness: current?.harness ?? "pi",
-            generation: owner?.generation ?? 1,
-          },
-          meta: {
-            node_id: nodeId,
-            host_os: owner?.host_os ?? "linux",
-            project_id: current?.project_id ?? null,
-            git_head: null,
-            generation: owner?.generation ?? 1,
-          },
-        };
-        await this.hub.appendEvent(event);
+        await this.hub.setSessionTitle(params.session_id, params.title);
         this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
         return;
       }
@@ -861,7 +807,7 @@ export class WebSocketRelay {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parsePermissionsRespondParams(request.params);
-        const nodeId = this.ownerNodeForSession(params.session_id);
+        const nodeId = await this.ownerNodeForSession(params.session_id);
         this.hub.clearPendingPermission(params.session_id, params.request_id);
         const result = await this.callNode(
           nodeId,
@@ -884,11 +830,11 @@ export class WebSocketRelay {
     }
   }
 
-  private ownerNodeForSession(sessionId: string): string {
-    const nodeId = this.hub.nodes.nodeForSession(sessionId);
-    if (nodeId === null) {
+  private async ownerNodeForSession(sessionId: string): Promise<string> {
+    const session = await this.hub.getSession(sessionId);
+    if (session === null) {
       throw new SessionNotFoundError(sessionId);
     }
-    return nodeId;
+    return session.node_id;
   }
 }

@@ -10,7 +10,6 @@ import {
   parsePermissionsRespondParams,
   parseSessionsCreateParams,
   PROTOCOL_METHODS,
-  verifyEvidence,
 } from "../src/index.js";
 
 const BASE_META = {
@@ -21,18 +20,15 @@ const BASE_META = {
 };
 
 describe("normalized canonical events", () => {
-  it("validates and projects text across harness-agnostic event kinds", () => {
+  it("validates and projects text across canonical event kinds", () => {
     const userEv = createCanonicalEvent({
       session_id: "sess-1",
       actor: "user",
       kind: "user_message",
-      payload: { text: "Use Fail-Fast everywhere", source: "user" },
+      payload: { text: "Use Fail-Fast everywhere" },
       meta: BASE_META,
     });
     expect(extractEventText(userEv)).toBe("Use Fail-Fast everywhere");
-    expect(() =>
-      verifyEvidence(userEv, { event_id: userEv.event_id, quote: "Fail-Fast" }),
-    ).not.toThrow();
 
     const thoughtEv = createCanonicalEvent({
       session_id: "sess-1",
@@ -75,43 +71,24 @@ describe("normalized canonical events", () => {
     });
     expect(parseCanonicalEvent(permEv).kind).toBe("permission");
 
-    const noteEv = createCanonicalEvent({
-      session_id: "sess-1",
-      actor: "observer",
-      kind: "observer_note",
-      payload: {
-        mode: "active",
-        delivered: "steer",
-        content: "Remember: target is Android in Unity.",
-        unit_ids: ["u-1"],
-        evidence: [{ event_id: userEv.event_id, quote: "Fail-Fast" }],
-      },
-      meta: BASE_META,
-    });
-    expect(extractEventText(noteEv)).toContain("Android");
-
     const monitorNote = createCanonicalEvent({
       session_id: "sess-1",
-      actor: "observer",
-      kind: "observer_note",
+      actor: "monitor",
+      kind: "session_monitor_note",
       payload: {
-        mode: "active",
-        delivered: "steer",
+        phase: "periodic",
+        model_type: "decision",
+        model: "opencode-go/jev-1.14",
         content: "[PiNest Memory]\n- target is Android in Unity.",
         unit_ids: ["u-1"],
-        evidence: [{ event_id: userEv.event_id, quote: "Fail-Fast" }],
-        session_monitor: {
-          phase: "periodic",
-          model_type: "decision",
-          model: "opencode-go/jev-1.14",
-          confidence: 0.82,
-        },
+        duration_ms: 42,
+        confidence: 0.82,
       },
       meta: BASE_META,
     });
+    expect(extractEventText(monitorNote)).toContain("Android");
     expect(
-      (parseCanonicalEvent(monitorNote).payload as { session_monitor: unknown })
-        .session_monitor,
+      parseCanonicalEvent(monitorNote).payload,
     ).toMatchObject({
       phase: "periodic",
       model_type: "decision",
@@ -120,20 +97,16 @@ describe("normalized canonical events", () => {
     expect(() =>
       createCanonicalEvent({
         session_id: "sess-1",
-        actor: "observer",
-        kind: "observer_note",
+        actor: "monitor",
+        kind: "session_monitor_note",
         payload: {
-          mode: "active",
-          delivered: "steer",
+          phase: "periodic",
+          model_type: "llm",
+          model: "m",
           content: "bad confidence",
           unit_ids: [],
-          evidence: [],
-          session_monitor: {
-            phase: "periodic",
-            model_type: "llm",
-            model: "m",
-            confidence: 1.5,
-          },
+          duration_ms: 1,
+          confidence: 1.5,
         },
         meta: BASE_META,
       }),
@@ -144,17 +117,9 @@ describe("normalized canonical events", () => {
     expect(PROTOCOL_METHODS.sessionsCreate).toBe("sessions.create");
     const created = parseSessionsCreateParams({
       node_id: "win-main",
-      harness: "pi",
       project_id: "proj-1",
     });
-    expect(created.harness).toBe("pi");
-    expect(() =>
-      parseSessionsCreateParams({
-        node_id: "win-main",
-        harness: "dsh",
-        project_id: "proj-1",
-      }),
-    ).toThrow(/harness/);
+    expect(created.node_id).toBe("win-main");
 
     const perm = parsePermissionsRespondParams({
       session_id: "sess-1",

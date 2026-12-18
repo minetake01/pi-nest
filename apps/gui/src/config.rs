@@ -31,8 +31,6 @@ pub struct StartupConfig {
     pub node_token: Option<String>,
     pub node_id: Option<String>,
     pub node_state_dir: Option<String>,
-    pub observer_mode: Option<String>,
-    pub observer_model: Option<String>,
     pub approval_mode: Option<String>,
     pub guard_allow: Option<String>,
     pub repo_root: Option<String>,
@@ -51,7 +49,6 @@ pub struct StartupConfig {
     /// named session that is missing is an error to say, a remembered one is
     /// simply gone.
     pub session_requested: bool,
-    pub show_silent: bool,
     pub no_connect: bool,
     pub token_store_warning: Option<String>,
     /// Which source gave the Hub URL and the UI token: the settings screen
@@ -165,12 +162,8 @@ pub struct Settings {
     pub voice_language: Option<String>,
     pub voice_cloud_url: String,
     pub voice_cloud_model: String,
-    /// The local PiNest node: whether the app runs one, and how its observer
-    /// assists memory recall; an unset mode or model leaves it to runtime-env.json.
+    /// The local PiNest node: whether the app runs one.
     pub local_node: bool,
-    pub observer_mode: Option<String>,
-    /// The observer model; unset uses the node default.
-    pub observer_model: Option<String>,
     /// Session Monitor: the local node reads these at start. Whichever type is
     /// chosen uses its own endpoint and model; its API key lives in the OS
     /// credential store, never here.
@@ -180,8 +173,6 @@ pub struct Settings {
     pub session_monitor_llm_model: String,
     pub session_monitor_decision_base_url: String,
     pub session_monitor_decision_model: String,
-    /// Display and notification preferences.
-    pub show_silent: bool,
     /// Runs of uneventful tool calls collapse into one row.
     pub fold_steps: bool,
     pub notify: bool,
@@ -200,15 +191,12 @@ impl Default for Settings {
             voice_cloud_url: "https://api.openai.com/v1".to_owned(),
             voice_cloud_model: "gpt-4o-mini-transcribe".to_owned(),
             local_node: true,
-            observer_mode: None,
-            observer_model: None,
             session_monitor_enabled: false,
             session_monitor_type: SessionMonitorType::Llm,
             session_monitor_llm_base_url: String::new(),
             session_monitor_llm_model: String::new(),
             session_monitor_decision_base_url: String::new(),
             session_monitor_decision_model: String::new(),
-            show_silent: false,
             fold_steps: true,
             notify: true,
             notify_sound: true,
@@ -312,15 +300,6 @@ pub fn load_startup() -> StartupConfig {
             .or_else(|| runtime_string(&runtime, &["nodeId", "node_id"])),
         node_state_dir: env_string("PI_NEST_NODE_STATE_DIR")
             .or_else(|| runtime_string(&runtime, &["nodeStateDir", "node_state_dir"])),
-        // What the settings screen chose wins over the file it was seeded from.
-        observer_mode: settings
-            .observer_mode
-            .clone()
-            .or_else(|| runtime_string(&runtime, &["observerMode", "observer_mode"])),
-        observer_model: settings
-            .observer_model
-            .clone()
-            .or_else(|| runtime_string(&runtime, &["observerModel", "observer_model"])),
         approval_mode: env_string("PI_NEST_NODE_APPROVAL_MODE")
             .or_else(|| runtime_string(&runtime, &["approvalMode", "approval_mode"])),
         guard_allow: env_string("PI_NEST_NODE_GUARD_ALLOW")
@@ -347,10 +326,6 @@ pub fn load_startup() -> StartupConfig {
         session_monitor_llm_key,
         session_monitor_decision_key,
         session_monitor_key_warning: llm_key_warning.or(decision_key_warning),
-        show_silent: cli.show_silent
-            || env_flag("PI_NEST_SHOW_SILENT")
-            || runtime_bool(&runtime, &["show_silent", "showSilent"])
-            || settings.show_silent,
         no_connect: cli.no_connect || env_flag("PI_NEST_NO_CONNECT"),
         token_store_warning,
         hub_url_source,
@@ -376,7 +351,6 @@ struct CliArgs {
     repo_root: Option<String>,
     node_bin: Option<String>,
     session_id: Option<String>,
-    show_silent: bool,
     no_connect: bool,
 }
 
@@ -398,7 +372,6 @@ fn cli_args() -> CliArgs {
             "--repo-root" => args.repo_root = next().map(str::to_owned),
             "--node-bin" => args.node_bin = next().map(str::to_owned),
             "--session" => args.session_id = next().map(str::to_owned),
-            "--show-silent" | "--proxy-debug" => args.show_silent = true,
             "--no-connect" => args.no_connect = true,
             _ => {}
         }
@@ -495,12 +468,6 @@ fn runtime_node_token(value: &Value) -> Option<String> {
             .filter(|token| !token.is_empty())
             .map(str::to_owned)
     })
-}
-
-fn runtime_bool(value: &Value, names: &[&str]) -> bool {
-    names
-        .iter()
-        .any(|name| value.get(*name).and_then(Value::as_bool).unwrap_or(false))
 }
 
 /// The saved settings, or the defaults when there are none yet. A file that
@@ -840,7 +807,13 @@ mod tests {
 
     #[test]
     fn a_settings_file_from_an_older_build_keeps_what_it_has() {
-        let older = json!({ "hub_url": "http://hub:8080", "local_node": false });
+        let older = json!({
+            "hub_url": "http://hub:8080",
+            "local_node": false,
+            "observer_mode": "active",
+            "observer_model": "provider/model",
+            "show_silent": true
+        });
         let settings: Settings = serde_json::from_value(older).expect("reads");
         assert_eq!(settings.hub_url.as_deref(), Some("http://hub:8080"));
         assert!(!settings.local_node);
@@ -848,6 +821,13 @@ mod tests {
             settings.notify,
             "a setting the file lacks takes its default"
         );
+        let saved = serde_json::to_value(&settings).expect("serializes");
+        for removed in ["observer_mode", "observer_model", "show_silent"] {
+            assert!(
+                saved.get(removed).is_none(),
+                "the removed setting {removed} must not survive a save"
+            );
+        }
         assert!(serde_json::from_value::<Settings>(json!({ "notify": "yes" })).is_err());
     }
 
@@ -969,9 +949,8 @@ mod tests {
         let runtime = json!({
             "tokens": { "ui": "ui-token", "node": "node-token" },
             "nodeId": "gui-test",
-            "observerMode": "active",
             "approvalMode": "auto_safe",
-            "observerModel": "provider/model"
+            "guardAllow": "git.push"
         });
         assert_eq!(runtime_ui_token(&runtime).as_deref(), Some("ui-token"));
         assert_eq!(runtime_node_token(&runtime).as_deref(), Some("node-token"));
@@ -980,16 +959,12 @@ mod tests {
             Some("gui-test")
         );
         assert_eq!(
-            runtime_string(&runtime, &["observerMode", "observer_mode"]).as_deref(),
-            Some("active")
-        );
-        assert_eq!(
             runtime_string(&runtime, &["approvalMode", "approval_mode"]).as_deref(),
             Some("auto_safe")
         );
         assert_eq!(
-            runtime_string(&runtime, &["observerModel", "observer_model"]).as_deref(),
-            Some("provider/model")
+            runtime_string(&runtime, &["guardAllow", "guard_allow"]).as_deref(),
+            Some("git.push")
         );
     }
 

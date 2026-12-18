@@ -152,8 +152,6 @@ pub struct NodeConfig {
     pub token: String,
     pub node_id: String,
     pub state_dir: Option<PathBuf>,
-    pub observer_mode: Option<String>,
-    pub observer_model: Option<String>,
     pub approval_mode: Option<String>,
     pub guard_allow: Option<String>,
     /// Set only while Session Monitor is enabled. The API key reaches the node
@@ -203,8 +201,6 @@ impl NodeConfig {
             token,
             node_id: node_id(startup.node_id.as_deref()),
             state_dir: startup.node_state_dir.clone().map(PathBuf::from),
-            observer_mode: startup.observer_mode.clone(),
-            observer_model: startup.observer_model.clone(),
             approval_mode: startup.approval_mode.clone(),
             guard_allow: startup.guard_allow.clone(),
             session_monitor,
@@ -223,12 +219,6 @@ impl NodeConfig {
                 "PI_NEST_NODE_STATE_DIR".to_owned(),
                 state_dir.display().to_string(),
             ));
-        }
-        if let Some(mode) = &self.observer_mode {
-            env.push(("PI_NEST_NODE_OBSERVER_MODE".to_owned(), mode.clone()));
-        }
-        if let Some(model) = &self.observer_model {
-            env.push(("PI_NEST_NODE_OBSERVER_MODEL".to_owned(), model.clone()));
         }
         if let Some(mode) = &self.approval_mode {
             env.push(("PI_NEST_NODE_APPROVAL_MODE".to_owned(), mode.clone()));
@@ -785,8 +775,6 @@ mod tests {
             token: "node-token".to_owned(),
             node_id: "gui-test".to_owned(),
             state_dir: Some(PathBuf::from("C:/state")),
-            observer_mode: Some("active".to_owned()),
-            observer_model: Some("provider/model".to_owned()),
             approval_mode: Some("auto_safe".to_owned()),
             guard_allow: Some("git.push".to_owned()),
             session_monitor: Some(SessionMonitorEnv {
@@ -800,20 +788,16 @@ mod tests {
     }
 
     #[test]
-    fn node_env_uses_the_node_token_and_observer_settings_only() {
+    fn node_env_uses_the_node_token_and_policy_settings_only() {
         let env = test_node().env();
         assert!(env.contains(&("PI_NEST_HUB_TOKEN".to_owned(), "node-token".to_owned())));
         assert!(env.contains(&("PI_NEST_NODE_ID".to_owned(), "gui-test".to_owned())));
         assert!(env.contains(&("PI_NEST_NODE_STATE_DIR".to_owned(), "C:/state".to_owned())));
-        assert!(env.contains(&("PI_NEST_NODE_OBSERVER_MODE".to_owned(), "active".to_owned())));
         assert!(env.contains(&(
             "PI_NEST_NODE_APPROVAL_MODE".to_owned(),
             "auto_safe".to_owned()
         )));
-        assert!(env.contains(&(
-            "PI_NEST_NODE_OBSERVER_MODEL".to_owned(),
-            "provider/model".to_owned()
-        )));
+        assert!(env.contains(&("PI_NEST_NODE_GUARD_ALLOW".to_owned(), "git.push".to_owned())));
         assert!(!env.iter().any(|(key, _)| key == "PI_NEST_UI_TOKEN"));
         assert!(!env.iter().any(|(key, _)| key == "PI_NEST_HUB_WS_URL"));
     }
@@ -928,19 +912,12 @@ mod tests {
     }
 
     #[test]
-    fn observer_and_guard_env_is_inherited_when_absent() {
+    fn approval_and_guard_env_is_inherited_when_absent() {
         let mut node = test_node();
-        node.observer_mode = None;
-        node.observer_model = None;
         node.approval_mode = None;
         node.guard_allow = None;
         let env = node.env();
-        for key in [
-            "PI_NEST_NODE_OBSERVER_MODE",
-            "PI_NEST_NODE_OBSERVER_MODEL",
-            "PI_NEST_NODE_APPROVAL_MODE",
-            "PI_NEST_NODE_GUARD_ALLOW",
-        ] {
+        for key in ["PI_NEST_NODE_APPROVAL_MODE", "PI_NEST_NODE_GUARD_ALLOW"] {
             assert!(
                 !env.iter().any(|(name, _)| name == key),
                 "{key} should be inherited"

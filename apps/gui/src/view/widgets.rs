@@ -7,7 +7,6 @@
 use rune::{Color, El, col, row, text};
 use rune_kit::Kit;
 
-use crate::model::{SteeringEvidence, truncate};
 use crate::tokens::{color, radius, size, space};
 
 /// What a badge says about itself. The fill carries the meaning, the text the
@@ -19,8 +18,7 @@ pub enum Tone {
     Warn,
     Error,
     Ok,
-    Observer,
-    ObserverFailed,
+    Monitor,
 }
 
 pub fn badge(label: &str, tone: Tone, k: &Kit) -> El {
@@ -30,8 +28,7 @@ pub fn badge(label: &str, tone: Tone, k: &Kit) -> El {
         Tone::Warn => (k.c.warning.bg, k.c.warning.fg),
         Tone::Error => (color::failure_fill(), color::failure_ink()),
         Tone::Ok => (k.c.success.bg, k.c.success.fg),
-        Tone::Observer => (color::observer_fill(), color::observer_ink()),
-        Tone::ObserverFailed => (color::failure_fill(), color::failure_ink()),
+        Tone::Monitor => (color::monitor_fill(), color::monitor_ink()),
     };
     row()
         .role("badge")
@@ -182,8 +179,8 @@ pub fn kv_el(key: &str, value: El, key_width: f32, k: &Kit) -> El {
         )
 }
 
-/// A quoted statement with where it came from: evidence, or the reply an agent
-/// got. `tint` is the left rail's colour, which says who spoke.
+/// A quoted statement with where it came from. `tint` is the left rail's
+/// colour, which says who spoke.
 pub fn quote(body: &str, source: Option<&str>, tint: Color, fill: Color, k: &Kit) -> El {
     let mut content = col()
         .grow(1.0)
@@ -214,47 +211,6 @@ pub fn quote(body: &str, source: Option<&str>, tint: Color, fill: Color, k: &Kit
         .fill(fill)
         .border_sides([0.0, 0.0, 0.0, 2.0], tint)
         .child(content)
-}
-
-/// Evidence chips: one chip per quoted statement, each opening the event.
-pub fn evidence_chips(evidence: &[SteeringEvidence], k: &Kit, scope: &str) -> El {
-    let mut chips = row().w_full().min_w(0.0).gap(space::S2).flex_wrap();
-    for (index, item) in evidence.iter().enumerate() {
-        let event_id = item.event_id.clone();
-        let quote = item.quote.clone();
-        chips = chips.child(
-            // A chip is never wider than its row: the quote gives way, the
-            // event it opens keeps its name.
-            row()
-                .key(format!("{scope}:evidence:{index}"))
-                .h(size::CHIP)
-                .px(space::S3)
-                .gap(space::S2)
-                .center_y()
-                .shrink()
-                .min_w(0.0)
-                .max_w(f32::MAX)
-                .radius(radius::PILL)
-                .fill(k.c.layer_03)
-                .child(
-                    text(event_label(&event_id))
-                        .font(k.ty.mono)
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text(truncate(&quote, 56))
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .on_press(move |s: &mut crate::app::AppState| {
-                    s.open_evidence(event_id.clone(), quote.clone())
-                }),
-        );
-    }
-    chips
 }
 
 /// A status dot.
@@ -481,30 +437,4 @@ pub fn tab(
                 .pb(space::S2)
                 .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], k.c.text_accent),
         )
-}
-
-/// The choices a judgment offers, as the buttons that put one into the
-/// composer. Every screen that shows options (the proxy line, the needs-human
-/// card, the banner) draws this same row.
-pub fn option_buttons(
-    options: &[String],
-    key_prefix: &str,
-    truncate_to: usize,
-    gap: f32,
-    k: &Kit,
-) -> El {
-    use rune_kit::{Button, ButtonVariant};
-    let mut buttons = row().w_full().gap(gap).flex_wrap();
-    for (index, option) in options.iter().enumerate() {
-        let option = option.clone();
-        buttons = buttons.child(
-            Button::new(truncate(option.as_str(), truncate_to))
-                .help(option.clone())
-                .variant(ButtonVariant::Outline)
-                .on_press(move |s: &mut crate::app::AppState| s.insert_composer_text(&option))
-                .build(k)
-                .key(format!("{key_prefix}:{index}")),
-        );
-    }
-    buttons
 }

@@ -19,7 +19,6 @@
     "@earendil-works/pi-coding-agent": "^1.7.0",
     "@pi-nest/guard": "workspace:*",
     "@pi-nest/memory": "workspace:*",
-    "@pi-nest/observer": "workspace:*",
     "@pi-nest/shared": "workspace:*",
     "ws": "^8.23.1"
   },

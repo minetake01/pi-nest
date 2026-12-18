@@ -125,7 +125,6 @@ function textEvent(options: {
       host_os: "linux",
       project_id: options.project_id ?? null,
       git_head: null,
-      generation: 1,
     },
   });
   return { ...event, seq: options.seq ?? sequence };
@@ -162,52 +161,30 @@ function setup(options: { projectId?: string | null } = {}): {
 }
 
 describe("BlobMemoryProvider evidence verification", () => {
-  it("refuses a Memory Runner record as evidence", async () => {
-    const { reader, provider } = setup();
-    const record = reader.add({
-      ...createCanonicalEvent({
-        event_id: "memory-event-1",
-        session_id: "memory/runner",
-        actor: "system",
-        kind: "memory_run",
-        payload: {
-          run_id: "memory-1-4",
-          status: "completed",
-          from_seq: 1,
-          to_seq: 4,
-          from_event_id: "ev-1",
-          from_session_id: "s-1",
-          to_event_id: "ev-4",
-          event_count: 4,
-          session_count: 1,
-          started_at: "2026-01-01T00:00:00.000Z",
-          finished_at: "2026-01-01T00:00:02.000Z",
-          memory_ops: [],
-        },
-        ts: "2026-01-01T00:00:02.000Z",
-        meta: {
-          node_id: "memory-runner",
-          host_os: "linux",
-          project_id: null,
-          git_head: null,
-          generation: 1,
-        },
+  it("keeps the Memory Runner execution id in applied memory history", async () => {
+    const { reader, blobs, provider } = setup();
+    const source = reader.add(
+      textEvent({
+        id: "event-runner",
+        text: "durable project preference",
+        ts: "2026-01-01T00:00:00.000Z",
       }),
-      seq: 99,
+    );
+    await provider.applyPatch({
+      ...patch([
+        {
+          op: "put",
+          unit: unit("unit-runner", "global", "durable project preference", [
+            evidence(source, "durable project preference"),
+          ]),
+        },
+      ]),
+      run_id: "memory-1-4",
     });
-
-    await expect(
-      provider.applyPatch(
-        patch([
-          {
-            op: "put",
-            unit: unit("unit-memory", "global", "The runner decided this.", [
-              evidence(record, "memory-1-4"),
-            ]),
-          },
-        ]),
-      ),
-    ).rejects.toThrow(/Memory Runner record/);
+    const state = blobs.readJson("memory/v1/scopes/global/state.json") as {
+      history: Array<{ run_id?: string; patch_id: string }>;
+    };
+    expect(state.history[0]).toMatchObject({ run_id: "memory-1-4" });
   });
 
   it("stores a unit whose source exists, matches stated_at, and contains the quote", async () => {
@@ -399,7 +376,6 @@ describe("BlobMemoryProvider evidence verification", () => {
         project_id: "p1",
         node_id: "node-1",
         status: "idle",
-        harness: "pi",
         updated_at: "2026-01-01T00:00:00.000Z",
         cwd: "/work",
         title: null,
@@ -439,7 +415,6 @@ describe("BlobMemoryProvider evidence verification", () => {
         project_id: "p2",
         node_id: "node-1",
         status: "idle",
-        harness: "pi",
         updated_at: "2026-01-01T00:00:00.000Z",
         cwd: "/work",
         title: null,

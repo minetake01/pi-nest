@@ -9,6 +9,11 @@ import type {
 import type { HubClient, NodeIdentity, RunnerCursor } from "./hub-client.js";
 import { HubClientError } from "./hub-client.js";
 import type { CreateProjectInput, Project } from "./projects.js";
+import type {
+  MemoryChangeRecord,
+  MemoryRunPayload,
+  MemoryRunRecord,
+} from "./memory-run.js";
 
 export interface HubHttpClientOptions {
   baseUrl: string;
@@ -183,6 +188,26 @@ export class HubHttpClient implements HubClient {
       );
     }
     await this.ensureOk(response);
+  }
+
+  async appendMemoryRun(payload: MemoryRunPayload): Promise<MemoryRunRecord> {
+    const response = await this.send("POST", "/api/memory-runs", payload);
+    await this.ensureOk(response);
+    const body = (await response.json()) as { run?: MemoryRunRecord };
+    if (body.run === undefined) {
+      throw new HubClientError("Hub returned no Memory Runner record");
+    }
+    return body.run;
+  }
+
+  async listMemoryChanges(runId: string): Promise<MemoryChangeRecord[]> {
+    const response = await this.send(
+      "GET",
+      `/api/memory-runs/${encodeURIComponent(runId)}/changes`,
+    );
+    await this.ensureOk(response);
+    const body = (await response.json()) as { changes?: MemoryChangeRecord[] };
+    return body.changes ?? [];
   }
 
   async putBlob(

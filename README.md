@@ -13,9 +13,9 @@
 - **PiNest MCP Server**: Hub が `POST /mcp`（Streamable HTTP JSON-RPC 2.0）でホストし、Pi セッションへ `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` / `session_context` / `event_get` を提供します。`hub:memory` トークンには加えて `events_after` / `memory_apply_patch` を公開します。
 - **Global Memory 初期注入**: Global Memory を Markdown に整形し、Pi セッションの `appendSystemPrompt` へ注入します。`AGENTS.md` や `CLAUDE.md` などのグローバル設定ファイルは書き換えません。
 - **承認ゲート（`ApprovalGate`）**: Pi のツール呼び出し（`bash` / `powershell`）の許可要求を `@pi-nest/guard` で評価します（`auto_safe` / `supervised` / `allow_all`）。判定できない操作は GUI へ通知し、人間が許可・拒否できます。
-- **Observer（記憶想起補助）**: `@pi-nest/observer` がセッション途中のツール呼び出し・ステップに対して Global / Project Memory の関連知識を照合し、根拠検証（`verifyEvidence`）を通過した内容のみを実行中の Pi セッションへ `steer` 注入、それ以外は `ui_only` ノートとして提示します。Session Monitor が設定されているノードでは、補足の二重注入を避けるため Session Monitor が自動補足を担います。
-- **Session Monitor**: Node がプロンプト受理直後に非同期で監視を始め、ターン中は定期実行します。ユーザー指示、その時点の思考と直近のツール利用、読み取り専用のワークスペースビュー、Project Memory の候補を材料に、補足する価値があるかを判断します。LLM は原文からの抽出範囲を返し、OpenAI Decisions 互換の判断モデルは候補選択を返します。どちらもモデルに補足文を自由生成させず、Node が検証済みの原文と出典だけを `steer` し、`observer_note` に `session_monitor` の実行情報を添えて記録します。Global Memory は従来どおりセッション開始時のシステムプロンプトへ入り、Session Monitor は Project Memory だけを補足します。ワークスペースの編集、シェルの実行、Memory の更新、承認操作は行いません。
-- **Memory Runner**: `@pi-nest/memory-runner` が Hub がアイドル状態のときにカーソル CAS で新規の `user_message` を走査し、その全文だけを自動文脈としてクリーンプロファイルの Pi セッションへ渡します。前後の文脈や全文は Pi が Hub `/mcp` の `session_*` / `event_get` で取得し、Memory を冪等に更新します。Session Monitor とは別プロセス・別カーソルで動き、実行中セッションへの補足は行いません。
+- **Session Monitor**: Node がプロンプト受理直後に非同期で監視を始め、ターン中は定期実行します。ユーザー指示、その時点の思考と直近のツール利用、読み取り専用のワークスペースビュー、Project Memory の候補を材料に、補足する価値があるかを判断します。LLM は原文からの抽出範囲を返し、OpenAI Decisions 互換の判断モデルは候補選択を返します。どちらもモデルに補足文を自由生成させず、Node が検証済みの原文と出典だけを実行中の Pi セッションへ `steer` し、`session_monitor_note` に実行フェーズとモデル情報を添えて記録します。Global Memory はセッション開始時のシステムプロンプトへ入り、Session Monitor は Project Memory だけを補足します。ワークスペースの編集、シェルの実行、Memory の更新、承認操作は行いません。Session Monitor を設定しないノードでは自動補足を行いません。
+- **Memory Runner**: `@pi-nest/memory-runner` が Hub がアイドル状態のときにカーソル CAS で新規の `user_message` を走査し、その全文だけを自動文脈としてクリーンプロファイルの Pi セッションへ渡します。前後の文脈や全文は Pi が Hub `/mcp` の `session_*` / `event_get` で取得し、Memory を冪等に更新します。Session Monitor とは別プロセス・別カーソルで動き、実行中セッションへの補足は行いません。実行記録は会話イベントではなく専用の履歴に保存し、変更内容は Memory の適用履歴を実行 ID で参照します。
+- **セッションの所属**: セッションは作成時に割り当てたノードに永久に属します。別ノードへ引き継がず、同じノードの保存済み実行状態からだけ再開します。GUI はどの端末からでも所有ノード上のセッションを操作できます。
 
 ## 要件
 
@@ -88,10 +88,9 @@ pnpm dev
 packages/
   shared/                 # 正規化イベント / 内部プロトコル / Memory / Project / Hub client 型
   hub/                    # Event Store / Project / Cursor / Blob / WS Relay / MCP Server (/mcp)
-  node/                   # Pi 実行ランタイム / セッション記録 / 承認ゲート / Observer
+  node/                   # Pi 実行ランタイム / セッション記録 / 承認ゲート / Session Monitor
   plugins/
     memory/               # Blob-backed MemoryProvider / 日英 BM25 検索 / Global Markdown 生成
-    observer/             # 記憶想起補助 Observer (MemoryRecallObserver)
     guard/                # コマンド分類・承認ポリシー評価
   memory-runner/          # 非同期 Memory 更新ランナー（クリーン Pi + Hub /mcp）
 apps/
@@ -112,12 +111,10 @@ export type EventKind =
   | "tool_call"
   | "tool_result"
   | "permission"
-  | "observer_note"
+  | "session_monitor_note"
   | "turn_usage"
   | "compaction"
-  | "session_meta"
-  | "session_workspace"
-  | "memory_run";
+  | "session_meta";
 ```
 
 セッションのステータスは `idle` / `active` / `awaiting_approval` の 3 状態です。
@@ -128,15 +125,15 @@ export type EventKind =
 |---|---|---|
 | `hub.hello` | UI → Hub | ハンドシェイク |
 | `node.register` / `node.heartbeat` / `node.status` | Node → Hub | ノード登録・生存確認・設定報告 |
-| `nodes.list` / `nodes.harnesses` | UI → Hub | オンラインノード一覧・Pi の利用可否照会 |
+| `nodes.list` | UI → Hub | オンラインノード一覧 |
 | `nodes.models` / `nodes.set_defaults` | UI → Hub → Node | ノードのモデル一覧・既定モデルの保存 |
-| `nodes.auth_login` | UI → Hub → Node | Pi の認証ヘルパー |
-| `sessions.list` / `sessions.create` / `sessions.subscribe` | UI → Hub | セッション一覧・作成（`harness` 指定）・購読 |
+| `sessions.list` / `sessions.create` / `sessions.subscribe` | UI → Hub | セッション一覧・作成・購読 |
 | `sessions.prompt` / `sessions.steer` / `sessions.cancel` | UI → Hub → Node | プロンプト送信・ステアリング・キャンセル |
-| `sessions.set_config` / `sessions.set_title` | UI → Hub → Node | モデル/設定変更・タイトル設定 |
+| `sessions.set_config` | UI → Hub → Node | モデル・思考レベルの変更 |
+| `sessions.set_title` | UI → Hub | セッション名の設定 |
 | `permissions.respond` | UI → Hub → Node | 承認待ちコマンドへの許可/拒否応答 |
 | `hub.event` / `hub.nodes_changed` | Hub → UI | 正規化イベント配信・ノード状態更新通知 |
-| `session.stream` / `session.permission_requested` / `session.observer_note` | Node → Hub → UI | ライブ差分・承認要求・Observer ノート通知 |
+| `session.stream` / `session.permission_requested` | Node → Hub → UI | ライブ差分・承認要求 |
 
 ## HTTP API & MCP
 
@@ -152,6 +149,8 @@ export type EventKind =
 | POST / GET | `/api/events` | イベント追記・読み取り（`session_id`, `project_id`, `after_event_id`, `after_seq`, `before_seq`, `kind`, `actor`） |
 | GET | `/api/events/search` | テキスト検索 |
 | GET | `/api/sessions` | セッション一覧 |
+| GET / POST | `/api/memory-runs` | Memory Runner の実行履歴読み取り・記録 |
+| GET | `/api/memory-runs/:run_id/changes` | その実行に対応する Memory 適用履歴 |
 | GET / POST | `/api/projects` | プロジェクト一覧・作成・alias 解決 |
 | GET / PUT | `/api/cursors/:name` | カーソル取得・CAS 更新 |
 | PUT / GET | `/api/blobs/:key` | Blob 保存・取得 |
@@ -176,11 +175,9 @@ export type EventKind =
 | `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub HTTP URL |
 | `PI_NEST_HUB_TOKEN` | 必須 | `hub:node` トークン |
 | `PI_NEST_NODE_ID` | 必須 | 永続ノード ID |
-| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | epoch・プロジェクトマップ・設定保存先 |
+| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | epoch・プロジェクトマップ・Pi 実行状態・設定保存先 |
 | `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | 組み込み Pi 用設定・認証ディレクトリ |
 | `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | `auto_safe` / `supervised` / `allow_all` |
-| `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
-| `PI_NEST_NODE_OBSERVER_MODEL` | - | Observer 用モデル（`provider/model`） |
 | `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する release アクション ID のカンマ区切り |
 | `PI_NEST_SESSION_MONITOR_TYPE` | 未設定（無効） | `llm`（OpenAI 互換 Chat Completions）または `decision`（OpenAI Decisions） |
 | `PI_NEST_SESSION_MONITOR_BASE_URL` | 必須（有効時） | `/v1` まで含む OpenAI 互換 API のベース URL |

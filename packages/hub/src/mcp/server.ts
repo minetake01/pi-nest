@@ -54,7 +54,7 @@ const READ_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "session_list",
-    description: "List sessions recorded in PiNest Hub across all nodes and harnesses.",
+    description: "List sessions recorded in PiNest Hub across all nodes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -265,6 +265,7 @@ export async function handleMcpRequest(
   principal: AuthPrincipal,
   body: unknown,
   defaultProjectId: string | null = null,
+  runId: string | null = null,
 ): Promise<{ status: number; payload: unknown }> {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return {
@@ -328,6 +329,7 @@ export async function handleMcpRequest(
         hub,
         isMemoryRunner,
         defaultProjectId,
+        runId,
         name,
         args,
       );
@@ -375,6 +377,7 @@ async function executeMcpTool(
   hub: Hub,
   isMemoryRunner: boolean,
   defaultProjectId: string | null,
+  runId: string | null,
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
@@ -508,6 +511,9 @@ async function executeMcpTool(
       if (!isMemoryRunner) {
         throw new Error("memory_apply_patch requires hub:memory scope");
       }
+      if (runId === null) {
+        throw new Error("memory_apply_patch requires an active Memory Runner run");
+      }
       const patch = parseMemoryPatch(args, "arguments");
       const targetScopes = new Set<MemoryScope>(["global"]);
       for (const op of patch.ops) {
@@ -521,7 +527,7 @@ async function executeMcpTool(
         projectId: () => projectId,
         readScopes: [...targetScopes],
       });
-      return await memoryProvider.applyPatch(patch);
+      return await memoryProvider.applyPatch({ ...patch, run_id: runId });
     }
     default:
       throw new Error(`Unknown MCP tool: ${name}`);

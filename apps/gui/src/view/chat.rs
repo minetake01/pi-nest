@@ -13,10 +13,10 @@ use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, Kit, Markdown, MarkdownStyle, TextArea};
 
 use crate::app::AppState;
-use crate::model::{ItemKind, NeedsHumanInfo, ProxyInfo, SessionRow, ToolStatus, tool_summary};
+use crate::model::{ItemKind, MonitorNote, SessionRow, ToolStatus, tool_summary};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
-use crate::view::widgets::{Tone, badge, call_duration, evidence_chips, short_duration};
+use crate::view::widgets::{Tone, badge, call_duration, short_duration};
 
 pub fn body(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
     col()
@@ -354,7 +354,7 @@ fn render_item(state: &AppState, index: usize) -> El {
             *is_error,
             k,
         ),
-        ItemKind::Proxy { info } => observer_line(state, info, &item, k),
+        ItemKind::MonitorNote { info } => monitor_line(info, &item, k),
         ItemKind::Guard { info } => {
             // A decision about a tool call is drawn on that call (the badge and
             // the red rail); only a decision with no call to hang from is a row.
@@ -364,7 +364,6 @@ fn render_item(state: &AppState, index: usize) -> El {
                 guard_line(info, &item, k)
             }
         }
-        ItemKind::NeedsHuman { info, .. } => needs_human_card(state, info, &item, k),
         ItemKind::System { kind, text: body } => system_row(state, kind, body, &item, k),
         ItemKind::Error { text: body } => col()
             .key(item.id.clone())
@@ -530,32 +529,17 @@ fn tool_line(
     block
 }
 
-/// One observer judgment. A failure is said where it happened; a silent one is
-/// hidden unless the person asked for it.
-fn observer_line(
-    state: &AppState,
-    info: &ProxyInfo,
-    item: &crate::model::TimelineItem,
-    k: &Kit,
-) -> El {
-    if info.decision == "silent" && !state.show_silent {
-        return el().key(item.id.clone()).h(0.0);
+/// One Session Monitor note: the steering text it delivered into the turn,
+/// with the phase, model and duration that produced it.
+fn monitor_line(info: &MonitorNote, item: &crate::model::TimelineItem, k: &Kit) -> El {
+    let mut meta = vec![
+        info.phase_label(),
+        format!("{} / {}", info.model_type_label(), info.model),
+        info.duration_text(),
+    ];
+    if let Some(confidence) = info.confidence {
+        meta.push(format!("確信度 {:.0}%", confidence * 100.0));
     }
-    let failed = info.error.is_some();
-    let ink = if failed {
-        color::failure_text()
-    } else if info.decision == "needs_human" {
-        k.c.warning.fg
-    } else {
-        k.c.text_muted
-    };
-    let body = info
-        .error
-        .clone()
-        .or_else(|| info.content.clone())
-        .or_else(|| info.summary.clone())
-        .or_else(|| info.reason.clone())
-        .unwrap_or_default();
     let mut block = col()
         .key(item.id.clone())
         .w_full()
@@ -568,27 +552,20 @@ fn observer_line(
                 .min_h(size::E)
                 .gap(space::S3)
                 .center_y()
-                .child(text("observer").font(k.ty.small).color(if failed {
-                    color::failure_ink()
-                } else {
-                    color::observer()
-                }))
+                .child(text("監視").font(k.ty.small).color(color::monitor()))
                 .child(
-                    text(body)
+                    text(info.content.clone())
                         .font(k.ty.small)
-                        .color(ink)
+                        .color(k.c.text_muted)
                         .grow(1.0)
                         .wrap_anywhere(),
-                )
-                .child(
-                    text(info.mode.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
                 ),
+        )
+        .child(
+            text(meta.join(" · "))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
         );
-    if !info.evidence.is_empty() {
-        block = block.child(evidence_chips(&info.evidence, k, &item.id));
-    }
     if !info.unit_ids.is_empty() {
         block = block.child(
             text(format!("Memory: {}", info.unit_ids.join(", ")))
@@ -596,22 +573,10 @@ fn observer_line(
                 .color(k.c.text_faint),
         );
     }
-    if failed {
-        block = block.child(badge("判定失敗", Tone::ObserverFailed, k));
-    }
-    if !info.options.is_empty() {
-        block = block.child(crate::view::widgets::option_buttons(
-            &info.options,
-            &format!("{}:proxy-option", item.id),
-            48,
-            space::S2,
-            k,
-        ));
-    }
     block
 }
 
-/// A guard verdict that did not stop a call (a warning, or a shadow block).
+/// A guard verdict that did not stop a call (a warning).
 fn guard_line(info: &crate::model::GuardInfo, item: &crate::model::TimelineItem, k: &Kit) -> El {
     let blocked = info.outcome == "block";
     row()
@@ -640,63 +605,6 @@ fn guard_line(info: &crate::model::GuardInfo, item: &crate::model::TimelineItem,
         )
 }
 
-fn needs_human_card(
-    state: &AppState,
-    info: &NeedsHumanInfo,
-    item: &crate::model::TimelineItem,
-    k: &Kit,
-) -> El {
-    if info.event_id.is_some()
-        && state
-            .selected_data()
-            .and_then(|data| data.banner.as_ref())
-            .and_then(|banner| banner.event_id.as_ref())
-            == info.event_id.as_ref()
-    {
-        return el().key(item.id.clone()).h(0.0);
-    }
-    let mut card = col()
-        .key(item.id.clone())
-        .w_full()
-        .padding(space::S3)
-        .mb(space::S3)
-        .gap(space::S2)
-        .radius(radius::R1)
-        .fill(k.c.warning.bg)
-        .border_sides([0.0, 0.0, 0.0, 2.0], k.c.warning.fg)
-        .child(
-            row()
-                .w_full()
-                .gap(space::S3)
-                .center_y()
-                .child(badge("needs_human", Tone::Warn, k))
-                .child(
-                    text(info.summary.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_base)
-                        .grow(1.0)
-                        .wrap_anywhere(),
-                ),
-        );
-    if !info.unit_ids.is_empty() {
-        card = card.child(
-            text(format!("Memory: {}", info.unit_ids.join(", ")))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        );
-    }
-    if !info.options.is_empty() {
-        card = card.child(crate::view::widgets::option_buttons(
-            &info.options,
-            &format!("{}:option", item.id),
-            56,
-            space::S2,
-            k,
-        ));
-    }
-    card
-}
-
 /// Compaction and branch boundaries are separators, not cards: the record marks
 /// a cut in the context, and the transcript shows the cut.
 fn system_row(
@@ -717,7 +625,7 @@ fn system_row(
             .center_y()
             .child(
                 text(if kind == "memory_core" {
-                    "ハーネス"
+                    "記憶"
                 } else {
                     "記録"
                 })
@@ -840,9 +748,7 @@ fn composer(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
         send,
         k,
     );
-    // A send that could not go says why right under the box it came from,
-    // and when the Hub could not pick a node to resume on, offers the ones
-    // that are online.
+    // A send that could not go says why right under the box it came from.
     let mut column = col().gap(space::S2);
     if let Some(menu) = crate::view::composer::slash_menu(state, k) {
         column = column.child(menu);
@@ -858,9 +764,6 @@ fn composer(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
             k.c.danger.fg,
             k,
         ));
-        if state.resume_needs_node {
-            column = column.child(resume_choices(state, k));
-        }
     }
     if let Some(notice) = &state.composer_notice {
         column = column.child(crate::view::composer::composer_note(
@@ -871,41 +774,6 @@ fn composer(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> El {
         ));
     }
     reading_lane("composer-lane", state, k, column, false)
-}
-
-/// The online nodes a session could resume on when the Hub could not pick
-/// one, as buttons under the composer's error.
-fn resume_choices(state: &AppState, k: &Kit) -> El {
-    let mut line = row()
-        .key("composer-resume")
-        .w_full()
-        .px(space::S4 + size::HAIRLINE)
-        .gap(space::S2)
-        .center_y()
-        .flex_wrap();
-    if !state.nodes.iter().any(|node| node.online) {
-        return line.child(
-            text("オンラインのノードがありません。ローカルノードを起動すると、ここで選べます。")
-                .font(k.ty.small.lh(size::KV_LINE))
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap_anywhere(),
-        );
-    }
-    for node in state.nodes.iter().filter(|node| node.online) {
-        let node_id = node.node_id.clone();
-        // A button's label does not shrink, so the name is cut before it
-        // is drawn; the full id rides the help text.
-        line = line.child(
-            Button::new(format!("{} で再開", crate::model::truncate(&node_id, 28)))
-                .help(node_id.clone())
-                .variant(ButtonVariant::Neutral)
-                .on_press_tx(move |s: &mut AppState, tx| s.resume_selected_on(node_id.clone(), tx))
-                .build(k),
-        );
-    }
-    line
 }
 
 /// One line of numbers under the composer, as the design draws it: turns and

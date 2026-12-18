@@ -82,8 +82,8 @@ fn scene_new_session(state: &mut app::AppState) {
     fixtures::apply_scene(state, "new-session");
 }
 
-fn scene_proxy(state: &mut app::AppState) {
-    fixtures::apply_scene(state, "proxy");
+fn scene_monitor(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "monitor");
 }
 
 fn scene_needs_human(state: &mut app::AppState) {
@@ -185,7 +185,7 @@ fn main() {
         ("voice", scene_voice),
         ("commands", scene_commands),
         ("new-session", scene_new_session),
-        ("proxy", scene_proxy),
+        ("monitor", scene_monitor),
         ("needs-human", scene_needs_human),
         ("streaming", scene_streaming),
         ("closed", scene_closed),

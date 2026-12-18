@@ -2,11 +2,13 @@ import type {
   CanonicalEvent,
   EventReadQuery,
   EventSearchQuery,
-  HostOs,
   Project,
   RunnerCursor,
-  SessionStatus,
   SessionSummary,
+} from "@pi-nest/shared";
+import type {
+  MemoryRunPayload,
+  MemoryRunRecord,
 } from "@pi-nest/shared";
 
 export interface CreateProjectRecord {
@@ -14,21 +16,22 @@ export interface CreateProjectRecord {
   aliases?: string[];
 }
 
-export interface SessionListQuery {
-  project_id?: string | null;
-  status?: SessionStatus;
-  limit?: number;
-}
-
-export interface SessionOwnerRecord {
+/** A session belongs to the node that created it for its whole life. */
+export interface SessionRecord {
   session_id: string;
   node_id: string;
-  host_os: HostOs;
-  generation: number;
-  /** False after `session_end`; the row is retained so generation stays monotonic. */
-  active: boolean;
-  updated_at: string;
-  released_at: string | null;
+  project_id: string | null;
+  cwd: string | null;
+  title: string | null;
+  created_at: string;
+}
+
+export interface NewSessionRecord {
+  session_id: string;
+  node_id: string;
+  project_id: string | null;
+  cwd: string | null;
+  created_at: string;
 }
 
 /**
@@ -41,7 +44,13 @@ export interface EventStore {
   getEvent(eventId: string): Promise<CanonicalEvent | null>;
   readEvents(query: EventReadQuery): Promise<CanonicalEvent[]>;
   searchEvents(query: EventSearchQuery): Promise<CanonicalEvent[]>;
-  listSessions(query?: SessionListQuery): Promise<SessionSummary[]>;
+}
+
+export interface SessionStore {
+  getSession(sessionId: string): Promise<SessionRecord | null>;
+  listSessions(): Promise<SessionSummary[]>;
+  ensureSession(input: NewSessionRecord): Promise<SessionRecord>;
+  setSessionTitle(sessionId: string, title: string): Promise<SessionRecord>;
 }
 
 export interface ProjectStore {
@@ -65,36 +74,18 @@ export interface CursorStore {
   ): Promise<RunnerCursor>;
 }
 
-/**
- * Durable session ownership and generation fencing. A session can be handed to
- * another node, but never at the same generation: the new owner increments it
- * and the Hub rejects events that still carry the old generation.
- */
-export interface SessionOwnershipStore {
-  getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null>;
-  /** Insert generation 1, or verify the existing owner matches exactly. */
-  bindSessionOwner(
-    sessionId: string,
-    nodeId: string,
-    hostOs: HostOs,
-    updatedAt: string,
-  ): Promise<SessionOwnerRecord>;
-  /** Compare-and-swap the generation and move ownership. */
-  claimSessionOwner(
-    sessionId: string,
-    nodeId: string,
-    hostOs: HostOs,
-    expectedGeneration: number,
-    updatedAt: string,
-  ): Promise<SessionOwnerRecord>;
-  releaseSessionOwner(sessionId: string, nodeId: string): Promise<void>;
+export interface MemoryRunStore {
+  appendMemoryRun(payload: MemoryRunPayload): Promise<MemoryRunRecord>;
+  getMemoryRun(runId: string): Promise<MemoryRunRecord | null>;
+  listMemoryRuns(limit: number): Promise<MemoryRunRecord[]>;
 }
 
 export interface HubDatabase
   extends EventStore,
+    SessionStore,
     ProjectStore,
     CursorStore,
-    SessionOwnershipStore {
+    MemoryRunStore {
   initialize(): Promise<void>;
   close(): Promise<void>;
 }

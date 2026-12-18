@@ -25,12 +25,8 @@ import {
   ProjectAliasConflictError,
   ProjectNotFoundError,
   SessionBindingConflictError,
-  SessionClosedError,
-  SessionGenerationConflictError,
   SessionNotFoundError,
-  SessionOwnerOnlineError,
   StaleNodeEpochError,
-  StaleSessionGenerationError,
   WriterLockConflictError,
   WriterLockOwnershipError,
 } from "../errors.js";
@@ -183,37 +179,6 @@ function classify(error: unknown): Classified {
       data: { node_id: error.nodeId, epoch: error.epoch },
     };
   }
-  if (error instanceof SessionGenerationConflictError) {
-    return {
-      code: error.code,
-      jsonRpcCode: HUB_ERROR_CODES.sessionGenerationConflict,
-      httpStatus: 409,
-      data: {
-        session_id: error.sessionId,
-        expected_generation: error.expected,
-        actual_generation: error.actual,
-      },
-    };
-  }
-  if (error instanceof SessionOwnerOnlineError) {
-    return {
-      code: error.code,
-      jsonRpcCode: HUB_ERROR_CODES.sessionOwnerOnline,
-      httpStatus: 409,
-      data: { session_id: error.sessionId, node_id: error.nodeId },
-    };
-  }
-  if (error instanceof StaleSessionGenerationError) {
-    return {
-      code: error.code,
-      jsonRpcCode: HUB_ERROR_CODES.staleSessionGeneration,
-      httpStatus: 409,
-      data: {
-        session_id: error.sessionId,
-        generation: error.generation,
-      },
-    };
-  }
   if (error instanceof StaleNodeEpochError) {
     return {
       code: error.code,
@@ -329,14 +294,6 @@ function classify(error: unknown): Classified {
       jsonRpcCode: HUB_ERROR_CODES.invalidCursor,
       httpStatus: 409,
       data: { cursor: error.cursorName },
-    };
-  }
-  if (error instanceof SessionClosedError) {
-    return {
-      code: error.code,
-      jsonRpcCode: HUB_ERROR_CODES.hubError,
-      httpStatus: 409,
-      data: { session_id: error.sessionId },
     };
   }
   if (error instanceof InvalidBlobKeyError) {

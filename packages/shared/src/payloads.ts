@@ -1,9 +1,5 @@
 import { ValidationError } from "./errors.js";
 import {
-  parseSteeringEvidenceArray,
-  type SteeringEvidence,
-} from "./evidence.js";
-import {
   expectArray,
   expectEnum,
   expectInteger,
@@ -17,9 +13,6 @@ import {
   expectStringArray,
   isRecord,
 } from "./validation.js";
-
-export const HARNESS_IDS = ["pi"] as const;
-export type HarnessId = (typeof HARNESS_IDS)[number];
 
 export const TOOL_KINDS = [
   "read",
@@ -45,15 +38,6 @@ export type PermissionDecision = (typeof PERMISSION_DECISIONS)[number];
 export const PERMISSION_DECIDERS = ["gate", "user"] as const;
 export type PermissionDecider = (typeof PERMISSION_DECIDERS)[number];
 
-export const POLICY_MODES = ["shadow", "active"] as const;
-export type PolicyMode = (typeof POLICY_MODES)[number];
-
-export const OBSERVER_DELIVERIES = ["steer", "ui_only", "shadow"] as const;
-export type ObserverDelivery = (typeof OBSERVER_DELIVERIES)[number];
-
-export const USER_MESSAGE_SOURCES = ["user", "observer_steer"] as const;
-export type UserMessageSource = (typeof USER_MESSAGE_SOURCES)[number];
-
 export interface EventBlobDigest {
   key: string;
   sha256: string;
@@ -70,9 +54,7 @@ export interface PromptAttachment {
 
 export interface UserMessagePayload {
   text: string;
-  source: UserMessageSource;
   attachments?: PromptAttachment[];
-  evidence?: SteeringEvidence[];
 }
 
 export interface ThoughtPayload {
@@ -111,22 +93,14 @@ export interface PermissionPayload {
   reason?: string;
 }
 
-export interface ObserverNotePayload {
-  mode: PolicyMode;
-  delivered: ObserverDelivery;
-  content: string;
-  unit_ids: string[];
-  evidence: SteeringEvidence[];
-  target_event_id?: string;
-  duration_ms?: number;
-  /** Present when the Session Monitor, rather than tool-time recall, produced the note. */
-  session_monitor?: SessionMonitorNoteMeta;
-}
-
-export interface SessionMonitorNoteMeta {
+export interface SessionMonitorNotePayload {
   phase: "initial" | "periodic";
   model_type: "llm" | "decision";
   model: string;
+  content: string;
+  unit_ids: string[];
+  target_event_id?: string;
+  duration_ms: number;
   confidence?: number;
 }
 
@@ -136,18 +110,8 @@ export interface CompactionPayload {
 
 export interface SessionMetaPayload {
   cwd: string;
-  title: string | null;
-  harness: HarnessId;
   model?: string | null;
   git_branch?: string | null;
-  generation: number;
-}
-
-export interface SessionWorkspacePayload {
-  cwd: string;
-  previous_cwd: string;
-  project_id: string;
-  previous_project_id: string | null;
 }
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -192,29 +156,18 @@ export function parseUserMessagePayload(
   path = "payload",
 ): UserMessagePayload {
   const record = expectRecord(value, path);
-  const source = expectEnum(
-    record["source"] ?? "user",
-    `${path}.source`,
-    USER_MESSAGE_SOURCES,
-  );
   const attachments =
     record["attachments"] === undefined
       ? undefined
       : expectArray(record["attachments"], `${path}.attachments`).map(
           (item, idx) => parseAttachment(item, `${path}.attachments[${idx}]`),
         );
-  const evidence =
-    record["evidence"] === undefined
-      ? undefined
-      : parseSteeringEvidenceArray(record["evidence"], `${path}.evidence`);
   return {
     text: expectString(record["text"], `${path}.text`, {
       allowEmpty: true,
       trim: false,
     }),
-    source,
     ...(attachments === undefined ? {} : { attachments }),
-    ...(evidence === undefined ? {} : { evidence }),
   };
 }
 
@@ -315,10 +268,10 @@ export function parsePermissionPayload(
   };
 }
 
-export function parseObserverNotePayload(
+export function parseSessionMonitorNotePayload(
   value: unknown,
   path = "payload",
-): ObserverNotePayload {
+): SessionMonitorNotePayload {
   const record = expectRecord(value, path);
   const targetEventId = expectOptionalString(
     record["target_event_id"],
@@ -329,53 +282,38 @@ export function parseObserverNotePayload(
     `${path}.duration_ms`,
     { min: 0 },
   );
-  const monitor = record["session_monitor"];
-  let sessionMonitor: SessionMonitorNoteMeta | undefined;
-  if (monitor !== undefined) {
-    const meta = expectRecord(monitor, `${path}.session_monitor`);
-    const confidence = meta["confidence"];
-    if (
-      confidence !== undefined &&
-      (typeof confidence !== "number" ||
-        !Number.isFinite(confidence) ||
-        confidence < 0 ||
-        confidence > 1)
-    ) {
-      throw new ValidationError(
-        `${path}.session_monitor.confidence`,
-        "expected a finite number between 0 and 1",
-      );
-    }
-    sessionMonitor = {
-      phase: expectEnum(meta["phase"], `${path}.session_monitor.phase`, [
-        "initial",
-        "periodic",
-      ] as const),
-      model_type: expectEnum(
-        meta["model_type"],
-        `${path}.session_monitor.model_type`,
-        ["llm", "decision"] as const,
-      ),
-      model: expectString(meta["model"], `${path}.session_monitor.model`),
-      ...(confidence === undefined ? {} : { confidence }),
-    };
+  if (durationMs === undefined) {
+    throw new ValidationError(`${path}.duration_ms`, "is required");
+  }
+  const confidence = record["confidence"];
+  if (
+    confidence !== undefined &&
+    (typeof confidence !== "number" ||
+      !Number.isFinite(confidence) ||
+      confidence < 0 ||
+      confidence > 1)
+  ) {
+    throw new ValidationError(
+      `${path}.confidence`,
+      "expected a finite number between 0 and 1",
+    );
   }
   return {
-    mode: expectEnum(record["mode"], `${path}.mode`, POLICY_MODES),
-    delivered: expectEnum(
-      record["delivered"],
-      `${path}.delivered`,
-      OBSERVER_DELIVERIES,
+    phase: expectEnum(record["phase"], `${path}.phase`, [
+      "initial",
+      "periodic",
+    ] as const),
+    model_type: expectEnum(
+      record["model_type"],
+      `${path}.model_type`,
+      ["llm", "decision"] as const,
     ),
+    model: expectString(record["model"], `${path}.model`),
     content: expectNonBlankText(record["content"], `${path}.content`),
     unit_ids: expectStringArray(record["unit_ids"], `${path}.unit_ids`),
-    evidence: parseSteeringEvidenceArray(
-      record["evidence"],
-      `${path}.evidence`,
-    ),
     ...(targetEventId === undefined ? {} : { target_event_id: targetEventId }),
-    ...(durationMs === undefined ? {} : { duration_ms: durationMs }),
-    ...(sessionMonitor === undefined ? {} : { session_monitor: sessionMonitor }),
+    duration_ms: durationMs,
+    ...(confidence === undefined ? {} : { confidence }),
   };
 }
 
@@ -401,43 +339,18 @@ export function parseSessionMetaPayload(
   const gitBranch = record["git_branch"];
   return {
     cwd: expectString(record["cwd"], `${path}.cwd`),
-    title: expectNullableString(record["title"], `${path}.title`),
-    harness: expectEnum(
-      record["harness"] ?? "pi",
-      `${path}.harness`,
-      HARNESS_IDS,
-    ),
     ...(model === undefined
       ? {}
       : { model: expectNullableString(model, `${path}.model`) }),
     ...(gitBranch === undefined
       ? {}
       : { git_branch: expectNullableString(gitBranch, `${path}.git_branch`) }),
-    generation: expectInteger(record["generation"] ?? 1, `${path}.generation`, {
-      min: 1,
-    }),
-  };
-}
-
-export function parseSessionWorkspacePayload(
-  value: unknown,
-  path = "payload",
-): SessionWorkspacePayload {
-  const record = expectRecord(value, path);
-  return {
-    cwd: expectString(record["cwd"], `${path}.cwd`),
-    previous_cwd: expectString(record["previous_cwd"], `${path}.previous_cwd`),
-    project_id: expectString(record["project_id"], `${path}.project_id`),
-    previous_project_id: expectNullableString(
-      record["previous_project_id"],
-      `${path}.previous_project_id`,
-    ),
   };
 }
 
 /**
  * The single pure text projection over normalized canonical events. Memory
- * citation checks, observer matching, and session search all use this function.
+ * memory citation checks and session search use this function.
  */
 export function extractEventText(event: {
   kind: string;
@@ -459,7 +372,7 @@ export function extractEventText(event: {
       if (typeof payload["title"] === "string") parts.push(payload["title"]);
       return parts.join(" ");
     }
-    case "observer_note":
+    case "session_monitor_note":
       return typeof payload["content"] === "string" ? payload["content"] : "";
     case "permission": {
       const parts: string[] = [];
@@ -470,8 +383,6 @@ export function extractEventText(event: {
     }
     case "compaction":
       return typeof payload["summary"] === "string" ? payload["summary"] : "";
-    case "session_meta":
-      return typeof payload["title"] === "string" ? payload["title"] : "";
     default:
       if (typeof payload["text"] === "string") return payload["text"];
       if (typeof payload["content"] === "string") return payload["content"];

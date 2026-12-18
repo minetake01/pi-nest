@@ -5,7 +5,7 @@
 use rune::{El, ScrollSpec, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Combobox, ComboboxOption, Kit, Progress, Switch, TextInput};
 
-use crate::app::{AppState, Connection, EvidenceDetail, SettingsSection};
+use crate::app::{AppState, Connection, SettingsSection};
 use crate::config::Source;
 use crate::model::{NodeModelsState, NodeProviderInfo};
 use crate::tokens::{radius, size, space};
@@ -332,64 +332,14 @@ fn local_node_page(state: &AppState, k: &Kit) -> Vec<El> {
         ),
         field(
             "ノード ID",
-            text(
-                state
-                    .startup
-                    .node_id
-                    .clone()
-                    .unwrap_or_else(|| "（ホスト名）".to_owned()),
-            )
-            .font(k.ty.mono)
-            .color(k.c.text_base),
+            text(state.local_node_id())
+                .font(k.ty.mono)
+                .color(k.c.text_base),
             k,
         ),
     ];
-    let mode = state.startup.observer_mode.as_deref().unwrap_or("shadow");
-    let mut modes = row().gap(space::S2);
-    for (value, label) in [
-        ("shadow", "shadow（記録のみ）"),
-        ("active", "active（介入する）"),
-    ] {
-        let on = mode == value;
-        modes = modes.child(
-            Button::new(label)
-                .variant(if on {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::Outline
-                })
-                .on_press(move |s: &mut AppState| s.set_observer_mode(Some(value.to_owned())))
-                .build(k)
-                .key(format!("observer-mode:{value}")),
-        );
-    }
-    out.push(field("observer", modes, k));
-    out.push(field(
-        "判定モデル",
-        row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(
-                TextInput::new(&state.observer_model_input)
-                    .width(None)
-                    .placeholder("provider/model（空なら既定モデル）")
-                    .on_edit(|s: &mut AppState| &mut s.observer_model_input)
-                    .on_submit(|s: &mut AppState, _tx| s.apply_observer_model())
-                    .build(k)
-                    .key("settings-observer-model")
-                    .grow(1.0),
-            )
-            .child(
-                Button::new("適用")
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut AppState| s.apply_observer_model())
-                    .build(k),
-            ),
-        k,
-    ));
     out.push(note(
-        "observer や承認モードの設定を変えると、ローカルノードは再起動します。",
+        "承認モードや guard の設定を変えると、ローカルノードは再起動します。",
         k.c.text_faint,
         k,
     ));
@@ -832,44 +782,24 @@ fn listing_status(state: &AppState, node_id: &str, k: &Kit) -> El {
 }
 
 fn display_page(state: &AppState, k: &Kit) -> Vec<El> {
-    let silent = state.show_silent;
     let fold = state.settings.fold_steps;
-    vec![
-        field(
-            "ステップの折りたたみ",
-            col()
-                .gap(space::S1)
-                .child(
-                    Switch::new(fold)
-                        .label("平凡なツール呼び出しが続いたら一行にまとめる")
-                        .on_toggle_tx(move |s: &mut AppState, tx| s.set_fold_steps(!fold, tx))
-                        .build(k),
-                )
-                .child(
-                    text("チャットと軌跡の両方に効きます。まとめた行は押すと開きます。")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                ),
-            k,
-        ),
-        field(
-            "silent 判定",
-            col()
-                .gap(space::S1)
-                .child(
-                    Switch::new(silent)
-                        .label("observer の silent 判定を一件ずつ表示する")
-                        .on_toggle_tx(move |s: &mut AppState, tx| s.set_show_silent(!silent, tx))
-                        .build(k),
-                )
-                .child(
-                    text("オフのときは、続いた silent 判定を一行にまとめます。")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                ),
-            k,
-        ),
-    ]
+    vec![field(
+        "ステップの折りたたみ",
+        col()
+            .gap(space::S1)
+            .child(
+                Switch::new(fold)
+                    .label("平凡なツール呼び出しが続いたら一行にまとめる")
+                    .on_toggle_tx(move |s: &mut AppState, tx| s.set_fold_steps(!fold, tx))
+                    .build(k),
+            )
+            .child(
+                text("チャットと軌跡の両方に効きます。まとめた行は押すと開きます。")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            ),
+        k,
+    )]
 }
 
 fn voice_page(state: &AppState, k: &Kit) -> Vec<El> {
@@ -1370,35 +1300,4 @@ fn mono(value: &str, k: &Kit) -> El {
         .color(k.c.text_base)
         .selectable(true)
         .wrap_anywhere()
-}
-
-/// The dialog header's own inset, which the body keeps so its edges line up.
-const DIALOG_PAD: f32 = space::S5;
-
-pub fn evidence(_state: &AppState, evidence: &EvidenceDetail, k: &Kit, layer: &mut Vec<El>) {
-    let body = col()
-        .w_full()
-        .px(DIALOG_PAD)
-        .pb(DIALOG_PAD)
-        .gap(space::S3)
-        .child(
-            text(&evidence.event_id)
-                .font(k.ty.mono)
-                .color(k.c.text_muted)
-                .selectable(true),
-        )
-        .child(
-            text(&evidence.quote)
-                .font(k.ty.body)
-                .color(k.c.text_base)
-                .selectable(true)
-                .w_full(),
-        );
-    rune_kit::Dialog::new("evidence", "根拠イベント")
-        .width(620.0)
-        .fit()
-        .open(true)
-        .child(body)
-        .on_close(|s: &mut AppState| s.evidence = None)
-        .build(k, layer);
 }

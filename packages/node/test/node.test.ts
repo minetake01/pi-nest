@@ -11,26 +11,6 @@ import {
   type NodeConfig,
 } from "../src/index.js";
 
-describe("PiRuntime", () => {
-  it("is the sole built-in backend and writes no harness instruction files", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pinest-pi-runtime-"));
-    try {
-      const pi = new PiRuntime({ agentDir: dir });
-      const summary = await pi.inspect();
-      expect(summary).toMatchObject({
-        id: "pi",
-        name: "Pi (Built-in)",
-        available: true,
-        supports_steering: true,
-      });
-      expect(summary).not.toHaveProperty("agents_md_mode");
-      expect(summary).not.toHaveProperty("agents_md_path");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("PiRuntime node model settings", () => {
   it("lists the models a provider credential enables and persists defaults", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pinest-pi-models-"));
@@ -116,8 +96,6 @@ describe("PiRuntime node model settings", () => {
       agentDir: join(dir, "agent"),
       approvalMode: "auto_safe",
       guardAllow: [],
-      observerMode: "shadow",
-      observerModel: null,
       sessionMonitor: null,
     };
     const runtime = new NodeRuntime({

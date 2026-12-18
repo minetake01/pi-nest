@@ -1,17 +1,14 @@
 import {
   parseAssistantMessagePayload,
   parseCompactionPayload,
-  parseObserverNotePayload,
   parsePermissionPayload,
+  parseSessionMonitorNotePayload,
   parseSessionMetaPayload,
-  parseSessionWorkspacePayload,
   parseThoughtPayload,
   parseToolCallPayload,
   parseToolResultPayload,
   parseUserMessagePayload,
-  type HarnessId,
 } from "./payloads.js";
-import { parseMemoryRunPayload } from "./memory-run.js";
 import { newUuidv7 } from "./ids.js";
 import { expectRfc3339Timestamp, nowRfc3339 } from "./time.js";
 import {
@@ -27,12 +24,12 @@ import {
 } from "./validation.js";
 import { ValidationError } from "./errors.js";
 
-export const ACTORS = ["user", "agent", "observer", "gate", "system"] as const;
+export const ACTORS = ["user", "agent", "monitor", "gate", "system"] as const;
 export type Actor = (typeof ACTORS)[number];
 
 /**
  * Canonical event kinds. Pi session updates project onto this single normalized
- * vocabulary so the Hub, Memory, Observer, Memory Runner, Session Monitor,
+ * vocabulary so the Hub, Memory, Memory Runner, Session Monitor,
  * and GUI never depend on Pi's internal session format.
  */
 export const EVENT_KINDS = [
@@ -42,12 +39,10 @@ export const EVENT_KINDS = [
   "tool_call",
   "tool_result",
   "permission",
-  "observer_note",
+  "session_monitor_note",
   "turn_usage",
   "compaction",
   "session_meta",
-  "session_workspace",
-  "memory_run",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -59,7 +54,6 @@ export interface EventMeta {
   host_os: HostOs;
   project_id: string | null;
   git_head: string | null;
-  generation: number;
 }
 
 export interface CanonicalEvent<T = unknown> {
@@ -123,7 +117,6 @@ export interface SessionSummary {
   parent_session_id: string | null;
   project_id: string | null;
   node_id: string;
-  harness: HarnessId;
   status: SessionStatus;
   updated_at: string;
   cwd: string | null;
@@ -207,9 +200,6 @@ export function parseEventMeta(value: unknown, path = "meta"): EventMeta {
       `${path}.project_id`,
     ),
     git_head: expectNullableString(record["git_head"], `${path}.git_head`),
-    generation: expectInteger(record["generation"], `${path}.generation`, {
-      min: 1,
-    }),
   };
 }
 
@@ -247,8 +237,11 @@ export function parseCanonicalEvent<T = unknown>(
       case "permission":
         payload = parsePermissionPayload(record["payload"], payloadPath) as T;
         break;
-      case "observer_note":
-        payload = parseObserverNotePayload(record["payload"], payloadPath) as T;
+      case "session_monitor_note":
+        payload = parseSessionMonitorNotePayload(
+          record["payload"],
+          payloadPath,
+        ) as T;
         break;
       case "turn_usage":
         payload = parseTurnUsagePayload(record["payload"], payloadPath) as T;
@@ -258,15 +251,6 @@ export function parseCanonicalEvent<T = unknown>(
         break;
       case "session_meta":
         payload = parseSessionMetaPayload(record["payload"], payloadPath) as T;
-        break;
-      case "session_workspace":
-        payload = parseSessionWorkspacePayload(
-          record["payload"],
-          payloadPath,
-        ) as T;
-        break;
-      case "memory_run":
-        payload = parseMemoryRunPayload(record["payload"], payloadPath) as T;
         break;
     }
   }
@@ -301,7 +285,7 @@ export interface CreateCanonicalEventInput<T> {
   actor: Actor;
   kind: EventKind;
   payload: T;
-  meta: Omit<EventMeta, "generation"> & { generation?: number };
+  meta: EventMeta;
   event_id?: string;
   ts?: string;
 }
@@ -317,10 +301,7 @@ export function createCanonicalEvent<T>(
     actor: input.actor,
     kind: input.kind,
     payload: input.payload,
-    meta: {
-      ...input.meta,
-      generation: input.meta.generation ?? 1,
-    },
+    meta: input.meta,
   };
 
   return parseCanonicalEvent(event);

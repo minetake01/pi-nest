@@ -183,7 +183,6 @@ describe("WebSocket transport", () => {
       uiOne.send(
         jsonRpcRequest(10, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
-          harness: "pi",
           local_path: "/work",
         }),
       );
@@ -196,7 +195,6 @@ describe("WebSocket transport", () => {
       node.send(
         jsonRpcResultResponse(createReq.id, {
           session_id: "session-x",
-          harness: "pi",
           project_id: "p1",
           cwd: "/work",
         }),
@@ -262,7 +260,7 @@ describe("WebSocket transport", () => {
     }
   });
 
-  it("relays harness inspection and permission approvals between UI and Node", async () => {
+  it("relays permission approvals between UI and Node", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
@@ -276,39 +274,10 @@ describe("WebSocket transport", () => {
       );
       resultOf(await node.next(isResponseWithId(1)));
 
-      ui.send(
-        jsonRpcRequest(10, PROTOCOL_METHODS.nodesHarnesses, {
-          node_id: "node-a",
-        }),
-      );
-      const inspectReq = await node.next(
-        isNodeRequest(PROTOCOL_METHODS.agentHarnessesInspect),
-      );
-      if (!("id" in inspectReq)) {
-        throw new Error("agent.harnesses.inspect must be a request");
-      }
-      node.send(
-        jsonRpcResultResponse(inspectReq.id, {
-          harnesses: [
-            {
-              id: "pi",
-              name: "Pi (Built-in)",
-              available: true,
-              supports_steering: true,
-              auth: { authenticated: true, method: "api_key" },
-            },
-          ],
-        }),
-      );
-      expect(resultOf(await ui.next(isResponseWithId(10)))).toMatchObject({
-        harnesses: [{ id: "pi", available: true }],
-      });
-
       // Create a session and emit a permission request from Node to UI.
       ui.send(
         jsonRpcRequest(11, PROTOCOL_METHODS.sessionsCreate, {
           node_id: "node-a",
-          harness: "pi",
           local_path: "/work",
         }),
       );
@@ -319,7 +288,6 @@ describe("WebSocket transport", () => {
       node.send(
         jsonRpcResultResponse(createReq.id, {
           session_id: "sess-perm",
-          harness: "pi",
           project_id: null,
           cwd: "/work",
         }),
@@ -468,7 +436,7 @@ describe("WebSocket transport", () => {
     }
   });
 
-  it("publishes node harness list and runtime config via node.status", async () => {
+  it("publishes node runtime config via node.status", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
     try {
@@ -486,18 +454,7 @@ describe("WebSocket transport", () => {
         jsonRpcRequest(2, PROTOCOL_METHODS.nodeStatus, {
           node_id: "node-a",
           epoch: 3,
-          harnesses: [
-            {
-              id: "pi",
-              name: "Pi (built-in)",
-              available: true,
-              supports_steering: true,
-              auth: { authenticated: true, method: "api_key" },
-            },
-          ],
           config: {
-            observer_mode: "active",
-            observer_model: "opencode-go/deepseek-v4.1-flash",
             approval_mode: "auto_safe",
             guard_allow: [],
           },
@@ -512,7 +469,6 @@ describe("WebSocket transport", () => {
       expect(result.nodes[0]).toMatchObject({
         node_id: "node-a",
         epoch: 3,
-        harnesses: [expect.objectContaining({ id: "pi", available: true })],
         config: expect.objectContaining({ approval_mode: "auto_safe" }),
       });
     } finally {
@@ -521,9 +477,10 @@ describe("WebSocket transport", () => {
     }
   });
 
-  it("binds an unattached session to a project once and refuses a second project", async () => {
+  it("keeps a session on the node that created it across node reconnects", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    let reconnected = null as TestWebSocketClient | null;
     try {
       node.send(
         jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
@@ -546,48 +503,100 @@ describe("WebSocket transport", () => {
       if (!("id" in createReq)) throw new Error("expected create request");
       node.send(
         jsonRpcResultResponse(createReq.id, {
-          session_id: "session-scratch",
-          harness: "pi",
+          session_id: "session-owned",
           project_id: null,
-          cwd: "/home/node/.pi-nest/node/workspaces/session-scratch",
+          cwd: "/work",
         }),
       );
-      const created = resultOf(await ui.next(isResponseWithId(10))) as {
-        session_id: string;
-        project_id: string | null;
-        cwd: string;
-      };
-      expect(created.project_id).toBeNull();
+      resultOf(await ui.next(isResponseWithId(10)));
 
-      node.send(
-        jsonRpcRequest(2, PROTOCOL_METHODS.sessionsBind, {
-          session_id: created.session_id,
+      await node.close();
+      reconnected = await TestWebSocketClient.connect(testHub.wsUrl);
+      reconnected.send(
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
           node_id: "node-a",
-          project_id: "p1",
-          local_path: "/work",
+          host_os: "linux",
+          epoch: 2,
+          projects: [],
         }),
       );
-      expect(resultOf(await node.next(isResponseWithId(2)))).toMatchObject({
-        session_id: created.session_id,
-        project_id: "p1",
+      resultOf(await reconnected.next(isResponseWithId(1)));
+
+      ui.send(
+        jsonRpcRequest(11, PROTOCOL_METHODS.sessionsPrompt, {
+          session_id: "session-owned",
+          blocks: [{ type: "text", text: "continue" }],
+        }),
+      );
+      const promptReq = await reconnected.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionPrompt),
+      );
+      if (!("id" in promptReq)) throw new Error("expected prompt request");
+      reconnected.send(
+        jsonRpcResultResponse(promptReq.id, { stop_reason: "end_turn" }),
+      );
+      expect(resultOf(await ui.next(isResponseWithId(11)))).toEqual({
+        stop_reason: "end_turn",
       });
-
-      node.send(
-        jsonRpcRequest(3, PROTOCOL_METHODS.sessionsBind, {
-          session_id: created.session_id,
-          node_id: "node-a",
-          project_id: "p2",
-          local_path: "/elsewhere",
-        }),
-      );
-      const refused = (await node.next(isResponseWithId(3))) as {
-        error?: { code?: number; message?: string };
-      };
-      expect(refused.error?.code).toBe(-32602);
-      expect(refused.error?.message).toContain("never changes projects");
     } finally {
       await ui.close();
       await node.close();
+      await reconnected?.close();
     }
   });
+  it("derives node identity from the bound connection for every node-scoped operation", async () => {
+    await testHub.close();
+    testHub = await startTestHub({
+      tokens: [
+        { token: "node-a", subject: "a", scopes: ["hub:node"], node_id: "node-a" },
+        { token: "node-b", subject: "b", scopes: ["hub:node"], node_id: "node-b" },
+      ],
+    });
+    const nodeA = await TestWebSocketClient.connect(testHub.wsUrl, "node-a");
+    const nodeB = await TestWebSocketClient.connect(testHub.wsUrl, "node-b");
+    try {
+      nodeA.send(jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
+        node_id: "node-a", host_os: "linux", epoch: 1, projects: [],
+      }));
+      resultOf(await nodeA.next(isResponseWithId(1)));
+      nodeB.send(jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
+        node_id: "node-b", host_os: "linux", epoch: 1, projects: [],
+      }));
+      resultOf(await nodeB.next(isResponseWithId(1)));
+
+      nodeA.send(jsonRpcRequest(2, PROTOCOL_METHODS.nodeHeartbeat, {
+        node_id: "node-b", epoch: 1,
+      }));
+      const heartbeat = await nodeA.next(isResponseWithId(2));
+      expect(heartbeat).toMatchObject({ error: { code: -32003 } });
+      expect(testHub.hub.nodes.isOnline("node-b")).toBe(true);
+
+      nodeA.send(jsonRpcRequest(3, PROTOCOL_METHODS.nodeStatus, {
+        node_id: "node-b", epoch: 1, config: { approval_mode: "allow_all", guard_allow: [] },
+      }));
+      const status = await nodeA.next(isResponseWithId(3));
+      expect(status).toMatchObject({ error: { code: -32003 } });
+
+      await testHub.hub.registerSession({
+        session_id: "owned-by-b",
+        node_id: "node-b",
+        project_id: null,
+        cwd: "/work",
+        created_at: timestamp(0),
+      });
+      nodeA.send(jsonRpcNotification(PROTOCOL_METHODS.sessionPermissionRequested, {
+        session_id: "owned-by-b",
+        request_id: "forged",
+        tool_name: "bash",
+        title: "forged",
+        options: [],
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(testHub.hub.hasPendingPermission("owned-by-b")).toBe(false);
+    } finally {
+      await nodeA.close();
+      await nodeB.close();
+    }
+  });
+
 });

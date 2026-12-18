@@ -147,12 +147,18 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&commands, "テンプレート"));
     assert!(has(&commands, "スキル"));
 
-    // Verdicts in the chat speak the record's words, not a mode label.
-    let proxy = run_scene(&dir, "proxy");
-    assert!(has(&proxy, "observer"));
-    assert!(has(&proxy, "observer"));
-    assert!(has(&proxy, "既存の方針を確認して"));
-    assert!(has(&proxy, "#u-proxy"));
+    // Session Monitor notes in the chat carry their phase, model and the
+    // Memory units they read; provenance is not repeated on the note.
+    let monitor = run_scene(&dir, "monitor");
+    assert!(has(&monitor, "監視"));
+    assert!(has(&monitor, "既存の方針を確認して"));
+    assert!(has(&monitor, "Hub DB へ直接アクセスしようとしている"));
+    assert!(has(&monitor, "初期"));
+    assert!(has(&monitor, "定期"));
+    assert!(has(&monitor, "monitor-llm"));
+    assert!(has(&monitor, "monitor-decision"));
+    assert!(has(&monitor, "Memory: mem-boundary-1"));
+    assert!(!has(&monitor, "observer"));
 
     // A session waiting on a person is one whose agent asked for permission
     // the gate would not grant: the request and its options are drawn.
@@ -294,9 +300,8 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&empty, "新規セッション"));
     assert!(!has(&empty, "入力待ち"));
 
-    // The trajectory: turns with their numbers, and the verdicts under the step
-    // they judged. The observer no longer records a failed judgment (the node
-    // logs it), so there is none to show.
+    // The trajectory: turns with their numbers, and the guard verdict on the
+    // step it stopped, together with the Session Monitor note about it.
     let trajectory = run_scene(&dir, "trajectory");
     assert!(has(&trajectory, "ターン 1"));
     assert!(has(&trajectory, "ターン 2"));
@@ -306,6 +311,7 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&trajectory, "エージェントへの返答"));
     assert!(has(&trajectory, "異常"));
     assert!(has(&trajectory, "すべて"));
+    assert!(has(&trajectory, "同じステップへの監視ノート"));
 
     // The ops screen: nodes with their probe and epoch, Memory Runner runs, Memory.
     let ops = run_scene(&dir, "ops");
@@ -323,7 +329,8 @@ fn scenes_have_the_expected_structure_and_text() {
     assert!(has(&runner, "中断 · timeout"));
     assert!(has(&runner, "memory-835-1079"));
     assert!(has(&runner, "完了"));
-    // What the record now carries: scopes, lineage, evidence and the turn.
+    // What the run's applied Memory changes carry: scopes, lineage, sources
+    // and the turn.
     assert!(has(&runner, "project +2 · 置換 1"));
     assert!(has(&runner, "← 置換 implementation-status-pi-nest"));
     assert!(has(&runner, "最終的に起動からこのセッションの流し込みまで"));

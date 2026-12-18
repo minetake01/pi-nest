@@ -25,24 +25,28 @@ describe("Hub MCP server (/mcp)", () => {
       const base = `http://${addr.host}:${addr.port}`;
 
       try {
+        const project = await hub.createProject({ name: "Project" });
         const ev = makeEvent({
           event_id: "ev-mcp-1",
           session_id: "sess-1",
-          project_id: "proj-1",
+          project_id: project.project_id,
           ts: timestamp(1),
           text: "Unity build target is Android for Quest 2",
         });
         await hub.appendEvent(ev);
 
         const mcp = async (token: string, method: string, params: unknown) => {
-          const res = await fetch(`${base}/mcp?project_id=proj-1`, {
+          const res = await fetch(
+            `${base}/mcp?project_id=${project.project_id}&run_id=mcp-test-run`,
+            {
             method: "POST",
             headers: {
               Authorization: `Bearer ${token}`,
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-          });
+            },
+          );
           expect(res.status).toBe(200);
           return (await res.json()) as { result: Record<string, unknown> };
         };
@@ -68,7 +72,7 @@ describe("Hub MCP server (/mcp)", () => {
                 op: "put",
                 unit: {
                   id: "unity-target",
-                  scope: "project:proj-1",
+                  scope: `project:${project.project_id}`,
                   content: "Unity build target is Android for Quest 2.",
                   sources: [
                     {
@@ -84,6 +88,47 @@ describe("Hub MCP server (/mcp)", () => {
           },
         });
         expect(patched.result["isError"]).toBeUndefined();
+
+        const recorded = await fetch(`${base}/api/memory-runs`, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer memory-tok",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            run_id: "mcp-test-run",
+            status: "completed",
+            from_seq: 1,
+            to_seq: 1,
+            from_event_id: ev.event_id,
+            from_session_id: ev.session_id,
+            to_event_id: ev.event_id,
+            event_count: 1,
+            session_count: 1,
+            started_at: timestamp(0),
+            finished_at: timestamp(2),
+          }),
+        });
+        expect(recorded.status).toBe(201);
+        const changes = await fetch(
+          `${base}/api/memory-runs/mcp-test-run/changes`,
+          { headers: { Authorization: "Bearer memory-tok" } },
+        );
+        expect(changes.status).toBe(200);
+        expect(await changes.json()).toMatchObject({
+          changes: [
+            {
+              scope: `project:${project.project_id}`,
+              run_id: "mcp-test-run",
+              ops: [
+                {
+                  op: "put",
+                  unit: { id: "unity-target" },
+                },
+              ],
+            },
+          ],
+        });
 
         const search = await mcp("node-tok", "tools/call", {
           name: "memory_search",

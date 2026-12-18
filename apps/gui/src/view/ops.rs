@@ -1,21 +1,20 @@
 //! The ops screen, as the design draws it: a title, four tabs, and a scrolling
 //! column of tables with an inspector beside it.
 //!
-//! This screen is global, not project-scoped: node epochs and available harnesses,
-//! the writer lock of running sessions, the Memory each scope holds, and what
-//! Memory Runner did and where its cursor stands. Everything here is read —
-//! no button changes a node, a Memory unit or a run.
+//! This screen is global, not project-scoped: node epochs and their guard
+//! policy, the Memory each scope holds, and what Memory Runner did and where
+//! its cursor stands. Everything here is read — no button changes a node, a
+//! Memory unit or a run.
 
 use rune::{El, ScrollSpec, col, el, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use crate::app::{AppState, OpsSelection, OpsTab};
+use crate::app::{AppState, MemoryChangesState, OpsSelection, OpsTab};
 use crate::model::{
     MemoryRun, MemoryRunCursor, MemoryRunOp, MemoryScope, NodeModels, NodeModelsState, NodeSummary,
     truncate,
 };
-use crate::tokens::{color, measure, radius, size, space};
-use crate::view::icons;
+use crate::tokens::{color, measure, size, space};
 use crate::view::widgets::{
     Tone, badge, chip, dot, kv, kv_el, quote, relative_time, short_duration, stamp,
 };
@@ -159,17 +158,12 @@ fn column(state: &AppState, k: &Kit) -> El {
         .px(space::S5)
         .pb(space::S5)
         .gap(0.0);
-    if let Some(alert) = observer_alert(state, k) {
-        body = body.child(alert);
-    }
     body = match state.ops_tab {
         OpsTab::Overview => body
             .child(nodes_section(state, k))
             .child(memory_runner_section(state, Some(OVERVIEW_RUNS), k))
             .child(memory_table(state, k)),
-        OpsTab::Nodes => body
-            .child(nodes_section(state, k))
-            .child(probe_section(state, k)),
+        OpsTab::Nodes => body.child(nodes_section(state, k)),
         OpsTab::MemoryRunner => body
             .child(cursor_section(state, k))
             .child(memory_runner_section(state, None, k)),
@@ -182,95 +176,6 @@ fn column(state: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body)
-}
-
-/// A judge that fails for several sessions at once is one problem, not many: it
-/// is said once, with the reason and a way to the sessions it affects.
-fn observer_alert(state: &AppState, k: &Kit) -> Option<El> {
-    let mut failing: Vec<&crate::model::SessionSummary> = Vec::new();
-    let mut reason = String::new();
-    let mut node = String::new();
-    for session in &state.sessions {
-        let Some(data) = state.data.get(&session.session_id) else {
-            continue;
-        };
-        let stats = data.stats();
-        if stats.observer_failures > 0 {
-            failing.push(session);
-            if reason.is_empty() {
-                reason = data
-                    .items
-                    .iter()
-                    .find_map(|item| match &item.kind {
-                        crate::model::ItemKind::Proxy { info } => info.error.clone(),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-            }
-            if node.is_empty() {
-                node = session.node_id.clone();
-            }
-        }
-    }
-    if failing.is_empty() {
-        return None;
-    }
-    let first = failing[0].session_id.clone();
-    // What failed and the way to it keep their words; the reason (a raw
-    // error) is what gives way in a narrow column.
-    Some(
-        row()
-            .key("ops-alert")
-            .w_full()
-            .min_h(size::HEAD - 14.0)
-            .mt(space::S4)
-            .px(space::S4)
-            .py(space::S2)
-            .gap(space::S3)
-            .center_y()
-            .radius(radius::R1)
-            .fill(k.c.warning.bg)
-            .border(size::HAIRLINE, k.c.warning.border)
-            .child(badge("observer", Tone::Warn, k))
-            .child(
-                text(format!(
-                    "{} の判定が {} セッションで失敗",
-                    truncate(&node, 16),
-                    failing.len()
-                ))
-                .font(k.ty.small)
-                .color(k.c.warning.fg)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-            )
-            .child(
-                text(reason)
-                    .font(k.ty.mono)
-                    .color(k.c.text_faint)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate(),
-            )
-            .child(
-                row()
-                    .key("ops-alert-open")
-                    .role("button")
-                    .label("該当セッションの軌跡")
-                    .gap(space::S2)
-                    .center_y()
-                    .on_press_tx(move |s: &mut AppState, tx| {
-                        s.jump_to_trajectory(first.clone(), tx)
-                    })
-                    .child(
-                        text("該当セッションの軌跡")
-                            .font(k.ty.small)
-                            .color(k.c.text_accent),
-                    )
-                    .child(rune::icon(&icons::ARROW_RIGHT, 11.0).color(k.c.text_accent)),
-            ),
-    )
 }
 
 /// A section's heading: its title at the left, what it counts at the right.
@@ -334,49 +239,17 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
     );
     let id = node.node_id.clone();
     let config = node.config.as_ref();
-    let available_harnesses: Vec<&str> = node
-        .harnesses
-        .iter()
-        .filter(|h| h.available)
-        .map(|h| h.id.as_str())
-        .collect();
-    let harnesses_label = if available_harnesses.is_empty() {
-        "—".to_owned()
-    } else {
-        available_harnesses.join(", ")
-    };
-    let observer_failed = node
-        .sessions
-        .iter()
-        .filter(|session_id| {
-            state
-                .data
-                .get(*session_id)
-                .map(|data| data.stats().observer_failures > 0)
-                .unwrap_or(false)
-        })
-        .count();
-    let mut observer_cell = row().gap(space::S2).center_y();
-    if let Some(config) = config {
-        observer_cell =
-            observer_cell.child(text(config.observer_mode.clone()).font(k.ty.small).color(
-                if config.observer_mode == "active" {
-                    k.c.text_base
-                } else {
-                    k.c.text_faint
-                },
-            ));
-        if observer_failed > 0 {
-            observer_cell = observer_cell.child(badge("失敗率 100%", Tone::Warn, k));
-        }
-    }
     let approval = config
+        .map(|config| config.approval_mode.clone())
+        .unwrap_or_else(|| "—".to_owned());
+    let guard = config
         .map(|config| {
-            format!(
-                "{} · block {}",
-                config.approval_mode,
-                state_guard_blocks(state, node)
-            )
+            let allowed = if config.guard_allow.is_empty() {
+                "なし".to_owned()
+            } else {
+                config.guard_allow.join(", ")
+            };
+            format!("{allowed} · block {}", state_guard_blocks(state, node))
         })
         .unwrap_or_else(|| "—".to_owned());
     table_row(
@@ -389,14 +262,8 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
             }),
             cell(node.node_id.clone(), k.c.text_base, k),
             cell(node.host_os.clone(), k.c.text_muted, k),
-            mono_cell(&harnesses_label, k.c.text_base, k),
-            if available_harnesses.is_empty() {
-                muted("—".to_owned(), k)
-            } else {
-                badge("接続可", Tone::Ok, k)
-            },
-            observer_cell,
             cell(approval, k.c.text_base, k),
+            cell(guard, k.c.text_muted, k),
             cell(
                 state_running_sessions(state, node).to_string(),
                 k.c.text_base,
@@ -415,55 +282,28 @@ fn node_row(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
 }
 
 fn state_running_sessions(state: &AppState, node: &NodeSummary) -> u64 {
-    node.sessions
+    state
+        .sessions
         .iter()
-        .filter(|session_id| {
+        .filter(|session| session.node_id == node.node_id)
+        .filter(|session| {
             state
                 .data
-                .get(*session_id)
+                .get(&session.session_id)
                 .map(|data| data.is_running())
-                .unwrap_or(false)
+                .unwrap_or(session.status == "active")
         })
         .count() as u64
 }
 
 fn state_guard_blocks(state: &AppState, node: &NodeSummary) -> u64 {
-    node.sessions
+    state
+        .sessions
         .iter()
-        .filter_map(|session_id| state.data.get(session_id))
+        .filter(|session| session.node_id == node.node_id)
+        .filter_map(|session| state.data.get(&session.session_id))
         .map(|data| data.stats().guard_blocks)
         .sum()
-}
-
-fn probe_section(state: &AppState, k: &Kit) -> El {
-    let node = state
-        .nodes
-        .iter()
-        .find(|node| matches!(&state.ops_selected, Some(OpsSelection::Node(id)) if id == &node.node_id))
-        .or_else(|| state.nodes.first());
-    let Some(node) = node else {
-        return col().w_full();
-    };
-    let section = col().w_full().child(section_head(
-        "利用可能なハーネス",
-        vec![muted(truncate(&node.node_id, 24), k)],
-        k,
-    ));
-    if node.harnesses.is_empty() {
-        return section.child(empty_row("このノードはハーネス情報を報告していません", k));
-    }
-    let mut rows = col().w_full().gap(space::S1);
-    for h in &node.harnesses {
-        let status = if !h.available {
-            "未導入".to_owned()
-        } else if h.auth.authenticated {
-            "利用可 · 認証済".to_owned()
-        } else {
-            "利用可 · 未認証".to_owned()
-        };
-        rows = rows.child(kv(&h.name, &status, measure::KV_KEY_OPS, false, k));
-    }
-    section.child(rows)
 }
 
 fn cursor_section(state: &AppState, k: &Kit) -> El {
@@ -575,9 +415,9 @@ fn memory_run_row(state: &AppState, run: &MemoryRun, k: &Kit) -> El {
         .map(short_duration)
         .unwrap_or_else(|| "—".to_owned());
     let dash = || muted("—".to_owned(), k);
-    // "project +2 · 置換 1": what the run asserted, by scope kind, then what
-    // it retired. A failed run asserted nothing.
-    let patch = memory_patch_text(run);
+    // "project +2 · 置換 1": counted from this run's applied Memory changes
+    // once they have been read. Nothing is shown while they are unknown.
+    let patch = memory_patch_text(state, run);
     let status = if run.status == "failed" {
         cell(
             run.error
@@ -635,21 +475,31 @@ fn run_state_badge(run: &MemoryRun, k: &Kit) -> El {
 
 /// The Memory patch column, as the drawing writes it: `project +2 · 置換 1`
 /// — puts counted per scope kind, then how many earlier units they replace.
-fn memory_patch_text(run: &MemoryRun) -> String {
+/// It is read from the run's applied Memory changes; until those are loaded
+/// the cell stays empty rather than guessing.
+fn memory_patch_text(state: &AppState, run: &MemoryRun) -> String {
+    let Some(MemoryChangesState::Loaded(changes)) = state.memory_run_changes.get(&run.run_id)
+    else {
+        return String::new();
+    };
     let mut global = 0;
     let mut project = 0;
     let mut replaced = 0;
-    for op in &run.memory_ops {
-        if let MemoryRunOp::Put {
-            scope, supersedes, ..
-        } = op
-        {
-            if scope == "global" {
-                global += 1;
-            } else {
-                project += 1;
+    for change in changes {
+        for op in &change.ops {
+            if let MemoryRunOp::Put { unit } = op {
+                let scope = if unit.scope.is_empty() {
+                    change.scope.as_str()
+                } else {
+                    unit.scope.as_str()
+                };
+                if scope == "global" {
+                    global += 1;
+                } else {
+                    project += 1;
+                }
+                replaced += unit.supersedes.len();
             }
-            replaced += supersedes.len();
         }
     }
     let mut parts = Vec::new();
@@ -1020,15 +870,13 @@ const fn col_spec(title: &'static str, drawn: f32, least: f32) -> Column {
 /// row, so a column cannot drift from its title.
 const NODE_COLUMNS: &[Column] = &[
     col_spec("", 23.0, 23.0),
-    col_spec("ノード", 69.0, 72.0),
-    col_spec("OS", 66.0, 56.0),
-    col_spec("ハーネス", 99.0, 104.0),
-    col_spec("状態", 82.0, 84.0),
-    col_spec("observer", 139.0, 150.0),
-    col_spec("guard", 102.0, 96.0),
-    col_spec("実行中", 49.0, 52.0),
-    col_spec("最終応答", 60.0, 62.0),
-    col_spec("epoch", 47.0, 50.0),
+    col_spec("ノード", 140.0, 96.0),
+    col_spec("OS", 80.0, 56.0),
+    col_spec("承認モード", 130.0, 96.0),
+    col_spec("guard", 180.0, 110.0),
+    col_spec("実行中", 60.0, 52.0),
+    col_spec("最終応答", 72.0, 62.0),
+    col_spec("epoch", 50.0, 50.0),
 ];
 const MEMORY_RUNNER_COLUMNS: &[Column] = &[
     col_spec("実行", 119.0, 104.0),
@@ -1392,49 +1240,23 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
             k,
         ));
     }
-    body = body.child(detail_head("ハーネス", None, k));
-    if node.harnesses.is_empty() {
-        body = body.child(kv("一覧", "—", measure::KV_KEY_OPS, false, k));
-    } else {
-        for h in &node.harnesses {
-            let desc = if !h.available {
-                "未導入".to_owned()
-            } else if h.auth.authenticated {
-                "認証済".to_owned()
-            } else {
-                "未認証".to_owned()
-            };
-            body = body.child(kv(&h.id, &desc, measure::KV_KEY_OPS, false, k));
-        }
-    }
     if let Some(config) = &node.config {
         body = body.child(detail_head("設定", None, k));
         body = body
             .child(kv(
-                "observer",
-                &config.observer_mode,
+                "承認モード",
+                &config.approval_mode,
                 measure::KV_KEY_OPS,
                 false,
                 k,
             ))
             .child(kv(
-                "判定",
-                config.observer_model.as_deref().unwrap_or("既定"),
-                measure::KV_KEY_OPS,
-                true,
-                k,
-            ))
-            .child(kv(
-                "承認",
-                &format!(
-                    "{} · 許可 {}",
-                    config.approval_mode,
-                    if config.guard_allow.is_empty() {
-                        "なし".to_owned()
-                    } else {
-                        config.guard_allow.join(", ")
-                    }
-                ),
+                "guard 許可",
+                &if config.guard_allow.is_empty() {
+                    "なし".to_owned()
+                } else {
+                    config.guard_allow.join(", ")
+                },
                 measure::KV_KEY_OPS,
                 false,
                 k,
@@ -1443,6 +1265,7 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
     let running: Vec<&crate::model::SessionSummary> = state
         .sessions
         .iter()
+        .filter(|session| session.node_id == node.node_id)
         .filter(|session| {
             state
                 .data
@@ -1459,29 +1282,14 @@ fn node_detail(state: &AppState, k: &Kit) -> El {
     }
     for session in running {
         let data = state.data.get(&session.session_id);
-        let ownership = data.and_then(|data| data.ownership.as_ref());
-        let writer = ownership
-            .and_then(|ownership| ownership.writer.as_ref())
-            .map(|writer| {
-                format!(
-                    "書き込み中（{} · {}）",
-                    truncate(&writer.client_id, 12),
-                    stamp(&writer.acquired_at)
-                )
-            })
-            .unwrap_or_else(|| {
-                if ownership.is_some_and(|ownership| !ownership.node_online) {
-                    "ノードが応答していない".to_owned()
-                } else {
-                    "待機".to_owned()
-                }
-            });
+        let status = if data.is_some_and(|data| data.awaiting_approval()) {
+            "承認待ち"
+        } else {
+            "実行中"
+        };
         body = body.child(kv(
             &truncate(&state.session_title(session), 10),
-            &format!(
-                "gen {} · {writer}",
-                ownership.map(|ownership| ownership.generation).unwrap_or(0)
-            ),
+            status,
             measure::KV_KEY_OPS,
             false,
             k,
@@ -1602,154 +1410,164 @@ fn models_panel(state: &AppState, node: &NodeSummary, k: &Kit) -> El {
     block
 }
 fn memory_patch_detail(state: &AppState, run: &MemoryRun, k: &Kit) -> El {
-    let puts: Vec<_> = run
-        .memory_ops
-        .iter()
-        .filter_map(|op| match op {
-            MemoryRunOp::Put {
-                id,
-                scope,
-                supersedes,
-                sources,
-            } => Some((id, scope, supersedes, sources)),
-            MemoryRunOp::Retire { .. } => None,
-        })
-        .collect();
-    let retires: Vec<_> = run
-        .memory_ops
-        .iter()
-        .filter_map(|op| match op {
-            MemoryRunOp::Retire { id, reason } => Some((id, reason)),
-            MemoryRunOp::Put { .. } => None,
-        })
-        .collect();
-    let scopes: std::collections::BTreeSet<String> = puts
-        .iter()
-        .map(|(_, scope, _, _)| scope_label(state, scope))
-        .collect();
-    let added_count = puts
-        .iter()
-        .filter(|(_, _, supersedes, _)| supersedes.is_empty())
-        .count();
-    let replaced_count = puts.len() - added_count;
+    let heading = |summary: Option<&str>| match summary {
+        Some(summary) => detail_head_with("Memory patch", summary, k),
+        None => detail_head("Memory patch", None, k),
+    };
+    let changes = match state.memory_run_changes.get(&run.run_id) {
+        None | Some(MemoryChangesState::Loading) => {
+            return col()
+                .w_full()
+                .gap(space::S1)
+                .child(heading(None))
+                .child(muted("Memory の変更を読み込み中…".to_owned(), k));
+        }
+        Some(MemoryChangesState::Failed(error)) => {
+            return col().w_full().gap(space::S1).child(heading(None)).child(
+                text(format!("Memory の変更を読めませんでした: {error}"))
+                    .font(k.ty.small)
+                    .color(k.c.warning.fg)
+                    .w_full()
+                    .wrap_anywhere(),
+            );
+        }
+        Some(MemoryChangesState::Loaded(changes)) => changes,
+    };
+    let mut scopes = std::collections::BTreeSet::new();
+    let mut added = 0;
+    let mut replaced = 0;
+    let mut retired = 0;
+    let mut ops: Vec<&MemoryRunOp> = Vec::new();
+    for change in changes {
+        for op in &change.ops {
+            ops.push(op);
+            match op {
+                MemoryRunOp::Put { unit } => {
+                    let scope = if unit.scope.is_empty() {
+                        change.scope.as_str()
+                    } else {
+                        unit.scope.as_str()
+                    };
+                    scopes.insert(scope_label(state, scope));
+                    if unit.supersedes.is_empty() {
+                        added += 1;
+                    } else {
+                        replaced += 1;
+                    }
+                }
+                MemoryRunOp::Retire { .. } => retired += 1,
+            }
+        }
+    }
     let mut summary_parts = Vec::new();
     if !scopes.is_empty() {
         summary_parts.push(scopes.into_iter().collect::<Vec<_>>().join(", "));
     }
-    if added_count > 0 {
-        summary_parts.push(format!("追加 {added_count}"));
+    if added > 0 {
+        summary_parts.push(format!("追加 {added}"));
     }
-    if replaced_count > 0 {
-        summary_parts.push(format!("置換 {replaced_count}"));
+    if replaced > 0 {
+        summary_parts.push(format!("置換 {replaced}"));
     }
-    if !retires.is_empty() {
-        summary_parts.push(format!("廃止 {}", retires.len()));
+    if retired > 0 {
+        summary_parts.push(format!("廃止 {retired}"));
     }
-    let heading = if summary_parts.is_empty() {
-        detail_head("Memory patch", None, k)
+    let summary = summary_parts.join(" · ");
+    let mut block = col().w_full().gap(space::S1).child(if summary.is_empty() {
+        heading(None)
     } else {
-        detail_head_with("Memory patch", &summary_parts.join(" · "), k)
-    };
-    let mut block = col().w_full().gap(space::S1).child(heading);
-    if puts.is_empty() && retires.is_empty() {
+        heading(Some(&summary))
+    });
+    if ops.is_empty() {
         return block.child(muted("この実行は Memory を変更していません".to_owned(), k));
     }
-    let has_puts = !puts.is_empty();
-    for (index, (id, scope, supersedes, sources)) in puts.into_iter().enumerate() {
-        let is_replace = !supersedes.is_empty();
-        let op_badge = if is_replace {
-            badge("置換", Tone::Active, k)
-        } else {
-            badge("追加", Tone::Ok, k)
-        };
-        let header = row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(op_badge)
-            .child(
-                text(id.clone())
-                    .font(k.ty.mono)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap_anywhere(),
-            );
-        block = block.child(if index > 0 {
-            header.mt(space::S3)
-        } else {
-            header
-        });
-        for old in supersedes {
-            block = block.child(
-                text(format!("← 置換 {old}"))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
+    for (index, op) in ops.into_iter().enumerate() {
+        let first = index == 0;
+        match op {
+            MemoryRunOp::Put { unit } => {
+                let is_replace = !unit.supersedes.is_empty();
+                let op_badge = if is_replace {
+                    badge("置換", Tone::Active, k)
+                } else {
+                    badge("追加", Tone::Ok, k)
+                };
+                let header = row()
                     .w_full()
-                    .wrap_anywhere(),
-            );
-        }
-        if let Some(stored) = state
-            .memory
-            .iter()
-            .find(|candidate| candidate.scope == *scope)
-            .and_then(|found| found.units.iter().find(|candidate| candidate.id == *id))
-        {
-            block = block.child(
-                text(stored.content.clone())
-                    .font(k.ty.small.lh(size::KV_LINE))
-                    .color(k.c.text_base)
+                    .gap(space::S2)
+                    .center_y()
+                    .child(op_badge)
+                    .child(
+                        text(unit.id.clone())
+                            .font(k.ty.mono)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
+                    );
+                block = block.child(if first { header } else { header.mt(space::S3) });
+                for old in &unit.supersedes {
+                    block = block.child(
+                        text(format!("← 置換 {old}"))
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .w_full()
+                            .wrap_anywhere(),
+                    );
+                }
+                if !unit.content.is_empty() {
+                    block = block.child(
+                        text(unit.content.clone())
+                            .font(k.ty.small.lh(size::KV_LINE))
+                            .color(k.c.text_base)
+                            .w_full()
+                            .wrap_anywhere(),
+                    );
+                }
+                if !unit.sources.is_empty() {
+                    block = block.child(
+                        text(format!("根拠 ({})", unit.sources.len()))
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .mt(space::S1),
+                    );
+                }
+                for source in &unit.sources {
+                    block = block.child(evidence_quote(
+                        state,
+                        &source.quote,
+                        &source.event_id,
+                        source.session_id.as_deref(),
+                        source.actor.as_deref(),
+                        &source.stated_at,
+                        k,
+                    ));
+                }
+            }
+            MemoryRunOp::Retire { id, reason } => {
+                let header = row()
                     .w_full()
-                    .wrap_anywhere(),
-            );
+                    .gap(space::S2)
+                    .center_y()
+                    .child(badge("廃止", Tone::Warn, k))
+                    .child(
+                        text(id.clone())
+                            .font(k.ty.mono)
+                            .color(k.c.text_muted)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
+                    );
+                block = block
+                    .child(if first { header } else { header.mt(space::S3) })
+                    .child(
+                        text(format!("理由: {reason}"))
+                            .font(k.ty.small.lh(size::KV_LINE))
+                            .color(k.c.text_faint)
+                            .w_full()
+                            .wrap_anywhere(),
+                    );
+            }
         }
-        if !sources.is_empty() {
-            block = block.child(
-                text(format!("根拠 ({})", sources.len()))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .mt(space::S1),
-            );
-        }
-        for source in sources {
-            block = block.child(evidence_quote(
-                state,
-                &source.quote,
-                &source.event_id,
-                Some(&source.session_id),
-                Some(&source.actor),
-                &source.stated_at,
-                k,
-            ));
-        }
-    }
-    for (index, (id, reason)) in retires.into_iter().enumerate() {
-        let header = row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(badge("廃止", Tone::Warn, k))
-            .child(
-                text(id.clone())
-                    .font(k.ty.mono)
-                    .color(k.c.text_muted)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap_anywhere(),
-            );
-        block = block
-            .child(if has_puts || index > 0 {
-                header.mt(space::S3)
-            } else {
-                header
-            })
-            .child(
-                text(format!("理由: {reason}"))
-                    .font(k.ty.small.lh(size::KV_LINE))
-                    .color(k.c.text_faint)
-                    .w_full()
-                    .wrap_anywhere(),
-            );
     }
     block
 }

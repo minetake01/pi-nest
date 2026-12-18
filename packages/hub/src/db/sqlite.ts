@@ -5,15 +5,19 @@ import {
   type CanonicalEvent,
   type EventReadQuery,
   type EventSearchQuery,
-  type HostOs,
+  type MemoryRunPayload,
+  type MemoryRunRecord,
   type Project,
   type RunnerCursor,
   type SessionSummary,
   ValidationError,
+  isRecord,
   newUuidv7,
   normalizeGitRemoteUrl,
   nowRfc3339,
   parseCanonicalEvent,
+  parseMemoryRunPayload,
+  parseMemoryRunRecord,
 } from "@pi-nest/shared";
 import {
   CursorConflictError,
@@ -23,7 +27,7 @@ import {
   InvalidCursorError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
-  SessionGenerationConflictError,
+  SessionNotFoundError,
 } from "../errors.js";
 import {
   DEFAULT_READ_LIMIT,
@@ -33,14 +37,13 @@ import {
   checkReadQuery,
   checkSearchQuery,
   escapeLike,
-  filterSessionSummaries,
   readLimit,
 } from "./query.js";
 import type {
   CreateProjectRecord,
   HubDatabase,
-  SessionListQuery,
-  SessionOwnerRecord,
+  NewSessionRecord,
+  SessionRecord,
 } from "./interfaces.js";
 
 const SCHEMA = `
@@ -55,7 +58,6 @@ CREATE TABLE IF NOT EXISTS canonical_events (
   payload_json TEXT NOT NULL,
   node_id TEXT NOT NULL,
   host_os TEXT NOT NULL,
-  generation INTEGER NOT NULL,
   project_id TEXT,
   git_head TEXT
 );
@@ -122,16 +124,23 @@ BEGIN
   SELECT RAISE(ABORT, 'cursor must advance monotonically');
 END;
 
-CREATE TABLE IF NOT EXISTS session_owners (
+CREATE TABLE IF NOT EXISTS sessions (
   session_id TEXT PRIMARY KEY,
   node_id TEXT NOT NULL,
-  host_os TEXT NOT NULL,
-  generation INTEGER NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1,
-  updated_at TEXT NOT NULL,
-  released_at TEXT
+  project_id TEXT,
+  cwd TEXT,
+  title TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_runs (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL UNIQUE,
+  payload_json TEXT NOT NULL
 );
 `;
+
+const SCHEMA_VERSION = 2;
 
 function asString(value: unknown, column: string): string {
   if (typeof value !== "string") {
@@ -222,8 +231,246 @@ export class SqliteHubDatabase implements HubDatabase {
     if (this.initialized) {
       return;
     }
-    this.db.exec(SCHEMA);
+    const hasEvents =
+      this.db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_events'",
+        )
+        .get() !== undefined;
+    const versionRow = this.db.prepare("PRAGMA user_version").get();
+    const version = Number(versionRow?.["user_version"] ?? 0);
+    if (hasEvents && version < SCHEMA_VERSION) {
+      this.migrateFromV1();
+    } else {
+      this.db.exec(SCHEMA);
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    }
     this.initialized = true;
+  }
+
+  /**
+   * One-way conversion of the node-transfer model into node-owned sessions,
+   * and of the pseudo-session Memory Runs into their own record table.
+   */
+  private migrateFromV1(): void {
+    this.db.exec("PRAGMA foreign_keys = OFF");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const oldEvents = this.db
+        .prepare("SELECT * FROM canonical_events ORDER BY seq ASC")
+        .all() as Array<Record<string, unknown>>;
+      const oldOwners = this.db
+        .prepare("SELECT * FROM session_owners")
+        .all() as Array<Record<string, unknown>>;
+      const oldCursors = this.db
+        .prepare("SELECT name, last_processed_event_id, updated_at FROM cursors")
+        .all() as Array<Record<string, unknown>>;
+
+      this.db.exec(`
+        CREATE TABLE canonical_events_v2 (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_id TEXT NOT NULL UNIQUE,
+          session_id TEXT NOT NULL,
+          parent_session_id TEXT,
+          ts TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          node_id TEXT NOT NULL,
+          host_os TEXT NOT NULL,
+          project_id TEXT,
+          git_head TEXT
+        );
+        CREATE TABLE sessions (
+          session_id TEXT PRIMARY KEY,
+          node_id TEXT NOT NULL,
+          project_id TEXT,
+          cwd TEXT,
+          title TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE memory_runs (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id TEXT NOT NULL UNIQUE,
+          payload_json TEXT NOT NULL
+        );
+      `);
+
+      const insertEvent = this.db.prepare(
+        `INSERT INTO canonical_events_v2 (
+           seq, event_id, session_id, parent_session_id, ts, actor, kind,
+           payload_json, node_id, host_os, project_id, git_head
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertRun = this.db.prepare(
+        "INSERT INTO memory_runs (run_id, payload_json) VALUES (?, ?)",
+      );
+      const keptEventIds = new Set<string>();
+      const keptBySession = new Map<
+        string,
+        Array<{
+          ts: string;
+          node_id: string;
+          project_id: string | null;
+          payload: Record<string, unknown>;
+          kind: string;
+          title: string | null;
+        }>
+      >();
+
+      for (const row of oldEvents) {
+        const kind = asString(row["kind"], "kind");
+        const actor = asString(row["actor"], "actor");
+        const sessionId = asString(row["session_id"], "session_id");
+        const ts = asString(row["ts"], "ts");
+        const nodeId = asString(row["node_id"], "node_id");
+        const projectId = asNullableString(row["project_id"], "project_id");
+        const payload = JSON.parse(
+          asString(row["payload_json"], "payload_json"),
+        ) as Record<string, unknown>;
+        const legacyTitle =
+          typeof payload["title"] === "string" &&
+          payload["title"].trim().length > 0
+            ? payload["title"]
+            : null;
+
+        if (actor === "observer") continue;
+        if (kind === "memory_run") {
+          const { memory_ops: _dropped, ...run } = payload;
+          if (isRecord(run["turn"])) {
+            const { harness: _harness, ...turn } = run["turn"] as Record<
+              string,
+              unknown
+            >;
+            run["turn"] = turn;
+          }
+          insertRun.run(
+            asString(run["run_id"], "run_id"),
+            JSON.stringify(run),
+          );
+          continue;
+        }
+        if (kind === "observer_note" || kind === "session_workspace") {
+          continue;
+        }
+        if (kind === "session_meta") {
+          delete payload["title"];
+          delete payload["harness"];
+          delete payload["generation"];
+        }
+        if (kind === "user_message") {
+          delete payload["source"];
+          delete payload["evidence"];
+        }
+
+        insertEvent.run(
+          asNumber(row["seq"], "seq"),
+          asString(row["event_id"], "event_id"),
+          sessionId,
+          asNullableString(row["parent_session_id"], "parent_session_id"),
+          ts,
+          actor,
+          kind,
+          JSON.stringify(payload),
+          nodeId,
+          asString(row["host_os"], "host_os"),
+          projectId,
+          asNullableString(row["git_head"], "git_head"),
+        );
+        keptEventIds.add(asString(row["event_id"], "event_id"));
+        if (sessionId !== "memory/runner") {
+          const entries = keptBySession.get(sessionId) ?? [];
+          entries.push({
+            ts,
+            node_id: nodeId,
+            project_id: projectId,
+            payload,
+            kind,
+            title: kind === "session_meta" ? legacyTitle : null,
+          });
+          keptBySession.set(sessionId, entries);
+        }
+      }
+
+      const owners = new Map(
+        oldOwners.map((row) => [
+          asString(row["session_id"], "session_id"),
+          row,
+        ]),
+      );
+      const insertSession = this.db.prepare(
+        `INSERT INTO sessions (
+           session_id, node_id, project_id, cwd, title, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      const sessionIds = new Set<string>([
+        ...keptBySession.keys(),
+        ...owners.keys(),
+      ]);
+      sessionIds.delete("memory/runner");
+      for (const sessionId of sessionIds) {
+        const events = keptBySession.get(sessionId) ?? [];
+        const owner = owners.get(sessionId);
+        const nodeId =
+          owner === undefined
+            ? events[0]?.node_id
+            : asString(owner["node_id"], "node_id");
+        if (nodeId === undefined) continue;
+        const latestMeta = [...events]
+          .reverse()
+          .find((event) => event.kind === "session_meta");
+        const projectId =
+          [...events].reverse().find((event) => event.project_id !== null)
+            ?.project_id ?? null;
+        const titleValue = latestMeta?.title;
+        insertSession.run(
+          sessionId,
+          nodeId,
+          projectId,
+          typeof latestMeta?.payload["cwd"] === "string"
+            ? latestMeta.payload["cwd"]
+            : null,
+          typeof titleValue === "string" && titleValue.trim().length > 0
+            ? titleValue
+            : null,
+          events[0]?.ts ??
+            (owner === undefined
+              ? nowRfc3339()
+              : asString(owner["updated_at"], "updated_at")),
+        );
+      }
+
+      this.db.exec(`
+        DROP TABLE cursors;
+        DROP TABLE canonical_events;
+        ALTER TABLE canonical_events_v2 RENAME TO canonical_events;
+        DROP TABLE session_owners;
+      `);
+      this.db.exec(SCHEMA);
+      const insertCursor = this.db.prepare(
+        `INSERT INTO cursors (name, last_processed_event_id, updated_at)
+         VALUES (?, ?, ?)`,
+      );
+      for (const row of oldCursors) {
+        const eventId = asString(
+          row["last_processed_event_id"],
+          "last_processed_event_id",
+        );
+        if (!keptEventIds.has(eventId)) continue;
+        insertCursor.run(
+          asString(row["name"], "name"),
+          eventId,
+          asString(row["updated_at"], "updated_at"),
+        );
+      }
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.db.exec("PRAGMA foreign_keys = ON");
+    }
   }
 
   async close(): Promise<void> {
@@ -241,8 +488,8 @@ export class SqliteHubDatabase implements HubDatabase {
         .prepare(
           `INSERT INTO canonical_events (
              event_id, session_id, parent_session_id, ts, actor, kind,
-             payload_json, node_id, host_os, project_id, git_head, generation
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             payload_json, node_id, host_os, project_id, git_head
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           event.event_id,
@@ -256,7 +503,6 @@ export class SqliteHubDatabase implements HubDatabase {
           event.meta.host_os,
           event.meta.project_id,
           event.meta.git_head,
-          event.meta.generation,
         );
     } catch (error) {
       if (isConstraintError(error)) {
@@ -270,7 +516,7 @@ export class SqliteHubDatabase implements HubDatabase {
     const row = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
-                payload_json, node_id, host_os, project_id, git_head, generation
+                payload_json, node_id, host_os, project_id, git_head
          FROM canonical_events WHERE event_id = ?`,
       )
       .get(eventId);
@@ -340,7 +586,7 @@ export class SqliteHubDatabase implements HubDatabase {
     const rows = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
-                payload_json, node_id, host_os, project_id, git_head, generation
+                payload_json, node_id, host_os, project_id, git_head
          FROM canonical_events
          ${where}
          ORDER BY seq ${backwards ? "DESC" : "ASC"}
@@ -377,7 +623,7 @@ export class SqliteHubDatabase implements HubDatabase {
     const rows = this.db
       .prepare(
         `SELECT seq, event_id, session_id, parent_session_id, ts, actor, kind,
-                payload_json, node_id, host_os, project_id, git_head, generation
+                payload_json, node_id, host_os, project_id, git_head
          FROM canonical_events
          WHERE ${conditions.join(" AND ")}
          ORDER BY seq DESC
@@ -388,224 +634,120 @@ export class SqliteHubDatabase implements HubDatabase {
     return rows.map((row) => this.toEvent(row));
   }
 
-  async listSessions(query: SessionListQuery = {}): Promise<SessionSummary[]> {
+  async listSessions(): Promise<SessionSummary[]> {
     const rows = this.db
       .prepare(
-        `WITH latest AS (
-           SELECT session_id, MAX(seq) AS seq
-           FROM canonical_events
-           GROUP BY session_id
-         )
-         SELECT e.session_id, e.parent_session_id, e.node_id, e.ts,
-                (
-                  SELECT p.project_id
-                  FROM canonical_events p
-                  WHERE p.session_id = e.session_id AND p.project_id IS NOT NULL
-                  ORDER BY p.seq DESC
-                  LIMIT 1
-                ) AS project_id,
-                (
-                  SELECT json_extract(m.payload_json, '$.harness')
-                  FROM canonical_events m
-                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                  ORDER BY m.seq DESC
-                  LIMIT 1
-                ) AS harness,
-                (
-                  SELECT json_extract(m.payload_json, '$.cwd')
-                  FROM canonical_events m
-                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                  ORDER BY m.seq DESC
-                  LIMIT 1
-                ) AS cwd,
+        `SELECT s.session_id, s.project_id, s.node_id, s.cwd,
                 COALESCE(
-                  (
-                    SELECT json_extract(m.payload_json, '$.title')
-                    FROM canonical_events m
-                    WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                    ORDER BY m.seq DESC
-                    LIMIT 1
-                  ),
+                  s.title,
                   (
                     SELECT json_extract(q.payload_json, '$.text')
                     FROM canonical_events q
-                    WHERE q.session_id = e.session_id
+                    WHERE q.session_id = s.session_id
                       AND q.actor = 'user'
                       AND q.kind = 'user_message'
                     ORDER BY q.seq ASC
                     LIMIT 1
                   )
-                ) AS title
-         FROM canonical_events e
-         JOIN latest l ON l.seq = e.seq
-         ORDER BY e.seq DESC`,
+                ) AS title,
+                s.created_at,
+                COALESCE(
+                  (
+                    SELECT e.ts FROM canonical_events e
+                    WHERE e.session_id = s.session_id
+                    ORDER BY e.seq DESC
+                    LIMIT 1
+                  ),
+                  s.created_at
+                ) AS updated_at
+         FROM sessions s
+         ORDER BY updated_at DESC, s.session_id DESC`,
       )
       .all();
 
-    const summaries: SessionSummary[] = rows.map((row) => ({
+    return rows.map((row): SessionSummary => ({
       session_id: asString(row["session_id"], "session_id"),
-      parent_session_id: asNullableString(
-        row["parent_session_id"],
-        "parent_session_id",
-      ),
+      parent_session_id: null,
       project_id: asNullableString(row["project_id"], "project_id"),
       node_id: asString(row["node_id"], "node_id"),
-      harness: (asNullableString(row["harness"], "harness") ?? "pi") as SessionSummary["harness"],
       status: "idle",
-      updated_at: asString(row["ts"], "ts"),
+      updated_at: asString(row["updated_at"], "updated_at"),
       cwd: asNullableString(row["cwd"], "cwd"),
       title: asNullableString(row["title"], "title"),
     }));
-
-    return filterSessionSummaries(summaries, query);
   }
 
-  async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
+  async getSession(sessionId: string): Promise<SessionRecord | null> {
     const row = this.db
       .prepare(
-        `SELECT session_id, node_id, host_os, generation, active,
-                updated_at, released_at
-         FROM session_owners WHERE session_id = ?`,
+        `SELECT session_id, node_id, project_id, cwd, title, created_at
+         FROM sessions WHERE session_id = ?`,
       )
       .get(sessionId);
-    return row === undefined ? null : toSessionOwner(row);
+    return row === undefined ? null : toSessionRecord(row);
   }
 
-  async bindSessionOwner(
-    sessionId: string,
-    nodeId: string,
-    hostOs: HostOs,
-    updatedAt: string,
-  ): Promise<SessionOwnerRecord> {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const current = this.db
-        .prepare(
-          `SELECT session_id, node_id, host_os, generation, active,
-                  updated_at, released_at
-           FROM session_owners WHERE session_id = ?`,
-        )
-        .get(sessionId);
-      if (current !== undefined) {
-        const owner = toSessionOwner(current);
-        if (owner.node_id !== nodeId || owner.generation !== 1 || !owner.active) {
-          throw new SessionGenerationConflictError(
-            sessionId,
-            1,
-            owner.generation,
-          );
-        }
-        this.db.exec("COMMIT");
-        return owner;
-      }
-
-      this.db
-        .prepare(
-          `INSERT INTO session_owners (
-             session_id, node_id, host_os, generation, active, updated_at, released_at
-           ) VALUES (?, ?, ?, 1, 1, ?, NULL)`,
-        )
-        .run(sessionId, nodeId, hostOs, updatedAt);
-      this.db.exec("COMMIT");
-      return {
-        session_id: sessionId,
-        node_id: nodeId,
-        host_os: hostOs,
-        generation: 1,
-        active: true,
-        updated_at: updatedAt,
-        released_at: null,
-      };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
-  async claimSessionOwner(
-    sessionId: string,
-    nodeId: string,
-    hostOs: HostOs,
-    expectedGeneration: number,
-    updatedAt: string,
-  ): Promise<SessionOwnerRecord> {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const current = this.db
-        .prepare(
-          `SELECT session_id, node_id, host_os, generation, active,
-                  updated_at, released_at
-           FROM session_owners WHERE session_id = ?`,
-        )
-        .get(sessionId);
-      if (current === undefined) {
-        if (expectedGeneration !== 0) {
-          throw new SessionGenerationConflictError(
-            sessionId,
-            expectedGeneration,
-            0,
-          );
-        }
-        this.db
-          .prepare(
-            `INSERT INTO session_owners (
-               session_id, node_id, host_os, generation, active, updated_at, released_at
-             ) VALUES (?, ?, ?, 1, 1, ?, NULL)`,
-          )
-          .run(sessionId, nodeId, hostOs, updatedAt);
-        this.db.exec("COMMIT");
-        return {
-          session_id: sessionId,
-          node_id: nodeId,
-          host_os: hostOs,
-          generation: 1,
-          active: true,
-          updated_at: updatedAt,
-          released_at: null,
-        };
-      }
-
-      const owner = toSessionOwner(current);
-      if (owner.generation !== expectedGeneration) {
-        throw new SessionGenerationConflictError(
-          sessionId,
-          expectedGeneration,
-          owner.generation,
-        );
-      }
-      const generation = owner.generation + 1;
-      this.db
-        .prepare(
-          `UPDATE session_owners
-           SET node_id = ?, host_os = ?, generation = ?, active = 1,
-               updated_at = ?, released_at = NULL
-           WHERE session_id = ?`,
-        )
-        .run(nodeId, hostOs, generation, updatedAt, sessionId);
-      this.db.exec("COMMIT");
-      return {
-        session_id: sessionId,
-        node_id: nodeId,
-        host_os: hostOs,
-        generation,
-        active: true,
-        updated_at: updatedAt,
-        released_at: null,
-      };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
-  async releaseSessionOwner(sessionId: string, nodeId: string): Promise<void> {
+  async ensureSession(input: NewSessionRecord): Promise<SessionRecord> {
     this.db
       .prepare(
-        `UPDATE session_owners
-         SET active = 0, released_at = ?, updated_at = ?
-         WHERE session_id = ? AND node_id = ?`,
+        `INSERT OR IGNORE INTO sessions (
+           session_id, node_id, project_id, cwd, title, created_at
+         ) VALUES (?, ?, ?, ?, NULL, ?)`,
       )
-      .run(nowRfc3339(), nowRfc3339(), sessionId, nodeId);
+      .run(
+        input.session_id,
+        input.node_id,
+        input.project_id,
+        input.cwd,
+        input.created_at,
+      );
+    const session = await this.getSession(input.session_id);
+    if (session === null) {
+      throw new Error(`Session ${input.session_id} was not created`);
+    }
+    return session;
+  }
+
+  async setSessionTitle(
+    sessionId: string,
+    title: string,
+  ): Promise<SessionRecord> {
+    const result = this.db
+      .prepare("UPDATE sessions SET title = ? WHERE session_id = ?")
+      .run(title, sessionId);
+    if (result.changes === 0) {
+      throw new SessionNotFoundError(sessionId);
+    }
+    const session = await this.getSession(sessionId);
+    if (session === null) {
+      throw new SessionNotFoundError(sessionId);
+    }
+    return session;
+  }
+
+  async appendMemoryRun(payload: MemoryRunPayload): Promise<MemoryRunRecord> {
+    const parsed = parseMemoryRunPayload(payload);
+    const result = this.db
+      .prepare("INSERT INTO memory_runs (run_id, payload_json) VALUES (?, ?)")
+      .run(parsed.run_id, JSON.stringify(parsed));
+    return { seq: Number(result.lastInsertRowid), ...parsed };
+  }
+
+  async getMemoryRun(runId: string): Promise<MemoryRunRecord | null> {
+    const row = this.db
+      .prepare("SELECT seq, payload_json FROM memory_runs WHERE run_id = ?")
+      .get(runId);
+    return row === undefined ? null : this.toMemoryRun(row);
+  }
+
+  async listMemoryRuns(limit: number): Promise<MemoryRunRecord[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT seq, payload_json FROM memory_runs
+         ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(limit);
+    return rows.map((row) => this.toMemoryRun(row));
   }
 
   async createProject(input: CreateProjectRecord): Promise<Project> {
@@ -852,8 +994,23 @@ export class SqliteHubDatabase implements HubDatabase {
         host_os: asString(row["host_os"], "host_os"),
         project_id: asNullableString(row["project_id"], "project_id"),
         git_head: asNullableString(row["git_head"], "git_head"),
-        generation: asNumber(row["generation"], "generation"),
       },
+      seq: asNumber(row["seq"], "seq"),
+    });
+  }
+
+  private toMemoryRun(row: Record<string, unknown>): MemoryRunRecord {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(asString(row["payload_json"], "payload_json"));
+    } catch (error) {
+      throw new Error(
+        `Memory run ${String(row["run_id"])} has invalid payload JSON`,
+        { cause: error },
+      );
+    }
+    return parseMemoryRunRecord({
+      ...(payload as Record<string, unknown>),
       seq: asNumber(row["seq"], "seq"),
     });
   }
@@ -895,15 +1052,14 @@ function validateCursorName(name: string): void {
   }
 }
 
-function toSessionOwner(row: Record<string, unknown>): SessionOwnerRecord {
+function toSessionRecord(row: Record<string, unknown>): SessionRecord {
   return {
     session_id: asString(row["session_id"], "session_id"),
     node_id: asString(row["node_id"], "node_id"),
-    host_os: asString(row["host_os"], "host_os") as HostOs,
-    generation: asNumber(row["generation"], "generation"),
-    active: asNumber(row["active"], "active") === 1,
-    updated_at: asString(row["updated_at"], "updated_at"),
-    released_at: asNullableString(row["released_at"], "released_at"),
+    project_id: asNullableString(row["project_id"], "project_id"),
+    cwd: asNullableString(row["cwd"], "cwd"),
+    title: asNullableString(row["title"], "title"),
+    created_at: asString(row["created_at"], "created_at"),
   };
 }
 

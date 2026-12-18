@@ -68,9 +68,6 @@ export const HUB_ERROR_CODES = {
   alreadySubscribed: -32017,
   duplicateEvent: -32018,
   projectPathUnavailable: -32019,
-  sessionGenerationConflict: -32020,
-  sessionOwnerOnline: -32021,
-  staleSessionGeneration: -32022,
   hubError: -32000,
 } as const;
 

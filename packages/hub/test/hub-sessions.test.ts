@@ -22,7 +22,6 @@ describe("Hub session listing", () => {
           expect.objectContaining({
             session_id: "session-1",
             status: "idle",
-            harness: "pi",
           }),
         ]);
 
@@ -101,7 +100,7 @@ describe("Hub session listing", () => {
     });
   }, 30_000);
 
-  it("includes node-registered sessions before their first event", async () => {
+  it("keeps a created session in its owning node before its first event", async () => {
     await withTempDir(async (directory) => {
       const database = new SqliteHubDatabase(":memory:");
       const hub = await Hub.open({
@@ -110,13 +109,12 @@ describe("Hub session listing", () => {
       });
 
       try {
-        hub.nodes.register({
+        await hub.registerSession({
+          session_id: "session-new",
           node_id: "node-a",
-          host_os: "linux",
-          projects: [{ project_id: "p1", local_path: "/work" }],
-          sessions: [
-            { session_id: "session-new", project_id: "p1", harness: "pi" },
-          ],
+          project_id: "p1",
+          cwd: "/work",
+          created_at: "2026-01-01T00:00:00.000Z",
         });
 
         expect(await hub.listSessions()).toEqual([
@@ -124,7 +122,6 @@ describe("Hub session listing", () => {
             session_id: "session-new",
             node_id: "node-a",
             project_id: "p1",
-            harness: "pi",
             status: "idle",
           }),
         ]);
@@ -142,4 +139,40 @@ describe("Hub session listing", () => {
       }
     });
   });
+  it("keeps a title on the session itself without authoring another canonical event", async () => {
+    await withTempDir(async (directory) => {
+      const database = new SqliteHubDatabase(":memory:");
+      const hub = await Hub.open({
+        database,
+        blobs: new LocalFsBlobStore(join(directory, "blobs")),
+      });
+      try {
+        await hub.appendEvent(
+          makeEvent({
+            session_id: "session-title",
+            ts: timestamp(0),
+            kind: "session_meta",
+            actor: "system",
+            payload: { cwd: "/work" },
+          }),
+        );
+        const before = await hub.readEvents({ session_id: "session-title" });
+        await hub.setSessionTitle("session-title", "A chosen name");
+        expect(await hub.listSessions()).toEqual([
+          expect.objectContaining({
+            session_id: "session-title",
+            title: "A chosen name",
+            cwd: "/work",
+          }),
+        ]);
+        const after = await hub.readEvents({ session_id: "session-title" });
+        expect(after.map((event) => event.event_id)).toEqual(
+          before.map((event) => event.event_id),
+        );
+      } finally {
+        await hub.close();
+      }
+    });
+  });
+
 });

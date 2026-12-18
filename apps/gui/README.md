@@ -23,8 +23,11 @@ there is no ACP subprocess layer.
   Everything pressable shows the pointing hand.
 - Session screens: `チャット` and `軌跡`. The header holds the title, the state and
   where the session runs; ⋯ copies the session id, opens its node on the ops
-  screen, or closes the session. An idle session resumes on send; when the Hub
-  cannot tell which node should run it, the composer offers the online nodes.
+  screen, or closes the session. An idle session resumes on send on its owning
+  node. If the Hub cannot run it, the composer shows the error; the GUI never
+  offers another node. A session belongs to the node that created it for
+  its whole life. A GUI can view and operate a session on its node from another
+  machine through the Hub.
   - The chat is a 760-point reading column with a drag rail on each edge (it
     narrows with a window too small for it; the composer and the line under it
     share its edges): the
@@ -39,10 +42,11 @@ there is no ACP subprocess layer.
     ribbon's axis and every row's right column count only the time turns ran,
     so a session resumed a day later still fits one ribbon; the date and time
     of a record are in the inspector. Long blocks there open with すべて表示.
-- 運用 (a place, not a tab): node epochs, revisions and start-up probes, the
-  writer lock and fencing generation of running sessions, the Memory each scope
-  holds with its units and retirements, and Memory Runner's runs with their cursor.
-  Everything there is read-only, and the inspector follows the row you select.
+- 運用 (a place, not a tab): node epochs and start-up probes, the Memory each
+  scope holds with its units and retirements, and Memory Runner's runs with
+  their cursor. The applied changes of the selected run are read from Memory's
+  own patch history. Everything there is read-only, and the inspector follows
+  the row you select.
 - Composer: `sessions.prompt` while idle, `sessions.steer` while a turn is
   running, `sessions.cancel` via the Stop button. Enter sends, Shift+Enter adds
   a newline, and IME composition is respected.
@@ -84,7 +88,7 @@ there is no ACP subprocess layer.
   project later via `session_set_workspace`), an existing project, or a path —
   and the first message creates the session and goes out as its first turn.
 - Closed sessions are read-only in this version.
-- A guard or observer setting change restarts the local node; when sessions are
+- A guard or Session Monitor setting change restarts the local node; when sessions are
   running on it, the dialog says how many and asks before it kills them.
 - `needs_human` is both said and delivered: an OS notification (Windows toast,
   macOS notification) when the window is not in front, and a click brings that
@@ -99,18 +103,17 @@ there is no ACP subprocess layer.
 
 Precedence:
 
-1. CLI: `--hub-url`, `--token`, `--session`, `--show-silent`,
+1. CLI: `--hub-url`, `--token`, `--session`,
    `--no-connect`, `--minimized`, `--no-local-node`, `--node-token`,
    `--node-id`, `--repo-root`, `--node-bin`
 2. Environment: `PI_NEST_HUB_URL`, `PI_NEST_UI_TOKEN`,
-   `PI_NEST_SHOW_SILENT`, `PI_NEST_NO_CONNECT`, `PI_NEST_NO_LOCAL_NODE`,
+   `PI_NEST_NO_CONNECT`, `PI_NEST_NO_LOCAL_NODE`,
    `PI_NEST_NODE_TOKEN`,
    `PI_NEST_NODE_ID`, `PI_NEST_REPO_ROOT`, `PI_NEST_NODE_BIN`,
    `PI_NEST_NODE_STATE_DIR`, `PI_NEST_LOG_DIR`
 3. `~/.pi-nest/runtime-env.json` (`hubUrl` / `hub_url` / `PI_NEST_HUB_URL`,
    `tokens.ui`, `tokens.node`, `token`, `session_id`, `nodeId`,
-   `observerMode`, `observerGateModel`, `observerModel`, `guardMode`,
-   `guardAllow`,
+   `approvalMode`, `guardMode`, `guardAllow`,
    `nodeStateDir`, `repoRoot`, `nodeBin`, `agentDir`).
    If no URL is present, a numeric `port` becomes
    `http://127.0.0.1:<port>`:
@@ -123,8 +126,7 @@ Precedence:
        "ui": "<hub:ui token>",
        "node": "<hub:node token>"
      },
-     "nodeId": "<node_id bound to the node token>",
-     "observerMode": "shadow"
+     "nodeId": "<node_id bound to the node token>"
    }
    ```
    `nodeId` is required when the node token carries a `node_id` binding and the
@@ -133,9 +135,10 @@ Precedence:
    safest default but is no longer the only source. A `ws_url` left by an older
    build is ignored: both endpoints derive from the Hub URL.
 4. The settings dialog (⚙ in the sidebar footer): `%APPDATA%\PiNest\gui-config.json`
-   holds the URL, the last session, whether to run the local node, the observer
-   mode and model, step folding, the silent display, and notifications with or
-   without sound; a field the file lacks takes its default. The token goes to the
+   holds the URL, the last session, whether to run the local node, Session
+   Monitor settings, step folding, and notifications with or without sound; a
+   field the file lacks takes its default. Removed settings from older files
+   are dropped on the next save. The token goes to the
    OS credential store (`rune::Credentials`, service `dev.pinest.gui`). The
    dialog says which source each connection value came from, since a higher
    source wins over what it saves. A file that is not that shape is ignored with
@@ -235,14 +238,14 @@ window forward.
 
 The window uses Rune's `keep_running()` and `release_gpu_when_closed()`:
 closing it hides the window and releases the GPU while the Hub connection and
-local node keep running. The tray menu is `開く / ローカル pi-node 状態 /
-ローカル pi-node を再起動 / 完全終了`; left click reopens the window.
+local node keep running. The tray menu is `開く / ローカルノード: <状態> /
+ローカルノードを再起動 / 完全終了`; left click reopens the window.
 
 If the tray cannot be created, the window stays visible and close really quits;
 `--minimized` also falls back to a visible window. This is deliberate: a
 keep-running process without a tray would be unreachable.
 
-A normal launch starts `node <repo>/packages/pi-node/dist/main.js` unless
+A normal launch starts `node <repo>/packages/node/dist/main.js` unless
 `--no-local-node` / `PI_NEST_NO_LOCAL_NODE` is set or the settings dialog turned
 it off. The GUI:
 
@@ -252,14 +255,10 @@ it off. The GUI:
   A bound token is resolved through `GET /api/nodes/identity`; a Hub without
   that endpoint still requires the config to name the bound `node_id`.
 - Passes `PI_NEST_HUB_URL`, `PI_NEST_HUB_TOKEN`,
-  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, the observer mode and
-  models (the settings dialog's, else runtime-env `observerMode` /
-  `observerGateModel` / `observerModel`) as `PI_NEST_NODE_OBSERVER_MODE` /
-  `PI_NEST_NODE_OBSERVER_GATE_MODEL` / `PI_NEST_NODE_OBSERVER_MODEL`, and the
-  guard policy (runtime-env `guardMode` / `guardAllow`, editable in the settings
-  dialog) as `PI_NEST_NODE_GUARD_MODE` / `PI_NEST_NODE_GUARD_ALLOW`. Other
-  `PI_NEST_NODE_*` variables are inherited. An empty gate model turns the
-  observer off, so the settings dialog shows it as required for the observer.
+  `PI_NEST_NODE_ID`, optional `PI_NEST_NODE_STATE_DIR`, the approval policy, and
+  the Session Monitor endpoint, model and key when it is enabled. Other
+  `PI_NEST_NODE_*` variables are inherited. Session Monitor is disabled unless
+  all connection fields are present.
 - Starts the child with `CREATE_NO_WINDOW` and immediately assigns it to a
   Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the job
   cannot be created or assigned, the child is killed and the local node does not
@@ -284,7 +283,7 @@ killed from Task Manager.
 
 `--snap`, `--tree`, `--script`, `--video`, `--list-scenes`, `--scene` and
 `--no-connect` are verification runs: no single-instance pipe, no tray and no
-local `pi-node`. `--minimized` is ignored there so a verification window stays
+local node. `--minimized` is ignored there so a verification window stays
 visible. `--scene` / `--no-connect` also skip the Hub connection;
 `--realtime --session` may still connect for the live smoke test.
 
@@ -307,8 +306,9 @@ cargo run --release --features visual-testing -- `
 ```
 
 Scenes: `empty`, `settings`, `settings-models`, `settings-auth`,
-`settings-voice`, `settings-voice-cloud`, `voice`, `mixed`, `new-session`,
-`conversation`, `commands`, `proxy`, `needs-human`, `streaming`, `closed`,
+`settings-voice`, `settings-voice-cloud`, `settings-session-monitor`,
+`settings-session-monitor-error`, `voice`, `mixed`, `new-session`,
+`conversation`, `commands`, `monitor`, `needs-human`, `streaming`, `closed`,
 `long`, `trajectory`, `ops`, `ops-memory`, `ops-memory-runner`, `inbox-many`, `design`,
 `stress`, `model-picker`. `stress` puts every string at the length that breaks a
 layout (titles, names, a model id, errors, attachments, a guard reason);
@@ -353,9 +353,9 @@ cargo test
 
 `tests/visual.rs` runs the real binary for every scene. Set
 `PINEST_SKIP_VISUAL=1` only on a machine without a D3D12/WARP adapter. Unit
-tests cover event parsing, tool-result merging, title derivation, live overlay
-replacement, Proxy steer merging, offloaded-entry resolution, endpoint
-normalization, runtime-env token/node mapping, run-mode guards, node backoff,
+tests cover event parsing, tool-result merging, Hub-supplied titles, current
+stream notifications, Session Monitor notes, Memory Runner run changes,
+endpoint normalization, runtime-env token/node mapping, run-mode guards, node backoff,
 the tray menu, and voice input (catalog, WAV, resampling, multipart, download
 hashing). `tests/local_node_guard.rs` runs a headless scene with a
 temporary node log and asserts the local supervisor never creates it.
@@ -409,18 +409,17 @@ here and there.
   start in 500-event pages; the UI keeps subscriptions for visited sessions
   until the WebSocket closes. A very long session costs a full history read.
 - There is no node/session/turn push. Nodes and sessions are polled (3 s / 10 s).
-- There is no session-resume operation in the internal protocol yet; a session
-  whose node is offline cannot be resumed from the GUI.
+- A session never moves between nodes. Its owning node can reopen it from its
+  saved Pi session state; if that node is offline, any GUI can still read the
+  history but cannot run the session.
 - Offloaded entry blobs are fetched one HTTP GET per entry after a session's
   last history page, so a long session still reads the whole history first.
-- Images/attachments are not part of the v1 composer.
 - `sessions.list` is limited to 1000 sessions and has no pagination.
-- `SessionSummary.title` is normally null; the sidebar derives a title from the
-  first user entry (or the cwd basename / session id).
+- The Hub supplies the session title: an explicit name, otherwise the first
+  user message, otherwise the GUI shows the workspace basename or session id.
 - The local node stop path is intentionally forceful (`TerminateJobObject`).
-  `pi-node`'s SIGINT/SIGTERM handlers are not delivered by that call, so a GUI
-  quit may not record a final `session_end`; the Job Object guarantee is the
-  priority. A graceful IPC shutdown would need a `packages/pi-node` change.
+  In-flight work is not awaited during that shutdown; the Job Object guarantee
+  that the child exits is the priority.
 - The macOS build is the same code with Rune's AppKit backend; a needs_human
   notification needs the `.app` bundle (macOS reads the identity from
   Info.plist), so notification permission and the `pinest://` click come from

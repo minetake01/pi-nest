@@ -1,20 +1,24 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   HubHttpClient,
   PROTOCOL_METHODS,
+  THINKING_LEVELS,
   memoryScopesForProject,
   newUuidv7,
   parseNodeSetDefaultsParams,
+  parseSessionMetaPayload,
   splitModelReference,
   type MemoryUnit,
   type NodeRuntimeConfig,
   type PromptBlock,
+  type SessionConfigOption,
+  type ThinkingLevel,
 } from "@pi-nest/shared";
 import {
   BlobMemoryProvider,
   formatGlobalMemoryMarkdown,
 } from "@pi-nest/memory";
-import { MemoryRecallObserver } from "@pi-nest/observer";
 import { ApprovalGate } from "./approval-gate.js";
 import { SessionBinding } from "./binding.js";
 import { deriveWsUrl, type NodeConfig } from "./config.js";
@@ -32,8 +36,9 @@ import { SessionMonitor } from "./session-monitor.js";
 import type { MonitorToolUse } from "./session-monitor-model.js";
 import { readWorkspaceSnapshot } from "./workspace-read.js";
 import { NodeTransport } from "./ws-client.js";
+import { NODE_HEARTBEAT_INTERVAL_MS } from "./defaults.js";
 
-/** Global Memory enters Pi's system prompt; no harness file is written. */
+/** Global Memory enters Pi's system prompt; no agent instruction file is written. */
 export function systemPromptForGlobalMemory(
   units: readonly MemoryUnit[],
 ): string[] | undefined {
@@ -48,7 +53,6 @@ interface LiveSession {
   binding: SessionBinding;
   handle: PiSessionHandle;
   recorder: EventRecorder;
-  observer: MemoryRecallObserver;
   monitor: SessionMonitor | null;
   monitorTurnId: number | null;
   turnThought: string;
@@ -68,7 +72,7 @@ export interface NodeRuntimeOptions {
  * PiNest Node runtime. Connects outbound to the Hub via PiNest's internal
  * protocol, drives the in-process Pi runtime, records normalized canonical
  * events, gates Pi tool permission requests, injects Global Memory into Pi's
- * system prompt, and runs the memory-recall Observer.
+ * system prompt, and runs the configured Session Monitor.
  */
 export class NodeRuntime {
   readonly config: NodeConfig;
@@ -80,17 +84,23 @@ export class NodeRuntime {
   private readonly gate: ApprovalGate;
   private readonly transport: NodeTransport;
   private readonly sessions = new Map<string, LiveSession>();
+  private readonly sessionOptionsDir: string;
   private readonly logger: (message: string) => void;
 
   constructor(options: NodeRuntimeOptions) {
     this.config = options.config;
+    this.sessionOptionsDir = join(this.config.stateDir, "session-options");
     this.logger = options.logger ?? ((m) => console.info(m));
     this.client = new HubHttpClient({
       baseUrl: this.config.hubUrl,
       token: this.config.hubToken,
     });
     this.pi =
-      options.pi ?? new PiRuntime({ agentDir: this.config.agentDir });
+      options.pi ??
+      new PiRuntime({
+        agentDir: this.config.agentDir,
+        sessionsDir: join(this.config.stateDir, "pi-sessions"),
+      });
 
     this.projects = new ProjectResolver({
       client: this.client,
@@ -123,20 +133,12 @@ export class NodeRuntime {
       token: this.config.hubToken,
       nodeId: this.config.nodeId,
       hostOs: this.config.hostOs,
-      heartbeatIntervalMs: 15_000,
+      heartbeatIntervalMs: NODE_HEARTBEAT_INTERVAL_MS,
       nextEpoch: () => this.identity?.nextEpoch() ?? 1,
       onRegistered: (epoch) => {
         this.client.setNodeEpoch(epoch);
       },
       getProjects: async () => this.projects.knownProjects(),
-      getHarnesses: async () => [await this.pi.inspect()],
-      getSessions: async () =>
-        [...this.sessions.values()].map((s) => ({
-          session_id: s.sessionId,
-          project_id: s.binding.projectId,
-          harness: "pi",
-          generation: 1,
-        })),
       getConfig: () => this.runtimeConfig(),
       onRequest: (method, params) => this.handleHubRequest(method, params),
       logger: this.logger,
@@ -146,8 +148,6 @@ export class NodeRuntime {
   runtimeConfig(): NodeRuntimeConfig {
     return {
       approval_mode: this.config.approvalMode,
-      observer_mode: this.config.observerMode,
-      observer_model: this.config.observerModel,
       guard_allow: [...this.config.guardAllow],
     };
   }
@@ -185,23 +185,6 @@ export class NodeRuntime {
     params: Record<string, unknown>,
   ): Promise<unknown> {
     switch (method) {
-      case PROTOCOL_METHODS.agentHarnessesInspect: {
-        return { node_id: this.config.nodeId, harnesses: [await this.pi.inspect()] };
-      }
-
-      case PROTOCOL_METHODS.agentAuthLogin: {
-        const res = await this.pi.login({
-          ...(typeof params["api_key"] === "string"
-            ? { api_key: params["api_key"] }
-            : {}),
-          ...(typeof params["provider"] === "string"
-            ? { provider: params["provider"] }
-            : {}),
-        });
-        await this.transport.reportStatus([await this.pi.inspect()], this.runtimeConfig());
-        return res;
-      }
-
       case PROTOCOL_METHODS.agentNodeModels: {
         return await this.pi.nodeModels();
       }
@@ -222,12 +205,6 @@ export class NodeRuntime {
       }
 
       case PROTOCOL_METHODS.agentSessionCreate: {
-        const requestedHarness = params["harness"];
-        if (requestedHarness !== undefined && requestedHarness !== "pi") {
-          throw new Error(
-            `PiNest is Pi-only; unsupported harness: ${String(requestedHarness)}`,
-          );
-        }
         const sessionId = newUuidv7();
         const cwd =
           typeof params["cwd"] === "string" && params["cwd"].length > 0
@@ -240,169 +217,32 @@ export class NodeRuntime {
             : typeof params["cwd"] === "string"
               ? (await this.projects.resolve(cwd)).projectId
               : null;
-
-        const git = await readGitInfo(cwd);
-        const binding = new SessionBinding({
+        const live = await this.createLiveSession({
+          sessionId,
           cwd,
           projectId: resolvedProject,
-          git,
-          bound: resolvedProject !== null,
-        });
-        const recorder = new EventRecorder({
-          writer: this.client,
-          blobs: this.client,
-          sessionId,
-          nodeId: this.config.nodeId,
-          hostOs: this.config.hostOs,
-          binding,
-          generation: 1,
-        });
-
-        const memory = new BlobMemoryProvider({
-          reader: this.client,
-          blobs: this.client,
-          projectId: () => binding.projectId,
-          readScopes: memoryScopesForProject(binding.projectId),
-        });
-        const observer = new MemoryRecallObserver({
-          mode: this.config.observerMode,
-          memory,
-          reader: this.client,
-        });
-
-        let appendSystemPrompt: string[] | undefined;
-        try {
-          const globalCore = await memory.getGlobalCore();
-          appendSystemPrompt = systemPromptForGlobalMemory(globalCore);
-        } catch (error) {
-          this.logger(
-            `[node] global memory load skipped: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-
-        let liveRef: LiveSession | null = null;
-
-        const handle = await this.pi.spawnSession({
-          cwd,
-          sessionId,
           ...(typeof params["model"] === "string"
             ? { model: params["model"] }
             : {}),
-          mcpServers: [this.mcpServerFor(binding.projectId)],
-          ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt }),
-          onUpdate: (ev) => {
-            if (liveRef !== null) {
-              this.handleAgentUpdate(liveRef, ev);
-            }
-          },
-          onPermissionRequest: (req) => this.gate.handle(sessionId, req),
-          logger: this.logger,
+          resume: false,
         });
-
-        liveRef = {
-          sessionId,
-          cwd,
-          binding,
-          handle,
-          recorder,
-          observer,
-          monitor: null,
-          monitorTurnId: null,
-          turnThought: "",
-          turnTools: [],
-          thoughtBuf: "",
-          textBuf: "",
-          running: false,
-        };
-        const liveSession: LiveSession = liveRef;
-        this.sessions.set(sessionId, liveSession);
-        if (this.config.sessionMonitor !== null) {
-          const monitorConfig = this.config.sessionMonitor;
-          liveSession.monitor = new SessionMonitor({
-            config: monitorConfig,
-            memory,
-            readProjectId: () => liveSession.binding.projectId,
-            readTurn: () => ({
-              thought: liveSession.turnThought,
-              tools: [...liveSession.turnTools],
-            }),
-            readWorkspace: () =>
-              readWorkspaceSnapshot(liveSession.cwd, liveSession.binding.git),
-            deliver: async (delivery) => {
-              if (
-                !liveSession.running ||
-                liveSession.monitorTurnId !== delivery.turn_id
-              ) {
-                return false;
-              }
-              const result = await liveSession.handle
-                .steer(delivery.content)
-                .catch(() => ({
-                  accepted: false,
-                  delivered: "unsupported" as const,
-                }));
-              if (!result.accepted) return false;
-              if (
-                !liveSession.running ||
-                liveSession.monitorTurnId !== delivery.turn_id
-              ) {
-                return false;
-              }
-              await liveSession.recorder.recordObserverNote({
-                mode: "active",
-                delivered: "steer",
-                content: delivery.content,
-                unit_ids: delivery.unit_ids,
-                evidence: delivery.evidence,
-                ...(delivery.target_event_id === undefined
-                  ? {}
-                  : { target_event_id: delivery.target_event_id }),
-                duration_ms: delivery.duration_ms,
-                session_monitor: {
-                  phase: delivery.phase,
-                  model_type: delivery.model_type,
-                  model: delivery.model,
-                  ...(delivery.confidence === undefined
-                    ? {}
-                    : { confidence: delivery.confidence }),
-                },
-              });
-              return true;
-            },
-            logger: this.logger,
-          });
-        }
-
-        await recorder.recordSessionMeta({
-          cwd,
-          title: null,
-          harness: "pi",
-          model:
-            handle.configOptions.find((o) => o.category === "model")
-              ?.current_value ?? null,
-          git_branch: git.branch,
-          generation: 1,
-        });
-
         return {
           session_id: sessionId,
-          harness: "pi",
-          project_id: binding.projectId,
+          project_id: resolvedProject,
           cwd,
-          config_options: handle.configOptions,
-          available_commands: handle.availableCommands,
+          config_options: live.handle.configOptions,
+          available_commands: live.handle.availableCommands,
         };
       }
 
       case PROTOCOL_METHODS.agentSessionPrompt: {
         const sessionId = String(params["session_id"]);
         const blocks = params["blocks"] as PromptBlock[];
-        const live = this.requireSession(sessionId);
+        const live = await this.ensureLiveSession(sessionId);
         if (live.running) {
           throw new Error(`Session ${sessionId} already has a running turn`);
         }
         live.running = true;
-        live.observer.resetTurnBudget();
         live.turnThought = "";
         live.turnTools = [];
         live.monitorTurnId = null;
@@ -411,10 +251,7 @@ export class NodeRuntime {
           .filter((b) => b.type === "text")
           .map((b) => b.text ?? "")
           .join("\n");
-        const userEvent = await live.recorder.recordUserMessage({
-          text: userText,
-          source: "user",
-        });
+        const userEvent = await live.recorder.recordUserMessage({ text: userText });
 
         try {
           // Start Pi's turn before arming the monitor: an immediate initial
@@ -439,17 +276,17 @@ export class NodeRuntime {
       case PROTOCOL_METHODS.agentSessionSteer: {
         const sessionId = String(params["session_id"]);
         const text = String(params["text"]);
-        const live = this.requireSession(sessionId);
+        const live = await this.ensureLiveSession(sessionId);
         const res = await live.handle.steer(text);
         if (res.accepted) {
-          await live.recorder.recordUserMessage({ text, source: "user" });
+          await live.recorder.recordUserMessage({ text });
         }
         return res;
       }
 
       case PROTOCOL_METHODS.agentSessionCancel: {
         const sessionId = String(params["session_id"]);
-        const live = this.requireSession(sessionId);
+        const live = await this.ensureLiveSession(sessionId);
         this.gate.cancelSession(sessionId);
         await live.handle.cancel();
         return { ok: true };
@@ -459,11 +296,12 @@ export class NodeRuntime {
         const sessionId = String(params["session_id"]);
         const configId = String(params["config_id"]);
         const value = String(params["value"]);
-        const live = this.requireSession(sessionId);
+        const live = await this.ensureLiveSession(sessionId);
         const configOptions = await live.handle.setConfigOption(
           configId,
           value,
         );
+        await this.saveSessionOptions(sessionId, configOptions);
         return { config_options: configOptions };
       }
 
@@ -472,9 +310,7 @@ export class NodeRuntime {
         const requestId = String(params["request_id"]);
         const decision = params["decision"] as
           | "allow_once"
-          | "allow_always"
-          | "reject_once"
-          | "reject_always";
+          | "reject_once";
         const ok = this.gate.respond(sessionId, requestId, decision);
         return { ok };
       }
@@ -482,14 +318,6 @@ export class NodeRuntime {
       default:
         throw new Error(`Unknown node RPC method: ${method}`);
     }
-  }
-
-  private requireSession(sessionId: string): LiveSession {
-    const live = this.sessions.get(sessionId);
-    if (live === undefined) {
-      throw new Error(`Session ${sessionId} is not loaded on this node`);
-    }
-    return live;
   }
 
   private async flushBuffers(live: LiveSession): Promise<void> {
@@ -538,7 +366,7 @@ export class NodeRuntime {
           live.turnTools.splice(0, live.turnTools.length - 32);
         }
         void this.flushBuffers(live).then(async () => {
-          const recorded = await live.recorder.recordToolCall({
+          await live.recorder.recordToolCall({
             tool_call_id: ev.tool_call_id,
             name: ev.name,
             kind: ev.tool_kind,
@@ -551,7 +379,6 @@ export class NodeRuntime {
             tool_call_id: ev.tool_call_id,
             tool_name: ev.name,
           });
-          void this.runRecallObserver(live, ev.name, ev.input, recorded.event_id);
         });
         break;
       }
@@ -605,50 +432,249 @@ export class NodeRuntime {
     }
   }
 
-  private async runRecallObserver(
-    live: LiveSession,
-    toolName: string,
-    toolInput: unknown,
-    targetEventId: string,
-  ): Promise<void> {
-    // Session Monitor owns automatic supplements while it is configured. The
-    // tool-time recall observer must not deliver a second note for the same turn.
-    if (live.monitor !== null) return;
+  private async createLiveSession(input: {
+    sessionId: string;
+    cwd: string;
+    projectId: string | null;
+    model?: string;
+    thinkingLevel?: ThinkingLevel;
+    resume: boolean;
+  }): Promise<LiveSession> {
+    const git = await readGitInfo(input.cwd);
+    const binding = new SessionBinding({
+      cwd: input.cwd,
+      projectId: input.projectId,
+      git,
+    });
+    const recorder = new EventRecorder({
+      writer: this.client,
+      blobs: this.client,
+      sessionId: input.sessionId,
+      nodeId: this.config.nodeId,
+      hostOs: this.config.hostOs,
+      binding,
+    });
+    const memory = new BlobMemoryProvider({
+      reader: this.client,
+      blobs: this.client,
+      projectId: () => binding.projectId,
+      readScopes: memoryScopesForProject(binding.projectId),
+    });
+
+    let appendSystemPrompt: string[] | undefined;
     try {
-      const note = await live.observer.observe(
-        {
-          session_id: live.sessionId,
-          project_id: live.binding.projectId,
-          tool_name: toolName,
-          tool_input: toolInput,
-          target_event_id: targetEventId,
-        },
-        live.handle.canSteer,
+      appendSystemPrompt = systemPromptForGlobalMemory(
+        await memory.getGlobalCore(),
       );
-      if (note === null) return;
-
-      if (note.delivered === "steer" && live.running) {
-        const res = await live.handle
-          .steer(`[PiNest Memory]\n${note.content}`)
-          .catch(() => ({ accepted: false, delivered: "unsupported" as const }));
-        if (!res.accepted) {
-          note.delivered = "ui_only";
-        }
-      }
-
-      const recorded = await live.recorder.recordObserverNote(note);
-      this.transport.notify(PROTOCOL_METHODS.sessionObserverNote, {
-        session_id: live.sessionId,
-        event_id: recorded.event_id,
-        content: note.content,
-        unit_ids: note.unit_ids,
-        evidence: note.evidence,
-        delivered: note.delivered,
-      });
     } catch (error) {
       this.logger(
-        `[observer] recall failed: ${error instanceof Error ? error.message : String(error)}`,
+        `[node] global memory load skipped: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+
+    let liveRef: LiveSession | null = null;
+    const handle = await this.pi.spawnSession({
+      cwd: input.cwd,
+      sessionId: input.sessionId,
+      ...(input.model === undefined ? {} : { model: input.model }),
+      ...(input.thinkingLevel === undefined
+        ? {}
+        : { thinkingLevel: input.thinkingLevel }),
+      resume: input.resume,
+      mcpServers: [this.mcpServerFor(binding.projectId)],
+      ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt }),
+      onUpdate: (ev) => {
+        if (liveRef !== null) {
+          this.handleAgentUpdate(liveRef, ev);
+        }
+      },
+      onPermissionRequest: (req) =>
+        this.gate.handle(input.sessionId, req),
+      logger: this.logger,
+    });
+
+    liveRef = {
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      binding,
+      handle,
+      recorder,
+      monitor: null,
+      monitorTurnId: null,
+      turnThought: "",
+      turnTools: [],
+      thoughtBuf: "",
+      textBuf: "",
+      running: false,
+    };
+    const liveSession: LiveSession = liveRef;
+    this.sessions.set(input.sessionId, liveSession);
+    await this.saveSessionOptions(input.sessionId, handle.configOptions);
+
+    if (this.config.sessionMonitor !== null) {
+      const monitorConfig = this.config.sessionMonitor;
+      liveSession.monitor = new SessionMonitor({
+        config: monitorConfig,
+        memory,
+        readProjectId: () => liveSession.binding.projectId,
+        readTurn: () => ({
+          thought: liveSession.turnThought,
+          tools: [...liveSession.turnTools],
+        }),
+        readWorkspace: () =>
+          readWorkspaceSnapshot(liveSession.cwd, liveSession.binding.git),
+        deliver: async (delivery) => {
+          if (
+            !liveSession.running ||
+            liveSession.monitorTurnId !== delivery.turn_id
+          ) {
+            return false;
+          }
+          const result = await liveSession.handle
+            .steer(delivery.content)
+            .catch(() => ({
+              accepted: false,
+              delivered: "unsupported" as const,
+            }));
+          if (!result.accepted) return false;
+          if (
+            !liveSession.running ||
+            liveSession.monitorTurnId !== delivery.turn_id
+          ) {
+            return false;
+          }
+          await liveSession.recorder.recordSessionMonitorNote({
+            phase: delivery.phase,
+            model_type: delivery.model_type,
+            model: delivery.model,
+            content: delivery.content,
+            unit_ids: delivery.unit_ids,
+            ...(delivery.target_event_id === undefined
+              ? {}
+              : { target_event_id: delivery.target_event_id }),
+            duration_ms: delivery.duration_ms,
+            ...(delivery.confidence === undefined
+              ? {}
+              : { confidence: delivery.confidence }),
+          });
+          return true;
+        },
+        logger: this.logger,
+      });
+    }
+
+    if (!input.resume) {
+      await recorder.recordSessionMeta({
+        cwd: input.cwd,
+        model:
+          handle.configOptions.find((o) => o.category === "model")
+            ?.current_value ?? null,
+        git_branch: git.branch,
+      });
+    }
+    return liveSession;
+  }
+
+  private async ensureLiveSession(sessionId: string): Promise<LiveSession> {
+    const existing = this.sessions.get(sessionId);
+    if (existing !== undefined) return existing;
+    const events = await this.client.readEvents({
+      session_id: sessionId,
+      kinds: ["session_meta"],
+      limit: 1,
+    });
+    const metadataEvent = events[0];
+    if (metadataEvent === undefined) {
+      throw new Error(`Session ${sessionId} has no recorded workspace`);
+    }
+    if (metadataEvent.meta.node_id !== this.config.nodeId) {
+      throw new Error(
+        `Session ${sessionId} belongs to node ${metadataEvent.meta.node_id}`,
+      );
+    }
+    const metadata = parseSessionMetaPayload(metadataEvent.payload);
+    const userMessages = await this.client.readEvents({
+      session_id: sessionId,
+      kinds: ["user_message"],
+      limit: 1,
+    });
+    const resume = userMessages.length > 0;
+    const savedOptions = resume
+      ? null
+      : await this.readSessionOptions(sessionId);
+    return this.createLiveSession({
+      sessionId,
+      cwd: metadata.cwd,
+      projectId: metadataEvent.meta.project_id,
+      ...(savedOptions?.model == null ? {} : { model: savedOptions.model }),
+      ...(savedOptions?.thinkingLevel == null
+        ? {}
+        : { thinkingLevel: savedOptions.thinkingLevel }),
+      resume,
+    });
+  }
+
+  private sessionOptionsPath(sessionId: string): string {
+    const name = Buffer.from(sessionId, "utf8").toString("base64url");
+    return join(this.sessionOptionsDir, `${name}.json`);
+  }
+
+  private async readSessionOptions(sessionId: string): Promise<{
+    model: string | null;
+    thinkingLevel: ThinkingLevel | null;
+  } | null> {
+    let text: string;
+    try {
+      text = await readFile(this.sessionOptionsPath(sessionId), "utf8");
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        (error as { code?: unknown }).code === "ENOENT"
+      ) {
+        return null;
+      }
+      throw error;
+    }
+    const parsed = JSON.parse(text) as {
+      model?: unknown;
+      thinking_level?: unknown;
+    };
+    if (
+      (parsed.model !== null && typeof parsed.model !== "string") ||
+      (parsed.thinking_level !== null &&
+        (typeof parsed.thinking_level !== "string" ||
+          !(THINKING_LEVELS as readonly string[]).includes(
+            parsed.thinking_level,
+          )))
+    ) {
+      throw new Error(`Saved session options for ${sessionId} are invalid`);
+    }
+    return {
+      model: parsed.model,
+      thinkingLevel: parsed.thinking_level as ThinkingLevel | null,
+    };
+  }
+
+  private async saveSessionOptions(
+    sessionId: string,
+    configOptions: readonly SessionConfigOption[],
+  ): Promise<void> {
+    const model =
+      configOptions.find((option) => option.category === "model")
+        ?.current_value ?? null;
+    const level =
+      configOptions.find((option) => option.category === "thought_level")
+        ?.current_value ?? null;
+    const thinkingLevel =
+      level !== null && (THINKING_LEVELS as readonly string[]).includes(level)
+        ? level
+        : null;
+    await mkdir(this.sessionOptionsDir, { recursive: true });
+    await writeFile(
+      this.sessionOptionsPath(sessionId),
+      JSON.stringify({ model, thinking_level: thinkingLevel }),
+      "utf8",
+    );
   }
 }

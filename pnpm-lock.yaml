@@ -70,9 +70,6 @@ importers:
       '@pi-nest/memory':
         specifier: workspace:*
         version: link:../plugins/memory
-      '@pi-nest/observer':
-        specifier: workspace:*
-        version: link:../plugins/observer
       '@pi-nest/shared':
         specifier: workspace:*
         version: link:../shared
@@ -104,15 +101,6 @@ importers:
       typebox:
         specifier: ^1.3.27
         version: 1.4.7
-
-  packages/plugins/observer:
-    dependencies:
-      '@pi-nest/memory':
-        specifier: workspace:*
-        version: link:../memory
-      '@pi-nest/shared':
-        specifier: workspace:*
-        version: link:../../shared
 
   packages/shared: {}
 

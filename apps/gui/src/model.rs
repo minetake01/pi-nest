@@ -1,18 +1,13 @@
 //! Canonical Hub events and the transcript model derived from them.
 //!
-//! Pi records one `entry` event per Pi session entry. Thinking, text and tool
-//! calls are content blocks inside an assistant message, and a tool result is a
-//! separate `entry` whose message role is `toolResult`. The GUI therefore never
-//! waits for `kind: "thinking"` or `kind: "tool_call"` events.
+//! Every event is one normalized record from `packages/shared/src/events.ts`.
+//! The GUI reads those records directly and keeps only the transient live
+//! overlay from `session.stream` alongside them.
 
 use std::collections::{HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-
-/// The custom-entry type the memory plugin uses to record the core it injected.
-const MEMORY_CORE_TYPE: &str = "pi-nest/memory-core";
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -25,12 +20,6 @@ pub struct EventMeta {
     pub project_id: Option<String>,
     #[serde(default)]
     pub git_head: Option<String>,
-    #[serde(default = "one")]
-    pub generation: u64,
-}
-
-fn one() -> u64 {
-    1
 }
 
 #[allow(dead_code)]
@@ -57,36 +46,6 @@ pub struct NodeProject {
     pub project_id: String,
     #[serde(default)]
     pub local_path: Option<String>,
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct HarnessAuthInfo {
-    #[serde(default)]
-    pub authenticated: bool,
-    #[serde(default)]
-    pub method: String,
-    #[serde(default)]
-    pub detail: Option<String>,
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct HarnessSummary {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub version: Option<String>,
-    #[serde(default)]
-    pub supports_steering: bool,
-    #[serde(default)]
-    pub auth: HarnessAuthInfo,
-    #[serde(default)]
-    pub error: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -128,8 +87,6 @@ pub struct NodeSummary {
     pub online: bool,
     #[serde(default)]
     pub projects: Vec<NodeProject>,
-    #[serde(default)]
-    pub harnesses: Vec<HarnessSummary>,
     /// Connection incarnation; a newer epoch replaced an older one.
     #[serde(default)]
     pub epoch: u64,
@@ -139,8 +96,6 @@ pub struct NodeSummary {
     pub last_seen_at: String,
     #[serde(default)]
     pub config: Option<NodeRuntime>,
-    #[serde(default)]
-    pub sessions: Vec<String>,
 }
 
 /// The policy a node is running with, as it reported it on connect.
@@ -148,10 +103,6 @@ pub struct NodeSummary {
 pub struct NodeRuntime {
     #[serde(default)]
     pub approval_mode: String,
-    #[serde(default)]
-    pub observer_mode: String,
-    #[serde(default)]
-    pub observer_model: Option<String>,
     #[serde(default)]
     pub guard_allow: Vec<String>,
 }
@@ -225,13 +176,13 @@ pub fn builtin_slash_commands() -> Vec<SlashCommand> {
     .collect()
 }
 
-/// Reads the `availableCommands` field of a session response or update.
+/// Reads the `commands` field of a session response or stream update.
 /// A shape the client cannot read is an error, not an empty list: an empty
 /// list would read as "this session has no commands".
 pub fn parse_slash_commands(value: &Value) -> Result<Vec<SlashCommand>, String> {
     let items = value
         .as_array()
-        .ok_or_else(|| "availableCommands is not an array".to_owned())?;
+        .ok_or_else(|| "commands is not an array".to_owned())?;
     let mut commands = Vec::with_capacity(items.len());
     for item in items {
         let name = item
@@ -247,8 +198,7 @@ pub fn parse_slash_commands(value: &Value) -> Result<Vec<SlashCommand>, String> 
                 .unwrap_or_default()
                 .to_owned(),
             source: item
-                .get("_meta")
-                .and_then(|meta| meta.get("pi-nest/source"))
+                .get("source")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         });
@@ -378,34 +328,6 @@ impl NodeProviderInfo {
     }
 }
 
-/// Who may write a session right now, and with which fencing token.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct SessionOwnership {
-    #[serde(default)]
-    pub node_id: String,
-    #[serde(default)]
-    pub generation: u64,
-    #[serde(default)]
-    pub writer: Option<OwnershipWriter>,
-    #[serde(default)]
-    pub node_online: bool,
-}
-/// Reads the `_hub/sessions.ownership` answer.
-///
-/// The Hub answers `{ "ownership": {...} }` and `{ "ownership": null }` when no
-/// row holds the session. Deserialising the envelope as the object used to
-/// succeed with every field defaulted, which is how `gen 0` reached the screen;
-/// the shape is checked here and the mistake is a named error.
-pub fn parse_ownership(result: &Value) -> Result<Option<SessionOwnership>, String> {
-    match result.get("ownership") {
-        None => Err("Ownership payload has no ownership field".to_owned()),
-        Some(Value::Null) => Ok(None),
-        Some(value) => serde_json::from_value(value.clone())
-            .map(Some)
-            .map_err(|error| format!("Ownership payload: {error}")),
-    }
-}
-
 /// `12.3M` style, for a line that has no room for seven digits.
 pub fn short_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
@@ -427,20 +349,6 @@ pub fn format_cost(usd: f64) -> String {
     } else {
         format!("${usd:.2}")
     }
-}
-
-/// A non-conversational entry as one line: its type and what it carries,
-/// without the envelope fields every entry has.
-fn record_line(entry_type: &str, entry: &Value) -> String {
-    let mut fields = entry.as_object().cloned().unwrap_or_default();
-    for envelope in ["type", "id", "parentId", "timestamp"] {
-        fields.remove(envelope);
-    }
-    if fields.is_empty() {
-        return entry_type.to_owned();
-    }
-    let payload = Value::Object(fields).to_string();
-    truncate(&format!("{entry_type} {payload}"), 160)
 }
 
 /// Where Memory Runner's `memory/global` cursor stands, as far as the GUI knows.
@@ -479,14 +387,6 @@ pub fn parse_memory_cursor(status: u16, body: Result<Vec<u8>, String>) -> Memory
         Some(seq) if status == 200 => MemoryRunCursor::At(seq),
         _ => MemoryRunCursor::Failed(format!("HTTP {status}: カーソルを読めませんでした")),
     }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct OwnershipWriter {
-    #[serde(default)]
-    pub client_id: String,
-    #[serde(default)]
-    pub acquired_at: String,
 }
 
 /// One Memory scope as the Hub reads it out of the Memory store.
@@ -546,20 +446,15 @@ pub struct MemoryTombstone {
     pub retired_at: String,
 }
 
-/// One `memory_run` record: what Memory Runner did with a range of events.
+/// One Memory Runner execution, as `GET /api/memory-runs` records it.
 ///
-/// The Hub validates the payload on the way in and out (`parseMemoryRunPayload`),
-/// so every field the contract requires is required here too: a record that
-/// does not parse is a contract break to report, not a row to fill with blanks.
+/// What the run changed is not copied here: it lives in the Memory scopes'
+/// applied-patch history and is read per run from
+/// `GET /api/memory-runs/<run_id>/changes`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryRun {
-    /// From the event envelope, not the payload.
-    #[serde(default)]
-    pub event_id: String,
-    #[serde(default)]
+    #[allow(dead_code)]
     pub seq: u64,
-    #[serde(default)]
-    pub ts: String,
     pub run_id: String,
     pub status: String,
     pub from_seq: u64,
@@ -571,35 +466,51 @@ pub struct MemoryRun {
     pub session_count: u64,
     pub started_at: String,
     pub finished_at: String,
-    pub memory_ops: Vec<MemoryRunOp>,
+    #[serde(default)]
     pub turn: Option<MemoryRunTurn>,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
-/// One Memory operation a run asserted.
+/// A Memory unit as a patch writes it.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MemoryPatchUnit {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub sources: Vec<MemoryUnitSource>,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+}
+
+/// One Memory operation in an applied patch.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum MemoryRunOp {
-    Put {
-        id: String,
-        scope: String,
-        supersedes: Vec<String>,
-        sources: Vec<MemoryRunSource>,
-    },
-    Retire {
-        id: String,
-        reason: String,
-    },
+    Put { unit: MemoryPatchUnit },
+    Retire { id: String, reason: String },
 }
 
-/// Where a unit's evidence was said.
+/// One applied Memory patch that names the run that caused it.
 #[derive(Clone, Debug, Deserialize)]
-pub struct MemoryRunSource {
-    pub event_id: String,
-    pub session_id: String,
-    pub actor: String,
-    pub stated_at: String,
-    pub quote: String,
+pub struct MemoryChange {
+    #[serde(default)]
+    pub scope: String,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub patch_id: String,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub applied_at: String,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub ops: Vec<MemoryRunOp>,
 }
 
 /// Memory Runner's own model turn.
@@ -611,45 +522,48 @@ pub struct MemoryRunTurn {
     pub tools: serde_json::Map<String, Value>,
 }
 
-/// Reads one page of `GET /api/events?kind=memory_run`, newest first (the run
-/// someone asks about is the last one). One record that does not parse fails
-/// the whole read with the run it was: a dropped row would hide a contract
-/// break.
+/// Reads `GET /api/memory-runs?limit=100`, which is newest first. One record
+/// that does not parse fails the whole read with the run it was: a dropped row
+/// would hide a contract break.
 pub fn parse_memory_runs(body: &[u8]) -> Result<Vec<MemoryRun>, String> {
     let value: Value =
         serde_json::from_slice(body).map_err(|error| format!("Memory Runner: {error}"))?;
-    let events = value
-        .get("events")
+    let runs = value
+        .get("runs")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Memory Runner: the answer has no events".to_owned())?;
-    let mut runs = events
-        .iter()
-        .map(|event| {
-            let event_id = event
-                .get("event_id")
+        .ok_or_else(|| "Memory Runner: the answer has no runs".to_owned())?;
+    runs.iter()
+        .map(|run| {
+            let run_id = run
+                .get("run_id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let payload = event
-                .get("payload")
-                .cloned()
-                .ok_or_else(|| format!("Memory Runner run {event_id}: no payload"))?;
-            let mut run: MemoryRun = serde_json::from_value(payload)
-                .map_err(|error| format!("Memory Runner run {event_id}: {error}"))?;
-            run.event_id = event_id.to_owned();
-            run.seq = event
-                .get("seq")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| format!("Memory Runner run {event_id}: no seq"))?;
-            run.ts = event
-                .get("ts")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            Ok(run)
+            serde_json::from_value::<MemoryRun>(run.clone())
+                .map_err(|error| format!("Memory Runner run {run_id}: {error}"))
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    runs.reverse();
-    Ok(runs)
+        .collect()
+}
+
+/// Reads `GET /api/memory-runs/<run_id>/changes`: the applied Memory patches
+/// that name the run. A patch that does not parse fails the whole read.
+pub fn parse_memory_changes(body: &[u8]) -> Result<Vec<MemoryChange>, String> {
+    let value: Value =
+        serde_json::from_slice(body).map_err(|error| format!("Memory changes: {error}"))?;
+    let changes = value
+        .get("changes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Memory changes: the answer has no changes".to_owned())?;
+    changes
+        .iter()
+        .map(|change| {
+            let patch_id = change
+                .get("patch_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            serde_json::from_value::<MemoryChange>(change.clone())
+                .map_err(|error| format!("Memory change {patch_id}: {error}"))
+        })
+        .collect()
 }
 
 /// `GET /api/hub`: which Hub this is and since when.
@@ -799,12 +713,10 @@ pub struct SessionStats {
     pub usage: UsageTotals,
     pub steps: u64,
     pub tool_errors: u64,
-    pub observer_judgments: u64,
-    pub observer_failures: u64,
+    pub monitor_notes: u64,
     pub guard_blocks: u64,
     pub steers: u64,
     pub compactions: u64,
-    pub generation: u64,
 }
 
 impl UsageTotals {
@@ -853,8 +765,6 @@ pub struct SessionSummary {
     pub project_id: Option<String>,
     #[serde(default)]
     pub node_id: String,
-    #[serde(default = "default_harness")]
-    pub harness: String,
     #[serde(default = "idle")]
     pub status: String,
     #[serde(default)]
@@ -871,8 +781,17 @@ impl SessionSummary {
     }
 }
 
-fn default_harness() -> String {
-    "pi".to_owned()
+/// The one-line name of a session as the Hub holds it. The Hub owns the title;
+/// until it has one, the working directory's name and then the id stand in.
+pub fn summary_title(summary: &SessionSummary) -> String {
+    summary
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .or_else(|| summary.cwd.as_deref().and_then(cwd_basename))
+        .unwrap_or_else(|| short_id(&summary.session_id))
 }
 
 fn idle() -> String {
@@ -916,7 +835,7 @@ pub fn build_inbox(
     let title = |session: &SessionSummary| -> String {
         data.get(&session.session_id)
             .map(|d| d.display_title())
-            .unwrap_or_else(|| session.title.clone().unwrap_or_default())
+            .unwrap_or_else(|| summary_title(session))
     };
     let mut waiting: Vec<usize> = Vec::new();
     let mut running: Vec<usize> = Vec::new();
@@ -1020,81 +939,46 @@ pub struct Project {
     pub created_at: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct SteeringEvidence {
-    #[serde(default)]
-    pub event_id: String,
-    #[serde(default)]
-    pub quote: String,
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct BlobDigest {
-    #[serde(default)]
-    pub key: String,
-    #[serde(default)]
-    pub sha256: String,
-    #[serde(default)]
-    pub size: u64,
-    #[serde(default)]
-    pub content_type: String,
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct EntryPayload {
-    #[serde(default)]
-    pub entry: Option<Value>,
-    #[serde(default)]
-    pub blob: Option<BlobDigest>,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default)]
-    pub entry_id: String,
-    #[serde(default)]
-    pub entry_type: String,
-    #[serde(default)]
-    pub parent_id: Option<String>,
-    #[serde(default)]
-    pub timestamp: String,
-    #[serde(default)]
-    pub evidence: Vec<SteeringEvidence>,
-}
-
-#[allow(dead_code)]
+/// One Session Monitor note, recorded as `session_monitor_note`. The content
+/// is the steering text the monitor delivered into the running session; the
+/// note names the Memory units it used but carries no evidence array of its
+/// own — provenance belongs to Memory.
 #[derive(Clone, Debug, Default)]
-pub struct ProxyInfo {
-    pub event_id: String,
-    pub mode: String,
-    pub decision: String,
-    pub stage: u8,
-    pub content: Option<String>,
-    pub summary: Option<String>,
-    pub options: Vec<String>,
-    pub evidence: Vec<SteeringEvidence>,
+pub struct MonitorNote {
+    pub phase: String,
+    pub model_type: String,
+    pub model: String,
+    pub content: String,
     pub unit_ids: Vec<String>,
-    pub reason: Option<String>,
-    pub suppressed: Option<String>,
-    /// The judge failed; the payload says why (`error` on the decision).
-    pub error: Option<String>,
-    /// The hook the judgment answered (`turn_end`, `tool_call`, …).
-    pub hook: Option<String>,
-    /// The canonical event the judgment was about.
     pub target_event_id: Option<String>,
-    /// Judge latency, so a timed-out call is recognisable.
-    pub duration_ms: Option<u64>,
-    pub injected: bool,
+    pub duration_ms: u64,
+    pub confidence: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct NeedsHumanInfo {
-    pub event_id: Option<String>,
-    pub mode: String,
-    pub summary: String,
-    pub options: Vec<String>,
-    pub evidence: Vec<SteeringEvidence>,
-    pub unit_ids: Vec<String>,
+impl MonitorNote {
+    pub fn phase_label(&self) -> String {
+        match self.phase.as_str() {
+            "initial" => "初期".to_owned(),
+            "periodic" => "定期".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+
+    pub fn model_type_label(&self) -> String {
+        match self.model_type.as_str() {
+            "llm" => "LLM".to_owned(),
+            "decision" => "判断モデル".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+
+    pub fn duration_text(&self) -> String {
+        if self.duration_ms < 1000 {
+            format!("{}ms", self.duration_ms)
+        } else {
+            format!("{:.1}s", self.duration_ms as f64 / 1000.0)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1102,7 +986,6 @@ pub enum ToolStatus {
     Running,
     Completed,
     Failed,
-    Unknown,
 }
 
 impl ToolStatus {
@@ -1111,7 +994,6 @@ impl ToolStatus {
             ToolStatus::Running => "running",
             ToolStatus::Completed => "done",
             ToolStatus::Failed => "failed",
-            ToolStatus::Unknown => "unknown",
         }
     }
 }
@@ -1140,14 +1022,11 @@ pub enum ItemKind {
         output: String,
         is_error: bool,
     },
-    Proxy {
-        info: ProxyInfo,
+    MonitorNote {
+        info: MonitorNote,
     },
     Guard {
         info: GuardInfo,
-    },
-    NeedsHuman {
-        info: NeedsHumanInfo,
     },
     System {
         kind: String,
@@ -1173,7 +1052,6 @@ pub struct TimelineItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct LiveState {
-    pub message_id: Option<String>,
     pub text: String,
     pub thinking: String,
     pub tools: Vec<TimelineItem>,
@@ -1226,7 +1104,6 @@ impl LiveState {
     }
 
     pub fn clear_text(&mut self) {
-        self.message_id = None;
         self.text.clear();
         self.thinking.clear();
     }
@@ -1251,15 +1128,12 @@ pub struct SessionData {
     pub closed: bool,
     pub pending_permissions: Vec<PendingPermission>,
     pub cwd: Option<String>,
-    pub title_override: Option<String>,
-    pub derived_title: Option<String>,
     pub error: Option<String>,
-    pub load_generation: u64,
+    pub load_token: u64,
     pub structure_version: u64,
     pub live: LiveState,
     pub expanded_thinking: HashSet<String>,
     pub expanded_tools: HashSet<String>,
-    pub banner: Option<NeedsHumanInfo>,
     pub pending_prompt: Option<u64>,
     pub pending_steer: Option<u64>,
     /// The turn the session is in now; a user message opens the next one.
@@ -1274,10 +1148,6 @@ pub struct SessionData {
     /// has said yet (an older node never does).
     pub commands: Vec<SlashCommand>,
     pub commands_loaded: bool,
-    /// Who may write the session, as the Hub last reported it.
-    pub ownership: Option<SessionOwnership>,
-    /// `entry` events whose payload was offloaded to a blob, keyed by event id.
-    offloaded: HashMap<String, OffloadedEntry>,
     /// Each tool call's result entry, by tool call id: when it was recorded and
     /// which event it was (judgments about the step name that event).
     tool_finished: HashMap<String, ToolResultRef>,
@@ -1292,7 +1162,6 @@ pub struct SessionData {
 #[derive(Clone, Debug)]
 pub struct RawEvent {
     pub node_id: String,
-    pub generation: u64,
     pub json: String,
 }
 
@@ -1300,22 +1169,22 @@ impl RawEvent {
     fn of(event: &CanonicalEvent) -> RawEvent {
         // In the drawing's order — what, who, the record, where — which a
         // sorted map would lose.
-        let mut payload = event.payload.clone();
-        // The entry's own copy of the text repeats the payload's summary.
-        if let Some(fields) = payload.as_object_mut() {
-            fields.remove("text");
-        }
+        let payload = event.payload.clone();
         let indent = |json: String| json.replace('\n', "\n  ");
         let pretty = format!(
             "{{\n  \"kind\": {},\n  \"actor\": {},\n  \"payload\": {},\n  \"meta\": {}\n}}",
             Value::from(event.kind.as_str()),
             Value::from(event.actor.as_str()),
             indent(serde_json::to_string_pretty(&payload).unwrap_or_default()),
-            serde_json::json!({ "node_id": event.meta.node_id, "generation": event.meta.generation }),
+            serde_json::json!({
+                "node_id": event.meta.node_id,
+                "host_os": event.meta.host_os,
+                "project_id": event.meta.project_id,
+                "git_head": event.meta.git_head,
+            }),
         );
         RawEvent {
             node_id: event.meta.node_id.clone(),
-            generation: event.meta.generation,
             json: pretty,
         }
     }
@@ -1326,26 +1195,6 @@ impl RawEvent {
 struct ToolResultRef {
     ts: String,
     event_id: String,
-}
-
-/// A recorded `entry` whose canonical `SessionEntry` lives in a blob.
-///
-/// The recorder always stores the extracted text next to the digest, so the
-/// transcript can show the utterance immediately and the fetched entry then
-/// replaces it in place.
-#[derive(Clone, Debug)]
-pub struct OffloadedEntry {
-    pub event: CanonicalEvent,
-    pub key: String,
-    pub sha256: String,
-    requested: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct BlobRequest {
-    pub event_id: String,
-    pub key: String,
-    pub sha256: String,
 }
 
 impl SessionData {
@@ -1364,8 +1213,6 @@ impl SessionData {
         let running = summary.status == "active";
         SessionData {
             cwd: summary.cwd.clone(),
-            title_override: summary.title.clone(),
-            derived_title: None,
             summary,
             items: Vec::new(),
             event_ids: HashSet::new(),
@@ -1378,12 +1225,11 @@ impl SessionData {
             closed: false,
             pending_permissions: Vec::new(),
             error: None,
-            load_generation: 0,
+            load_token: 0,
             structure_version: 0,
             live: LiveState::default(),
             expanded_thinking: HashSet::new(),
             expanded_tools: HashSet::new(),
-            banner: None,
             pending_prompt: None,
             pending_steer: None,
             turn: 0,
@@ -1392,8 +1238,6 @@ impl SessionData {
             model: None,
             commands: Vec::new(),
             commands_loaded: false,
-            ownership: None,
-            offloaded: HashMap::new(),
             tool_finished: HashMap::new(),
             raw: HashMap::new(),
         }
@@ -1409,13 +1253,26 @@ impl SessionData {
         }
     }
 
+    /// The model selection comes from the config options the node reports.
+    pub fn apply_config_options(&mut self, value: Option<&Value>) {
+        let Some(options) = value.and_then(Value::as_array) else {
+            return;
+        };
+        if let Some(current) = options
+            .iter()
+            .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
+            .and_then(|option| option.get("current_value"))
+            .and_then(Value::as_str)
+            .filter(|current| !current.is_empty())
+        {
+            self.model = Some(current.to_owned());
+        }
+    }
+
     pub fn apply_summary(&mut self, summary: SessionSummary) {
         self.closed = false;
         if self.cwd.is_none() {
             self.cwd = summary.cwd.clone();
-        }
-        if self.title_override.is_none() {
-            self.title_override = summary.title.clone();
         }
         if summary.status == "active" {
             self.running = true;
@@ -1430,27 +1287,17 @@ impl SessionData {
         }
     }
 
+    /// The session's name as every screen shows it: the Hub's title, or the
+    /// working directory's name and then the id while the Hub has none.
     pub fn display_title(&self) -> String {
-        if let Some(title) = self
-            .title_override
-            .as_ref()
-            .filter(|title| !title.trim().is_empty())
-        {
-            return title.clone();
-        }
-        if let Some(title) = self
-            .derived_title
-            .as_ref()
-            .filter(|title| !title.trim().is_empty())
-        {
-            return title.clone();
-        }
-        if let Some(cwd) = self.cwd.as_deref()
-            && let Some(name) = cwd_basename(cwd)
-        {
-            return name;
-        }
-        short_id(&self.summary.session_id)
+        self.summary
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.cwd.as_deref().and_then(cwd_basename))
+            .unwrap_or_else(|| short_id(&self.summary.session_id))
     }
 
     pub fn live_len(&self) -> usize {
@@ -1496,11 +1343,8 @@ impl SessionData {
                         stats.tool_errors += 1;
                     }
                 }
-                ItemKind::Proxy { info } => {
-                    stats.observer_judgments += 1;
-                    if info.error.is_some() {
-                        stats.observer_failures += 1;
-                    }
+                ItemKind::MonitorNote { .. } => {
+                    stats.monitor_notes += 1;
                 }
                 ItemKind::Guard { info } => {
                     if info.outcome == "block" {
@@ -1513,9 +1357,6 @@ impl SessionData {
                 }
                 _ => {}
             }
-        }
-        if let Some(ownership) = &self.ownership {
-            stats.generation = ownership.generation;
         }
         stats
     }
@@ -1537,7 +1378,7 @@ impl SessionData {
             .unwrap_or_else(|| format!("missing:{index}"))
     }
 
-    pub fn apply_event(&mut self, event: &CanonicalEvent, _show_silent: bool) {
+    pub fn apply_event(&mut self, event: &CanonicalEvent) {
         if !self.event_ids.insert(event.event_id.clone()) {
             return;
         }
@@ -1548,32 +1389,16 @@ impl SessionData {
                 if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
                     self.cwd = Some(cwd.to_owned());
                 }
-                if let Some(title) = event.payload.get("title").and_then(Value::as_str)
-                    && !title.trim().is_empty()
+                if self.model.is_none()
+                    && let Some(model) = event
+                        .payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .filter(|model| !model.is_empty())
                 {
-                    self.title_override = Some(title.to_owned());
-                }
-                if let Some(harness) = event.payload.get("harness").and_then(Value::as_str)
-                    && !harness.trim().is_empty()
-                {
-                    self.summary.harness = harness.to_owned();
+                    self.model = Some(model.to_owned());
                 }
                 self.closed = false;
-            }
-            "session_workspace" => {
-                if let Some(cwd) = event.payload.get("cwd").and_then(Value::as_str) {
-                    self.cwd = Some(cwd.to_owned());
-                }
-                let project = event.payload.get("project_id").and_then(Value::as_str);
-                self.summary.project_id = project.map(str::to_owned);
-                self.push(
-                    event,
-                    "workspace",
-                    ItemKind::System {
-                        kind: "session_workspace".to_owned(),
-                        text: format!("ワークスペースを移動（{}）", project.unwrap_or("未所属")),
-                    },
-                );
             }
             "user_message" => {
                 let text = event
@@ -1582,27 +1407,25 @@ impl SessionData {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                // `UserMessagePayload.source`: the observer's steering is
-                // recorded as a user message of its own source.
-                let steer =
-                    event.payload.get("source").and_then(Value::as_str) == Some("observer_steer");
-                if !steer {
-                    self.turn = self.turn.saturating_add(1);
-                }
-                if self.derived_title.is_none() && !text.trim().is_empty() {
-                    let first_line = text.lines().next().unwrap_or_default().trim();
-                    if !first_line.is_empty() {
-                        self.derived_title = Some(first_line.chars().take(60).collect());
-                    }
-                }
-                // Drop optimistic pending user message matching this text.
-                if let Some(pos) = self.items.iter().rposition(|item| {
+                // A message sent while the turn was running is recorded as an
+                // ordinary user message; the optimistic bubble already knows it
+                // was a steer. A monitor-delivered steer is a steer too.
+                let steer = if let Some(position) = self.items.iter().rposition(|item| {
                     matches!(
                         &item.kind,
-                        ItemKind::User { pending: true, text: t, .. } if t == &text
+                        ItemKind::User { pending: true, text: pending, .. }
+                            if pending.trim() == text.trim()
                     )
                 }) {
-                    self.items.remove(pos);
+                    match self.items.remove(position).kind {
+                        ItemKind::User { steer, .. } => steer,
+                        _ => false,
+                    }
+                } else {
+                    event.actor == "monitor"
+                };
+                if !steer {
+                    self.begin_turn();
                 }
                 self.push(
                     event,
@@ -1695,9 +1518,8 @@ impl SessionData {
                     .and_then(Value::as_str)
                     .unwrap_or("tool")
                     .to_owned();
-                // The record's shape is `@pi-nest/shared`'s `ToolResultPayload`:
-                // the output is `text`, and a call that did not complete says so
-                // in `status`.
+                // `ToolResultPayload`: the output is `text`, and a call that did
+                // not complete says so in `status`.
                 let output = event
                     .payload
                     .get("text")
@@ -1820,63 +1642,46 @@ impl SessionData {
                 };
                 self.push(event, "permission", ItemKind::Guard { info });
             }
-            "observer_note" => {
-                let delivered = event
-                    .payload
-                    .get("delivered")
-                    .and_then(Value::as_str)
-                    .unwrap_or("ui_only")
-                    .to_owned();
-                let content = event
-                    .payload
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let unit_ids = event
-                    .payload
-                    .get("unit_ids")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let evidence = event
-                    .payload
-                    .get("evidence")
-                    .cloned()
-                    .and_then(|v| serde_json::from_value::<Vec<SteeringEvidence>>(v).ok())
-                    .unwrap_or_default();
-                let info = ProxyInfo {
-                    event_id: event.event_id.clone(),
-                    mode: event
+            "session_monitor_note" => {
+                let info = MonitorNote {
+                    phase: event
                         .payload
-                        .get("mode")
+                        .get("phase")
                         .and_then(Value::as_str)
-                        .unwrap_or("active")
+                        .unwrap_or_default()
                         .to_owned(),
-                    decision: delivered.clone(),
-                    stage: 2,
-                    content,
-                    summary: None,
-                    options: Vec::new(),
-                    evidence,
-                    unit_ids,
-                    reason: None,
-                    suppressed: None,
-                    error: None,
-                    hook: Some("memory_recall".to_owned()),
+                    model_type: event
+                        .payload
+                        .get("model_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    model: event
+                        .payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    content: event
+                        .payload
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    unit_ids: parse_string_array(event.payload.get("unit_ids")),
                     target_event_id: event
                         .payload
                         .get("target_event_id")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
-                    duration_ms: event.payload.get("duration_ms").and_then(Value::as_u64),
-                    injected: delivered == "steer",
+                    duration_ms: event
+                        .payload
+                        .get("duration_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    confidence: event.payload.get("confidence").and_then(Value::as_f64),
                 };
-                self.push(event, "observer", ItemKind::Proxy { info });
+                self.push(event, "monitor", ItemKind::MonitorNote { info });
             }
             "turn_usage" => {
                 if let Some(usage) = parse_turn_usage(&event.payload) {
@@ -1889,7 +1694,7 @@ impl SessionData {
                     .payload
                     .get("summary")
                     .and_then(Value::as_str)
-                    .unwrap_or("コンテキストを圧縮しました")
+                    .unwrap_or_default()
                     .to_owned();
                 self.push(
                     event,
@@ -1897,21 +1702,6 @@ impl SessionData {
                     ItemKind::System {
                         kind: "compaction".to_owned(),
                         text: summary,
-                    },
-                );
-            }
-            "memory_run" => {
-                let status = event
-                    .payload
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("completed");
-                self.push(
-                    event,
-                    "memory_run",
-                    ItemKind::System {
-                        kind: "memory_run".to_owned(),
-                        text: format!("Memory Runner（{status}）"),
                     },
                 );
             }
@@ -1926,571 +1716,6 @@ impl SessionData {
                 );
             }
         }
-    }
-
-    #[allow(dead_code)]
-    fn apply_entry_event(&mut self, event: &CanonicalEvent) {
-        let payload: EntryPayload = match serde_json::from_value(event.payload.clone()) {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.push(
-                    event,
-                    "bad-entry",
-                    ItemKind::Error {
-                        text: format!("記録の payload が不正です: {error}"),
-                    },
-                );
-                return;
-            }
-        };
-
-        if let Some(entry) = payload.entry.as_ref() {
-            self.render_entry(event, &payload, entry);
-            return;
-        }
-
-        let text = if payload.text.trim().is_empty() {
-            format!(
-                "Large entry offloaded to a blob ({} bytes)",
-                payload.blob.as_ref().map_or(0, |b| b.size)
-            )
-        } else {
-            payload.text.clone()
-        };
-        let kind = if event.kind == "steer" && event.actor == "proxy" {
-            ItemKind::Proxy {
-                info: ProxyInfo {
-                    event_id: event.event_id.clone(),
-                    mode: "active".to_owned(),
-                    decision: "steer".to_owned(),
-                    stage: 2,
-                    content: Some(text),
-                    evidence: payload.evidence.clone(),
-                    injected: true,
-                    ..Default::default()
-                },
-            }
-        } else if event.actor == "user" {
-            if event.kind != "steer" {
-                self.begin_turn();
-            }
-            ItemKind::User {
-                text,
-                steer: event.kind == "steer",
-                pending: false,
-            }
-        } else {
-            ItemKind::AssistantText {
-                text,
-                streaming: false,
-            }
-        };
-        self.push(event, "blob", kind);
-        let Some(blob) = payload.blob else {
-            return;
-        };
-        self.offloaded.insert(
-            event.event_id.clone(),
-            OffloadedEntry {
-                event: event.clone(),
-                key: blob.key,
-                sha256: blob.sha256,
-                requested: false,
-            },
-        );
-    }
-
-    /// Returns the next blob that still needs a fetch and marks it in flight.
-    pub fn next_blob_request(&mut self) -> Option<BlobRequest> {
-        let (event_id, entry) = self
-            .offloaded
-            .iter_mut()
-            .find(|(_, entry)| !entry.requested)?;
-        entry.requested = true;
-        Some(BlobRequest {
-            event_id: event_id.clone(),
-            key: entry.key.clone(),
-            sha256: entry.sha256.clone(),
-        })
-    }
-
-    pub fn has_offloaded(&self) -> bool {
-        !self.offloaded.is_empty()
-    }
-
-    pub fn clear_offloaded(&mut self) {
-        self.offloaded.clear();
-    }
-
-    /// Drops a blob that will not be rendered (fetch failure or a reload).
-    pub fn drop_blob(&mut self, event_id: &str) -> bool {
-        self.offloaded.remove(event_id).is_some()
-    }
-
-    /// Renders the canonical entry that the placeholder was standing in for.
-    /// Returns false when the event is no longer pending (a reload raced the
-    /// fetch), which is the only case where the content is discarded.
-    pub fn resolve_blob(&mut self, event_id: &str, entry: &Value) -> bool {
-        let Some(offloaded) = self.offloaded.remove(event_id) else {
-            return false;
-        };
-        let Ok(payload) = serde_json::from_value::<EntryPayload>(offloaded.event.payload.clone())
-        else {
-            return false;
-        };
-        let placeholder = format!("{event_id}:blob");
-        let replace_at = self.items.iter().position(|item| item.id == placeholder);
-        if let Some(index) = replace_at {
-            self.items.remove(index);
-        }
-        let start = self.items.len();
-        self.render_entry(&offloaded.event, &payload, entry);
-        if let Some(index) = replace_at {
-            let rendered: Vec<TimelineItem> = self.items.drain(start..).collect();
-            for (offset, item) in rendered.into_iter().enumerate() {
-                self.items.insert(index + offset, item);
-            }
-            self.structure_version = self.structure_version.wrapping_add(1);
-        }
-        true
-    }
-
-    fn render_entry(&mut self, event: &CanonicalEvent, payload: &EntryPayload, entry: &Value) {
-        let entry_type = entry
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        match entry_type {
-            "message" => {
-                let Some(message) = entry.get("message") else {
-                    self.push(
-                        event,
-                        "no-message",
-                        ItemKind::Error {
-                            text: "message entry has no message object".to_owned(),
-                        },
-                    );
-                    return;
-                };
-                let role = message
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                match role {
-                    "user" => {
-                        let text = content_text(message.get("content"));
-                        if text.trim().is_empty() {
-                            return;
-                        }
-                        if event.kind == "steer" && event.actor == "proxy" {
-                            self.merge_proxy_injection(&event.event_id, &text, &payload.evidence);
-                        } else {
-                            let steer = event.kind == "steer";
-                            self.remove_pending_user(&text, steer);
-                            if !steer {
-                                self.begin_turn();
-                            }
-                            self.derive_title(&text);
-                            self.push(
-                                event,
-                                "user",
-                                ItemKind::User {
-                                    text,
-                                    steer,
-                                    pending: false,
-                                },
-                            );
-                        }
-                    }
-                    "assistant" => self.apply_assistant(event, message),
-                    "toolResult" => self.apply_tool_result(event, message),
-                    "system" => {
-                        let text = content_text(message.get("content"));
-                        if !text.trim().is_empty() {
-                            self.push(
-                                event,
-                                "system",
-                                ItemKind::System {
-                                    kind: "system".to_owned(),
-                                    text,
-                                },
-                            );
-                        }
-                    }
-                    "custom" => {
-                        let display = message
-                            .get("display")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                        // A hidden record is still a record: the memory
-                        // core is appended this way (`display:false`), and a
-                        // transcript that drops it entirely makes an injection
-                        // that shaped the turn invisible.
-                        let text = content_text(message.get("content"));
-                        let custom_type = message
-                            .get("customType")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        if !text.trim().is_empty() {
-                            self.push(
-                                event,
-                                "custom",
-                                ItemKind::System {
-                                    kind: if custom_type == MEMORY_CORE_TYPE {
-                                        "memory_core".to_owned()
-                                    } else if display {
-                                        "custom".to_owned()
-                                    } else {
-                                        "hidden_record".to_owned()
-                                    },
-                                    text,
-                                },
-                            );
-                        }
-                    }
-                    "bashExecution" => {
-                        let command = message
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let output = message
-                            .get("output")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let exit = message.get("exitCode").and_then(Value::as_i64);
-                        self.push(
-                            event,
-                            "bash",
-                            ItemKind::Tool {
-                                tool_call_id: format!("bash:{}", event.event_id),
-                                name: "bash".to_owned(),
-                                args: serde_json::json!({ "command": command }),
-                                status: if exit == Some(0) || exit.is_none() {
-                                    ToolStatus::Completed
-                                } else {
-                                    ToolStatus::Failed
-                                },
-                                output: output.to_owned(),
-                                is_error: exit.is_some_and(|code| code != 0),
-                            },
-                        );
-                    }
-                    "branchSummary" | "compactionSummary" => {
-                        let summary = message
-                            .get("summary")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        self.push(
-                            event,
-                            "summary",
-                            ItemKind::System {
-                                kind: role.to_owned(),
-                                text: summary.to_owned(),
-                            },
-                        );
-                    }
-                    other => {
-                        self.push(
-                            event,
-                            "role",
-                            ItemKind::System {
-                                kind: other.to_owned(),
-                                text: format!("未対応のメッセージ role: {other}"),
-                            },
-                        );
-                    }
-                }
-            }
-            "custom_message" => {
-                // Pi writes extension-injected messages as `custom_message`, and
-                // a record with `display:false` is still a record: the memory
-                // core arrives this way, and dropping it hides an injection that
-                // shaped the turn.
-                let display = entry
-                    .get("display")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let custom_type = entry
-                    .get("customType")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let text = content_text(entry.get("content"));
-                let text = if text.trim().is_empty() {
-                    custom_type.to_owned()
-                } else {
-                    text
-                };
-                self.push(
-                    event,
-                    "custom-message",
-                    ItemKind::System {
-                        kind: if custom_type == MEMORY_CORE_TYPE {
-                            "memory_core".to_owned()
-                        } else if display {
-                            "custom_message".to_owned()
-                        } else {
-                            "hidden_record".to_owned()
-                        },
-                        text,
-                    },
-                );
-            }
-            "compaction" => {
-                let summary = entry
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                self.push(
-                    event,
-                    "compaction",
-                    ItemKind::System {
-                        kind: "compaction".to_owned(),
-                        text: summary.to_owned(),
-                    },
-                );
-            }
-            "branch_summary" => {
-                let summary = entry
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                self.push(
-                    event,
-                    "branch-summary",
-                    ItemKind::System {
-                        kind: "branch_summary".to_owned(),
-                        text: summary.to_owned(),
-                    },
-                );
-            }
-            "session_info" => {
-                if let Some(name) = entry.get("name").and_then(Value::as_str)
-                    && !name.trim().is_empty()
-                {
-                    self.title_override = Some(name.to_owned());
-                }
-            }
-            "model_change" => {
-                let provider = entry
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let model = entry
-                    .get("modelId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                // The session runs on what it last switched to, until a turn's
-                // usage says which model actually answered.
-                if !model.is_empty() {
-                    self.model = Some(if provider.is_empty() {
-                        model.to_owned()
-                    } else {
-                        format!("{provider}/{model}")
-                    });
-                }
-                self.push(
-                    event,
-                    "model",
-                    ItemKind::System {
-                        kind: "model_change".to_owned(),
-                        text: format!("Model: {provider}/{model}"),
-                    },
-                );
-            }
-            // The selection is a first-class part of the record: the chat bar
-            // and the trajectory both read it, and hiding it would make a
-            // thinking-level switch invisible next to the model switches.
-            "thinking_level_change" => {
-                let level = entry
-                    .get("thinkingLevel")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                self.push(
-                    event,
-                    "thinking-level",
-                    ItemKind::System {
-                        kind: "thinking_level_change".to_owned(),
-                        text: format!("Thinking: {level}"),
-                    },
-                );
-            }
-            // These carry no conversation, but a silent drop is how the memory
-            // core went missing; they are recorded as one faint line each.
-            "usage" | "label" | "context_edit" | "custom" => {
-                self.push(
-                    event,
-                    "entry-record",
-                    ItemKind::System {
-                        kind: "hidden_record".to_owned(),
-                        text: record_line(entry_type, entry),
-                    },
-                );
-            }
-            other => {
-                self.push(
-                    event,
-                    "entry-type",
-                    ItemKind::System {
-                        kind: other.to_owned(),
-                        text: format!("未対応の記録種別: {other}"),
-                    },
-                );
-            }
-        }
-    }
-
-    fn apply_assistant(&mut self, event: &CanonicalEvent, message: &Value) {
-        let content = message.get("content");
-        let mut index = 0usize;
-        let mut emitted = false;
-        if let Some(items) = content.and_then(Value::as_array) {
-            for block in items {
-                let block_type = block.get("type").and_then(Value::as_str).unwrap_or("");
-                match block_type {
-                    "text" => {
-                        let text = block
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        if !text.is_empty() {
-                            self.push(
-                                event,
-                                &format!("text{index}"),
-                                ItemKind::AssistantText {
-                                    text: text.to_owned(),
-                                    streaming: false,
-                                },
-                            );
-                            emitted = true;
-                            index += 1;
-                        }
-                    }
-                    "thinking" => {
-                        let text = block
-                            .get("thinking")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        if !text.is_empty() {
-                            self.push(
-                                event,
-                                &format!("think{index}"),
-                                ItemKind::Thinking {
-                                    text: text.to_owned(),
-                                    redacted: block
-                                        .get("redacted")
-                                        .and_then(Value::as_bool)
-                                        .unwrap_or(false),
-                                },
-                            );
-                            emitted = true;
-                            index += 1;
-                        }
-                    }
-                    "toolCall" => {
-                        let id = block
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
-                        let name = block
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("tool")
-                            .to_owned();
-                        let args = block.get("arguments").cloned().unwrap_or(Value::Null);
-                        self.upsert_tool(
-                            event,
-                            &id,
-                            &name,
-                            args,
-                            ToolStatus::Running,
-                            String::new(),
-                            false,
-                        );
-                        emitted = true;
-                    }
-                    _ => {}
-                }
-            }
-        } else if let Some(text) = content.and_then(Value::as_str)
-            && !text.is_empty()
-        {
-            self.push(
-                event,
-                "text",
-                ItemKind::AssistantText {
-                    text: text.to_owned(),
-                    streaming: false,
-                },
-            );
-            emitted = true;
-        }
-
-        let stop = message
-            .get("stopReason")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if stop == "error" {
-            let error = message
-                .get("errorMessage")
-                .and_then(Value::as_str)
-                .unwrap_or("Agent stopped with an error");
-            self.push(
-                event,
-                "error",
-                ItemKind::Error {
-                    text: error.to_owned(),
-                },
-            );
-        } else if !emitted {
-            self.push(
-                event,
-                "empty",
-                ItemKind::System {
-                    kind: "assistant".to_owned(),
-                    text: "Assistant returned an empty message".to_owned(),
-                },
-            );
-        }
-
-        // The persisted assistant entry supersedes the live text overlay. Tool
-        // calls are merged into canonical tool cards first.
-        self.finish_live_assistant(event);
-    }
-
-    fn apply_tool_result(&mut self, event: &CanonicalEvent, message: &Value) {
-        let id = message
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let name = message
-            .get("toolName")
-            .and_then(Value::as_str)
-            .unwrap_or("tool")
-            .to_owned();
-        let output = content_text(message.get("content"));
-        let is_error = message
-            .get("isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let status = if is_error {
-            ToolStatus::Failed
-        } else {
-            ToolStatus::Completed
-        };
-        self.live.tools.retain(|item| match &item.kind {
-            ItemKind::Tool { tool_call_id, .. } => tool_call_id != &id,
-            _ => true,
-        });
-        self.tool_finished.insert(
-            id.clone(),
-            ToolResultRef {
-                ts: event.ts.clone(),
-                event_id: event.event_id.clone(),
-            },
-        );
-        self.upsert_tool(event, &id, &name, Value::Null, status, output, is_error);
     }
 
     /// How long the tool call at `index` took. Pi runs one message's calls in
@@ -2576,137 +1801,6 @@ impl SessionData {
         Some((started, finished))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn upsert_tool(
-        &mut self,
-        event: &CanonicalEvent,
-        tool_call_id: &str,
-        name: &str,
-        args: Value,
-        status: ToolStatus,
-        output: String,
-        is_error: bool,
-    ) {
-        if let Some(item) = self.items.iter_mut().rev().find(|item| match &item.kind {
-            ItemKind::Tool {
-                tool_call_id: id, ..
-            } => id == tool_call_id,
-            _ => false,
-        }) {
-            if let ItemKind::Tool {
-                name: old_name,
-                args: old_args,
-                status: old_status,
-                output: old_output,
-                is_error: old_error,
-                ..
-            } = &mut item.kind
-            {
-                if !name.is_empty() && name != "tool" {
-                    *old_name = name.to_owned();
-                }
-                if !args.is_null() {
-                    *old_args = args;
-                }
-                if status != ToolStatus::Running || *old_status == ToolStatus::Unknown {
-                    *old_status = status;
-                }
-                if !output.is_empty() {
-                    *old_output = output;
-                }
-                *old_error = is_error;
-            }
-            self.structure_version = self.structure_version.wrapping_add(1);
-            return;
-        }
-
-        self.push(
-            event,
-            &format!("tool-{tool_call_id}"),
-            ItemKind::Tool {
-                tool_call_id: tool_call_id.to_owned(),
-                name: name.to_owned(),
-                args,
-                status,
-                output,
-                is_error,
-            },
-        );
-    }
-
-    fn merge_proxy_injection(&mut self, event_id: &str, text: &str, evidence: &[SteeringEvidence]) {
-        let needle = text.trim();
-        if let Some(item) = self.items.iter_mut().rev().find(|item| match &item.kind {
-            ItemKind::Proxy { info } => {
-                info.decision == "steer" && info.content.as_deref().map(str::trim) == Some(needle)
-            }
-            _ => false,
-        }) {
-            if let ItemKind::Proxy { info } = &mut item.kind {
-                info.injected = true;
-                if evidence.len() > info.evidence.len() {
-                    info.evidence = evidence.to_vec();
-                }
-            }
-            self.structure_version = self.structure_version.wrapping_add(1);
-            return;
-        }
-        self.push(
-            &CanonicalEvent {
-                event_id: event_id.to_owned(),
-                session_id: self.summary.session_id.clone(),
-                parent_session_id: None,
-                ts: String::new(),
-                actor: "proxy".to_owned(),
-                kind: "steer".to_owned(),
-                payload: Value::Null,
-                meta: EventMeta {
-                    node_id: String::new(),
-                    host_os: String::new(),
-                    project_id: None,
-                    git_head: None,
-                    generation: 1,
-                },
-                seq: None,
-            },
-            "proxy-entry",
-            ItemKind::Proxy {
-                info: ProxyInfo {
-                    event_id: event_id.to_owned(),
-                    mode: "active".to_owned(),
-                    decision: "steer".to_owned(),
-                    stage: 2,
-                    content: Some(text.to_owned()),
-                    evidence: evidence.to_vec(),
-                    injected: true,
-                    ..Default::default()
-                },
-            },
-        );
-    }
-
-    fn finish_live_assistant(&mut self, event: &CanonicalEvent) {
-        let tools = std::mem::take(&mut self.live.tools);
-        for tool in tools {
-            if let ItemKind::Tool {
-                tool_call_id,
-                name,
-                args,
-                status,
-                output,
-                is_error,
-            } = tool.kind
-            {
-                self.upsert_tool(event, &tool_call_id, &name, args, status, output, is_error);
-            }
-        }
-        let had = !self.live.text.is_empty() || !self.live.thinking.is_empty();
-        self.live.clear_text();
-        if had {
-            self.structure_version = self.structure_version.wrapping_add(1);
-        }
-    }
-
     fn push(&mut self, event: &CanonicalEvent, suffix: &str, kind: ItemKind) {
         let id = format!("{}:{suffix}", event.event_id);
         if self.items.iter().any(|item| item.id == id) {
@@ -2722,80 +1816,72 @@ impl SessionData {
         self.structure_version = self.structure_version.wrapping_add(1);
     }
 
+    /// The transient live overlay from `session.stream`, in its current shape:
+    /// `text`/`thought` carry one delta chunk each; `tool_start` names the call;
+    /// `tool_update` reports how it ended; `commands` and `config` replace the
+    /// menu list and the model selection.
     pub fn apply_stream(&mut self, params: &Value) {
         let Some(kind) = params.get("kind").and_then(Value::as_str) else {
             return;
         };
         match kind {
-            "assistant_delta" => {
-                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                    self.live.text.push_str(delta);
+            "text" => {
+                if let Some(text) = params.get("text").and_then(Value::as_str) {
+                    self.live.text.push_str(text);
                     self.running = true;
                 }
             }
             "thought" => {
-                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                    self.live.thinking.push_str(delta);
+                if let Some(text) = params.get("text").and_then(Value::as_str) {
+                    self.live.thinking.push_str(text);
                     self.running = true;
                 }
             }
-            "available_commands" => {
-                if let Some(commands) = params.get("commands")
-                    && let Ok(parsed) = parse_slash_commands(commands)
-                {
-                    self.commands = parsed;
-                    self.commands_loaded = true;
-                }
-            }
-            "tool_call" => {
+            "commands" => self.apply_commands(params.get("commands")),
+            "config" => self.apply_config_options(params.get("config_options")),
+            "tool_start" => {
                 let id = params
                     .get("tool_call_id")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
                 let name = params
-                    .get("name")
+                    .get("tool_name")
                     .and_then(Value::as_str)
                     .unwrap_or("tool")
                     .to_owned();
-                let args = params.get("input").cloned().unwrap_or(Value::Null);
-                self.upsert_live_tool(id, name, args, ToolStatus::Running, String::new(), false);
+                self.upsert_live_tool(
+                    id,
+                    name,
+                    Value::Null,
+                    ToolStatus::Running,
+                    String::new(),
+                    false,
+                );
                 self.running = true;
             }
-            "tool_result" => {
+            "tool_update" => {
                 let id = params
                     .get("tool_call_id")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let is_error = params
-                    .get("is_error")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let output = params
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let status = if is_error {
-                    ToolStatus::Failed
-                } else {
-                    ToolStatus::Completed
+                let status = match params.get("tool_status").and_then(Value::as_str) {
+                    Some("completed") => ToolStatus::Completed,
+                    Some("failed") | Some("cancelled") => ToolStatus::Failed,
+                    _ => return,
                 };
+                let is_error = status == ToolStatus::Failed;
                 if let Some(item) = self.live.tools.iter_mut().find(|item| match &item.kind {
                     ItemKind::Tool { tool_call_id, .. } => tool_call_id == &id,
                     _ => false,
                 }) && let ItemKind::Tool {
                     status: old,
-                    output: old_output,
                     is_error: old_error,
                     ..
                 } = &mut item.kind
                 {
                     *old = status;
-                    if !output.is_empty() {
-                        *old_output = output;
-                    }
                     *old_error = is_error;
                 }
             }
@@ -2832,106 +1918,6 @@ impl SessionData {
                 };
             }
             self.structure_version = self.structure_version.wrapping_add(1);
-        }
-    }
-
-    pub fn apply_update(&mut self, update: &Value) {
-        let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
-            return;
-        };
-        match kind {
-            "agent_message_chunk" => {
-                let message_id = update
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                if message_id != self.live.message_id && !self.live.text.is_empty() {
-                    self.live.text.clear();
-                    self.live.thinking.clear();
-                }
-                self.live.message_id = message_id;
-                if let Some(text) = update
-                    .get("content")
-                    .and_then(|content| content.get("text"))
-                    .and_then(Value::as_str)
-                {
-                    self.live.text.push_str(text);
-                    self.running = true;
-                }
-            }
-            "agent_thought_chunk" => {
-                if let Some(text) = update
-                    .get("content")
-                    .and_then(|content| content.get("text"))
-                    .and_then(Value::as_str)
-                {
-                    self.live.thinking.push_str(text);
-                    self.running = true;
-                }
-            }
-            "available_commands_update" => {
-                let Some(commands) = update.get("availableCommands") else {
-                    return;
-                };
-                if let Ok(commands) = parse_slash_commands(commands) {
-                    self.commands = commands;
-                    self.commands_loaded = true;
-                }
-            }
-            "tool_call" => {
-                let id = update
-                    .get("toolCallId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let name = update
-                    .get("name")
-                    .or_else(|| update.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool")
-                    .to_owned();
-                let args = update.get("rawInput").cloned().unwrap_or(Value::Null);
-                self.upsert_live_tool(id, name, args, ToolStatus::Running, String::new(), false);
-                self.running = true;
-            }
-            "tool_call_update" => {
-                let id = update
-                    .get("toolCallId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let status = match update.get("status").and_then(Value::as_str) {
-                    Some("completed") => ToolStatus::Completed,
-                    Some("failed") => ToolStatus::Failed,
-                    _ => ToolStatus::Running,
-                };
-                let output = tool_content_text(update.get("content"))
-                    .or_else(|| {
-                        update
-                            .get("rawOutput")
-                            .and_then(|value| value.get("content"))
-                            .map(|value| content_text(Some(value)))
-                    })
-                    .unwrap_or_default();
-                let is_error = status == ToolStatus::Failed;
-                if let Some(item) = self.live.tools.iter_mut().find(|item| match &item.kind {
-                    ItemKind::Tool { tool_call_id, .. } => tool_call_id == &id,
-                    _ => false,
-                }) && let ItemKind::Tool {
-                    status: old,
-                    output: old_output,
-                    is_error: old_error,
-                    ..
-                } = &mut item.kind
-                {
-                    *old = status;
-                    if !output.is_empty() {
-                        *old_output = output;
-                    }
-                    *old_error = is_error;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -3003,124 +1989,6 @@ impl SessionData {
         self.pending_steer = None;
     }
 
-    #[allow(dead_code)]
-    pub fn apply_proxy_notification(&mut self, params: &Value) {
-        let event_id = params
-            .get("event_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let decision = params
-            .get("decision")
-            .and_then(Value::as_str)
-            .unwrap_or("silent");
-        let mode = params
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("shadow");
-        if decision == "silent" || decision == "needs_human" {
-            return;
-        }
-        if let Some(item) = self.items.iter_mut().rev().find(|item| match &item.kind {
-            ItemKind::Proxy { info } => info.event_id == event_id,
-            _ => false,
-        }) {
-            if let ItemKind::Proxy { info } = &mut item.kind {
-                info.mode = mode.to_owned();
-                info.decision = decision.to_owned();
-                info.stage = params.get("stage").and_then(Value::as_u64).unwrap_or(2) as u8;
-                if let Some(content) = params.get("content").and_then(Value::as_str) {
-                    info.content = Some(content.to_owned());
-                }
-            }
-            return;
-        }
-        let info = ProxyInfo {
-            event_id: event_id.to_owned(),
-            mode: mode.to_owned(),
-            decision: decision.to_owned(),
-            stage: params.get("stage").and_then(Value::as_u64).unwrap_or(2) as u8,
-            content: params
-                .get("content")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            evidence: parse_evidence(params.get("evidence")),
-            unit_ids: parse_string_array(params.get("unit_ids")),
-            ..Default::default()
-        };
-        self.items.push(TimelineItem {
-            id: format!("proxy-notification:{event_id}"),
-            event_id: Some(event_id.to_owned()),
-            ts: String::new(),
-            turn: self.turn,
-            kind: ItemKind::Proxy { info },
-        });
-        self.structure_version = self.structure_version.wrapping_add(1);
-    }
-
-    pub fn apply_observer_note_notification(&mut self, params: &Value) {
-        let content = params
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if content.trim().is_empty() {
-            return;
-        }
-        let delivered = params
-            .get("delivered")
-            .and_then(Value::as_str)
-            .unwrap_or("ui_only")
-            .to_owned();
-        let unit_ids = parse_string_array(params.get("unit_ids"));
-        let info = ProxyInfo {
-            event_id: format!("live-observer-{}", self.items.len()),
-            mode: "active".to_owned(),
-            decision: delivered.clone(),
-            stage: 2,
-            content: Some(content),
-            unit_ids,
-            hook: Some("memory_recall".to_owned()),
-            injected: delivered == "steer",
-            ..Default::default()
-        };
-        self.items.push(TimelineItem {
-            id: format!("observer-live:{}", self.items.len()),
-            event_id: None,
-            ts: String::new(),
-            turn: self.turn,
-            kind: ItemKind::Proxy { info },
-        });
-        self.structure_version = self.structure_version.wrapping_add(1);
-    }
-
-    pub fn clear_banner(&mut self) {
-        self.banner = None;
-    }
-
-    pub fn derive_title(&mut self, text: &str) {
-        if self.derived_title.is_some() {
-            return;
-        }
-        let first = text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("")
-            .trim_matches(|c: char| c == '#' || c == '*' || c.is_whitespace());
-        if first.is_empty() {
-            return;
-        }
-        let mut title = String::new();
-        for (n, ch) in first.chars().enumerate() {
-            if n >= 52 {
-                title.push('…');
-                break;
-            }
-            title.push(ch);
-        }
-        self.derived_title = Some(title);
-    }
-
     pub fn remove_pending_user(&mut self, text: &str, steer: bool) {
         let trimmed = text.trim();
         if let Some(index) = self.items.iter().position(|item| match &item.kind {
@@ -3155,36 +2023,6 @@ impl SessionData {
     }
 }
 
-/// The recorder hashes the exact bytes it stores. A blob that no longer
-/// matches its digest is not the entry the session recorded, so it must never
-/// be rendered.
-pub fn blob_digest_matches(bytes: &[u8], expected: &str) -> bool {
-    use std::fmt::Write;
-
-    if expected.len() != 64 {
-        return false;
-    }
-    let digest = Sha256::digest(bytes);
-    let mut actual = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(actual, "{byte:02x}");
-    }
-    actual == expected
-}
-
-#[allow(dead_code)]
-pub fn parse_evidence(value: Option<&Value>) -> Vec<SteeringEvidence> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| serde_json::from_value(item.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 pub fn parse_string_array(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -3196,91 +2034,6 @@ pub fn parse_string_array(value: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-#[allow(dead_code)]
-pub fn parse_proxy_decision(payload: &Value, event_id: &str) -> Option<ProxyInfo> {
-    let decision = payload.get("decision")?.as_str()?.to_owned();
-    Some(ProxyInfo {
-        event_id: event_id.to_owned(),
-        mode: payload
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("shadow")
-            .to_owned(),
-        decision,
-        stage: payload.get("stage").and_then(Value::as_u64).unwrap_or(2) as u8,
-        content: payload
-            .get("content")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        summary: payload
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        options: parse_string_array(payload.get("options")),
-        evidence: parse_evidence(payload.get("evidence")),
-        unit_ids: parse_string_array(payload.get("unit_ids")),
-        reason: payload
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        suppressed: payload
-            .get("suppressed")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        error: payload
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        hook: payload
-            .get("hook")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        target_event_id: payload
-            .get("target_event_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        duration_ms: payload.get("duration_ms").and_then(Value::as_u64),
-        injected: payload.get("decision").and_then(Value::as_str) == Some("steer")
-            && payload.get("mode").and_then(Value::as_str) == Some("active"),
-    })
-}
-
-#[allow(dead_code)]
-pub fn parse_guard_decision(payload: &Value, event_id: &str) -> Option<GuardInfo> {
-    let outcome = payload.get("outcome")?.as_str()?.to_owned();
-    Some(GuardInfo {
-        event_id: event_id.to_owned(),
-        mode: payload
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("active")
-            .to_owned(),
-        outcome,
-        action: payload
-            .get("action")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        detail: payload
-            .get("detail")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        tool_name: payload
-            .get("tool_name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        tool_call_id: payload
-            .get("tool_call_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        command: payload
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    })
 }
 
 pub fn parse_turn_usage(payload: &Value) -> Option<TurnUsage> {
@@ -3309,72 +2062,6 @@ pub fn parse_turn_usage(payload: &Value) -> Option<TurnUsage> {
                 .unwrap_or(false),
         },
     })
-}
-
-#[allow(dead_code)]
-pub fn parse_needs_human(payload: &Value, event_id: Option<String>) -> Option<NeedsHumanInfo> {
-    let summary = payload.get("summary")?.as_str()?.to_owned();
-    Some(NeedsHumanInfo {
-        event_id,
-        mode: payload
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("active")
-            .to_owned(),
-        summary,
-        options: parse_string_array(payload.get("options")),
-        evidence: parse_evidence(payload.get("evidence")),
-        unit_ids: parse_string_array(payload.get("unit_ids")),
-    })
-}
-
-pub fn content_text(value: Option<&Value>) -> String {
-    let Some(value) = value else {
-        return String::new();
-    };
-    if let Some(text) = value.as_str() {
-        return text.to_owned();
-    }
-    let Some(items) = value.as_array() else {
-        return value
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-    };
-    let mut parts = Vec::new();
-    for item in items {
-        match item.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                if let Some(text) = item.get("text").and_then(Value::as_str) {
-                    parts.push(text.to_owned());
-                }
-            }
-            Some("thinking") => {
-                if let Some(text) = item.get("thinking").and_then(Value::as_str) {
-                    parts.push(text.to_owned());
-                }
-            }
-            Some("image") => parts.push("[image]".to_owned()),
-            _ => {}
-        }
-    }
-    parts.join("\n")
-}
-
-fn tool_content_text(value: Option<&Value>) -> Option<String> {
-    let items = value?.as_array()?;
-    let mut parts = Vec::new();
-    for item in items {
-        if item.get("type").and_then(Value::as_str) == Some("content")
-            && let Some(content) = item.get("content")
-            && content.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(text) = content.get("text").and_then(Value::as_str)
-        {
-            parts.push(text.to_owned());
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 pub fn tool_summary(name: &str, args: &Value) -> String {
@@ -3450,6 +2137,7 @@ mod memory_run_tests {
 
     fn record(run_id: &str) -> Value {
         json!({
+            "seq": 2,
             "run_id": run_id,
             "status": "completed",
             "from_seq": 1, "to_seq": 4,
@@ -3457,45 +2145,90 @@ mod memory_run_tests {
             "event_count": 4, "session_count": 1,
             "started_at": "2026-01-01T00:00:00.000Z",
             "finished_at": "2026-01-01T00:00:02.000Z",
-            "memory_ops": [
-                { "op": "put", "id": "u", "scope": "project:p", "supersedes": ["old"],
-                  "sources": [{ "event_id": "ev-2", "session_id": "s", "actor": "user",
-                                "stated_at": "2026-01-01T00:00:01.000Z", "quote": "q" }] },
-                { "op": "retire", "id": "old", "reason": "replaced" }
-            ]
+            "turn": {
+                "model": "m",
+                "total_tokens": 12,
+                "tools": { "memory_search": 2 }
+            }
         })
     }
 
     #[test]
-    fn reads_the_records_newest_first_with_their_memory_ops() {
-        let body = json!({ "events": [
-            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("memory-1-4") },
-            { "event_id": "e2", "seq": 2, "ts": "t2", "payload": record("memory-5-9") },
-        ]});
+    fn reads_runs_newest_first_without_embedded_ops() {
+        let mut newest = record("memory-5-9");
+        newest["seq"] = json!(3);
+        let body = json!({ "runs": [newest, record("memory-1-4")] });
         let runs = parse_memory_runs(body.to_string().as_bytes()).expect("parses");
         assert_eq!(runs[0].run_id, "memory-5-9");
-        assert_eq!(runs[0].event_id, "e2");
-        assert!(matches!(
-            &runs[1].memory_ops[0],
-            MemoryRunOp::Put { scope, sources, .. }
-                if scope == "project:p" && sources[0].session_id == "s"
-        ));
-        assert!(matches!(&runs[1].memory_ops[1], MemoryRunOp::Retire { .. }));
+        assert_eq!(runs[1].run_id, "memory-1-4");
+        assert_eq!(runs[0].seq, 3);
+        let turn = runs[1].turn.as_ref().expect("turn");
+        assert_eq!(turn.model, "m");
+        assert_eq!(
+            turn.tools.get("memory_search").and_then(Value::as_u64),
+            Some(2)
+        );
+        assert!(runs[1].error.is_none());
     }
 
     #[test]
-    fn a_record_that_breaks_the_contract_fails_the_read_by_name() {
+    fn a_run_that_breaks_the_contract_fails_the_read_by_name() {
         let mut broken = record("memory-5-9");
         broken.as_object_mut().unwrap().remove("session_count");
-        let body = json!({ "events": [
-            { "event_id": "e1", "seq": 1, "ts": "t1", "payload": record("memory-1-4") },
-            { "event_id": "e2", "seq": 2, "ts": "t2", "payload": broken },
-        ]});
+        let body = json!({ "runs": [record("memory-1-4"), broken] });
         let error = parse_memory_runs(body.to_string().as_bytes()).unwrap_err();
         assert!(
-            error.contains("e2") && error.contains("session_count"),
+            error.contains("memory-5-9") && error.contains("session_count"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn reads_the_applied_changes_of_one_run() {
+        let body = json!({ "changes": [{
+            "scope": "project:p",
+            "patch_id": "patch-1",
+            "applied_at": "2026-01-01T00:00:01.000Z",
+            "run_id": "memory-1-4",
+            "ops": [
+                { "op": "put", "unit": {
+                    "id": "u", "scope": "project:p", "content": "c",
+                    "supersedes": ["old"],
+                    "sources": [{
+                        "event_id": "ev-2",
+                        "stated_at": "2026-01-01T00:00:01.000Z",
+                        "quote": "q"
+                    }]
+                }},
+                { "op": "retire", "id": "old", "reason": "replaced" }
+            ]
+        }]});
+        let changes = parse_memory_changes(body.to_string().as_bytes()).expect("parses");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].scope, "project:p");
+        assert_eq!(changes[0].patch_id, "patch-1");
+        assert!(matches!(
+            &changes[0].ops[0],
+            MemoryRunOp::Put { unit }
+                if unit.id == "u"
+                    && unit.scope == "project:p"
+                    && unit.content == "c"
+                    && unit.supersedes == vec!["old"]
+                    && unit.sources[0].quote == "q"
+                    && unit.sources[0].session_id.is_none()
+        ));
+        assert!(matches!(&changes[0].ops[1], MemoryRunOp::Retire { id, .. } if id == "old"));
+    }
+
+    #[test]
+    fn an_unknown_memory_operation_fails_the_read() {
+        let body = json!({ "changes": [{
+            "scope": "global", "patch_id": "p",
+            "applied_at": "2026-01-01T00:00:01.000Z", "run_id": "r",
+            "ops": [{ "op": "rewrite", "id": "u" }]
+        }]});
+        let error = parse_memory_changes(body.to_string().as_bytes()).unwrap_err();
+        assert!(error.contains("Memory change p"), "{error}");
     }
 }
 
@@ -3532,57 +2265,10 @@ mod memory_cursor_tests {
 }
 
 #[cfg(test)]
-mod ownership_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn reads_the_hub_envelope() {
-        let result = json!({
-            "ownership": {
-                "session_id": "s-1",
-                "node_id": "win-main",
-                "host_os": "windows",
-                "generation": 3,
-                "active": true,
-                "released_at": null,
-                "writer": { "client_id": "gui", "acquired_at": "2026-05-01T09:00:00.000Z" },
-                "node_online": true
-            }
-        });
-        let ownership = parse_ownership(&result).expect("envelope").expect("held");
-        assert_eq!(ownership.generation, 3);
-        assert_eq!(ownership.node_id, "win-main");
-        assert!(ownership.node_online);
-        assert_eq!(
-            ownership
-                .writer
-                .as_ref()
-                .map(|writer| writer.client_id.as_str()),
-            Some("gui")
-        );
-    }
-
-    #[test]
-    fn a_bare_ownership_object_is_an_error_not_defaults() {
-        let bare = json!({ "session_id": "s-1", "node_id": "win-main", "generation": 3 });
-        assert!(parse_ownership(&bare).is_err());
-    }
-
-    #[test]
-    fn a_null_ownership_means_nobody_holds_it() {
-        assert!(matches!(
-            parse_ownership(&json!({ "ownership": null })),
-            Ok(None)
-        ));
-    }
-}
-#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    #[allow(dead_code)]
     fn event(kind: &str, payload: Value, actor: &str) -> CanonicalEvent {
         CanonicalEvent {
             event_id: format!("ev-{kind}"),
@@ -3597,7 +2283,6 @@ mod tests {
                 host_os: "windows".to_owned(),
                 project_id: None,
                 git_head: None,
-                generation: 1,
             },
             seq: None,
         }
@@ -3639,14 +2324,35 @@ mod tests {
             "agent",
         );
         e3.event_id = "ev-3".to_owned();
-        data.apply_event(&e1, false);
-        data.apply_event(&e2, false);
-        data.apply_event(&e3, false);
+        data.apply_event(&e1);
+        data.apply_event(&e2);
+        data.apply_event(&e3);
         assert_eq!(data.items.len(), 3);
         assert!(matches!(data.items[0].kind, ItemKind::Thinking { .. }));
         assert!(matches!(data.items[1].kind, ItemKind::AssistantText { .. }));
         assert!(matches!(data.items[2].kind, ItemKind::Tool { .. }));
-        assert_eq!(data.derived_title, None);
+    }
+
+    #[test]
+    fn the_hubs_title_is_the_only_title() {
+        let summary = |title: Option<&str>, cwd: Option<&str>, session_id: &str| SessionSummary {
+            session_id: session_id.to_owned(),
+            cwd: cwd.map(str::to_owned),
+            title: title.map(str::to_owned),
+            ..Default::default()
+        };
+        let mut data = SessionData::from_summary(summary(None, Some("C:\\work\\pinest"), "s1"));
+        assert_eq!(data.display_title(), "pinest");
+        data.apply_event(&event(
+            "user_message",
+            json!({ "text": "日本語の最初の依頼" }),
+            "user",
+        ));
+        assert_eq!(data.display_title(), "pinest");
+        data.apply_summary(summary(Some("Hub の題名"), Some("C:\\work\\pinest"), "s1"));
+        assert_eq!(data.display_title(), "Hub の題名");
+        let bare = SessionData::from_summary(summary(None, None, "abcdefghijkl"));
+        assert_eq!(bare.display_title(), "abcdefgh");
     }
 
     #[test]
@@ -3658,7 +2364,7 @@ mod tests {
             "agent",
         );
         call_ev.event_id = "ev-call-1".to_owned();
-        data.apply_event(&call_ev, false);
+        data.apply_event(&call_ev);
 
         let mut result_ev = event(
             "tool_result",
@@ -3671,7 +2377,7 @@ mod tests {
             "agent",
         );
         result_ev.event_id = "ev-res-1".to_owned();
-        data.apply_event(&result_ev, false);
+        data.apply_event(&result_ev);
         assert_eq!(data.items.len(), 1);
         match &data.items[0].kind {
             ItemKind::Tool { status, output, .. } => {
@@ -3683,30 +2389,15 @@ mod tests {
     }
 
     #[test]
-    fn first_user_message_becomes_the_title() {
-        let mut data = SessionData::from_summary(SessionSummary::default());
-        data.apply_event(
-            &event(
-                "user_message",
-                json!({ "text": "日本語の最初の依頼", "steer": false }),
-                "user",
-            ),
-            false,
-        );
-        assert_eq!(data.derived_title.as_deref(), Some("日本語の最初の依頼"));
-        assert_eq!(data.display_title(), "日本語の最初の依頼");
-    }
-
-    #[test]
     fn available_commands_replace_the_menu_list() {
         let mut data = SessionData::from_summary(SessionSummary::default());
         data.apply_stream(&json!({
-            "kind": "available_commands",
+            "kind": "commands",
             "commands": [
                 {
                     "name": "review",
                     "description": "Review a change",
-                    "_meta": { "pi-nest/source": "prompt" }
+                    "source": "prompt"
                 },
                 { "name": "deploy", "description": "" }
             ]
@@ -3718,7 +2409,7 @@ mod tests {
         assert_eq!(data.commands[1].source_label(), None);
 
         data.apply_stream(&json!({
-            "kind": "available_commands",
+            "kind": "commands",
             "commands": [{ "name": "only", "description": "" }]
         }));
         assert_eq!(data.commands.len(), 1);
@@ -3729,20 +2420,74 @@ mod tests {
     fn live_text_is_replaced_by_the_canonical_assistant_message() {
         let mut data = SessionData::from_summary(SessionSummary::default());
         data.apply_stream(&json!({
-            "kind": "assistant_delta",
-            "delta": "stream"
+            "kind": "text",
+            "text": "stream"
         }));
         assert_eq!(data.live_len(), 1);
-        data.apply_event(
-            &event("assistant_message", json!({ "text": "stream" }), "agent"),
-            false,
-        );
+        data.apply_event(&event(
+            "assistant_message",
+            json!({ "text": "stream" }),
+            "agent",
+        ));
         assert_eq!(data.live_len(), 0);
         assert_eq!(data.items.len(), 1);
     }
 
     #[test]
-    fn observer_note_and_permission_events_update_timeline_and_status() {
+    fn stream_thought_and_text_are_delta_chunks() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        data.apply_stream(&json!({ "kind": "thought", "text": "考え" }));
+        data.apply_stream(&json!({ "kind": "thought", "text": "る" }));
+        data.apply_stream(&json!({ "kind": "text", "text": "本文" }));
+        assert_eq!(data.live.thinking, "考える");
+        assert_eq!(data.live.text, "本文");
+        assert!(data.running);
+    }
+
+    #[test]
+    fn stream_tool_and_config_updates_follow_the_current_shape() {
+        let mut data = SessionData::from_summary(SessionSummary::default());
+        data.apply_stream(&json!({
+            "kind": "tool_start",
+            "tool_call_id": "c1",
+            "tool_name": "read"
+        }));
+        assert_eq!(data.live.tools.len(), 1);
+        match &data.live.tools[0].kind {
+            ItemKind::Tool { name, status, .. } => {
+                assert_eq!(name, "read");
+                assert_eq!(*status, ToolStatus::Running);
+            }
+            other => panic!("unexpected live item: {other:?}"),
+        }
+        data.apply_stream(&json!({
+            "kind": "tool_update",
+            "tool_call_id": "c1",
+            "tool_status": "failed"
+        }));
+        assert!(matches!(
+            &data.live.tools[0].kind,
+            ItemKind::Tool {
+                status: ToolStatus::Failed,
+                is_error: true,
+                ..
+            }
+        ));
+        data.apply_stream(&json!({
+            "kind": "config",
+            "config_options": [{
+                "id": "model",
+                "category": "model",
+                "name": "モデル",
+                "current_value": "provider/model",
+                "options": []
+            }]
+        }));
+        assert_eq!(data.model.as_deref(), Some("provider/model"));
+    }
+
+    #[test]
+    fn monitor_note_and_permission_events_update_timeline_and_status() {
         let mut data = SessionData::from_summary(SessionSummary::default());
         data.apply_permission_requested(&json!({
             "session_id": "s1",
@@ -3768,39 +2513,40 @@ mod tests {
             "user",
         );
         perm_ev.event_id = "ev-perm-1".to_owned();
-        data.apply_event(&perm_ev, false);
+        data.apply_event(&perm_ev);
         assert!(!data.awaiting_approval());
         assert!(data.pending_permissions.is_empty());
 
         let mut note_ev = event(
-            "observer_note",
+            "session_monitor_note",
             json!({
-                "mode": "active",
-                "delivered": "steer",
+                "phase": "initial",
+                "model_type": "llm",
+                "model": "monitor-model",
                 "content": "関連メモリ: Unity ビルドターゲットは Android",
                 "unit_ids": ["mem-1"],
-                "evidence": []
+                "target_event_id": "ev-1",
+                "duration_ms": 1200,
+                "confidence": 0.8
             }),
-            "observer",
+            "monitor",
         );
-        note_ev.event_id = "ev-obs-1".to_owned();
-        data.apply_event(&note_ev, false);
+        note_ev.event_id = "ev-mon-1".to_owned();
+        data.apply_event(&note_ev);
         assert_eq!(data.items.len(), 2);
         match &data.items[1].kind {
-            ItemKind::Proxy { info } => {
-                assert!(info.injected);
+            ItemKind::MonitorNote { info } => {
+                assert_eq!(info.content, "関連メモリ: Unity ビルドターゲットは Android");
                 assert_eq!(info.unit_ids, vec!["mem-1"]);
+                assert_eq!(info.phase_label(), "初期");
+                assert_eq!(info.model_type_label(), "LLM");
+                assert_eq!(info.model, "monitor-model");
+                assert_eq!(info.duration_text(), "1.2s");
+                assert_eq!(info.confidence, Some(0.8));
+                assert_eq!(info.target_event_id.as_deref(), Some("ev-1"));
             }
             other => panic!("unexpected item: {other:?}"),
         }
-    }
-
-    #[test]
-    fn a_blob_must_match_its_recorded_digest() {
-        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert!(blob_digest_matches(b"abc", sha256));
-        assert!(!blob_digest_matches(b"abc", &sha256.to_uppercase()));
-        assert!(!blob_digest_matches(b"abd", sha256));
-        assert!(!blob_digest_matches(b"abc", ""));
+        assert_eq!(data.stats().monitor_notes, 1);
     }
 }

@@ -25,7 +25,7 @@ export async function main(): Promise<void> {
 
   await runtime.start();
   console.info(
-    `[node] ${config.nodeId} connected to ${config.hubUrl} (approval=${config.approvalMode}, observer=${config.observerMode})`,
+    `[node] ${config.nodeId} connected to ${config.hubUrl} (approval=${config.approvalMode})`,
   );
 }
 

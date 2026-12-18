@@ -34,6 +34,8 @@ export interface StoredMemoryUnit {
 export interface AppliedMemoryPatch {
   patch_id: string;
   applied_at: string;
+  /** Present when the patch was applied by a Memory Runner execution. */
+  run_id?: string;
   ops: MemoryPatchOp[];
 }
 
@@ -111,9 +113,13 @@ function parseStoredUnit(value: unknown, scope: MemoryScope): StoredMemoryUnit {
 
 function parsePatch(value: unknown, scope: MemoryScope): AppliedMemoryPatch {
   const record = expectRecord(value, "history entry");
+  const runId = record["run_id"];
   return {
     patch_id: expectString(record["patch_id"], scope, "history.patch_id"),
     applied_at: expectTimestamp(record["applied_at"], scope, "history.applied_at"),
+    ...(runId === undefined
+      ? {}
+      : { run_id: expectString(runId, scope, "history.run_id") }),
     ops: expectArray(record["ops"], "history.ops") as MemoryPatchOp[],
   };
 }

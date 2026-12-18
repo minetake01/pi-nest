@@ -7,11 +7,8 @@ use serde_json::{Value, json};
 
 pub const HUB_HELLO: &str = "hub.hello";
 pub const NODES_LIST: &str = "nodes.list";
-pub const NODES_HARNESSES: &str = "nodes.harnesses";
 pub const NODES_MODELS: &str = "nodes.models";
 pub const NODES_SET_DEFAULTS: &str = "nodes.set_defaults";
-#[allow(dead_code)]
-pub const NODES_AUTH_LOGIN: &str = "nodes.auth_login";
 pub const SESSIONS_LIST: &str = "sessions.list";
 pub const SESSIONS_CREATE: &str = "sessions.create";
 pub const SESSIONS_SUBSCRIBE: &str = "sessions.subscribe";
@@ -26,7 +23,6 @@ pub const HUB_EVENT: &str = "hub.event";
 pub const HUB_NODES_CHANGED: &str = "hub.nodes_changed";
 pub const SESSION_STREAM: &str = "session.stream";
 pub const SESSION_PERMISSION_REQUESTED: &str = "session.permission_requested";
-pub const SESSION_OBSERVER_NOTE: &str = "session.observer_note";
 
 #[derive(Clone, Debug)]
 pub struct RpcError {

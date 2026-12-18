@@ -12,16 +12,20 @@ import {
   type HostOs,
   type HubBlobStore,
   type HubEventWriter,
-  type ObserverNotePayload,
   type PermissionPayload,
+  type SessionMonitorNotePayload,
   type SessionMetaPayload,
-  type SessionWorkspacePayload,
   type ToolCallPayload,
   type ToolResultPayload,
   type TurnUsagePayload,
   type UserMessagePayload,
 } from "@pi-nest/shared";
 import type { SessionBinding } from "./binding.js";
+import {
+  NODE_BLOB_THRESHOLD_BYTES,
+  NODE_OUTBOX_ATTEMPTS,
+  NODE_OUTBOX_DELAY_MS,
+} from "./defaults.js";
 
 export interface EventRecorderOptions {
   writer: HubEventWriter;
@@ -30,7 +34,6 @@ export interface EventRecorderOptions {
   nodeId: string;
   hostOs: HostOs;
   binding: SessionBinding;
-  generation: number;
   blobThresholdBytes?: number;
   maxAttempts?: number;
   baseDelayMs?: number;
@@ -47,7 +50,7 @@ function isRetryable(error: unknown): boolean {
 }
 
 /**
- * Single serialized append tail per session writing harness-agnostic canonical
+ * Single serialized append tail per session writing canonical
  * events to the Hub with outbox retry and large-payload Blob offloading.
  */
 export class EventRecorder {
@@ -61,9 +64,10 @@ export class EventRecorder {
 
   constructor(options: EventRecorderOptions) {
     this.options = options;
-    this.blobThresholdBytes = options.blobThresholdBytes ?? 256 * 1024;
-    this.maxAttempts = options.maxAttempts ?? 6;
-    this.baseDelayMs = options.baseDelayMs ?? 250;
+    this.blobThresholdBytes =
+      options.blobThresholdBytes ?? NODE_BLOB_THRESHOLD_BYTES;
+    this.maxAttempts = options.maxAttempts ?? NODE_OUTBOX_ATTEMPTS;
+    this.baseDelayMs = options.baseDelayMs ?? NODE_OUTBOX_DELAY_MS;
   }
 
   get currentEventId(): string | null {
@@ -85,18 +89,8 @@ export class EventRecorder {
     return this.enqueueResult("system", "session_meta", payload);
   }
 
-  recordSessionWorkspace(
-    payload: SessionWorkspacePayload,
-  ): Promise<CanonicalEvent> {
-    return this.enqueueResult("system", "session_workspace", payload);
-  }
-
   recordUserMessage(payload: UserMessagePayload): Promise<CanonicalEvent> {
-    return this.enqueueResult(
-      payload.source === "observer_steer" ? "observer" : "user",
-      "user_message",
-      payload,
-    );
+    return this.enqueueResult("user", "user_message", payload);
   }
 
   recordThought(text: string): Promise<CanonicalEvent> {
@@ -140,8 +134,10 @@ export class EventRecorder {
     );
   }
 
-  recordObserverNote(payload: ObserverNotePayload): Promise<CanonicalEvent> {
-    return this.enqueueResult("observer", "observer_note", payload);
+  recordSessionMonitorNote(
+    payload: SessionMonitorNotePayload,
+  ): Promise<CanonicalEvent> {
+    return this.enqueueResult("monitor", "session_monitor_note", payload);
   }
 
   recordTurnUsage(payload: TurnUsagePayload): Promise<CanonicalEvent> {
@@ -170,7 +166,6 @@ export class EventRecorder {
         host_os: this.options.hostOs,
         project_id: this.options.binding.projectId,
         git_head: this.options.binding.git.head,
-        generation: this.options.generation,
       };
       const event = createCanonicalEvent({
         event_id: newUuidv7(),

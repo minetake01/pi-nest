@@ -98,15 +98,6 @@ export class CursorConflictError extends HubError {
   }
 }
 
-export class SessionClosedError extends HubError {
-  readonly sessionId: string;
-
-  constructor(sessionId: string) {
-    super("session_closed", `Session ${sessionId} has already ended`);
-    this.sessionId = sessionId;
-  }
-}
-
 export class InvalidBlobKeyError extends HubError {
   readonly key: string;
 
@@ -244,50 +235,6 @@ export class NodeProjectPathUnavailableError extends HubError {
     );
     this.nodeId = nodeId;
     this.projectId = projectId;
-  }
-}
-
-export class SessionGenerationConflictError extends HubError {
-  readonly sessionId: string;
-  readonly expected: number;
-  readonly actual: number;
-
-  constructor(sessionId: string, expected: number, actual: number) {
-    super(
-      "session_generation_conflict",
-      `Session ${sessionId} is at generation ${actual}, not ${expected}`,
-    );
-    this.sessionId = sessionId;
-    this.expected = expected;
-    this.actual = actual;
-  }
-}
-
-export class SessionOwnerOnlineError extends HubError {
-  readonly sessionId: string;
-  readonly nodeId: string;
-
-  constructor(sessionId: string, nodeId: string) {
-    super(
-      "session_owner_online",
-      `Session ${sessionId} is still active on online node ${nodeId}`,
-    );
-    this.sessionId = sessionId;
-    this.nodeId = nodeId;
-  }
-}
-
-export class StaleSessionGenerationError extends HubError {
-  readonly sessionId: string;
-  readonly generation: number;
-
-  constructor(sessionId: string, generation: number) {
-    super(
-      "stale_session_generation",
-      `Event for session ${sessionId} carries stale generation ${generation}`,
-    );
-    this.sessionId = sessionId;
-    this.generation = generation;
   }
 }
 

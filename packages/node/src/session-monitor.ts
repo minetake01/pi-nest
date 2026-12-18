@@ -2,7 +2,6 @@ import type {
   MemoryProvider,
   MemoryScope,
   MemoryUnit,
-  SteeringEvidence,
 } from "@pi-nest/shared";
 import {
   SESSION_MONITOR_CANDIDATE_LIMIT,
@@ -25,7 +24,6 @@ export interface SessionMonitorDelivery {
   turn_id: number;
   content: string;
   unit_ids: string[];
-  evidence: SteeringEvidence[];
   phase: MonitorPhase;
   model_type: SessionMonitorConfig["type"];
   model: string;
@@ -68,24 +66,6 @@ interface Turn {
 
 function clipTail(text: string, max: number): string {
   return text.length <= max ? text : text.slice(text.length - max);
-}
-
-function evidenceFor(
-  units: readonly MemoryUnit[],
-  selected: ReadonlySet<string>,
-): SteeringEvidence[] {
-  const seen = new Set<string>();
-  const evidence: SteeringEvidence[] = [];
-  for (const unit of units) {
-    if (!selected.has(unit.id)) continue;
-    for (const source of unit.sources) {
-      const key = `${source.event_id}\u0000${source.quote}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      evidence.push({ event_id: source.event_id, quote: source.quote });
-    }
-  }
-  return evidence;
 }
 
 /**
@@ -298,7 +278,6 @@ export class SessionMonitor {
       turn_id: turn.id,
       content,
       unit_ids: [...selectedIds],
-      evidence: evidenceFor(candidates.units, selectedIds),
       phase,
       model_type: this.options.config.type,
       model: this.options.config.model,

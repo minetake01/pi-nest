@@ -10,11 +10,9 @@ import {
   parseNodeRegisterResult,
   type AnyNotification,
   type AnyRequest,
-  type HarnessSummary,
   type HostOs,
   type NodeProject,
   type NodeRuntimeConfig,
-  type NodeSessionRegistration,
 } from "@pi-nest/shared";
 
 interface Pending {
@@ -32,8 +30,6 @@ export interface NodeTransportOptions {
   nextEpoch: () => number;
   onRegistered?: (epoch: number) => void;
   getProjects: () => Promise<NodeProject[]>;
-  getHarnesses: () => Promise<HarnessSummary[]>;
-  getSessions: () => Promise<NodeSessionRegistration[]>;
   getConfig: () => NodeRuntimeConfig;
   onRequest: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   logger?: (message: string) => void;
@@ -88,29 +84,12 @@ export class NodeTransport {
     this.ws.send(JSON.stringify(jsonRpcNotification(method, params)));
   }
 
-  async reportStatus(
-    harnesses: HarnessSummary[],
-    config: NodeRuntimeConfig,
-  ): Promise<void> {
+  async reportStatus(config: NodeRuntimeConfig): Promise<void> {
     if (this.ws === null || this.ws.readyState !== WebSocket.OPEN) return;
     await this.request(PROTOCOL_METHODS.nodeStatus, {
       node_id: this.options.nodeId,
       epoch: this.epoch,
-      harnesses,
       config,
-    });
-  }
-
-  async bindSession(
-    sessionId: string,
-    projectId: string,
-    localPath: string,
-  ): Promise<void> {
-    await this.request(PROTOCOL_METHODS.sessionsBind, {
-      session_id: sessionId,
-      node_id: this.options.nodeId,
-      project_id: projectId,
-      local_path: localPath,
     });
   }
 
@@ -159,19 +138,13 @@ export class NodeTransport {
       }
     });
 
-    const [projects, harnesses, sessions] = await Promise.all([
-      this.options.getProjects(),
-      this.options.getHarnesses(),
-      this.options.getSessions(),
-    ]);
+    const projects = await this.options.getProjects();
 
     const rawReg = await this.request(PROTOCOL_METHODS.nodeRegister, {
       node_id: this.options.nodeId,
       host_os: this.options.hostOs,
       epoch,
       projects,
-      harnesses,
-      sessions,
       config: this.options.getConfig(),
     });
     parseNodeRegisterResult(rawReg);

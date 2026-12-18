@@ -9,12 +9,7 @@ import {
   type SessionSummary,
 } from "./events.js";
 import {
-  HARNESS_IDS,
-  POLICY_MODES,
-  type HarnessId,
-  type PolicyMode,
 } from "./payloads.js";
-import type { SteeringEvidence } from "./evidence.js";
 import { expectRfc3339Timestamp } from "./time.js";
 import {
   expectArray,
@@ -43,13 +38,10 @@ export const PROTOCOL_METHODS = {
   nodeHeartbeat: "node.heartbeat",
   nodeStatus: "node.status",
   nodesList: "nodes.list",
-  nodesHarnesses: "nodes.harnesses",
-  nodesAuthLogin: "nodes.auth_login",
   nodesModels: "nodes.models",
   nodesSetDefaults: "nodes.set_defaults",
   sessionsList: "sessions.list",
   sessionsCreate: "sessions.create",
-  sessionsBind: "sessions.bind",
   sessionsSubscribe: "sessions.subscribe",
   sessionsPrompt: "sessions.prompt",
   sessionsSteer: "sessions.steer",
@@ -64,8 +56,6 @@ export const PROTOCOL_METHODS = {
   agentSessionCancel: "agent.session_cancel",
   agentSessionSetConfig: "agent.session_set_config",
   agentPermissionRespond: "agent.permission_respond",
-  agentHarnessesInspect: "agent.harnesses_inspect",
-  agentAuthLogin: "agent.auth_login",
   agentNodeModels: "agent.node_models",
   agentNodeSetDefaults: "agent.node_set_defaults",
   // Server -> Client notifications
@@ -73,7 +63,6 @@ export const PROTOCOL_METHODS = {
   hubNodesChanged: "hub.nodes_changed",
   sessionStream: "session.stream",
   sessionPermissionRequested: "session.permission_requested",
-  sessionObserverNote: "session.observer_note",
 } as const;
 
 export const PROTOCOL_VERSION = 2;
@@ -87,9 +76,7 @@ export type ApprovalMode = (typeof APPROVAL_MODES)[number];
 
 export const PERMISSION_OPTION_KINDS = [
   "allow_once",
-  "allow_always",
   "reject_once",
-  "reject_always",
 ] as const;
 export type PermissionOptionKind = (typeof PERMISSION_OPTION_KINDS)[number];
 
@@ -98,33 +85,8 @@ export interface NodeProject {
   local_path: string | null;
 }
 
-export interface NodeSessionRegistration {
-  session_id: string;
-  project_id: string | null;
-  harness: HarnessId;
-  generation?: number;
-}
-
-export interface HarnessAuthInfo {
-  authenticated: boolean;
-  method: "oauth" | "api_key" | "cli" | "none";
-  detail?: string;
-}
-
-export interface HarnessSummary {
-  id: HarnessId;
-  name: string;
-  available: boolean;
-  version?: string | null;
-  supports_steering: boolean;
-  auth: HarnessAuthInfo;
-  error?: string;
-}
-
 export interface NodeRuntimeConfig {
   approval_mode: ApprovalMode;
-  observer_mode: PolicyMode;
-  observer_model: string | null;
   guard_allow: string[];
 }
 
@@ -133,8 +95,6 @@ export interface NodeRegisterParams {
   host_os: HostOs;
   epoch?: number;
   projects: NodeProject[];
-  harnesses?: HarnessSummary[];
-  sessions?: NodeSessionRegistration[];
   config?: NodeRuntimeConfig | null;
 }
 
@@ -147,7 +107,6 @@ export interface NodeRegisterResult {
 export interface NodeStatusParams {
   node_id: string;
   epoch: number;
-  harnesses: HarnessSummary[];
   config: NodeRuntimeConfig | null;
 }
 
@@ -156,12 +115,10 @@ export interface HubNodeSummary {
   host_os: HostOs;
   online: boolean;
   projects: NodeProject[];
-  harnesses: HarnessSummary[];
   epoch: number;
   registered_at: string;
   last_seen_at: string;
   config: NodeRuntimeConfig | null;
-  sessions: string[];
 }
 
 export interface SessionConfigOptionChoice {
@@ -196,7 +153,6 @@ export interface SessionsListResult {
 
 export interface SessionsCreateParams {
   node_id: string;
-  harness?: HarnessId;
   local_path?: string;
   project_id?: string;
   model?: string;
@@ -205,24 +161,10 @@ export interface SessionsCreateParams {
 export interface SessionsCreateResult {
   session_id: string;
   node_id: string;
-  harness: HarnessId;
   project_id: string | null;
   cwd: string;
-  generation: number;
   config_options?: SessionConfigOption[];
   available_commands?: AvailableSlashCommand[];
-}
-
-export interface SessionsBindParams {
-  session_id: string;
-  node_id: string;
-  project_id: string;
-  local_path: string;
-}
-
-export interface SessionsBindResult {
-  session_id: string;
-  project_id: string;
 }
 
 export interface SessionsSubscribeParams {
@@ -300,28 +242,6 @@ export interface PermissionsRespondParams {
   session_id: string;
   request_id: string;
   decision: PermissionOptionKind;
-}
-
-export interface NodesHarnessesParams {
-  node_id: string;
-}
-
-export interface NodesHarnessesResult {
-  node_id: string;
-  harnesses: HarnessSummary[];
-}
-
-export interface NodesAuthLoginParams {
-  node_id: string;
-  harness: HarnessId;
-  api_key?: string;
-  provider?: string;
-}
-
-export interface NodesAuthLoginResult {
-  ok: boolean;
-  message: string;
-  auth_url?: string;
 }
 
 export const THINKING_LEVELS = [
@@ -421,15 +341,6 @@ export interface SessionStreamNotification {
   config_options?: SessionConfigOption[];
 }
 
-export interface SessionObserverNoteNotification {
-  session_id: string;
-  event_id: string;
-  content: string;
-  unit_ids: string[];
-  evidence: SteeringEvidence[];
-  delivered: "steer" | "ui_only" | "shadow";
-}
-
 const LIMIT_OPTIONS: IntegerOptions = { min: 1, max: 1000 };
 
 export function parseNodeProject(
@@ -446,46 +357,6 @@ export function parseNodeProject(
   };
 }
 
-export function parseHarnessSummary(
-  value: unknown,
-  path = "harness",
-): HarnessSummary {
-  const record = expectRecord(value, path);
-  const authRec = expectRecord(record["auth"], `${path}.auth`);
-  const authDetail = expectOptionalString(
-    authRec["detail"],
-    `${path}.auth.detail`,
-  );
-  const version = record["version"];
-  const error = expectOptionalString(record["error"], `${path}.error`);
-  return {
-    id: expectEnum(record["id"], `${path}.id`, HARNESS_IDS),
-    name: expectString(record["name"], `${path}.name`),
-    available: expectBoolean(record["available"], `${path}.available`),
-    ...(version === undefined
-      ? {}
-      : { version: expectNullableString(version, `${path}.version`) }),
-    supports_steering: expectBoolean(
-      record["supports_steering"],
-      `${path}.supports_steering`,
-    ),
-    auth: {
-      authenticated: expectBoolean(
-        authRec["authenticated"],
-        `${path}.auth.authenticated`,
-      ),
-      method: expectEnum(authRec["method"], `${path}.auth.method`, [
-        "oauth",
-        "api_key",
-        "cli",
-        "none",
-      ] as const),
-      ...(authDetail === undefined ? {} : { detail: authDetail }),
-    },
-    ...(error === undefined ? {} : { error }),
-  };
-}
-
 export function parseRuntimeConfig(
   value: unknown,
   path = "config",
@@ -498,44 +369,10 @@ export function parseRuntimeConfig(
       `${path}.approval_mode`,
       APPROVAL_MODES,
     ),
-    observer_mode: expectEnum(
-      record["observer_mode"] ?? "shadow",
-      `${path}.observer_mode`,
-      POLICY_MODES,
-    ),
-    observer_model: expectNullableString(
-      record["observer_model"] ?? null,
-      `${path}.observer_model`,
-    ),
     guard_allow: expectStringArray(
       record["guard_allow"] ?? [],
       `${path}.guard_allow`,
     ),
-  };
-}
-
-export function parseNodeSessionRegistration(
-  value: unknown,
-  path = "session",
-): NodeSessionRegistration {
-  const record = expectRecord(value, path);
-  const generation = expectOptionalInteger(
-    record["generation"],
-    `${path}.generation`,
-    { min: 1 },
-  );
-  return {
-    session_id: expectString(record["session_id"], `${path}.session_id`),
-    project_id: expectNullableString(
-      record["project_id"],
-      `${path}.project_id`,
-    ),
-    harness: expectEnum(
-      record["harness"] ?? "pi",
-      `${path}.harness`,
-      HARNESS_IDS,
-    ),
-    ...(generation === undefined ? {} : { generation }),
   };
 }
 
@@ -547,29 +384,15 @@ export function parseNodeRegisterParams(
   const projects = expectArray(record["projects"], `${path}.projects`).map(
     (project, idx) => parseNodeProject(project, `${path}.projects[${idx}]`),
   );
-  const harnesses =
-    record["harnesses"] === undefined
-      ? []
-      : expectArray(record["harnesses"], `${path}.harnesses`).map((h, idx) =>
-          parseHarnessSummary(h, `${path}.harnesses[${idx}]`),
-        );
   const epoch = expectOptionalInteger(record["epoch"], `${path}.epoch`, {
     min: 0,
   });
   const config = parseRuntimeConfig(record["config"], `${path}.config`);
-  const sessions =
-    record["sessions"] === undefined
-      ? undefined
-      : expectArray(record["sessions"], `${path}.sessions`).map((s, idx) =>
-          parseNodeSessionRegistration(s, `${path}.sessions[${idx}]`),
-        );
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
     host_os: expectEnum(record["host_os"], `${path}.host_os`, HOST_OSES),
     epoch: epoch ?? 0,
     projects,
-    harnesses,
-    ...(sessions === undefined ? {} : { sessions }),
     ...(config === null ? {} : { config }),
   };
 }
@@ -597,9 +420,6 @@ export function parseNodeStatusParams(
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
     epoch: expectInteger(record["epoch"], `${path}.epoch`, { min: 0 }),
-    harnesses: expectArray(record["harnesses"] ?? [], `${path}.harnesses`).map(
-      (h, idx) => parseHarnessSummary(h, `${path}.harnesses[${idx}]`),
-    ),
     config: parseRuntimeConfig(record["config"], `${path}.config`),
   };
 }
@@ -647,14 +467,9 @@ export function parseSessionsCreateParams(
       "at most one of local_path or project_id is allowed",
     );
   }
-  const harness =
-    record["harness"] === undefined
-      ? undefined
-      : expectEnum(record["harness"], `${path}.harness`, HARNESS_IDS);
   const model = expectOptionalString(record["model"], `${path}.model`);
   return {
     node_id: nodeId,
-    ...(harness === undefined ? {} : { harness }),
     ...(localPath === undefined
       ? {}
       : { local_path: expectString(localPath, `${path}.local_path`) }),
@@ -662,19 +477,6 @@ export function parseSessionsCreateParams(
       ? {}
       : { project_id: expectString(projectId, `${path}.project_id`) }),
     ...(model === undefined ? {} : { model }),
-  };
-}
-
-export function parseSessionsBindParams(
-  value: unknown,
-  path = "params",
-): SessionsBindParams {
-  const record = expectRecord(value, path);
-  return {
-    session_id: expectString(record["session_id"], `${path}.session_id`),
-    node_id: expectString(record["node_id"], `${path}.node_id`),
-    project_id: expectString(record["project_id"], `${path}.project_id`),
-    local_path: expectString(record["local_path"], `${path}.local_path`),
   };
 }
 
@@ -793,31 +595,6 @@ export function parsePermissionsRespondParams(
       `${path}.decision`,
       PERMISSION_OPTION_KINDS,
     ),
-  };
-}
-
-export function parseNodesHarnessesParams(
-  value: unknown,
-  path = "params",
-): NodesHarnessesParams {
-  const record = expectRecord(value, path);
-  return {
-    node_id: expectString(record["node_id"], `${path}.node_id`),
-  };
-}
-
-export function parseNodesAuthLoginParams(
-  value: unknown,
-  path = "params",
-): NodesAuthLoginParams {
-  const record = expectRecord(value, path);
-  const apiKey = expectOptionalString(record["api_key"], `${path}.api_key`);
-  const provider = expectOptionalString(record["provider"], `${path}.provider`);
-  return {
-    node_id: expectString(record["node_id"], `${path}.node_id`),
-    harness: expectEnum(record["harness"], `${path}.harness`, HARNESS_IDS),
-    ...(apiKey === undefined ? {} : { api_key: apiKey }),
-    ...(provider === undefined ? {} : { provider }),
   };
 }
 
@@ -981,11 +758,6 @@ export function parseSessionSummary(
       `${path}.project_id`,
     ),
     node_id: expectString(record["node_id"], `${path}.node_id`),
-    harness: expectEnum(
-      record["harness"] ?? "pi",
-      `${path}.harness`,
-      HARNESS_IDS,
-    ),
     status: expectEnum(record["status"], `${path}.status`, SESSION_STATUSES),
     updated_at: expectRfc3339Timestamp(
       record["updated_at"],

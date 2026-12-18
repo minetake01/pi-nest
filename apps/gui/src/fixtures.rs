@@ -3,11 +3,11 @@
 
 use serde_json::{Value, json};
 
-use crate::app::{AppState, AttachmentKind, ComposerAttachment, Connection};
+use crate::app::{AppState, AttachmentKind, ComposerAttachment, Connection, MemoryChangesState};
 use crate::config::Source;
 use crate::model::{
-    CanonicalEvent, EventMeta, HarnessAuthInfo, HarnessSummary, NodeProject, NodeRuntime,
-    NodeSummary, PendingPermission, PermissionOption, Project, SessionSummary, SteeringEvidence,
+    CanonicalEvent, EventMeta, NodeProject, NodeRuntime, NodeSummary, PendingPermission,
+    PermissionOption, Project, SessionSummary,
 };
 
 const T0: &str = "2026-05-01T09:00:00.000Z";
@@ -117,24 +117,24 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 kind: AttachmentKind::Text("設計メモ".to_owned()),
             });
             if let Some(data) = state.selected_data_mut() {
-                data.apply_update(&json!({
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": [
+                data.apply_stream(&json!({
+                    "kind": "commands",
+                    "commands": [
                         {
                             "name": "review",
                             "description": "変更をレビューする",
-                            "_meta": { "pi-nest/source": "prompt" }
+                            "source": "prompt"
                         },
                         {
                             "name": "skill:triage",
                             "description": "受信箱を整理する",
-                            "_meta": { "pi-nest/source": "skill" }
+                            "source": "skill"
                         }
                     ]
                 }));
             }
         }
-        "proxy" => proxy(state),
+        "monitor" => monitor(state),
         "needs-human" => needs_human(state),
         "streaming" => streaming(state),
         "closed" => closed(state),
@@ -184,26 +184,10 @@ fn node(
         epoch: 18,
         registered_at: T0.to_owned(),
         last_seen_at: if online { T4 } else { T1 }.to_owned(),
-        harnesses: vec![HarnessSummary {
-            id: "pi".to_owned(),
-            name: "Pi (built-in)".to_owned(),
-            available: true,
-            version: Some("0.1.0".to_owned()),
-            supports_steering: true,
-            auth: HarnessAuthInfo {
-                authenticated: true,
-                method: "api_key".to_owned(),
-                detail: None,
-            },
-            error: None,
-        }],
         config: Some(NodeRuntime {
             approval_mode: "auto_safe".to_owned(),
-            observer_mode: "active".to_owned(),
-            observer_model: Some("opencode-go/deepseek-v4.1-flash".to_owned()),
             guard_allow: Vec::new(),
         }),
-        sessions: Vec::new(),
         projects: projects
             .into_iter()
             .map(|(project_id, path)| NodeProject {
@@ -404,22 +388,21 @@ fn stress(state: &mut AppState) {
         long_node,
         Some("p-long"),
     ));
-    events.push(observer_event(
-        "st-proxy",
+    events.push(monitor_event(
+        "st-monitor",
         session,
         T3,
-        "shadow",
-        "ui_only",
+        "periodic",
+        "llm",
+        "openrouter-provider-with-a-long-identifier/an-extremely-long-monitor-model-identifier-v4.1-preview-2026-11",
         "このステップは保護されたブランチの履歴を書き換えます。続行する前に人間の確認が必要です。判断の材料として、直前のレビュー結果と CI の状態を確認してください。",
-        &[SteeringEvidence {
-            event_id: "st-u1".to_owned(),
-            quote: "とても長いセッションのタイトルで、ヘッダーとサイドバーの両方で省略されることを確認するための文章です。引用も長くなります。".to_owned(),
-        }],
         &[
             "an-extremely-long-memory-unit-identifier-one",
             "another-memory-unit-identifier-two",
         ],
         None,
+        1250,
+        Some(0.64),
         long_node,
         Some("p-long"),
     ));
@@ -446,7 +429,7 @@ fn stress(state: &mut AppState) {
             session,
             long_node,
             Some("p-long"),
-            "needs_human",
+            "awaiting_approval",
             true,
             Some("C:\\work\\long"),
             T4,
@@ -478,7 +461,6 @@ fn stress(state: &mut AppState) {
     state.composer_error = Some(
         "送信できませんでした: ノードが応答しません。接続を確認してから、もう一度送信してください。エラーの詳細: connection reset by peer (os error 10054) while writing the request body".to_owned(),
     );
-    state.resume_needs_node = true;
     state.composer_notice = Some(
         "添付ファイルのうち 2 件はテキストとして読めなかったため、画像として送ります。大きな画像はノード側で縮小されます。".to_owned(),
     );
@@ -510,7 +492,6 @@ fn summary(
         parent_session_id: None,
         project_id: project_id.map(str::to_owned),
         node_id: node_id.to_owned(),
-        harness: "pi".to_owned(),
         status: if awaiting_approval {
             "awaiting_approval".to_owned()
         } else {
@@ -528,7 +509,6 @@ fn meta(node_id: &str, project_id: Option<&str>) -> EventMeta {
         host_os: "windows".to_owned(),
         project_id: project_id.map(str::to_owned),
         git_head: Some("4f3c2a1".to_owned()),
-        generation: 1,
     }
 }
 
@@ -701,37 +681,43 @@ fn permission_event(
     )
 }
 
-/// An observer note, as `ObserverNotePayload` records it.
+/// A Session Monitor note, as `SessionMonitorNotePayload` records it.
 #[allow(clippy::too_many_arguments)]
-fn observer_event(
+fn monitor_event(
     event_id: &str,
     session_id: &str,
     ts: &str,
-    mode: &str,
-    delivered: &str,
+    phase: &str,
+    model_type: &str,
+    model: &str,
     content: &str,
-    evidence: &[SteeringEvidence],
     unit_ids: &[&str],
     target_event_id: Option<&str>,
+    duration_ms: u64,
+    confidence: Option<f64>,
     node_id: &str,
     project_id: Option<&str>,
 ) -> CanonicalEvent {
     let mut payload = json!({
-        "mode": mode,
-        "delivered": delivered,
+        "phase": phase,
+        "model_type": model_type,
+        "model": model,
         "content": content,
         "unit_ids": unit_ids,
-        "evidence": evidence
+        "duration_ms": duration_ms
     });
     if let Some(target) = target_event_id {
         payload["target_event_id"] = json!(target);
+    }
+    if let Some(confidence) = confidence {
+        payload["confidence"] = json!(confidence);
     }
     event(
         event_id,
         session_id,
         ts,
-        "observer",
-        "observer_note",
+        "monitor",
+        "session_monitor_note",
         payload,
         node_id,
         project_id,
@@ -745,7 +731,7 @@ fn meta_event(session_id: &str, node_id: &str, cwd: &str) -> CanonicalEvent {
         T0,
         "system",
         "session_meta",
-        json!({ "cwd": cwd, "title": null, "git_branch": "main", "generation": 1 }),
+        json!({ "cwd": cwd, "model": null, "git_branch": "main" }),
         node_id,
         None,
     )
@@ -801,7 +787,15 @@ fn mixed(state: &mut AppState) {
     state.install_session(
         node("node-ghost", "linux", false, vec![]),
         None,
-        summary("s-ghost", "node-ghost", None, "needs_human", true, None, T2),
+        summary(
+            "s-ghost",
+            "node-ghost",
+            None,
+            "awaiting_approval",
+            true,
+            None,
+            T2,
+        ),
         &[],
         false,
     );
@@ -934,73 +928,51 @@ fn conversation_events(session_id: &str, node_id: &str, cwd: &str) -> Vec<Canoni
     events
 }
 
-fn proxy(state: &mut AppState) {
-    let mut events = conversation_events("s-proxy", "node-win", "C:\\work\\pinest");
-    let evidence = vec![
-        SteeringEvidence {
-            event_id: "u-proxy".to_owned(),
-            quote: "既存の方針では、UI から Hub DB に直接触れない".to_owned(),
-        },
-        SteeringEvidence {
-            event_id: "u-proxy".to_owned(),
-            quote: "Pi over WebSocket と HTTP API だけで完結させる".to_owned(),
-        },
-    ];
+fn monitor(state: &mut AppState) {
+    let mut events = conversation_events("s-monitor", "node-win", "C:\\work\\pinest");
     events.push(user_event(
-        "s-proxy",
-        "u-proxy",
+        "s-monitor",
+        "u-monitor",
         "node-win",
         T0,
         "既存の方針を確認して、UI の境界を壊さないでください。",
     ));
-    events.push(observer_event(
-        "pd-shadow",
-        "s-proxy",
+    events.push(monitor_event(
+        "mn-initial",
+        "s-monitor",
         T1,
-        "shadow",
-        "shadow",
+        "initial",
+        "llm",
+        "monitor-llm",
         "Hub DB へ直接アクセスしようとしている。Pi/HTTP の境界に戻すべき。",
-        &evidence,
         &["mem-boundary-1"],
         None,
+        850,
+        Some(0.72),
         "node-win",
         Some("p-pinest"),
     ));
-    events.push(observer_event(
-        "pd-active",
-        "s-proxy",
+    events.push(monitor_event(
+        "mn-periodic",
+        "s-monitor",
         T2,
-        "active",
-        "steer",
+        "periodic",
+        "decision",
+        "monitor-decision",
         "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。",
-        &evidence,
         &["mem-boundary-1"],
         None,
-        "node-win",
-        Some("p-pinest"),
-    ));
-    // The steer the observer delivered is recorded as a user message of the
-    // observer's source; the person's own follow-up is an ordinary one.
-    events.push(event(
-        "steer-a",
-        "s-proxy",
-        T2,
-        "observer",
-        "user_message",
-        json!({
-            "text": "UI は `/api/events` と `_hub/sessions.subscribe` だけを使います。DB には触れません。",
-            "source": "observer_steer",
-            "evidence": evidence
-        }),
+        340,
+        Some(0.91),
         "node-win",
         Some("p-pinest"),
     ));
     events.push(user_event(
-        "s-proxy",
-        "steer-human",
+        "s-monitor",
+        "u-monitor-follow-up",
         "node-win",
         T3,
-        "いったん shadow の提案だけ残して、active は次回にしてください。",
+        "この方針で進めてください。",
     ));
     state.install_session(
         node(
@@ -1011,7 +983,7 @@ fn proxy(state: &mut AppState) {
         ),
         Some(project("p-pinest", "PiNest")),
         summary(
-            "s-proxy",
+            "s-monitor",
             "node-win",
             Some("p-pinest"),
             "idle",
@@ -1102,12 +1074,10 @@ fn streaming(state: &mut AppState) {
     state.show_streaming_reply();
     if let Some(data) = state.selected_data_mut() {
         data.pending_prompt = Some(99);
-        data.apply_update(&json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "live-tool",
-            "name": "read",
-            "status": "in_progress",
-            "rawInput": { "path": "packages/hub/src/server/websocket.ts" }
+        data.apply_stream(&json!({
+            "kind": "tool_start",
+            "tool_call_id": "live-tool",
+            "tool_name": "read"
         }));
     }
 }
@@ -1191,8 +1161,8 @@ fn long(state: &mut AppState) {
 }
 
 /// A session with the things the trajectory exists for: two turns, a guard that
-/// stopped a command, an observer that judged a step and one that failed, a
-/// compaction, and the recorded cost of each turn.
+/// stopped a command, a Session Monitor note about a step, a compaction, and
+/// the recorded cost of each turn.
 fn trajectory(state: &mut AppState) {
     let session = "s-traj";
     let node_id = "node-win";
@@ -1235,19 +1205,18 @@ fn trajectory(state: &mut AppState) {
         node_id,
         None,
     ));
-    events.push(observer_event(
-        "t1-judge-ok",
+    events.push(monitor_event(
+        "t1-monitor",
         session,
         T2,
-        "shadow",
-        "ui_only",
+        "initial",
+        "decision",
+        "monitor-decision",
         "リリース前チェックリスト: タグ付けの前に CI とレビューを確認する",
-        &[SteeringEvidence {
-            event_id: "t1-u".to_owned(),
-            quote: "リリース前に何を確認すべき？".to_owned(),
-        }],
         &["global-release-checklist"],
         Some("t1-call"),
+        600,
+        Some(0.88),
         node_id,
         None,
     ));
@@ -1320,12 +1289,6 @@ fn trajectory(state: &mut AppState) {
     if let Some(data) = state.data.get_mut(session) {
         data.turn = 2;
         data.model = Some("opencode-go/deepseek-v4.1-flash".to_owned());
-        data.ownership = Some(crate::model::SessionOwnership {
-            node_id: node_id.to_owned(),
-            generation: 1,
-            writer: None,
-            node_online: true,
-        });
     }
     state.session_tab = crate::app::SessionTab::Trajectory;
     state.traj_selected = Some("t1-guard:permission".to_owned());
@@ -1336,7 +1299,8 @@ fn util_user_event(session_id: &str, node_id: &str, ts: &str) -> CanonicalEvent 
 }
 
 /// The ops screen with something in every section: two nodes (one offline), a
-/// Memory Runner run that failed, Memory in two scopes with a retired unit.
+/// Memory Runner run that failed, Memory in two scopes with a retired unit,
+/// and the applied Memory changes of the runs.
 fn ops(state: &mut AppState) {
     state.screen = crate::app::Screen::Ops;
     // As a desktop window supervising its own node would see it.
@@ -1403,9 +1367,8 @@ fn ops(state: &mut AppState) {
                     unit_time: T4.to_owned(),
                 },
                 crate::model::MemoryUnitRow {
-                    id: "pinest-observer-judge-fallback".to_owned(),
-                    content: "observer の判定失敗はセッションを跨いで一つにまとめて報告する"
-                        .to_owned(),
+                    id: "pinest-monitor-note-provenance".to_owned(),
+                    content: "監視ノートは根拠を重複して持たず、Memory の出典だけを示す".to_owned(),
                     evidence_count: 2,
                     sources: Vec::new(),
                     superseded_by: None,
@@ -1416,8 +1379,6 @@ fn ops(state: &mut AppState) {
             applied_patches: 9,
         },
     ];
-    // The drawing's four runs, oldest first as the Hub returns them, in the
-    // record's own shape: they go through the same parser as a live answer.
     let at = |minutes: i64, seconds: i64| {
         (chrono::DateTime::parse_from_rfc3339(T0)
             .expect("fixture time")
@@ -1426,7 +1387,8 @@ fn ops(state: &mut AppState) {
             + chrono::Duration::seconds(seconds))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     };
-    let record = |run_id: &str,
+    let record = |seq: u64,
+                  run_id: &str,
                   from: u64,
                   to: u64,
                   count: u64,
@@ -1434,6 +1396,7 @@ fn ops(state: &mut AppState) {
                   minutes: i64,
                   seconds: i64| {
         json!({
+            "seq": seq,
             "run_id": run_id,
             "status": "completed",
             "from_seq": from,
@@ -1445,7 +1408,6 @@ fn ops(state: &mut AppState) {
             "session_count": sessions,
             "started_at": at(minutes, 0),
             "finished_at": at(minutes, seconds),
-            "memory_ops": [],
             "turn": {
                 "model": "deepseek-v4.1-flash",
                 "total_tokens": 1_400_000,
@@ -1455,110 +1417,119 @@ fn ops(state: &mut AppState) {
     };
     let put = |id: &str,
                scope: &str,
+               content: &str,
                supersedes: &[&str],
-               session: &str,
                quote: &str,
                stated_at: &str| {
         json!({
             "op": "put",
-            "id": id,
-            "scope": scope,
-            "supersedes": supersedes,
-            "sources": [{
-                "event_id": format!("ev-{id}"),
-                "session_id": session,
-                "actor": "user",
-                "stated_at": stated_at,
-                "quote": quote
-            }]
+            "unit": {
+                "id": id,
+                "scope": scope,
+                "content": content,
+                "supersedes": supersedes,
+                "sources": [{
+                    "event_id": format!("ev-{id}"),
+                    "stated_at": stated_at,
+                    "quote": quote
+                }]
+            }
         })
     };
-    let mut failed = record("memory-362-536", 362, 536, 175, 3, 25, 600);
+    let changes = |run_id: &str, applied_at: &str, ops: Vec<Value>| {
+        crate::model::parse_memory_changes(
+            json!({ "changes": [{
+                "scope": "project:p-pinest",
+                "patch_id": format!("patch-{run_id}"),
+                "applied_at": applied_at,
+                "run_id": run_id,
+                "ops": ops
+            }] })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("the fixture's Memory changes follow the contract")
+    };
+    let mut failed = record(1, "memory-362-536", 362, 536, 175, 3, 25, 600);
     failed["status"] = json!("failed");
     failed["error"] = json!("timeout");
     failed.as_object_mut().expect("record").remove("turn");
-    let mut small = record("memory-537-592", 537, 592, 56, 1, 21, 101);
-    small["memory_ops"] = json!([put(
+    let small_ops = vec![put(
         "pinest-hub-cursor",
         "project:p-pinest",
-        &[],
-        "s-conv",
         "履歴はカーソルから読む",
-        T1
-    )]);
-    let mut detailed = record("memory-835-1079", 835, 1079, 245, 2, 5, 310);
-    detailed["memory_ops"] = json!([
+        &[],
+        "履歴はカーソルから読む",
+        T1,
+    )];
+    let small = record(2, "memory-537-592", 537, 592, 56, 1, 21, 101);
+    let detailed_ops = vec![
         put(
             "pi-nest-implementation-status-2026-11-30",
             "project:p-pinest",
+            "最終的に起動からこのセッションの流し込みまでやってもらえますか？",
             &["implementation-status-pi-nest"],
-            "s-conv",
             "最終的に起動からこのセッションの流し込みまでやってもらえますか？",
             T1,
         ),
         put(
             "pi-nest-end-to-end-gaps-2026-11-30",
             "project:p-pinest",
+            "実装全体をレビューして、明らかに意図されているが未実装の機能…",
             &[],
-            "s-conv",
             "実装全体をレビューして、明らかに意図されているが未実装の機能…",
             T2,
         ),
-        { "op": "retire", "id": "implementation-status-pi-nest", "reason": "置換" }
-    ]);
-    let mut newest = record("memory-1080-1124", 1080, 1124, 45, 1, 0, 292);
-    newest["memory_ops"] = json!([
+        json!({ "op": "retire", "id": "implementation-status-pi-nest", "reason": "置換" }),
+    ];
+    let detailed = record(3, "memory-835-1079", 835, 1079, 245, 2, 5, 310);
+    let newest_ops = vec![
         put(
             "pinest-gui-density",
             "project:p-pinest",
-            &[],
-            "s-conv",
             "一覧表示できる数が少ない",
-            T3
+            &[],
+            "一覧表示できる数が少ない",
+            T3,
         ),
         put(
             "pinest-gui-scale",
             "project:p-pinest",
-            &[],
-            "s-conv",
             "スケーラビリティに欠けます",
-            T3
+            &[],
+            "スケーラビリティに欠けます",
+            T3,
         ),
-    ]);
-    let events: Vec<Value> = [failed, small, detailed, newest]
-        .into_iter()
-        .enumerate()
-        .map(|(index, payload)| {
-            json!({
-                "event_id": format!("memory-ev-{index}"),
-                "seq": 1125 + index,
-                "ts": payload["finished_at"].clone(),
-                "payload": payload
-            })
-        })
-        .collect();
-    state.memory_runs =
-        crate::model::parse_memory_runs(json!({ "events": events }).to_string().as_bytes())
-            .expect("the fixture's Memory Runner runs follow the contract");
+    ];
+    let newest = record(4, "memory-1080-1124", 1080, 1124, 45, 1, 0, 292);
+    // Newest first, as the Hub lists them.
+    state.memory_runs = crate::model::parse_memory_runs(
+        json!({ "runs": [newest, detailed.clone(), small.clone(), failed] })
+            .to_string()
+            .as_bytes(),
+    )
+    .expect("the fixture's Memory Runner runs follow the contract");
+    state.memory_run_changes.insert(
+        "memory-362-536".to_owned(),
+        MemoryChangesState::Loaded(changes("memory-362-536", T0, Vec::new())),
+    );
+    state.memory_run_changes.insert(
+        "memory-537-592".to_owned(),
+        MemoryChangesState::Loaded(changes("memory-537-592", T1, small_ops)),
+    );
+    state.memory_run_changes.insert(
+        "memory-835-1079".to_owned(),
+        MemoryChangesState::Loaded(changes("memory-835-1079", T2, detailed_ops)),
+    );
+    state.memory_run_changes.insert(
+        "memory-1080-1124".to_owned(),
+        MemoryChangesState::Loaded(changes("memory-1080-1124", T3, newest_ops)),
+    );
     state.hub_info = Ok(crate::model::HubInfo {
         version: "0.1.0".to_owned(),
         started_at: "2026-04-28T06:00:00.000Z".to_owned(),
     });
     state.memory_cursor = crate::model::MemoryRunCursor::At(1124);
-    if let Some(node) = state.nodes.first_mut() {
-        node.sessions = vec!["s-conv".to_owned()];
-    }
-    if let Some(data) = state.data.get_mut("s-active") {
-        data.ownership = Some(crate::model::SessionOwnership {
-            node_id: "node-win".to_owned(),
-            generation: 1,
-            writer: Some(crate::model::OwnershipWriter {
-                client_id: "gui-win".to_owned(),
-                acquired_at: T1.to_owned(),
-            }),
-            node_online: true,
-        });
-    }
 }
 
 /// A thousand sessions across six projects and two nodes: the inbox is a
@@ -1591,7 +1562,7 @@ fn inbox_many(state: &mut AppState) {
         };
         let needs_human = index % 37 == 0;
         let status = if needs_human {
-            "needs_human"
+            "awaiting_approval"
         } else if index % 11 == 0 {
             "active"
         } else {
@@ -1632,17 +1603,12 @@ fn design(state: &mut AppState) {
     ] {
         state.projects.push(project(id, name));
     }
-    let mut win = node(
+    let win = node(
         "win-main",
         "windows",
         true,
         vec![("p-pinest", Some("D:\\Develop\\pi-nest"))],
     );
-    win.sessions = vec![
-        "design-chat".to_owned(),
-        "design-1".to_owned(),
-        "design-2".to_owned(),
-    ];
     state.nodes.push(win);
     state.nodes.push(node(
         "mac-sub",
@@ -1675,7 +1641,7 @@ fn design(state: &mut AppState) {
         "design-needs",
         "p-pinest",
         "Hub の購読解除をどう設計するか",
-        "needs_human",
+        "awaiting_approval",
         true,
         2,
     );
@@ -1928,7 +1894,7 @@ fn design(state: &mut AppState) {
         "d-a2",
         node_id,
         &stamp(8),
-        json!([{ "type": "text", "text": "実データの集計が終わりました。observer の判定 464 件はすべて失敗しています……" }]),
+        json!([{ "type": "text", "text": "実データの集計が終わりました。セッション監視のノート 464 件を確認しました……" }]),
         "stop",
     ));
     events.push(event(
@@ -1976,12 +1942,6 @@ fn design(state: &mut AppState) {
         data.summary.title = Some("GUI 改善のための現状分析".to_owned());
         data.turn = 1;
         data.model = Some("deepseek-v4.1-flash".to_owned());
-        data.ownership = Some(crate::model::SessionOwnership {
-            node_id: "win-main".to_owned(),
-            generation: 1,
-            writer: None,
-            node_online: true,
-        });
     }
     if let Some(state_summary) = state
         .sessions

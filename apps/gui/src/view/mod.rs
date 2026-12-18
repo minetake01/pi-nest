@@ -18,10 +18,10 @@ use rune::{Cursor, Cx, El, Phase, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Connection, SessionTab};
-use crate::model::{NeedsHumanInfo, short_id, truncate};
+use crate::model::{short_id, truncate};
 use crate::tokens::{measure, size, space};
 
-use widgets::{banner_row, evidence_chips, status_chip};
+use widgets::{banner_row, status_chip};
 
 /// The theme kit, wearing the design's palette.
 ///
@@ -99,10 +99,6 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn shell(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> El {
-    if let Some(evidence) = &state.evidence {
-        dialogs::evidence(state, evidence, k, layer);
-    }
-
     let main = if state.screen == crate::app::Screen::Ops {
         col()
             .key("ops-pane")
@@ -223,9 +219,9 @@ fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> 
         subtitle = format!("{project} · {node}");
     }
 
-    // What a session needs while it is read is nothing: resuming happens on
-    // send, and the rarer acts (closing it, copying its id) wait behind ⋯.
-    // A new session starts from the sidebar's ＋ 新規 alone.
+    // What a session needs while it is read is nothing: the rarer acts
+    // (closing it, copying its id) wait behind ⋯. A new session starts from
+    // the sidebar's ＋ 新規 alone.
     let status_source = data.map(|data| &data.summary).or(summary);
     let actions = data.map(|data| session_menu(state, data, k, layer));
 
@@ -234,9 +230,6 @@ fn main_header(state: &AppState, caption: f32, k: &Kit, layer: &mut Vec<El>) -> 
     let mut describe = Vec::new();
     if let Some(summary) = status_source {
         describe.push(status_chip(&summary.status, summary.awaiting_approval(), k));
-        if !summary.harness.is_empty() {
-            describe.push(widgets::badge(&summary.harness, widgets::Tone::Plain, k));
-        }
     }
     if !subtitle.is_empty() {
         // Where the session runs is read whole: it keeps its width and the
@@ -378,9 +371,6 @@ fn session_banner(state: &AppState, k: &Kit) -> El {
     if let Some(perm) = data.pending_permissions.first() {
         return permission_banner(perm, k);
     }
-    if let Some(info) = &data.banner {
-        return needs_human_banner(info, k);
-    }
     if data.closed {
         return banner_row(
             "このセッションは終了済みです（読み取り専用）。",
@@ -495,51 +485,4 @@ fn permission_banner(perm: &crate::model::PendingPermission, k: &Kit) -> El {
                 ),
         )
         .child(actions)
-}
-
-fn needs_human_banner(info: &NeedsHumanInfo, k: &Kit) -> El {
-    let mut body = col()
-        .w_full()
-        .px(space::S5)
-        .py(space::S4)
-        .gap(space::S2)
-        .fill(k.c.warning.bg)
-        // A strip under the tab strip's hairline: only its lower edge is new.
-        .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.warning.border)
-        .child(
-            row()
-                .w_full()
-                .gap(space::S3)
-                .center_y()
-                .child(
-                    text("needs_human")
-                        .font(k.ty.small_medium)
-                        .color(k.c.warning.fg),
-                )
-                .child(
-                    text("人間の判断待ち")
-                        .font(k.ty.small)
-                        .color(k.c.warning.fg),
-                ),
-        )
-        .child(
-            text(&info.summary)
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .w_full()
-                .wrap_anywhere(),
-        );
-    if !info.options.is_empty() {
-        body = body.child(crate::view::widgets::option_buttons(
-            &info.options,
-            "needs-option",
-            56,
-            space::S3,
-            k,
-        ));
-    }
-    if !info.evidence.is_empty() {
-        body = body.child(evidence_chips(&info.evidence, k, "banner"));
-    }
-    body
 }

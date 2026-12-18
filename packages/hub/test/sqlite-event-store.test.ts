@@ -75,14 +75,15 @@ describe("SqliteHubDatabase event log", () => {
     const second = makeEvent({
       session_id: "session-2",
       ts: timestamp(1),
-      kind: "observer_note",
-      actor: "observer",
+      kind: "session_monitor_note",
+      actor: "monitor",
       payload: {
-        mode: "active",
-        delivered: "ui_only",
+        phase: "periodic",
+        model_type: "decision",
+        model: "test-model",
         content: "remember the build target",
         unit_ids: ["mem-1"],
-        evidence: [],
+        duration_ms: 5,
       },
     });
     const third = makeEvent({
@@ -110,7 +111,7 @@ describe("SqliteHubDatabase event log", () => {
       (
         await database.readEvents({
           after_seq: 0,
-          kinds: ["observer_note", "assistant_message"],
+          kinds: ["session_monitor_note", "assistant_message"],
         })
       ).map((event) => event.event_id),
     ).toEqual([second.event_id, third.event_id]);
@@ -226,8 +227,23 @@ describe("SqliteHubDatabase event log", () => {
     await database.close();
   });
 
-  it("derives session summaries including harness and fallback title", async () => {
+  it("derives session summaries from owning records and the first user message", async () => {
     const database = await openDatabase();
+    await database.ensureSession({
+      session_id: "session-1",
+      node_id: "node-1",
+      project_id: "p1",
+      cwd: null,
+      created_at: timestamp(0),
+    });
+    await database.ensureSession({
+      session_id: "session-2",
+      node_id: "node-1",
+      project_id: "p1",
+      cwd: "/work",
+      created_at: timestamp(1),
+    });
+    await database.setSessionTitle("session-2", "Pi Run");
     await database.appendEvent(
       makeEvent({
         session_id: "session-1",
@@ -246,9 +262,6 @@ describe("SqliteHubDatabase event log", () => {
         project_id: "p1",
         payload: {
           cwd: "/work",
-          title: "Pi Run",
-          harness: "pi",
-          generation: 1,
         },
       }),
     );
@@ -258,14 +271,12 @@ describe("SqliteHubDatabase event log", () => {
     expect(sessions[0]).toMatchObject({
       session_id: "session-2",
       status: "idle",
-      harness: "pi",
       title: "Pi Run",
       project_id: "p1",
     });
     expect(sessions[1]).toMatchObject({
       session_id: "session-1",
       status: "idle",
-      harness: "pi",
       title: "hello world",
     });
     await database.close();

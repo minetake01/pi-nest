@@ -6,6 +6,11 @@ import type {
 } from "./events.js";
 import type { EventBlobDigest } from "./payloads.js";
 import type { CreateProjectInput, Project } from "./projects.js";
+import type {
+  MemoryChangeRecord,
+  MemoryRunPayload,
+  MemoryRunRecord,
+} from "./memory-run.js";
 
 export interface RunnerCursor {
   name: string;
@@ -34,29 +39,6 @@ export interface HubCursorStore {
     lastProcessedEventId: string,
     expectedEventId: string | null,
   ): Promise<RunnerCursor>;
-}
-
-export interface NodeHeartbeatParams {
-  node_id: string;
-  epoch: number;
-}
-
-export interface NodeHeartbeatResult {
-  node_id: string;
-  online: true;
-  server_time: string;
-}
-
-export interface SessionClaimParams {
-  session_id: string;
-  node_id: string;
-  expected_generation: number;
-}
-
-export interface SessionClaimResult {
-  session_id: string;
-  node_id: string;
-  generation: number;
 }
 
 /**
@@ -95,15 +77,6 @@ export interface HubProjectStore {
   listProjects(): Promise<Project[]>;
 }
 
-export interface HubControl {
-  heartbeat(
-    params: NodeHeartbeatParams,
-  ): Promise<NodeHeartbeatResult>;
-  claimSession(
-    params: SessionClaimParams,
-  ): Promise<SessionClaimResult>;
-}
-
 export interface HubClient
   extends HubReader,
     HubEventWriter,
@@ -111,6 +84,8 @@ export interface HubClient
     HubProjectStore,
     HubCursorStore {
   readonly baseUrl: string;
+  appendMemoryRun(payload: MemoryRunPayload): Promise<MemoryRunRecord>;
+  listMemoryChanges(runId: string): Promise<MemoryChangeRecord[]>;
 }
 
 /**

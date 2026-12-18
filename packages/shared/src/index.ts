@@ -1,6 +1,5 @@
 export * from "./decision.js";
 export * from "./errors.js";
-export * from "./evidence.js";
 export * from "./events.js";
 export * from "./git-remote.js";
 export * from "./hub-client.js";

@@ -52,7 +52,10 @@ describe("Memory Runner (Pi + Hub MCP)", () => {
           workDir: join(dir, "work"),
         },
         runAgent: async ({ mcpServer }) => {
-          expect(mcpServer.url).toBe(`${hubUrl}/mcp`);
+          expect(mcpServer.url).toBeDefined();
+          const url = new URL(mcpServer.url!);
+          expect(`${url.origin}${url.pathname}`).toBe(`${hubUrl}/mcp`);
+          expect(url.searchParams.get("run_id")).toBeTruthy();
           return { model: "test/model", totalTokens: 42, tools: { memory_apply_patch: 1 } };
         },
       });
@@ -61,6 +64,19 @@ describe("Memory Runner (Pi + Hub MCP)", () => {
       expect(res1.ran).toBe(true);
       expect(res1.eventCount).toBe(1);
       expect(res1.error).toBeUndefined();
+      const runs = await fetch(`${hubUrl}/api/memory-runs`, {
+        headers: { Authorization: "Bearer memory-tok" },
+      });
+      expect(runs.status).toBe(200);
+      expect(await runs.json()).toMatchObject({
+        runs: [
+          {
+            run_id: res1.runId,
+            status: "completed",
+            event_count: 1,
+          },
+        ],
+      });
 
       // Re-running with no new events is a no-op.
       const res2 = await runner.runOnce();

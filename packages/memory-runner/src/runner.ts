@@ -1,8 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import {
   HubHttpClient,
-  MEMORY_RUN_SESSION,
-  createCanonicalEvent,
   extractEventText,
   newUuidv7,
   nowRfc3339,
@@ -11,7 +9,6 @@ import {
   type MemoryRunPayload,
 } from "@pi-nest/shared";
 import {
-  detectHostOs,
   PiRuntime,
   type McpServerSpec,
   type PiSessionHandle,
@@ -140,7 +137,7 @@ export class MemoryRunner {
       const mcpServer: McpServerSpec = {
         type: "http",
         name: "pi-nest-memory",
-        url: `${this.client.baseUrl}/mcp`,
+        url: `${this.client.baseUrl}/mcp?run_id=${encodeURIComponent(runId)}`,
         headers: [
           { name: "Authorization", value: `Bearer ${this.config.memoryToken}` },
         ],
@@ -170,9 +167,7 @@ export class MemoryRunner {
           session_count: sessionCount,
           started_at: startedAt,
           finished_at: nowRfc3339(),
-          memory_ops: [],
           turn: {
-            harness: "pi",
             model: turnSummary.model,
             total_tokens: turnSummary.totalTokens,
             tools: turnSummary.tools,
@@ -194,7 +189,6 @@ export class MemoryRunner {
           session_count: sessionCount,
           started_at: startedAt,
           finished_at: nowRfc3339(),
-          memory_ops: [],
           error: message,
         };
         await this.recordMemoryRun(payload).catch(() => undefined);
@@ -206,16 +200,19 @@ export class MemoryRunner {
   }
 
   private async isHubIdle(): Promise<boolean> {
-    try {
-      const res = await fetch(`${this.client.baseUrl}/api/hub`, {
-        headers: { Authorization: `Bearer ${this.config.memoryToken}` },
-      });
-      if (!res.ok) return true;
-      const body = (await res.json()) as { idle?: boolean };
-      return body.idle !== false;
-    } catch {
-      return true;
+    const res = await fetch(`${this.client.baseUrl}/api/hub`, {
+      headers: { Authorization: `Bearer ${this.config.memoryToken}` },
+    });
+    if (!res.ok) {
+      throw new Error(
+        `Could not read Hub idle state: HTTP ${res.status} ${await res.text()}`,
+      );
     }
+    const body = (await res.json()) as { idle?: boolean };
+    if (typeof body.idle !== "boolean") {
+      throw new Error("Hub idle state is missing from its response");
+    }
+    return body.idle;
   }
 
   private async executePiMemoryRunTurn(
@@ -238,6 +235,7 @@ export class MemoryRunner {
       mcpServers: [mcpServer],
       // Clean profile: disable built-in shell/fs tools on Pi; allow MCP only.
       tools: [],
+      persistSession: false,
       onUpdate: (ev) => {
         if (ev.kind === "tool_call") {
           tools[ev.name] = (tools[ev.name] ?? 0) + 1;
@@ -264,19 +262,6 @@ export class MemoryRunner {
   }
 
   private async recordMemoryRun(payload: MemoryRunPayload): Promise<void> {
-    const event = createCanonicalEvent({
-      session_id: MEMORY_RUN_SESSION,
-      actor: "system",
-      kind: "memory_run",
-      payload,
-      meta: {
-        node_id: "memory-runner",
-        host_os: detectHostOs(),
-        project_id: null,
-        git_head: null,
-        generation: 1,
-      },
-    });
-    await this.client.appendEvent(event);
+    await this.client.appendMemoryRun(payload);
   }
 }

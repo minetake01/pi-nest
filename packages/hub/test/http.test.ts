@@ -514,7 +514,7 @@ describe("HTTP transport", () => {
     });
   });
 
-  it("limits hub:memory to reads, cursors, and memory blobs", async () => {
+  it("lets a memory credential read, keep cursors, and record Memory Runner runs only in the runner history", async () => {
     await testHub.close();
     testHub = await startTestHub({
       tokens: [
@@ -543,7 +543,6 @@ describe("HTTP transport", () => {
         })
       ).status,
     ).toBe(201);
-
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/events", {
@@ -553,50 +552,51 @@ describe("HTTP transport", () => {
         })
       ).status,
     ).toBe(403);
-    const runRecord = makeEvent({
-      ts: "2026-01-01T00:00:02.000Z",
-      session_id: "memory/runner",
-      actor: "system",
-      kind: "memory_run",
-      payload: {
-        run_id: "memory-1-4",
-        status: "completed",
-        from_seq: 1,
-        to_seq: 4,
-        from_event_id: "ev-1",
-        from_session_id: "s-1",
-        to_event_id: "ev-4",
-        event_count: 4,
-        session_count: 1,
-        started_at: "2026-01-01T00:00:00.000Z",
-        finished_at: "2026-01-01T00:00:02.000Z",
-        memory_ops: [],
-      },
+    const runRecord = {
+      run_id: "memory-1-4",
+      status: "completed",
+      from_seq: 1,
+      to_seq: 4,
+      from_event_id: "ev-1",
+      from_session_id: "s-1",
+      to_event_id: "ev-4",
+      event_count: 4,
+      session_count: 1,
+      started_at: "2026-01-01T00:00:00.000Z",
+      finished_at: "2026-01-01T00:00:02.000Z",
+      turn: { model: "test-model", total_tokens: 10, tools: {} },
+    };
+    const appended = await httpJson(testHub.baseUrl, "/api/memory-runs", {
+      method: "POST",
+      token: "memory",
+      body: runRecord,
     });
-    expect(
-      (
-        await httpJson(testHub.baseUrl, "/api/events", {
-          method: "POST",
-          token: "memory",
-          body: runRecord,
-        })
-      ).status,
-    ).toBe(201);
-    const listed = await httpJson(testHub.baseUrl, "/api/sessions", {
+    expect(appended.status).toBe(201);
+    expect(appended.body).toMatchObject({
+      run: { run_id: "memory-1-4", seq: 1, status: "completed" },
+    });
+    const runs = await httpJson(testHub.baseUrl, "/api/memory-runs", {
       token: "admin",
     });
+    expect(runs.status).toBe(200);
+    expect(runs.body).toMatchObject({
+      runs: [{ run_id: "memory-1-4", event_count: 4 }],
+    });
+    const changes = await httpJson(
+      testHub.baseUrl,
+      "/api/memory-runs/memory-1-4/changes",
+      { token: "admin" },
+    );
+    expect(changes).toEqual({ status: 200, body: { changes: [] } });
+    const eventList = await httpJson(testHub.baseUrl, "/api/events?after_seq=0", {
+      token: "memory",
+    });
+    expect(eventList.status).toBe(200);
     expect(
-      (listed.body as { sessions: { session_id: string }[] }).sessions.map(
-        (session) => session.session_id,
+      (eventList.body as { events: { kind: string }[] }).events.map(
+        (item) => item.kind,
       ),
-    ).not.toContain("memory/runner");
-    expect(
-      (
-        await httpJson(testHub.baseUrl, "/api/events?after_seq=0", {
-          token: "memory",
-        })
-      ).status,
-    ).toBe(200);
+    ).toEqual(["user_message"]);
     expect(
       (
         await httpJson(testHub.baseUrl, "/api/cursors/memory%2Fglobal", {

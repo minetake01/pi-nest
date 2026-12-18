@@ -12,8 +12,6 @@ import {
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type {
   AvailableSlashCommand,
-  HarnessSummary,
-  NodesAuthLoginResult,
   NodesModelsResult,
   NodesSetDefaultsResult,
   PermissionOption,
@@ -76,8 +74,13 @@ export interface PiSpawnOptions {
   cwd: string;
   sessionId: string;
   model?: string;
+  thinkingLevel?: ThinkingLevel;
+  /** Reopen the saved session of this node instead of starting a new one. */
+  resume?: boolean;
+  /** False for short-lived clean-profile runs that must not persist. */
+  persistSession?: boolean;
   mcpServers: McpServerSpec[];
-  /** Injected into Pi's system prompt; never written to a harness file. */
+  /** Injected into Pi's system prompt; never written to an agent instruction file. */
   appendSystemPrompt?: readonly string[];
   /** Built-in tool allowlist (empty array for the Memory Runner clean profile). */
   tools?: readonly string[];
@@ -253,22 +256,24 @@ function buildConfigOptions(
 
 export interface PiRuntimeOptions {
   agentDir?: string;
+  sessionsDir?: string;
 }
 
 /**
  * PiNest's only execution backend, built directly on
  * `@earendil-works/pi-coding-agent`. It serves normal Sessions and the clean
- * Memory Runner profile without an adapter or harness-selection layer.
+ * Memory Runner profile without an adapter layer.
  */
 export class PiRuntime {
-  readonly id = "pi" as const;
-  readonly name = "Pi (Built-in)";
   private readonly agentDir: string;
+  private readonly sessionsDir: string;
   private runtimePromise: Promise<ModelRuntime> | null = null;
 
   constructor(options: PiRuntimeOptions = {}) {
     this.agentDir =
       options.agentDir ?? join(homedir(), ".pi-nest", "agent");
+    this.sessionsDir =
+      options.sessionsDir ?? join(homedir(), ".pi-nest", "node", "pi-sessions");
   }
 
   private getRuntime(): Promise<ModelRuntime> {
@@ -279,48 +284,6 @@ export class PiRuntime {
       });
     }
     return this.runtimePromise;
-  }
-
-  async inspect(): Promise<HarnessSummary> {
-    const runtime = await this.getRuntime();
-    await runtime.refresh({ allowNetwork: false });
-    const availableModels = runtime.getAvailableSnapshot();
-    return {
-      id: this.id,
-      name: this.name,
-      available: true,
-      version: "built-in",
-      supports_steering: true,
-      auth: {
-        authenticated: availableModels.length > 0,
-        method: "api_key",
-        detail: `${availableModels.length} model(s) ready`,
-      },
-    };
-  }
-
-  async login(input: {
-    api_key?: string;
-    provider?: string;
-  }): Promise<NodesAuthLoginResult> {
-    if (!input.provider || !input.api_key) {
-      return {
-        ok: false,
-        message: "provider and api_key are required for Pi authentication",
-      };
-    }
-    const runtime = await this.getRuntime();
-    const apiKey = input.api_key.trim();
-    await runtime.login(input.provider, "api_key", {
-      prompt: async () => apiKey,
-      notify: () => undefined,
-    });
-    await runtime.settleCredentialWrites();
-    await runtime.refresh({ allowNetwork: false });
-    return {
-      ok: true,
-      message: `Saved API key for provider ${input.provider}`,
-    };
   }
 
   /** Every model this node can run now, and every provider it knows. */
@@ -481,9 +444,26 @@ export class PiRuntime {
       }
     }
 
-    const sessionManager = SessionManager.inMemory(options.cwd, {
-      id: options.sessionId,
-    });
+    const sessionManager =
+      options.persistSession === false
+        ? SessionManager.inMemory(options.cwd, { id: options.sessionId })
+        : options.resume === true
+          ? (() => {
+              const path = SessionManager.findById(
+                options.cwd,
+                options.sessionId,
+                this.sessionsDir,
+              );
+              if (path === undefined) {
+                throw new Error(
+                  `Session ${options.sessionId} has no local execution state on this node`,
+                );
+              }
+              return SessionManager.open(path, this.sessionsDir, options.cwd);
+            })()
+          : SessionManager.create(options.cwd, this.sessionsDir, {
+              id: options.sessionId,
+            });
     const { session } = await createAgentSession({
       cwd: options.cwd,
       agentDir: this.agentDir,
@@ -493,6 +473,9 @@ export class PiRuntime {
       modelRuntime: runtime,
       ...(options.tools === undefined ? {} : { tools: [...options.tools] }),
       ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+      ...(options.thinkingLevel === undefined
+        ? {}
+        : { thinkingLevel: options.thinkingLevel }),
       sessionStartEvent: { type: "session_start", reason: "startup" },
     });
 

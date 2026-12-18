@@ -1,53 +1,29 @@
 import { ValidationError } from "./errors.js";
-import { ACTORS, type Actor } from "./events.js";
-import {
-  parseMemoryScope,
-  type MemoryEvidence,
-  type MemoryScope,
-} from "./memory.js";
+import { parseMemoryScope, type MemoryScope } from "./memory.js";
 import { expectRfc3339Timestamp } from "./time.js";
 import {
   expectArray,
   expectEnum,
   expectInteger,
-  expectNonBlankText,
   expectOptionalString,
   expectRecord,
   expectString,
-  expectStringArray,
 } from "./validation.js";
-
-/**
- * The pseudo-session that holds the Memory Runner's own history. It is a record
- * stream, not a conversation, so the Hub keeps it out of the session list.
- */
-export const MEMORY_RUN_SESSION = "memory/runner";
 
 export const MEMORY_RUN_STATUSES = ["completed", "failed"] as const;
 export type MemoryRunStatus = (typeof MEMORY_RUN_STATUSES)[number];
 
-export interface MemoryRunSource extends MemoryEvidence {
-  session_id: string;
-  actor: Actor;
-}
-
-export type MemoryRunOp =
-  | {
-      op: "put";
-      id: string;
-      scope: MemoryScope;
-      supersedes: string[];
-      sources: MemoryRunSource[];
-    }
-  | { op: "retire"; id: string; reason: string };
-
 export interface MemoryRunTurn {
-  harness: string;
   model: string;
   total_tokens: number;
   tools: Record<string, number>;
 }
 
+/**
+ * One Memory Runner execution. The memory changes caused by the run live in the
+ * memory scopes' applied-patch history and point back with `run_id`; this record
+ * only retains which input range was processed and how the turn ended.
+ */
 export interface MemoryRunPayload {
   run_id: string;
   status: MemoryRunStatus;
@@ -60,55 +36,32 @@ export interface MemoryRunPayload {
   session_count: number;
   started_at: string;
   finished_at: string;
-  memory_ops: MemoryRunOp[];
   turn?: MemoryRunTurn;
   error?: string;
 }
 
-function parseMemorySource(value: unknown, path: string): MemoryRunSource {
-  const record = expectRecord(value, path);
-  return {
-    event_id: expectString(record["event_id"], `${path}.event_id`),
-    session_id: expectString(record["session_id"], `${path}.session_id`),
-    actor: expectEnum(record["actor"], `${path}.actor`, ACTORS),
-    stated_at: expectRfc3339Timestamp(
-      record["stated_at"],
-      `${path}.stated_at`,
-    ),
-    quote: expectNonBlankText(record["quote"], `${path}.quote`),
-  };
+export interface MemoryRunRecord extends MemoryRunPayload {
+  seq: number;
 }
 
-function parseMemoryOp(value: unknown, path: string): MemoryRunOp {
-  const record = expectRecord(value, path);
-  const op = expectEnum(record["op"], `${path}.op`, ["put", "retire"] as const);
-  if (op === "retire") {
-    return {
-      op,
-      id: expectString(record["id"], `${path}.id`),
-      reason: expectString(record["reason"], `${path}.reason`),
-    };
-  }
-  return {
-    op,
-    id: expectString(record["id"], `${path}.id`),
-    scope: parseMemoryScope(record["scope"], `${path}.scope`),
-    supersedes: expectStringArray(record["supersedes"], `${path}.supersedes`),
-    sources: expectArray(record["sources"], `${path}.sources`).map(
-      (source, index) => parseMemorySource(source, `${path}.sources[${index}]`),
-    ),
-  };
+export interface MemoryChangeRecord {
+  scope: MemoryScope;
+  patch_id: string;
+  applied_at: string;
+  run_id: string;
+  ops: unknown[];
 }
 
 function parseTurn(value: unknown, path: string): MemoryRunTurn {
   const record = expectRecord(value, path);
   const tools = expectRecord(record["tools"], `${path}.tools`);
   return {
-    harness: expectString(record["harness"] ?? "pi", `${path}.harness`),
     model: expectString(record["model"], `${path}.model`),
-    total_tokens: expectInteger(record["total_tokens"], `${path}.total_tokens`, {
-      min: 0,
-    }),
+    total_tokens: expectInteger(
+      record["total_tokens"],
+      `${path}.total_tokens`,
+      { min: 0 },
+    ),
     tools: Object.fromEntries(
       Object.entries(tools).map(([name, count]) => [
         name,
@@ -120,7 +73,7 @@ function parseTurn(value: unknown, path: string): MemoryRunTurn {
 
 export function parseMemoryRunPayload(
   value: unknown,
-  path = "payload",
+  path = "run",
 ): MemoryRunPayload {
   const record = expectRecord(value, path);
   const error = expectOptionalString(record["error"], `${path}.error`);
@@ -132,8 +85,14 @@ export function parseMemoryRunPayload(
   }
   return {
     run_id: expectString(record["run_id"], `${path}.run_id`),
-    status: expectEnum(record["status"], `${path}.status`, MEMORY_RUN_STATUSES),
-    from_seq: expectInteger(record["from_seq"], `${path}.from_seq`, { min: 0 }),
+    status: expectEnum(
+      record["status"],
+      `${path}.status`,
+      MEMORY_RUN_STATUSES,
+    ),
+    from_seq: expectInteger(record["from_seq"], `${path}.from_seq`, {
+      min: 0,
+    }),
     to_seq: expectInteger(record["to_seq"], `${path}.to_seq`, { min: 0 }),
     from_event_id: expectString(
       record["from_event_id"],
@@ -154,14 +113,51 @@ export function parseMemoryRunPayload(
       `${path}.session_count`,
       { min: 0 },
     ),
-    started_at: expectString(record["started_at"], `${path}.started_at`),
-    finished_at: expectString(record["finished_at"], `${path}.finished_at`),
-    memory_ops: expectArray(record["memory_ops"], `${path}.memory_ops`).map(
-      (op, index) => parseMemoryOp(op, `${path}.memory_ops[${index}]`),
+    started_at: expectRfc3339Timestamp(
+      record["started_at"],
+      `${path}.started_at`,
+    ),
+    finished_at: expectRfc3339Timestamp(
+      record["finished_at"],
+      `${path}.finished_at`,
     ),
     ...(record["turn"] === undefined
       ? {}
       : { turn: parseTurn(record["turn"], `${path}.turn`) }),
     ...(error === undefined ? {} : { error }),
   };
+}
+
+export function parseMemoryRunRecord(
+  value: unknown,
+  path = "run",
+): MemoryRunRecord {
+  const record = expectRecord(value, path);
+  return {
+    ...parseMemoryRunPayload(value, path),
+    seq: expectInteger(record["seq"], `${path}.seq`, { min: 1 }),
+  };
+}
+
+export function parseMemoryChangeRecord(
+  value: unknown,
+  path = "change",
+): MemoryChangeRecord {
+  const record = expectRecord(value, path);
+  return {
+    scope: parseMemoryScope(record["scope"], `${path}.scope`),
+    patch_id: expectString(record["patch_id"], `${path}.patch_id`),
+    applied_at: expectRfc3339Timestamp(
+      record["applied_at"],
+      `${path}.applied_at`,
+    ),
+    run_id: expectString(record["run_id"], `${path}.run_id`),
+    ops: expectArray(record["ops"], `${path}.ops`),
+  };
+}
+
+export function parseMemoryChanges(value: unknown): MemoryChangeRecord[] {
+  return expectArray(value, "changes").map((item, index) =>
+    parseMemoryChangeRecord(item, `changes[${index}]`),
+  );
 }

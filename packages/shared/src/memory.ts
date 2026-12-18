@@ -47,6 +47,8 @@ export type MemoryPatchOp =
  */
 export interface MemoryPatch {
   patch_id: string;
+  /** Set by the transport that authenticated the Memory Runner execution. */
+  run_id?: string;
   ops: MemoryPatchOp[];
 }
 
@@ -204,6 +206,9 @@ export function parseMemoryPatch(
   const record = expectRecord(value, path);
   return {
     patch_id: expectString(record["patch_id"], `${path}.patch_id`),
+    ...(record["run_id"] === undefined
+      ? {}
+      : { run_id: expectString(record["run_id"], `${path}.run_id`) }),
     ops: parseMemoryPatchOps(record["ops"], `${path}.ops`),
   };
 }

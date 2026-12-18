@@ -3,7 +3,8 @@ import type {
   EventMeta,
   EventReadQuery,
   EventSearchQuery,
-  HostOs,
+  MemoryRunPayload,
+  MemoryRunRecord,
   Project,
   RunnerCursor,
   SessionSummary,
@@ -14,6 +15,8 @@ import {
   normalizeGitRemoteUrl,
   nowRfc3339,
   parseCanonicalEvent,
+  parseMemoryRunPayload,
+  parseMemoryRunRecord,
 } from "@pi-nest/shared";
 import {
   CursorConflictError,
@@ -23,7 +26,7 @@ import {
   InvalidCursorError,
   ProjectAliasConflictError,
   ProjectNotFoundError,
-  SessionGenerationConflictError,
+  SessionNotFoundError,
 } from "../errors.js";
 import {
   DEFAULT_READ_LIMIT,
@@ -33,14 +36,13 @@ import {
   checkReadQuery,
   checkSearchQuery,
   escapeLike,
-  filterSessionSummaries,
   readLimit,
 } from "./query.js";
 import type {
   CreateProjectRecord,
   HubDatabase,
-  SessionListQuery,
-  SessionOwnerRecord,
+  NewSessionRecord,
+  SessionRecord,
 } from "./interfaces.js";
 
 export interface PostgresQueryResult<T = Record<string, unknown>> {
@@ -107,14 +109,18 @@ const SCHEMA_STATEMENTS = [
      last_processed_event_id TEXT NOT NULL REFERENCES canonical_events(event_id),
      updated_at TEXT NOT NULL
    )`,
-  `CREATE TABLE IF NOT EXISTS session_owners (
+  `CREATE TABLE IF NOT EXISTS sessions (
      session_id TEXT PRIMARY KEY,
      node_id TEXT NOT NULL,
-     host_os TEXT NOT NULL,
-     generation INTEGER NOT NULL,
-     active BOOLEAN NOT NULL DEFAULT TRUE,
-     updated_at TEXT NOT NULL,
-     released_at TEXT
+     project_id TEXT,
+     cwd TEXT,
+     title TEXT,
+     created_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS memory_runs (
+     seq BIGSERIAL PRIMARY KEY,
+     run_id TEXT NOT NULL UNIQUE,
+     payload JSONB NOT NULL
    )`,
   `CREATE OR REPLACE FUNCTION pi_nest_cursors_monotonic()
      RETURNS trigger LANGUAGE plpgsql AS $$
@@ -189,23 +195,26 @@ interface CursorRow {
 
 interface SessionRow {
   session_id: string;
-  parent_session_id: string | null;
   node_id: string;
-  harness: string | null;
-  ts: string;
   project_id: string | null;
   cwd: string | null;
   title: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
-interface SessionOwnerRow {
+interface SessionRecordRow {
   session_id: string;
   node_id: string;
-  host_os: string;
-  generation: number | string;
-  active: boolean;
-  updated_at: string;
-  released_at: string | null;
+  project_id: string | null;
+  cwd: string | null;
+  title: string | null;
+  created_at: string;
+}
+
+interface MemoryRunRow {
+  seq: number | string | bigint;
+  payload: unknown;
 }
 
 function isPostgresError(error: unknown, code: string): boolean {
@@ -243,18 +252,14 @@ function validateCursorName(name: string): void {
   }
 }
 
-function toSessionOwner(row: SessionOwnerRow): SessionOwnerRecord {
+function toSessionRecord(row: SessionRecordRow): SessionRecord {
   return {
     session_id: row.session_id,
     node_id: row.node_id,
-    host_os: row.host_os as HostOs,
-    generation:
-      typeof row.generation === "string"
-        ? Number.parseInt(row.generation, 10)
-        : row.generation,
-    active: row.active === true,
-    updated_at: row.updated_at,
-    released_at: row.released_at,
+    project_id: row.project_id,
+    cwd: row.cwd,
+    title: row.title,
+    created_at: row.created_at,
   };
 }
 
@@ -297,7 +302,164 @@ export class PostgresHubDatabase implements HubDatabase {
     for (const statement of SCHEMA_STATEMENTS) {
       await this.driver.query(statement);
     }
+    const legacy = await this.driver.query(
+      `SELECT 1 FROM information_schema.tables
+       WHERE table_schema = current_schema() AND table_name = 'session_owners'`,
+    );
+    if (legacy.rows.length > 0) {
+      await this.migrateFromV1();
+    }
     this.initialized = true;
+  }
+
+  private async migrateFromV1(): Promise<void> {
+    await this.driver.withTransaction(async (tx) => {
+      const oldEvents = await tx.query<{
+        seq: number | string | bigint;
+        session_id: string;
+        ts: string;
+        actor: string;
+        kind: string;
+        payload: unknown;
+        meta: unknown;
+      }>(
+        `SELECT seq, session_id, ts, actor, kind, payload, meta
+         FROM canonical_events ORDER BY seq ASC`,
+      );
+      const oldOwners = await tx.query<{
+        session_id: string;
+        node_id: string;
+        updated_at: string;
+      }>(`SELECT session_id, node_id, updated_at FROM session_owners`);
+      const owners = new Map(
+        oldOwners.rows.map((row) => [row.session_id, row]),
+      );
+      const kept = new Map<
+        string,
+        Array<{
+          ts: string;
+          node_id: string;
+          project_id: string | null;
+          kind: string;
+          payload: Record<string, unknown>;
+        }>
+      >();
+
+      for (const row of oldEvents.rows) {
+        if (row.actor === "observer") continue;
+        const payload =
+          typeof row.payload === "string"
+            ? (JSON.parse(row.payload) as Record<string, unknown>)
+            : (row.payload as Record<string, unknown>);
+        const meta =
+          typeof row.meta === "string"
+            ? (JSON.parse(row.meta) as Record<string, unknown>)
+            : (row.meta as Record<string, unknown>);
+        if (row.kind === "memory_run") {
+          const { memory_ops: _dropped, ...run } = payload;
+          if (typeof run["turn"] === "object" && run["turn"] !== null) {
+            const { harness: _harness, ...turn } = run["turn"] as Record<
+              string,
+              unknown
+            >;
+            run["turn"] = turn;
+          }
+          if (typeof run["run_id"] !== "string" || run["run_id"].length === 0) {
+            throw new Error("Legacy memory run has no run id");
+          }
+          await tx.query(
+            `INSERT INTO memory_runs (run_id, payload)
+             VALUES ($1, $2::jsonb) ON CONFLICT (run_id) DO NOTHING`,
+            [run["run_id"], JSON.stringify(run)],
+          );
+          continue;
+        }
+        if (row.kind === "observer_note" || row.kind === "session_workspace") {
+          continue;
+        }
+        if (row.session_id === "memory/runner") continue;
+        const entries = kept.get(row.session_id) ?? [];
+        entries.push({
+          ts: row.ts,
+          node_id: String(meta["node_id"]),
+          project_id:
+            typeof meta["project_id"] === "string"
+              ? (meta["project_id"] as string)
+              : null,
+          kind: row.kind,
+          payload,
+        });
+        kept.set(row.session_id, entries);
+      }
+
+      const sessionIds = new Set<string>([...kept.keys(), ...owners.keys()]);
+      sessionIds.delete("memory/runner");
+      for (const sessionId of sessionIds) {
+        const events = kept.get(sessionId) ?? [];
+        const owner = owners.get(sessionId);
+        const nodeId =
+          owner?.node_id ?? events[0]?.node_id ?? null;
+        if (nodeId === null) continue;
+        const latestMeta = [...events]
+          .reverse()
+          .find((event) => event.kind === "session_meta");
+        const projectId =
+          [...events].reverse().find((event) => event.project_id !== null)
+            ?.project_id ?? null;
+        const titleValue = latestMeta?.payload["title"];
+        await tx.query(
+          `INSERT INTO sessions (
+             session_id, node_id, project_id, cwd, title, created_at
+           ) VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (session_id) DO NOTHING`,
+          [
+            sessionId,
+            nodeId,
+            projectId,
+            typeof latestMeta?.payload["cwd"] === "string"
+              ? latestMeta.payload["cwd"]
+              : null,
+            typeof titleValue === "string" && titleValue.trim().length > 0
+              ? titleValue
+              : null,
+            events[0]?.ts ?? owner?.updated_at ?? nowRfc3339(),
+          ],
+        );
+      }
+
+      await tx.query(
+        `DELETE FROM cursors WHERE last_processed_event_id IN (
+           SELECT event_id FROM canonical_events
+           WHERE kind IN ('memory_run', 'observer_note', 'session_workspace')
+              OR actor = 'observer'
+         )`,
+      );
+      await tx.query(
+        `ALTER TABLE canonical_events DISABLE TRIGGER canonical_events_immutable`,
+      );
+      await tx.query(
+        `UPDATE canonical_events SET meta = meta - 'generation'`,
+      );
+      await tx.query(
+        `UPDATE canonical_events
+         SET payload = payload - 'title' - 'harness' - 'generation'
+         WHERE kind = 'session_meta'`,
+      );
+      await tx.query(
+        `UPDATE canonical_events
+         SET payload = payload - 'source' - 'evidence'
+         WHERE kind = 'user_message'`,
+      );
+      await tx.query(
+        `DELETE FROM canonical_events
+         WHERE kind IN ('memory_run', 'observer_note', 'session_workspace')
+            OR actor = 'observer'`,
+      );
+      await tx.query(
+        `ALTER TABLE canonical_events ENABLE TRIGGER canonical_events_immutable`,
+      );
+      await tx.query("DROP TABLE session_owners");
+    });
   }
 
   async close(): Promise<void> {
@@ -451,206 +613,121 @@ export class PostgresHubDatabase implements HubDatabase {
     return result.rows.map((row) => this.toEvent(row));
   }
 
-  async listSessions(query: SessionListQuery = {}): Promise<SessionSummary[]> {
+  async listSessions(): Promise<SessionSummary[]> {
     const result = await this.driver.query<SessionRow>(
-      `WITH latest AS (
-         SELECT session_id, MAX(seq) AS seq
-         FROM canonical_events
-         GROUP BY session_id
-       )
-       SELECT e.session_id, e.parent_session_id, e.meta->>'node_id' AS node_id,
-              e.ts,
-              (
-                SELECT p.meta->>'project_id'
-                FROM canonical_events p
-                WHERE p.session_id = e.session_id
-                  AND p.meta->>'project_id' IS NOT NULL
-                ORDER BY p.seq DESC
-                LIMIT 1
-              ) AS project_id,
-              (
-                SELECT m.payload->>'harness'
-                FROM canonical_events m
-                WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                ORDER BY m.seq DESC
-                LIMIT 1
-              ) AS harness,
-              (
-                SELECT m.payload->>'cwd'
-                FROM canonical_events m
-                WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                ORDER BY m.seq DESC
-                LIMIT 1
-              ) AS cwd,
+      `SELECT s.session_id, s.project_id, s.node_id, s.cwd,
               COALESCE(
-                (
-                  SELECT m.payload->>'title'
-                  FROM canonical_events m
-                  WHERE m.session_id = e.session_id AND m.kind = 'session_meta'
-                  ORDER BY m.seq DESC
-                  LIMIT 1
-                ),
+                s.title,
                 (
                   SELECT q.payload->>'text'
                   FROM canonical_events q
-                  WHERE q.session_id = e.session_id
+                  WHERE q.session_id = s.session_id
                     AND q.actor = 'user'
                     AND q.kind = 'user_message'
                   ORDER BY q.seq ASC
                   LIMIT 1
                 )
-              ) AS title
-       FROM canonical_events e
-       JOIN latest l ON l.seq = e.seq
-       ORDER BY e.seq DESC`,
+              ) AS title,
+              s.created_at,
+              COALESCE(
+                (
+                  SELECT e.ts FROM canonical_events e
+                  WHERE e.session_id = s.session_id
+                  ORDER BY e.seq DESC
+                  LIMIT 1
+                ),
+                s.created_at
+              ) AS updated_at
+       FROM sessions s
+       ORDER BY updated_at DESC, s.session_id DESC`,
     );
 
-    const summaries: SessionSummary[] = result.rows.map((row) => ({
+    return result.rows.map((row) => ({
       session_id: row.session_id,
-      parent_session_id: row.parent_session_id,
+      parent_session_id: null,
       project_id: row.project_id,
       node_id: row.node_id,
-      harness: (row.harness ?? "pi") as SessionSummary["harness"],
       status: "idle",
-      updated_at: row.ts,
+      updated_at: row.updated_at,
       cwd: row.cwd,
       title: row.title,
     }));
-
-    return filterSessionSummaries(summaries, query);
   }
 
-  async getSessionOwner(sessionId: string): Promise<SessionOwnerRecord | null> {
-    const result = await this.driver.query<SessionOwnerRow>(
-      `SELECT session_id, node_id, host_os, generation, active,
-              updated_at, released_at
-       FROM session_owners WHERE session_id = $1`,
+  async getSession(sessionId: string): Promise<SessionRecord | null> {
+    const result = await this.driver.query<SessionRecordRow>(
+      `SELECT session_id, node_id, project_id, cwd, title, created_at
+       FROM sessions WHERE session_id = $1`,
       [sessionId],
     );
     const row = result.rows[0];
-    return row === undefined ? null : toSessionOwner(row);
+    return row === undefined ? null : toSessionRecord(row);
   }
 
-  async bindSessionOwner(
-    sessionId: string,
-    nodeId: string,
-    hostOs: HostOs,
-    updatedAt: string,
-  ): Promise<SessionOwnerRecord> {
-    return this.driver.withTransaction(async (driver) => {
-      const current = await driver.query<SessionOwnerRow>(
-        `SELECT session_id, node_id, host_os, generation, active,
-                updated_at, released_at
-         FROM session_owners WHERE session_id = $1 FOR UPDATE`,
-        [sessionId],
-      );
-      const row = current.rows[0];
-      if (row !== undefined) {
-        const owner = toSessionOwner(row);
-        if (owner.node_id !== nodeId || owner.generation !== 1 || !owner.active) {
-          throw new SessionGenerationConflictError(
-            sessionId,
-            1,
-            owner.generation,
-          );
-        }
-        return owner;
-      }
-
-      await driver.query(
-        `INSERT INTO session_owners (
-           session_id, node_id, host_os, generation, active, updated_at, released_at
-         ) VALUES ($1, $2, $3, 1, TRUE, $4, NULL)`,
-        [sessionId, nodeId, hostOs, updatedAt],
-      );
-      return {
-        session_id: sessionId,
-        node_id: nodeId,
-        host_os: hostOs,
-        generation: 1,
-        active: true,
-        updated_at: updatedAt,
-        released_at: null,
-      };
-    });
-  }
-
-  async claimSessionOwner(
-    sessionId: string,
-    nodeId: string,
-    hostOs: HostOs,
-    expectedGeneration: number,
-    updatedAt: string,
-  ): Promise<SessionOwnerRecord> {
-    return this.driver.withTransaction(async (driver) => {
-      const current = await driver.query<SessionOwnerRow>(
-        `SELECT session_id, node_id, host_os, generation, active,
-                updated_at, released_at
-         FROM session_owners WHERE session_id = $1 FOR UPDATE`,
-        [sessionId],
-      );
-      const row = current.rows[0];
-      if (row === undefined) {
-        if (expectedGeneration !== 0) {
-          throw new SessionGenerationConflictError(
-            sessionId,
-            expectedGeneration,
-            0,
-          );
-        }
-        await driver.query(
-          `INSERT INTO session_owners (
-             session_id, node_id, host_os, generation, active, updated_at, released_at
-           ) VALUES ($1, $2, $3, 1, TRUE, $4, NULL)`,
-          [sessionId, nodeId, hostOs, updatedAt],
-        );
-        return {
-          session_id: sessionId,
-          node_id: nodeId,
-          host_os: hostOs,
-          generation: 1,
-          active: true,
-          updated_at: updatedAt,
-          released_at: null,
-        };
-      }
-
-      const owner = toSessionOwner(row);
-      if (owner.generation !== expectedGeneration) {
-        throw new SessionGenerationConflictError(
-          sessionId,
-          expectedGeneration,
-          owner.generation,
-        );
-      }
-      const generation = owner.generation + 1;
-      await driver.query(
-        `UPDATE session_owners
-         SET node_id = $1, host_os = $2, generation = $3, active = TRUE,
-             updated_at = $4, released_at = NULL
-         WHERE session_id = $5`,
-        [nodeId, hostOs, generation, updatedAt, sessionId],
-      );
-      return {
-        session_id: sessionId,
-        node_id: nodeId,
-        host_os: hostOs,
-        generation,
-        active: true,
-        updated_at: updatedAt,
-        released_at: null,
-      };
-    });
-  }
-
-  async releaseSessionOwner(sessionId: string, nodeId: string): Promise<void> {
-    const now = nowRfc3339();
+  async ensureSession(input: NewSessionRecord): Promise<SessionRecord> {
     await this.driver.query(
-      `UPDATE session_owners
-       SET active = FALSE, released_at = $1, updated_at = $1
-       WHERE session_id = $2 AND node_id = $3`,
-      [now, sessionId, nodeId],
+      `INSERT INTO sessions (
+         session_id, node_id, project_id, cwd, title, created_at
+       ) VALUES ($1, $2, $3, $4, NULL, $5)
+       ON CONFLICT (session_id) DO NOTHING`,
+      [
+        input.session_id,
+        input.node_id,
+        input.project_id,
+        input.cwd,
+        input.created_at,
+      ],
     );
+    const session = await this.getSession(input.session_id);
+    if (session === null) {
+      throw new Error(`Session ${input.session_id} was not created`);
+    }
+    return session;
+  }
+
+  async setSessionTitle(
+    sessionId: string,
+    title: string,
+  ): Promise<SessionRecord> {
+    const result = await this.driver.query<SessionRecordRow>(
+      `UPDATE sessions SET title = $1 WHERE session_id = $2
+       RETURNING session_id, node_id, project_id, cwd, title, created_at`,
+      [title, sessionId],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new SessionNotFoundError(sessionId);
+    }
+    return toSessionRecord(row);
+  }
+
+  async appendMemoryRun(payload: MemoryRunPayload): Promise<MemoryRunRecord> {
+    const parsed = parseMemoryRunPayload(payload);
+    const result = await this.driver.query<MemoryRunRow>(
+      `INSERT INTO memory_runs (run_id, payload)
+       VALUES ($1, $2::jsonb)
+       RETURNING seq, payload`,
+      [parsed.run_id, JSON.stringify(parsed)],
+    );
+    return this.toMemoryRun(result.rows[0]!);
+  }
+
+  async getMemoryRun(runId: string): Promise<MemoryRunRecord | null> {
+    const result = await this.driver.query<MemoryRunRow>(
+      `SELECT seq, payload FROM memory_runs WHERE run_id = $1`,
+      [runId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : this.toMemoryRun(row);
+  }
+
+  async listMemoryRuns(limit: number): Promise<MemoryRunRecord[]> {
+    const result = await this.driver.query<MemoryRunRow>(
+      `SELECT seq, payload FROM memory_runs
+       ORDER BY seq DESC LIMIT $1`,
+      [limit],
+    );
+    return result.rows.map((row) => this.toMemoryRun(row));
   }
 
   async createProject(input: CreateProjectRecord): Promise<Project> {
@@ -932,5 +1009,19 @@ export class PostgresHubDatabase implements HubDatabase {
       meta,
       seq,
     });
+  }
+
+  private toMemoryRun(row: MemoryRunRow): MemoryRunRecord {
+    const seq =
+      typeof row.seq === "bigint"
+        ? Number(row.seq)
+        : typeof row.seq === "string"
+          ? Number(row.seq)
+          : row.seq;
+    const payload =
+      typeof row.payload === "string"
+        ? (JSON.parse(row.payload) as Record<string, unknown>)
+        : (row.payload as Record<string, unknown>);
+    return parseMemoryRunRecord({ ...payload, seq });
   }
 }

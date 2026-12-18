@@ -14,10 +14,10 @@ use rune::{Color, El, ScrollSpec, col, el, row, spacer, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app::{AppState, Lens};
-use crate::model::{GuardInfo, ItemKind, ProxyInfo, SessionData, tool_summary, truncate};
+use crate::model::{GuardInfo, ItemKind, MonitorNote, SessionData, tool_summary, truncate};
 use crate::tokens::{color, measure, radius, size, space};
 use crate::view::icons;
-use crate::view::widgets::{Tone, badge, chip, evidence_chips, kv, kv_el, quote, short_duration};
+use crate::view::widgets::{Tone, badge, chip, kv, kv_el, quote, short_duration};
 
 /// One row of the trajectory.
 #[derive(Clone, Copy, Debug)]
@@ -83,18 +83,15 @@ pub fn body(state: &AppState, k: &Kit) -> El {
                 )
                 .virtual_rows_version(version),
         );
-    let mut split = col().w_full().grow(1.0).min_h(0.0);
-    if let Some(alert) = systematic_alert(state, data, k) {
-        split = split.child(alert);
-    }
+    let split = col().w_full().grow(1.0).min_h(0.0);
     col()
         .key("trajectory")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(health(state, data, k))
+        .child(health(data, k))
         .child(lens_row(state, data, k))
-        .child(row().w_full().px(space::S5).child(lanes(state, data, k)))
+        .child(row().w_full().px(space::S5).child(lanes(data, k)))
         .child(
             split.child(
                 row()
@@ -113,7 +110,7 @@ pub fn body(state: &AppState, k: &Kit) -> El {
 }
 
 /// The health line: what the session did, in the numbers the record holds.
-fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
+fn health(data: &SessionData, k: &Kit) -> El {
     let stats = data.stats();
     let turns = stats.usage.turns.max(data.turn as u64);
     // The facts wrap onto a second line in a narrow window; the totals at the
@@ -133,18 +130,7 @@ fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
                 .color(k.c.text_faint),
         )
         .child(sep(k))
-        .child(fact(
-            &format!("observer 判定 {}", stats.observer_judgments),
-            k,
-        ));
-    if stats.observer_failures > 0 {
-        let label = if systematic(state, data).is_some() {
-            "失敗率 100% · 同一原因".to_owned()
-        } else {
-            format!("失敗 {}", stats.observer_failures)
-        };
-        line = line.child(badge(&label, Tone::Warn, k));
-    }
+        .child(fact(&format!("監視 {}", stats.monitor_notes), k));
     line = line
         .child(sep(k))
         .child(fact(&format!("steer {}", stats.steers), k))
@@ -159,9 +145,7 @@ fn health(state: &AppState, data: &SessionData, k: &Kit) -> El {
     }
     line = line
         .child(sep(k))
-        .child(fact(&format!("compaction {}", stats.compactions), k))
-        .child(sep(k))
-        .child(fact(&format!("gen {}", stats.generation), k));
+        .child(fact(&format!("compaction {}", stats.compactions), k));
     row()
         .key("traj-health")
         .w_full()
@@ -201,8 +185,7 @@ fn sep(k: &Kit) -> El {
     text("·").font(k.ty.small).color(k.c.text_faint)
 }
 
-/// The lens row: how many rows each lens would keep, and what to do with the
-/// individual silent judgments.
+/// The lens row: how many rows each lens would keep, and the search field.
 fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
     let mut line = row()
         .key("traj-lens")
@@ -219,42 +202,6 @@ fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
             .on_press_tx(move |s: &mut AppState, tx| s.set_lens(lens, tx));
         line = line.child(chip_el);
     }
-    // The drawing's `.lens .right`: a small checkbox line and a 200×22 search
-    // field with the lens inside it, 16pt apart.
-    let on = state.show_silent;
-    let check = row()
-        .key("traj-silent")
-        .role("checkbox")
-        .label("個々の silent 判定を表示")
-        .gap(space::S2)
-        .center_y()
-        .hit()
-        .on_press_tx(|s: &mut AppState, tx| {
-            let next = !s.show_silent;
-            s.set_show_silent(next, tx);
-        })
-        .child(
-            row()
-                .w(11.0)
-                .h(11.0)
-                .min_w(11.0)
-                .center()
-                .radius(2.0)
-                .border(size::HAIRLINE, k.c.text_muted)
-                .child(if on {
-                    el().w(5.0).h(5.0).radius(1.0).fill(k.c.text_base)
-                } else {
-                    el().w(0.0).h(0.0)
-                }),
-        )
-        .child(
-            text("個々の silent 判定を表示")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        );
     // The search gives way before the chips do, down to a field that still
     // shows its lens and a few characters.
     let search = crate::view::widgets::search_field(
@@ -268,9 +215,7 @@ fn lens_row(state: &AppState, data: &SessionData, k: &Kit) -> El {
     .w(measure::TRAJ_SEARCH)
     .shrink()
     .min_w(TRAJ_SEARCH_MIN);
-    line.child(spacer())
-        .child(check.shrink().min_w(0.0))
-        .child(search.ml(space::S4 - space::S2))
+    line.child(spacer()).child(search.ml(space::S4 - space::S2))
 }
 
 /// The narrowest the trajectory's search gets in a narrow window.
@@ -285,7 +230,7 @@ fn lens_count(data: &SessionData, lens: Lens) -> usize {
 
 /// The time ribbon: one 16-point lane per actor, with a segment where it was
 /// busy and a tick where it spoke.
-fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
+fn lanes(data: &SessionData, k: &Kit) -> El {
     let clock = Clock::of(data);
     let mut wrap = col()
         .key("traj-lanes")
@@ -309,15 +254,12 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
         false,
         k,
     ));
-    let observer_failed = systematic(state, data).is_some();
     wrap = wrap.child(lane(
-        "observer",
-        turn_spans_by(data, &clock, |kind| matches!(kind, ItemKind::Proxy { .. })),
-        if observer_failed {
-            color::lane_observer_failed()
-        } else {
-            color::lane_observer()
-        },
+        "監視",
+        turn_spans_by(data, &clock, |kind| {
+            matches!(kind, ItemKind::MonitorNote { .. })
+        }),
+        color::lane_monitor(),
         true,
         k,
     ));
@@ -329,7 +271,7 @@ fn lanes(state: &AppState, data: &SessionData, k: &Kit) -> El {
         k,
     ));
     wrap = wrap.child(lane(
-        "ハーネス",
+        "システム",
         ticks(data, &clock, |kind| matches!(kind, ItemKind::System { .. })),
         k.c.warning.fg,
         false,
@@ -345,8 +287,8 @@ struct Span {
 }
 
 /// The ribbon's scale: each item's place on the working clock, and the
-/// clock's length. The ribbon runs over working time, so a session resumed
-/// days later still fits its width.
+/// clock's length. The ribbon runs over working time, so a session picked up
+/// again days later still fits its width.
 struct Clock {
     at: Vec<f64>,
     len: f64,
@@ -439,7 +381,7 @@ fn lane(label: &str, spans: Vec<Span>, tint: Color, dashed: bool, k: &Kit) -> El
         }
         let segment = Span { start, len };
         let seg = if dashed {
-            // The drawing's observer lane: `repeating-linear-gradient(90deg,
+            // The drawing's monitor lane: `repeating-linear-gradient(90deg,
             // ink 0 2px, transparent 2px 5px)` — 2pt bars on a 5pt pitch,
             // as many as the segment can hold, the rest clipped.
             let mut bars = row()
@@ -519,74 +461,6 @@ fn axis(clock: &Clock, k: &Kit) -> El {
         .child(el().w(measure::LANE_LABEL))
         .child(track)
 }
-/// A judge that fails the same way for every judgment is one problem, not many:
-/// it is said once, above the list, with a way to the screen that measures it.
-fn systematic(_state: &AppState, data: &SessionData) -> Option<String> {
-    let mut failures = 0;
-    let mut judgments = 0;
-    let mut reason: Option<String> = None;
-    for item in &data.items {
-        if let ItemKind::Proxy { info } = &item.kind {
-            judgments += 1;
-            if let Some(error) = &info.error {
-                failures += 1;
-                if reason.is_none() {
-                    reason = Some(error.clone());
-                }
-            }
-        }
-    }
-    if failures > 0 && failures == judgments {
-        reason
-    } else {
-        None
-    }
-}
-
-fn systematic_alert(state: &AppState, data: &SessionData, k: &Kit) -> Option<El> {
-    let _ = state;
-    let reason = systematic(state, data)?;
-    let node = data
-        .ownership
-        .as_ref()
-        .map(ow_node)
-        .unwrap_or_else(|| "このノード".to_owned());
-    Some(
-        row()
-            .key("traj-systematic")
-            .w_full()
-            .min_h(size::HEAD - 14.0)
-            .px(space::S5)
-            .gap(space::S3)
-            .center_y()
-            .fill(k.c.warning.bg)
-            .border_sides([0.0, 0.0, size::HAIRLINE, 0.0], k.c.warning.border)
-            .child(badge("observer", Tone::Warn, k))
-            .child(
-                text("このセッションの判定はすべて同じ原因で失敗しています")
-                    .font(k.ty.small)
-                    .color(k.c.warning.fg),
-            )
-            .child(
-                text(reason)
-                    .font(k.ty.mono)
-                    .color(k.c.text_faint)
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .child(
-                text(format!("{node} の失敗率を運用で見る →"))
-                    .font(k.ty.small)
-                    .color(k.c.text_accent)
-                    .on_press_tx(|s: &mut AppState, tx| s.open_ops(crate::app::OpsTab::Nodes, tx)),
-            ),
-    )
-}
-
-fn ow_node(ownership: &crate::model::SessionOwnership) -> String {
-    ownership.node_id.clone()
-}
-
 fn inspector(state: &AppState, data: &SessionData, rows: &[TrajRow], k: &Kit) -> El {
     let selected = state
         .traj_selected
@@ -685,7 +559,7 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
     let mut out = Vec::new();
     match &item.kind {
         ItemKind::Guard { info } => out.extend(guard_detail(state, data, info, &item, k)),
-        ItemKind::Proxy { info } => out.extend(observer_detail(state, data, info, &item, k)),
+        ItemKind::MonitorNote { info } => out.extend(monitor_detail(info, &item, k)),
         ItemKind::Tool {
             name,
             args,
@@ -744,7 +618,7 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
                 &format!("{}:body", item.id),
                 body,
                 Body::Quote {
-                    tint: color::observer(),
+                    tint: color::monitor(),
                     fill: k.c.layer_02,
                 },
                 k,
@@ -772,24 +646,6 @@ fn detail(state: &AppState, data: &SessionData, index: usize, k: &Kit) -> Vec<El
                 &format!("{}:body", item.id),
                 body,
                 Body::Plain,
-                k,
-            ));
-        }
-        ItemKind::NeedsHuman { info } => {
-            out.push(heading(
-                "needs_human",
-                Some(badge(&info.mode, Tone::Warn, k)),
-                k,
-            ));
-            out.push(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
-            out.push(expandable(
-                state,
-                &format!("{}:body", item.id),
-                &info.summary,
-                Body::Quote {
-                    tint: k.c.warning.fg,
-                    fill: k.c.warning.bg,
-                },
                 k,
             ));
         }
@@ -883,12 +739,12 @@ fn guard_detail(
             k,
         ))
         // Where the decision was made, as recorded on its event — not who owns
-        // the session now, which may be another node after a resume.
+        // the session, which never changes after creation.
         .child(kv(
             "ノード",
             &data
                 .raw_event(&info.event_id)
-                .map(|raw| format!("{} · gen {}", raw.node_id, raw.generation))
+                .map(|raw| raw.node_id.clone())
                 .unwrap_or_else(|| "—".to_owned()),
             measure::KV_KEY,
             false,
@@ -920,9 +776,9 @@ fn guard_detail(
                 .mb(space::S4),
         );
     }
-    out.push(heading("同じステップへの observer 判定", None, k));
-    // A judgment names the event it looked at: the call's entry or, where the
-    // call and its result are two entries, the result's.
+    out.push(heading("同じステップへの監視ノート", None, k));
+    // A monitor note names the event it looked at: the call's record or, where
+    // the call and its result are two records, the result's.
     let mut targets: Vec<&str> = Vec::new();
     if let Some(call) = data.items.iter().find(|candidate| match &candidate.kind {
         ItemKind::Tool { tool_call_id, .. } => {
@@ -936,56 +792,52 @@ fn guard_detail(
         targets.extend(data.tool_result_event(call_id));
     }
     targets.extend(item.event_id.as_deref());
-    let judgments: Vec<&ProxyInfo> = data
+    let notes: Vec<&MonitorNote> = data
         .items
         .iter()
         .filter_map(|candidate| match &candidate.kind {
-            ItemKind::Proxy { info } => Some(info),
+            ItemKind::MonitorNote { info } => Some(info),
             _ => None,
         })
-        .filter(|judgment| {
-            judgment
-                .target_event_id
+        .filter(|note| {
+            note.target_event_id
                 .as_deref()
                 .is_some_and(|target| targets.contains(&target))
         })
         .collect();
-    if judgments.is_empty() {
+    if notes.is_empty() {
         out.push(
-            text("このステップへの判定はありません")
+            text("このステップへの監視ノートはありません")
                 .font(k.ty.small)
                 .color(k.c.text_faint),
         );
     } else {
-        // Each judgment is headed by its stage, as the drawing's `stage 1 ·
-        // turn_end`, so two of them about one step stay two groups.
-        for (index, judgment) in judgments.into_iter().enumerate() {
-            let verdict = if judgment.error.is_some() {
-                "失敗（silent 扱い）".to_owned()
-            } else {
-                judgment.decision.clone()
-            };
-            let stage = match &judgment.hook {
-                Some(hook) => format!("{} · {hook}", judgment.stage),
-                None => judgment.stage.to_string(),
-            };
-            let stage_line = kv("stage", &stage, measure::KV_KEY, false, k);
-            out.push(if index > 0 {
-                stage_line.mt(space::S3)
-            } else {
-                stage_line
-            });
-            out.push(kv("結果", &verdict, measure::KV_KEY, false, k));
-            out.push(kv(
-                "所要",
-                &judgment
-                    .duration_ms
-                    .map(|ms| format!("{:.1}s", ms as f64 / 1000.0))
-                    .unwrap_or_else(|| "—".to_owned()),
+        // Each note is headed by its phase, so two of them about one step stay
+        // two groups.
+        for (index, note) in notes.into_iter().enumerate() {
+            let kind_line = kv(
+                "監視",
+                &format!("{} · {}", note.phase_label(), note.model_type_label()),
                 measure::KV_KEY,
                 false,
                 k,
-            ));
+            );
+            out.push(if index > 0 {
+                kind_line.mt(space::S3)
+            } else {
+                kind_line
+            });
+            out.push(kv("モデル", &note.model, measure::KV_KEY, false, k));
+            out.push(kv("所要", &note.duration_text(), measure::KV_KEY, false, k));
+            if let Some(confidence) = note.confidence {
+                out.push(kv(
+                    "確信度",
+                    &format!("{:.0}%", confidence * 100.0),
+                    measure::KV_KEY,
+                    false,
+                    k,
+                ));
+            }
         }
     }
     out
@@ -1006,46 +858,28 @@ fn next_step_after(state: &AppState, data: &SessionData, item_id: &str) -> Optio
         })
 }
 
-fn observer_detail(
-    _state: &AppState,
-    _data: &SessionData,
-    info: &ProxyInfo,
-    item: &crate::model::TimelineItem,
-    k: &Kit,
-) -> Vec<El> {
-    let verdict = if info.error.is_some() {
-        "失敗".to_owned()
-    } else {
-        info.decision.clone()
-    };
+fn monitor_detail(info: &MonitorNote, item: &crate::model::TimelineItem, k: &Kit) -> Vec<El> {
     let mut out = vec![heading(
-        "observer 判定",
-        Some(badge(
-            &verdict,
-            if info.error.is_some() {
-                Tone::Error
-            } else {
-                Tone::Observer
-            },
-            k,
-        )),
+        "監視ノート",
+        Some(badge(&info.phase_label(), Tone::Monitor, k)),
         k,
     )];
     let mut kv_col = col().w_full().gap(space::S1);
     kv_col = kv_col
         .child(kv(
-            "stage",
-            &format!("{} · {}", info.stage, info.hook.as_deref().unwrap_or("—")),
+            "種別",
+            &info.model_type_label(),
             measure::KV_KEY,
             false,
             k,
         ))
-        .child(kv("mode", &info.mode, measure::KV_KEY, false, k))
+        .child(kv("モデル", &info.model, measure::KV_KEY, false, k))
+        .child(kv("所要", &info.duration_text(), measure::KV_KEY, false, k))
         .child(kv("時刻", &when(&item.ts), measure::KV_KEY, true, k));
-    if let Some(duration) = info.duration_ms {
+    if let Some(confidence) = info.confidence {
         kv_col = kv_col.child(kv(
-            "所要",
-            &format!("{:.1}s", duration as f64 / 1000.0),
+            "確信度",
+            &format!("{:.0}%", confidence * 100.0),
             measure::KV_KEY,
             false,
             k,
@@ -1061,24 +895,13 @@ fn observer_detail(
         ));
     }
     out.push(kv_col);
-    if let Some(error) = &info.error {
-        out.push(quote(error, None, k.c.warning.fg, k.c.warning.bg, k));
-    }
-    if let Some(summary) = &info.summary {
-        out.push(quote(
-            summary,
-            None,
-            color::observer(),
-            color::observer_fill(),
-            k,
-        ));
-    }
-    if let Some(suppressed) = &info.suppressed {
-        out.push(kv("抑制", suppressed, measure::KV_KEY, false, k));
-    }
-    if let Some(reason) = &info.reason {
-        out.push(text(reason).font(k.ty.small).color(k.c.text_muted).w_full());
-    }
+    out.push(quote(
+        &info.content,
+        None,
+        color::monitor(),
+        color::monitor_fill(),
+        k,
+    ));
     if !info.unit_ids.is_empty() {
         out.push(kv_el(
             "Memory",
@@ -1088,9 +911,6 @@ fn observer_detail(
             measure::KV_KEY,
             k,
         ));
-    }
-    if !info.evidence.is_empty() {
-        out.push(evidence_chips(&info.evidence, k, &item.id));
     }
     out
 }
@@ -1338,27 +1158,15 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
             *is_error,
             false,
         ),
-        ItemKind::Proxy { info } => {
-            let failed = info.error.is_some();
-            let text_ = row_text(&item.kind);
-            (
-                "observer".to_owned(),
-                if failed {
-                    color::failure_ink()
-                } else {
-                    color::observer()
-                },
-                text_,
-                if failed {
-                    k.c.warning.fg
-                } else {
-                    k.c.text_muted
-                },
-                info.mode.clone(),
-                failed,
-                true,
-            )
-        }
+        ItemKind::MonitorNote { info } => (
+            "監視".to_owned(),
+            color::monitor(),
+            row_text(&item.kind),
+            k.c.text_muted,
+            info.phase_label(),
+            false,
+            true,
+        ),
         ItemKind::Guard { info } => (
             "guard".to_owned(),
             k.c.danger.fg,
@@ -1369,7 +1177,7 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
             true,
         ),
         ItemKind::System { .. } => (
-            "ハーネス".to_owned(),
+            "システム".to_owned(),
             k.c.text_faint,
             row_text(&item.kind),
             k.c.text_muted,
@@ -1393,15 +1201,6 @@ fn step_row(state: &AppState, clock: &[f64], index: usize) -> El {
             k.c.text_base,
             step_took(data, clock, index),
             false,
-            false,
-        ),
-        ItemKind::NeedsHuman { .. } => (
-            "要対応".to_owned(),
-            k.c.warning.fg,
-            row_text(&item.kind),
-            k.c.warning.fg,
-            step_took(data, clock, index),
-            true,
             false,
         ),
         ItemKind::Thinking { .. } => (
@@ -1467,7 +1266,7 @@ fn when(ts: &str) -> String {
 enum Body {
     /// A statement, with a rail in the colour of who said it.
     Quote { tint: Color, fill: Color },
-    /// Prose the harness wrote.
+    /// Plain prose.
     Plain,
     /// A record or an output: mono, boxed.
     Code,
@@ -1573,15 +1372,6 @@ fn step_took(data: &SessionData, clock: &[f64], index: usize) -> String {
     }
 }
 
-fn decision_word(decision: &str) -> String {
-    match decision {
-        "silent" => "静観".to_owned(),
-        "steer" => "介入".to_owned(),
-        "needs_human" => "人間に確認".to_owned(),
-        other => other.to_owned(),
-    }
-}
-
 fn visible(item: &ItemKind, lens: Lens) -> bool {
     // A prompt is the turn's header, not a row under it; a steer is a row.
     if matches!(item, ItemKind::User { steer: false, .. }) {
@@ -1592,17 +1382,15 @@ fn visible(item: &ItemKind, lens: Lens) -> bool {
         Lens::Abnormal => match item {
             ItemKind::Tool { is_error, .. } => *is_error,
             ItemKind::Guard { info } => info.outcome == "block",
-            ItemKind::Proxy { info } => info.error.is_some(),
             ItemKind::Error { .. } => true,
             _ => false,
         },
-        Lens::Intervene => match item {
-            ItemKind::Guard { .. } => true,
-            ItemKind::NeedsHuman { .. } => true,
-            ItemKind::User { steer: true, .. } => true,
-            ItemKind::Proxy { info } => info.decision != "silent",
-            _ => false,
-        },
+        Lens::Intervene => matches!(
+            item,
+            ItemKind::Guard { .. }
+                | ItemKind::User { steer: true, .. }
+                | ItemKind::MonitorNote { .. }
+        ),
         Lens::Context => match item {
             ItemKind::System { kind, .. } => {
                 kind == "compaction"
@@ -1710,9 +1498,9 @@ fn matches_query(data: &SessionData, index: usize, query: &str) -> bool {
         | ItemKind::System { text, .. }
         | ItemKind::Thinking { text, .. }
         | ItemKind::Error { text } => text.as_str(),
-        ItemKind::NeedsHuman { info } => info.summary.as_str(),
         ItemKind::Guard { info } => info.detail.as_str(),
-        ItemKind::Tool { .. } | ItemKind::Proxy { .. } => "",
+        ItemKind::MonitorNote { info } => info.content.as_str(),
+        ItemKind::Tool { .. } => "",
     };
     row_text(&item.kind).to_lowercase().contains(&needle) || full.to_lowercase().contains(&needle)
 }
@@ -1731,15 +1519,10 @@ fn row_text(kind: &ItemKind) -> String {
         ItemKind::Tool { name, args, .. } => {
             one_line(&format!("{name}  {}", tool_summary(name, args)))
         }
-        ItemKind::Proxy { info } => {
-            let summary = info.summary.clone().unwrap_or_default();
-            match &info.error {
-                Some(error) => one_line(&joined(&[
-                    &format!("判定失敗 · stage {} {error}", info.stage),
-                    &summary,
-                ])),
-                None => one_line(&joined(&[&decision_word(&info.decision), &summary])),
-            }
+        ItemKind::MonitorNote { info } => {
+            let phase = info.phase_label();
+            let model = info.model.clone();
+            one_line(&joined(&[&phase, &model, &info.content]))
         }
         ItemKind::Guard { info } => {
             let action = info
@@ -1762,7 +1545,6 @@ fn row_text(kind: &ItemKind) -> String {
         | ItemKind::System { text, .. }
         | ItemKind::Thinking { text, .. }
         | ItemKind::Error { text } => one_line(text),
-        ItemKind::NeedsHuman { info } => one_line(&info.summary),
     }
 }
 

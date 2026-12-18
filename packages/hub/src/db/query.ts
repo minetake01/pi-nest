@@ -1,10 +1,8 @@
 import type {
   EventReadQuery,
   EventSearchQuery,
-  SessionSummary,
 } from "@pi-nest/shared";
 import { ValidationError } from "@pi-nest/shared";
-import type { SessionListQuery } from "./interfaces.js";
 
 /**
  * Query semantics both database drivers share. The drivers own only the SQL
@@ -16,8 +14,6 @@ export const DEFAULT_READ_LIMIT = 500;
 export const MAX_READ_LIMIT = 5000;
 export const DEFAULT_SEARCH_LIMIT = 50;
 export const MAX_SEARCH_LIMIT = 500;
-export const DEFAULT_SESSION_LIMIT = 100;
-export const MAX_SESSION_LIMIT = 1000;
 
 export function readLimit(
   value: number | undefined,
@@ -147,33 +143,4 @@ export function checkSearchQuery(
     sessionId: query.session_id ?? null,
     projectId: query.project_id ?? null,
   };
-}
-
-/**
- * Status derivation from the latest event, shared so both drivers classify a
- * session identically.
- */
-export function filterSessionSummaries(
-  summaries: SessionSummary[],
-  query: SessionListQuery,
-): SessionSummary[] {
-  const filtered = summaries.filter((summary) => {
-    if (
-      query.project_id !== undefined &&
-      summary.project_id !== query.project_id
-    ) {
-      return false;
-    }
-    if (query.status !== undefined && summary.status !== query.status) {
-      return false;
-    }
-    return true;
-  });
-  if (query.limit === undefined) {
-    return filtered;
-  }
-  return filtered.slice(
-    0,
-    readLimit(query.limit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT),
-  );
 }

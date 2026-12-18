@@ -7,6 +7,7 @@ import {
   PROTOCOL_METHODS,
   type CanonicalEvent,
   type MemoryUnit,
+  type SessionConfigOption,
 } from "@pi-nest/shared";
 import {
   NodeRuntime,
@@ -31,6 +32,10 @@ async function waitFor(
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
+}
+
+function timestampForTest(second: number): string {
+  return new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
 }
 
 describe("NodeRuntime Session Monitor wiring", () => {
@@ -67,8 +72,6 @@ describe("NodeRuntime Session Monitor wiring", () => {
       agentDir: join(dir, "agent"),
       approvalMode: "auto_safe",
       guardAllow: [],
-      observerMode: "shadow",
-      observerModel: null,
       sessionMonitor: {
         type: "llm",
         baseUrl: "https://monitor.test/v1",
@@ -162,32 +165,22 @@ describe("NodeRuntime Session Monitor wiring", () => {
 
       await waitFor(() =>
         recorded.some(
-          (event) =>
-            event.kind === "observer_note" &&
-            (event.payload as { session_monitor?: unknown }).session_monitor !==
-              undefined,
+          (event) => event.kind === "session_monitor_note",
         ),
       );
       const note = recorded.find(
-        (event) =>
-          event.kind === "observer_note" &&
-          (event.payload as { session_monitor?: unknown }).session_monitor !==
-            undefined,
+        (event) => event.kind === "session_monitor_note",
       )!;
       const user = recorded.find((event) => event.kind === "user_message")!;
       expect(note.payload).toMatchObject({
-        mode: "active",
-        delivered: "steer",
+        phase: "initial",
+        model_type: "llm",
+        model: "monitor-model",
         unit_ids: ["u1"],
-        evidence: [{ event_id: "source-event" }],
         target_event_id: user.event_id,
-        session_monitor: {
-          phase: "initial",
-          model_type: "llm",
-          model: "monitor-model",
-        },
       });
-      expect(note.actor).toBe("observer");
+      expect(note.payload).not.toHaveProperty("evidence");
+      expect(note.actor).toBe("monitor");
 
       releasePrompt();
       await expect(prompt).resolves.toEqual({ stop_reason: "stop" });
@@ -196,4 +189,223 @@ describe("NodeRuntime Session Monitor wiring", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+  it("reopens a session owned by this node on its first prompt after restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pinest-runtime-resume-"));
+    const handle: PiSessionHandle = {
+      canSteer: true,
+      configOptions: [{ id: "model", category: "model", name: "Model", current_value: "test/model", options: [] }],
+      availableCommands: [],
+      prompt: async () => ({ stopReason: "stop" }),
+      steer: async () => ({ accepted: true, delivered: "steer" }),
+      cancel: async () => undefined,
+      setConfigOption: async () => [],
+      close: async () => undefined,
+    };
+    const spawnSession = vi.fn(async () => handle);
+    const fakePi = { spawnSession } as unknown as PiRuntime;
+    const config: NodeConfig = {
+      hubUrl: "http://hub.invalid",
+      hubToken: "node-token",
+      nodeId: "test-node",
+      hostOs: "windows",
+      stateDir: join(dir, "state"),
+      agentDir: join(dir, "agent"),
+      approvalMode: "auto_safe",
+      guardAllow: [],
+      sessionMonitor: null,
+    };
+    const runtime = new NodeRuntime({ config, pi: fakePi, logger: () => undefined });
+    const metadataEvent: CanonicalEvent = {
+      event_id: "meta-event",
+      session_id: "session-existing",
+      parent_session_id: null,
+      ts: timestampForTest(0),
+      actor: "system",
+      kind: "session_meta",
+      payload: { cwd: dir, model: "test/model", git_branch: "main" },
+      meta: { node_id: "test-node", host_os: "windows", project_id: "p1", git_head: null },
+      seq: 1,
+    };
+    vi.spyOn(runtime.client, "readEvents").mockImplementation(async (query) =>
+      query.kinds?.includes("user_message")
+        ? [
+            {
+              event_id: "user-event",
+              session_id: "session-existing",
+              parent_session_id: null,
+              ts: timestampForTest(1),
+              actor: "user",
+              kind: "user_message",
+              payload: { text: "earlier work" },
+              meta: {
+                node_id: "test-node",
+                host_os: "windows",
+                project_id: "p1",
+                git_head: null,
+              },
+              seq: 2,
+            },
+          ]
+        : [metadataEvent],
+    );
+    const recorded: CanonicalEvent[] = [];
+    vi.spyOn(runtime.client, "appendEvent").mockImplementation(async (event) => {
+      recorded.push(event);
+    });
+    vi.spyOn(BlobMemoryProvider.prototype, "getGlobalCore").mockResolvedValue([]);
+    const request = (
+      runtime as unknown as {
+        handleHubRequest(method: string, params: Record<string, unknown>): Promise<unknown>;
+      }
+    ).handleHubRequest.bind(runtime);
+    try {
+      await expect(
+        request(PROTOCOL_METHODS.agentSessionPrompt, {
+          session_id: "session-existing",
+          blocks: [{ type: "text", text: "continue the work" }],
+        }),
+      ).resolves.toEqual({ stop_reason: "stop" });
+      expect(spawnSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "session-existing",
+          cwd: dir,
+          resume: true,
+        }),
+      );
+      expect(recorded.map((event) => event.kind)).toContain("user_message");
+      expect(recorded.map((event) => event.kind)).not.toContain("session_meta");
+    } finally {
+      await runtime.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("restores model and thinking chosen before the first prompt after a node restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pinest-runtime-options-"));
+    const makeHandle = () => {
+      const configOptions: SessionConfigOption[] = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          current_value: "provider/initial",
+          options: [],
+        },
+        {
+          id: "thought_level",
+          category: "thought_level",
+          name: "Thinking",
+          current_value: "medium",
+          options: [],
+        },
+      ];
+      const handle: PiSessionHandle = {
+        canSteer: true,
+        configOptions,
+        availableCommands: [],
+        prompt: async () => ({ stopReason: "stop" }),
+        steer: async () => ({ accepted: true, delivered: "steer" }),
+        cancel: async () => undefined,
+        setConfigOption: async (id, value) => {
+          const option = configOptions.find((item) => item.id === id);
+          if (option !== undefined) option.current_value = value;
+          return configOptions;
+        },
+        close: async () => undefined,
+      };
+      return { handle, configOptions };
+    };
+    const config: NodeConfig = {
+      hubUrl: "http://hub.invalid",
+      hubToken: "node-token",
+      nodeId: "test-node",
+      hostOs: "windows",
+      stateDir: join(dir, "state"),
+      agentDir: join(dir, "agent"),
+      approvalMode: "auto_safe",
+      guardAllow: [],
+      sessionMonitor: null,
+    };
+    const firstHandle = makeHandle();
+    const firstPi = {
+      spawnSession: vi.fn(async () => firstHandle.handle),
+    } as unknown as PiRuntime;
+    const first = new NodeRuntime({ config, pi: firstPi, logger: () => undefined });
+    vi.spyOn(first.client, "appendEvent").mockResolvedValue();
+    vi.spyOn(BlobMemoryProvider.prototype, "getGlobalCore").mockResolvedValue([]);
+    const firstRequest = (
+      first as unknown as {
+        handleHubRequest(method: string, params: Record<string, unknown>): Promise<unknown>;
+      }
+    ).handleHubRequest.bind(first);
+    const created = (await firstRequest(PROTOCOL_METHODS.agentSessionCreate, {
+      cwd: dir,
+      project_id: "p1",
+    })) as { session_id: string };
+    await firstRequest(PROTOCOL_METHODS.agentSessionSetConfig, {
+      session_id: created.session_id,
+      config_id: "model",
+      value: "provider/chosen",
+    });
+    await firstRequest(PROTOCOL_METHODS.agentSessionSetConfig, {
+      session_id: created.session_id,
+      config_id: "thought_level",
+      value: "high",
+    });
+    await first.stop();
+
+    const secondHandle = makeHandle();
+    const secondSpawn = vi.fn(async () => secondHandle.handle);
+    const secondPi = { spawnSession: secondSpawn } as unknown as PiRuntime;
+    const second = new NodeRuntime({ config, pi: secondPi, logger: () => undefined });
+    vi.spyOn(second.client, "appendEvent").mockResolvedValue();
+    vi.spyOn(second.client, "readEvents").mockImplementation(async (query) =>
+      query.kinds?.includes("user_message")
+        ? []
+        : [
+            {
+              event_id: "meta-event",
+              session_id: created.session_id,
+              parent_session_id: null,
+              ts: timestampForTest(0),
+              actor: "system",
+              kind: "session_meta",
+              payload: { cwd: dir },
+              meta: {
+                node_id: "test-node",
+                host_os: "windows",
+                project_id: "p1",
+                git_head: null,
+              },
+              seq: 1,
+            } as CanonicalEvent,
+          ],
+    );
+    vi.spyOn(BlobMemoryProvider.prototype, "getGlobalCore").mockResolvedValue([]);
+    const secondRequest = (
+      second as unknown as {
+        handleHubRequest(method: string, params: Record<string, unknown>): Promise<unknown>;
+      }
+    ).handleHubRequest.bind(second);
+    try {
+      await expect(
+        secondRequest(PROTOCOL_METHODS.agentSessionPrompt, {
+          session_id: created.session_id,
+          blocks: [{ type: "text", text: "first prompt after restart" }],
+        }),
+      ).resolves.toEqual({ stop_reason: "stop" });
+      expect(secondSpawn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: created.session_id,
+          model: "provider/chosen",
+          thinkingLevel: "high",
+          resume: false,
+        }),
+      );
+    } finally {
+      await second.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
 });

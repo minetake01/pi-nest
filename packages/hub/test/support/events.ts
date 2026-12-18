@@ -26,7 +26,6 @@ export interface MakeEventOptions {
   ts?: string;
   event_id?: string;
   git_head?: string | null;
-  generation?: number;
 }
 
 export function makeEvent(options: MakeEventOptions = {}): CanonicalEvent {
@@ -36,7 +35,7 @@ export function makeEvent(options: MakeEventOptions = {}): CanonicalEvent {
   const text = options.text ?? "hello";
   const defaultPayload =
     kind === "user_message"
-      ? { text, source: "user" as const }
+      ? { text }
       : kind === "assistant_message"
         ? { text }
         : kind === "thought"
@@ -54,7 +53,6 @@ export function makeEvent(options: MakeEventOptions = {}): CanonicalEvent {
       host_os: options.host_os ?? "linux",
       project_id: options.project_id ?? null,
       git_head: options.git_head ?? null,
-      generation: options.generation ?? 1,
     },
     ...(options.ts === undefined ? {} : { ts: options.ts }),
     ...(options.event_id === undefined ? {} : { event_id: options.event_id }),

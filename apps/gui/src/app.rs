@@ -159,13 +159,6 @@ enum Pending {
         session_id: String,
         text: String,
     },
-    Resume {
-        session_id: String,
-        retry_prompt: Option<String>,
-    },
-    Ownership {
-        session_id: String,
-    },
     /// `nodes.models` for the open picker or the ops panel.
     NodeModels {
         node_id: String,
@@ -192,14 +185,6 @@ enum Pending {
         session_id: String,
         request_id: String,
     },
-    /// `nodes.harnesses`.
-    NodeHarnesses {
-        node_id: String,
-    },
-    /// `nodes.auth_login`.
-    AuthLogin {
-        node_id: String,
-    },
 }
 
 struct PendingEntry {
@@ -210,24 +195,21 @@ struct PendingEntry {
 
 #[derive(Clone)]
 enum HttpPending {
-    HistoryPage {
-        session_id: String,
-        generation: u64,
-    },
+    HistoryPage { session_id: String, load_token: u64 },
     Projects,
     Memory,
     MemoryRunCursor,
-    /// Every run is listed, so the read walks the pages and shows them once
-    /// the last arrives; `gathered` holds the earlier pages, newest first.
-    MemoryRuns {
-        gathered: Vec<crate::model::MemoryRun>,
-    },
+    MemoryRuns,
+    MemoryRunChanges { run_id: String },
     HubInfo,
-    Blob {
-        session_id: String,
-        event_id: String,
-        sha256: String,
-    },
+}
+
+/// The applied Memory changes of one Memory Runner run, read on demand.
+#[derive(Clone, Debug)]
+pub enum MemoryChangesState {
+    Loading,
+    Loaded(Vec<crate::model::MemoryChange>),
+    Failed(String),
 }
 
 struct HttpPendingEntry {
@@ -297,11 +279,6 @@ pub struct ComposerAttachment {
 /// is already past what a prompt should carry, so it is refused where picked.
 const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
 
-pub struct EvidenceDetail {
-    pub event_id: String,
-    pub quote: String,
-}
-
 pub struct AppState {
     pub mode: RunMode,
     host: AppHandle<AppState>,
@@ -338,7 +315,6 @@ pub struct AppState {
     pub session_monitor_key_input: TextEdit,
     pub session_monitor_url_input: TextEdit,
     pub session_monitor_model_input: TextEdit,
-    pub observer_model_input: TextEdit,
     pub guard_allow_input: TextEdit,
     /// The local node's default-model chooser.
     pub defaults_model_combo: rune_kit::ComboboxState,
@@ -381,10 +357,6 @@ pub struct AppState {
     pub composer_notice: Option<String>,
     /// The session header's ⋯ menu.
     pub session_menu_open: bool,
-    /// A resume the Hub could not place: the composer offers the online
-    /// nodes, and what was sent waits here to go on the chosen one.
-    pub resume_needs_node: bool,
-    resume_prompt: Option<String>,
     /// The sidebar's width; its right edge is a grip.
     pub sidebar_width: f32,
     sidebar_drag_base: f32,
@@ -403,7 +375,6 @@ pub struct AppState {
     pub chat_width: f32,
     chat_drag_base: f32,
     pub inbox_query: TextEdit,
-    pub show_silent: bool,
     /// Projects folded shut in 最近, and turns folded shut in the trajectory.
     pub collapsed_projects: std::collections::HashSet<String>,
     pub collapsed_turns: std::collections::HashSet<u32>,
@@ -413,12 +384,13 @@ pub struct AppState {
     /// What the ops inspector shows.
     pub ops_selected: Option<OpsSelection>,
     pub new_session: Option<NewSessionComposer>,
-    pub evidence: Option<EvidenceDetail>,
     pub last_error: Option<String>,
     /// Ops screen data, fetched when the screen opens and on the slow poll.
     pub memory: Vec<crate::model::MemoryScope>,
     pub memory_error: Option<String>,
     pub memory_runs: Vec<crate::model::MemoryRun>,
+    /// Applied Memory changes per run, loaded when a run is selected.
+    pub memory_run_changes: HashMap<String, MemoryChangesState>,
     /// Which Hub this is and since when, or why that is not known.
     pub hub_info: Result<crate::model::HubInfo, String>,
     /// Why the Memory Runner run history or cursor could not be read.
@@ -515,9 +487,6 @@ impl AppState {
             connect_error: None,
             show_settings,
             settings_section: SettingsSection::Connection,
-            observer_model_input: TextEdit::new(
-                startup.settings.observer_model.clone().unwrap_or_default(),
-            ),
             guard_allow_input: TextEdit::new(startup.guard_allow.clone().unwrap_or_default()),
             defaults_model_combo: rune_kit::ComboboxState::default(),
             auth_provider_combo: rune_kit::ComboboxState::default(),
@@ -564,8 +533,6 @@ impl AppState {
             composer_error: None,
             composer_notice: None,
             session_menu_open: false,
-            resume_needs_node: false,
-            resume_prompt: None,
             sidebar_width: crate::tokens::measure::SIDEBAR,
             sidebar_drag_base: crate::tokens::measure::SIDEBAR,
             // With no session open the main pane is the composer itself, not
@@ -580,18 +547,17 @@ impl AppState {
             chat_width: crate::tokens::measure::CHAT,
             chat_drag_base: crate::tokens::measure::CHAT,
             inbox_query: TextEdit::new(""),
-            show_silent: startup.show_silent,
             collapsed_projects: std::collections::HashSet::new(),
             collapsed_turns: std::collections::HashSet::new(),
             expanded: std::collections::HashSet::new(),
             traj_query: TextEdit::new(""),
             ops_selected: None,
             new_session: Some(NewSessionComposer::unattached(None)),
-            evidence: None,
             last_error: tray_error,
             memory: Vec::new(),
             memory_error: None,
             memory_runs: Vec::new(),
+            memory_run_changes: HashMap::new(),
             hub_info: Err("未取得".to_owned()),
             memory_runner_error: None,
             memory_cursor: MemoryRunCursor::Unknown,
@@ -715,7 +681,7 @@ impl AppState {
             data.subscribing = false;
             if data.loading {
                 data.loading = false;
-                data.load_generation = data.load_generation.wrapping_add(1);
+                data.load_token = data.load_token.wrapping_add(1);
             }
         }
         self.net.start(endpoints.ws_url, token);
@@ -1285,24 +1251,6 @@ impl AppState {
         }
     }
 
-    /// The observer's mode for the local node; the node reads it at start, so
-    /// it restarts on it.
-    pub fn set_observer_mode(&mut self, mode: Option<String>) {
-        self.settings.observer_mode = mode.clone();
-        self.startup.observer_mode = mode;
-        self.save_settings();
-        self.confirm_restart_with_running("observer 設定の変更");
-    }
-
-    pub fn apply_observer_model(&mut self) {
-        let model = Some(self.observer_model_input.text.trim().to_owned())
-            .filter(|model| !model.is_empty());
-        self.settings.observer_model = model.clone();
-        self.startup.observer_model = model;
-        self.save_settings();
-        self.confirm_restart_with_running("observer モデルの変更");
-    }
-
     pub fn set_approval_mode(&mut self, mode: String) {
         self.startup.approval_mode = Some(mode);
         if let Err(error) = self.save_approval_policy() {
@@ -1342,9 +1290,7 @@ impl AppState {
 
     /// Sessions the local node owns, from the last sessions poll.
     fn local_node_running_sessions(&self) -> usize {
-        let Some(node_id) = self.startup.node_id.as_deref().map(str::to_owned) else {
-            return 0;
-        };
+        let node_id = self.local_node_id();
         self.sessions
             .iter()
             .filter(|session| session.node_id == node_id)
@@ -1454,7 +1400,7 @@ impl AppState {
         };
         self.data
             .get(selected)
-            .is_some_and(|data| data.loaded && !data.loading && !data.has_offloaded())
+            .is_some_and(|data| data.loaded && !data.loading)
     }
 
     fn handle_net_event(&mut self, event: NetEvent, tx: &mut Tx) -> bool {
@@ -1597,15 +1543,10 @@ impl AppState {
                     }
                     return true;
                 };
-                let harness = result
-                    .get("harness")
-                    .and_then(Value::as_str)
-                    .unwrap_or("pi")
-                    .to_owned();
                 self.finish_create_session(session_id.to_owned(), tx);
                 if let Some(data) = self.data.get_mut(session_id) {
-                    data.summary.harness = harness;
                     data.apply_commands(result.get("available_commands"));
+                    data.apply_config_options(result.get("config_options"));
                 }
                 true
             }
@@ -1645,39 +1586,6 @@ impl AppState {
                 }
                 true
             }
-            Pending::Resume {
-                session_id,
-                retry_prompt,
-            } => {
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = None;
-                    data.apply_commands(result.get("availableCommands"));
-                }
-                if let Some(text) = retry_prompt {
-                    self.send_prompt_text(&session_id, text, tx);
-                }
-                self.next_sessions_poll = self.now;
-                true
-            }
-            Pending::Ownership { session_id } => {
-                // The Hub answers `{ "ownership": {...} }` (websocket.ts), not
-                // the ownership object on its own; deserialising the envelope as
-                // the object used to succeed with every field at its default and
-                // report gen 0 for a held session.
-                match crate::model::parse_ownership(result) {
-                    Ok(ownership) => {
-                        if let Some(data) = self.data.get_mut(&session_id) {
-                            data.ownership = ownership;
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(data) = self.data.get_mut(&session_id) {
-                            data.error = Some(error);
-                        }
-                    }
-                }
-                true
-            }
             Pending::NodeModels { node_id } => {
                 let state = match crate::model::parse_nodes_models(result) {
                     Ok(listing) => crate::model::NodeModelsState::Loaded(listing),
@@ -1692,24 +1600,24 @@ impl AppState {
                 true
             }
             Pending::SetConfigOption { session_id } => {
-                if let Some(options) = result.get("config_options").and_then(Value::as_array)
-                    && let Some(current) = options
-                        .iter()
-                        .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
-                        .and_then(|option| option.get("current_value"))
-                        .and_then(Value::as_str)
-                    && let Some(data) = self.data.get_mut(&session_id)
-                {
-                    data.model = Some(current.to_owned());
+                if let Some(data) = self.data.get_mut(&session_id) {
+                    data.apply_config_options(result.get("config_options"));
                 }
                 self.composer_error = None;
                 true
             }
             Pending::SetTitle { session_id, title } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
-                    data.title_override = Some(title);
-                    data.derived_title = None;
+                    data.summary.title = Some(title.clone());
                 }
+                if let Some(summary) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|summary| summary.session_id == session_id)
+                {
+                    summary.title = Some(title);
+                }
+                self.mark_inbox_dirty();
                 self.composer_error = None;
                 self.sync_title(tx);
                 true
@@ -1726,23 +1634,6 @@ impl AppState {
                     data.clear_permission(&request_id);
                 }
                 self.mark_inbox_dirty();
-                true
-            }
-            Pending::NodeHarnesses { node_id } => {
-                if let Some(harnesses) = result.get("harnesses").and_then(Value::as_array) {
-                    let parsed: Vec<crate::model::HarnessSummary> = harnesses
-                        .iter()
-                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
-                        .collect();
-                    if let Some(node) = self.nodes.iter_mut().find(|n| n.node_id == node_id) {
-                        node.harnesses = parsed;
-                    }
-                }
-                true
-            }
-            Pending::AuthLogin { node_id } => {
-                self.settings_error = None;
-                self.request_node_harnesses(node_id);
                 true
             }
         }
@@ -1809,13 +1700,6 @@ impl AppState {
                             "このセッションを実行しているノードに接続できません: {message}"
                         ));
                     }
-                    -32022..=-32020 => {
-                        self.composer_error = Some(
-                            "セッションは別のノードに引き継がれました。更新してからもう一度送ってください。"
-                                .to_owned(),
-                        );
-                        self.next_sessions_poll = self.now;
-                    }
                     _ => {
                         self.composer_error = Some(message.clone());
                         self.restore_draft(&text);
@@ -1832,35 +1716,10 @@ impl AppState {
                 self.composer_error = Some(format!("介入を送れませんでした: {message}"));
                 self.restore_draft(&text);
             }
-            Pending::Resume {
-                session_id,
-                retry_prompt,
-            } => {
-                // The text that asked for the resume goes back into the box, so
-                // nothing typed is lost to a failure.
-                if let Some(text) = &retry_prompt {
-                    self.restore_draft(text);
-                }
-                // The Hub names what it lacks; the person can supply it.
-                if message.contains("pi-nest/node_id") {
-                    self.resume_needs_node = true;
-                    self.resume_prompt = retry_prompt;
-                    self.composer_error =
-                        Some("このセッションを再開するノードを決められませんでした。".to_owned());
-                } else {
-                    self.composer_error = Some(format!("再開できませんでした: {message}"));
-                }
-                let _ = session_id;
-            }
             Pending::Initialize => {
                 self.connection = Connection::Error(message.clone());
                 self.show_settings = true;
                 self.connect_error = Some(message);
-            }
-            Pending::Ownership { session_id } => {
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some(format!("実行権を確認できませんでした: {message}"));
-                }
             }
             Pending::NodeModels { node_id } => {
                 self.node_models
@@ -1883,9 +1742,6 @@ impl AppState {
             Pending::PermissionRespond { .. } => {
                 self.composer_error = Some(format!("承認応答に失敗しました: {message}"));
             }
-            Pending::NodeHarnesses { .. } | Pending::AuthLogin { .. } => {
-                self.settings_error = Some(format!("ノード操作に失敗しました: {message}"));
-            }
         }
         true
     }
@@ -1906,12 +1762,6 @@ impl AppState {
                     data.remove_pending_user(&text, true);
                 }
                 self.restore_draft(&text);
-            }
-            Pending::Resume { retry_prompt, .. } => {
-                if let Some(text) = &retry_prompt {
-                    self.restore_draft(text);
-                }
-                self.composer_error = Some("再開中に Hub との接続が切れました".to_owned());
             }
             Pending::NodeModels { node_id } => {
                 self.node_models.insert(
@@ -1975,25 +1825,15 @@ impl AppState {
                 self.mark_inbox_dirty();
                 true
             }
-            protocol::SESSION_OBSERVER_NOTE => {
-                let Some(session_id) = params.get("session_id").and_then(Value::as_str) else {
-                    return false;
-                };
-                let data = self.ensure_data(session_id);
-                data.apply_observer_note_notification(params);
-                true
-            }
             _ => false,
         }
     }
 
     fn apply_event(&mut self, event: CanonicalEvent, tx: &mut Tx) -> bool {
         let session_id = event.session_id.clone();
-        let show_silent = self.show_silent;
         let data = self.ensure_data(&session_id);
-        data.apply_event(&event, show_silent);
+        data.apply_event(&event);
         self.mark_inbox_dirty();
-        self.request_blobs(&session_id);
         if self.selected.as_deref() == Some(session_id.as_str()) {
             self.sync_title(tx);
         }
@@ -2122,8 +1962,6 @@ impl AppState {
         }
         self.ensure_loaded(&session_id);
         self.draft.focused = true;
-        self.resume_needs_node = false;
-        self.resume_prompt = None;
         self.session_menu_open = false;
         // Another session replaces the page; nothing in it is arriving.
         tx.instant();
@@ -2166,16 +2004,15 @@ impl AppState {
         data.loading = true;
         data.error = None;
         data.live.clear();
-        data.clear_offloaded();
-        data.load_generation = data.load_generation.wrapping_add(1);
-        let generation = data.load_generation;
-        self.request_history_page(session_id, generation, None, &endpoints);
+        data.load_token = data.load_token.wrapping_add(1);
+        let load_token = data.load_token;
+        self.request_history_page(session_id, load_token, None, &endpoints);
     }
 
     fn request_history_page(
         &mut self,
         session_id: &str,
-        generation: u64,
+        load_token: u64,
         after: Option<String>,
         endpoints: &HubEndpoints,
     ) {
@@ -2201,55 +2038,10 @@ impl AppState {
             url.to_string(),
             HttpPending::HistoryPage {
                 session_id: session_id.to_owned(),
-                generation,
+                load_token,
             },
             Duration::from_secs(60),
         );
-    }
-
-    /// Fetches the canonical entries whose payload was offloaded to a blob.
-    /// The placeholder item is replaced in place, so transcript order does not
-    /// depend on when the fetch completes.
-    fn request_blobs(&mut self, session_id: &str) {
-        let Some(endpoints) = self.endpoints.clone() else {
-            return;
-        };
-        if self.token.trim().is_empty() {
-            return;
-        }
-        loop {
-            let Some(request) = self
-                .data
-                .get_mut(session_id)
-                .and_then(SessionData::next_blob_request)
-            else {
-                return;
-            };
-            // The Hub matches one path segment and decodes it, so the slashes
-            // in `events/<session>/<sha256>.json` must be percent-encoded.
-            let encoded: String = percent_encoding::utf8_percent_encode(
-                &request.key,
-                percent_encoding::NON_ALPHANUMERIC,
-            )
-            .to_string();
-            self.send_http(
-                endpoints.http(&format!("/api/blobs/{encoded}")),
-                HttpPending::Blob {
-                    session_id: session_id.to_owned(),
-                    event_id: request.event_id.clone(),
-                    sha256: request.sha256.clone(),
-                },
-                Duration::from_secs(120),
-            );
-        }
-    }
-
-    fn fail_blob(&mut self, session_id: &str, event_id: &str, error: String) {
-        if let Some(data) = self.data.get_mut(session_id)
-            && data.drop_blob(event_id)
-        {
-            data.error = Some(format!("外部保存された記録を読めませんでした: {error}"));
-        }
     }
 
     fn ensure_subscribed(&mut self, session_id: &str, after: Option<String>) {
@@ -2430,19 +2222,16 @@ impl AppState {
             HttpPending::MemoryRunCursor => {
                 self.memory_cursor = MemoryRunCursor::Failed(error);
             }
-            HttpPending::MemoryRuns { .. } => {
+            HttpPending::MemoryRuns => {
                 self.memory_runs_inflight = false;
                 self.memory_runner_error = Some(error);
             }
+            HttpPending::MemoryRunChanges { run_id } => {
+                self.memory_run_changes
+                    .insert(run_id.clone(), MemoryChangesState::Failed(error));
+            }
             HttpPending::HubInfo => {
                 self.hub_info = Err(error);
-            }
-            HttpPending::Blob {
-                session_id,
-                event_id,
-                ..
-            } => {
-                self.fail_blob(session_id.as_str(), event_id.as_str(), error);
             }
         }
     }
@@ -2496,20 +2285,21 @@ impl AppState {
                     self.memory_cursor =
                         MemoryRunCursor::Failed("カーソルの取得がタイムアウトしました".to_owned());
                 }
-                HttpPending::MemoryRuns { .. } => {
+                HttpPending::MemoryRuns => {
                     self.memory_runs_inflight = false;
                     self.memory_runner_error =
                         Some("Memory Runner の実行記録の取得がタイムアウトしました".to_owned());
                 }
+                HttpPending::MemoryRunChanges { run_id } => {
+                    self.memory_run_changes.insert(
+                        run_id,
+                        MemoryChangesState::Failed(
+                            "Memory の変更の取得がタイムアウトしました".to_owned(),
+                        ),
+                    );
+                }
                 HttpPending::HubInfo => {
                     self.hub_info = Err("Hub 情報の取得がタイムアウトしました".to_owned());
-                }
-                HttpPending::Blob {
-                    session_id,
-                    event_id,
-                    ..
-                } => {
-                    self.fail_blob(&session_id, &event_id, "タイムアウトしました".to_owned());
                 }
             }
         }
@@ -2548,12 +2338,6 @@ impl AppState {
                 }
                 self.last_error = Some("介入の送信がタイムアウトしました".to_owned());
             }
-            Pending::Resume { retry_prompt, .. } => {
-                if let Some(text) = &retry_prompt {
-                    self.restore_draft(text);
-                }
-                self.composer_error = Some("再開が時間内に終わりませんでした".to_owned());
-            }
             Pending::Subscribe { session_id } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.subscribing = false;
@@ -2564,11 +2348,6 @@ impl AppState {
                 self.connection = Connection::Error("initialize がタイムアウトしました".to_owned());
                 self.show_settings = true;
                 self.connect_error = Some("Hub が initialize に応答しませんでした".to_owned());
-            }
-            Pending::Ownership { session_id } => {
-                if let Some(data) = self.data.get_mut(&session_id) {
-                    data.error = Some("実行権の確認がタイムアウトしました".to_owned());
-                }
             }
             Pending::NodeModels { node_id } => {
                 self.node_models.insert(
@@ -2593,9 +2372,6 @@ impl AppState {
             Pending::PermissionRespond { .. } => {
                 self.composer_error = Some("承認応答がタイムアウトしました".to_owned());
             }
-            Pending::NodeHarnesses { .. } | Pending::AuthLogin { .. } => {
-                self.settings_error = Some("ノード操作がタイムアウトしました".to_owned());
-            }
         }
     }
 
@@ -2617,41 +2393,6 @@ impl AppState {
             return true;
         }
         match pending {
-            HttpPending::Blob {
-                session_id,
-                event_id,
-                sha256,
-            } => {
-                let fetched = match (status, body) {
-                    (200, Ok(bytes)) if crate::model::blob_digest_matches(&bytes, &sha256) => {
-                        serde_json::from_slice::<Value>(&bytes).map_err(|error| {
-                            format!("blob がセッションの記録ではありません: {error}")
-                        })
-                    }
-                    (200, Ok(_)) => {
-                        Err("保存されたバイト列が記録の SHA-256 と一致しません".to_owned())
-                    }
-                    (200, Err(error)) => Err(error),
-                    (status, _) => Err(format!("HTTP {status}")),
-                };
-                let entry = match fetched {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        self.fail_blob(&session_id, &event_id, error);
-                        return true;
-                    }
-                };
-                let Some(data) = self.data.get_mut(&session_id) else {
-                    return false;
-                };
-                let rendered = data.resolve_blob(&event_id, &entry);
-                // A recorded entry fetched late is still a whole one.
-                tx.instant();
-                if rendered && self.selected.as_deref() == Some(session_id.as_str()) {
-                    self.sync_title(tx);
-                }
-                rendered
-            }
             HttpPending::Projects => {
                 self.projects_inflight = false;
                 match body.and_then(|body| {
@@ -2697,23 +2438,16 @@ impl AppState {
                 }
                 true
             }
-            HttpPending::MemoryRuns { mut gathered } => {
+            HttpPending::MemoryRuns => {
                 match body.and_then(|body| crate::model::parse_memory_runs(&body)) {
-                    Ok(page) => {
-                        let full = page.len() >= PAGE_SIZE;
-                        let after = page.first().map(|run| run.seq);
-                        // Pages arrive oldest first and each is newest first,
-                        // so a later page goes in front.
-                        gathered.splice(0..0, page);
-                        match after {
-                            Some(after) if full => {
-                                self.request_memory_run_page(after, gathered);
-                            }
-                            _ => {
-                                self.memory_runs_inflight = false;
-                                self.memory_runner_error = None;
-                                self.memory_runs = gathered;
-                            }
+                    Ok(runs) => {
+                        self.memory_runs_inflight = false;
+                        self.memory_runner_error = None;
+                        self.memory_runs = runs;
+                        if let Some(OpsSelection::MemoryRun(run_id)) = self.ops_selected.clone()
+                            && !self.memory_run_changes.contains_key(&run_id)
+                        {
+                            self.request_memory_run_changes(&run_id);
                         }
                     }
                     Err(error) => {
@@ -2721,6 +2455,18 @@ impl AppState {
                         self.memory_runner_error = Some(error);
                     }
                 }
+                true
+            }
+            HttpPending::MemoryRunChanges { run_id } => {
+                let state = match (status, body) {
+                    (200, Ok(bytes)) => match crate::model::parse_memory_changes(&bytes) {
+                        Ok(changes) => MemoryChangesState::Loaded(changes),
+                        Err(error) => MemoryChangesState::Failed(error),
+                    },
+                    (200, Err(error)) => MemoryChangesState::Failed(error),
+                    (status, _) => MemoryChangesState::Failed(format!("HTTP {status}")),
+                };
+                self.memory_run_changes.insert(run_id, state);
                 true
             }
             HttpPending::HubInfo => {
@@ -2732,12 +2478,12 @@ impl AppState {
             }
             HttpPending::HistoryPage {
                 session_id,
-                generation,
+                load_token,
             } => {
                 let Some(data) = self.data.get_mut(&session_id) else {
                     return false;
                 };
-                if data.load_generation != generation {
+                if data.load_token != load_token {
                     return false;
                 }
                 if status != 200 {
@@ -2773,7 +2519,7 @@ impl AppState {
                     .unwrap_or_default();
                 let count = events.len();
                 for event in events {
-                    data.apply_event(&event, self.show_silent);
+                    data.apply_event(&event);
                 }
                 // History is already whole: it lands as it is, without the
                 // glide that shows a reply growing as it streams.
@@ -2785,12 +2531,11 @@ impl AppState {
                         data.error = Some("Hub URL が設定から消えました".to_owned());
                         return true;
                     };
-                    self.request_history_page(&session_id, generation, after, &endpoints);
+                    self.request_history_page(&session_id, load_token, after, &endpoints);
                 } else {
                     data.loaded = true;
                     data.loading = false;
                     let cursor = data.last_event_id.clone();
-                    self.request_blobs(&session_id);
                     self.ensure_subscribed(&session_id, cursor);
                     if self.selected.as_deref() == Some(session_id.as_str()) {
                         self.sync_title(tx);
@@ -2908,7 +2653,7 @@ impl AppState {
                             }
                         });
                     match resolved {
-                        Some(value) => self.set_session_config(&session_id, "pi-nest/model", value),
+                        Some(value) => self.set_session_config(&session_id, "model", value),
                         None => {
                             self.composer_error =
                                 Some(format!("モデル『{args}』がノードの一覧にありません"));
@@ -2951,7 +2696,7 @@ impl AppState {
                     self.composer_notice =
                         Some(format!("思考レベル: {levels}（/thinking <level>）"));
                 } else {
-                    self.set_session_config(&session_id, "pi-nest/thought_level", args);
+                    self.set_session_config(&session_id, "thought_level", args);
                 }
             }
             "name" => {
@@ -2970,7 +2715,7 @@ impl AppState {
                 } else {
                     let id = self.send_request(
                         protocol::SESSIONS_SET_TITLE,
-                        json!({ "sessionId": session_id, "title": args }),
+                        json!({ "session_id": session_id, "title": args }),
                         Pending::SetTitle {
                             session_id: session_id.clone(),
                             title: args,
@@ -3078,10 +2823,6 @@ impl AppState {
         }
     }
 
-    fn send_prompt_text(&mut self, session_id: &str, text: String, tx: &mut Tx) {
-        self.send_prompt_attachments(session_id, text, Vec::new(), tx);
-    }
-
     fn send_prompt_attachments(
         &mut self,
         session_id: &str,
@@ -3090,20 +2831,7 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let (body, blocks) = compose_prompt(&text, &attachments);
-        let title = if text.is_empty() {
-            attachments
-                .iter()
-                .map(|attachment| format!("@{}", attachment.name))
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            text.clone()
-        };
         let data = self.ensure_data(session_id);
-        if !title.is_empty() {
-            data.derive_title(&title);
-        }
-        data.clear_banner();
         data.summary.status = "active".to_owned();
         data.push_pending_user(body.clone(), false);
         data.running = true;
@@ -3140,7 +2868,6 @@ impl AppState {
 
     fn send_steer_text(&mut self, session_id: &str, text: String, tx: &mut Tx) {
         let data = self.ensure_data(session_id);
-        data.clear_banner();
         data.summary.status = "active".to_owned();
         data.push_pending_user(text.clone(), true);
         self.draft = TextEdit::new("");
@@ -3448,61 +3175,6 @@ impl AppState {
             },
             Some(Duration::from_secs(20)),
         );
-    }
-
-    pub fn request_node_harnesses(&mut self, node_id: String) {
-        self.send_request(
-            protocol::NODES_HARNESSES,
-            json!({ "node_id": node_id }),
-            Pending::NodeHarnesses { node_id },
-            Some(Duration::from_secs(20)),
-        );
-    }
-
-    fn start_resume(
-        &mut self,
-        _session_id: &str,
-        _retry_prompt: Option<String>,
-        _chosen_node: Option<String>,
-        _tx: &mut Tx,
-    ) {
-        self.composer_error = Some("このセッションを実行しているノードがオフラインです".to_owned());
-    }
-
-    #[allow(dead_code)]
-    fn choose_node_for_cwd(&self, session_id: &str, cwd: &str) -> Option<String> {
-        let normalized = normalize_path(cwd);
-        let candidates: Vec<&NodeSummary> = self
-            .nodes
-            .iter()
-            .filter(|node| node.online)
-            .filter(|node| {
-                node.projects.iter().any(|project| {
-                    project
-                        .local_path
-                        .as_deref()
-                        .is_some_and(|path| normalize_path(path) == normalized)
-                })
-            })
-            .collect();
-        if candidates.len() == 1 {
-            return Some(candidates[0].node_id.clone());
-        }
-        self.data
-            .get(session_id)
-            .map(|data| data.summary.node_id.clone())
-            .filter(|node_id| candidates.iter().any(|node| node.node_id == *node_id))
-    }
-
-    /// The Hub could not tell which node should run the session: the person
-    /// picked one under the composer, and what they sent goes on it.
-    pub fn resume_selected_on(&mut self, node_id: String, tx: &mut Tx) {
-        let Some(session_id) = self.selected.clone() else {
-            return;
-        };
-        self.composer_error = None;
-        let prompt = self.resume_prompt.take();
-        self.start_resume(&session_id, prompt, Some(node_id), tx);
     }
 
     pub fn retry_selected(&mut self, tx: &mut Tx) {
@@ -3851,44 +3523,17 @@ impl AppState {
         }
     }
 
-    pub fn set_show_silent(&mut self, on: bool, tx: &mut Tx) {
-        self.show_silent = on;
-        self.settings.show_silent = on;
-        self.save_settings();
-        for data in self.data.values_mut() {
-            data.structure_version = data.structure_version.wrapping_add(1);
-        }
-        tx.request_poll();
-    }
-
     pub fn open_ops(&mut self, tab: OpsTab, tx: &mut Tx) {
         self.screen = Screen::Ops;
         self.ops_tab = tab;
         self.next_ops_poll = 0.0;
         self.request_ops();
-        // Who holds the writer lock is only interesting for the sessions that
-        // are doing something, and the Hub answers per session.
-        let running: Vec<String> = self
-            .sessions
-            .iter()
-            .filter(|session| {
-                self.data
-                    .get(&session.session_id)
-                    .map(|data| data.is_running())
-                    .unwrap_or(session.status == "active")
-            })
-            .take(10)
-            .map(|session| session.session_id.clone())
-            .collect();
-        for session_id in running {
-            self.request_ownership(session_id);
-        }
         tx.request_poll();
     }
 
-    /// Evidence and Memory Runner records point at a statement: open its session's
-    /// trajectory with that event picked. The history may still be loading,
-    /// so the event is held until a row carries it.
+    /// Memory sources and Memory Runner records point at a statement: open its
+    /// session's trajectory with that event picked. The history may still be
+    /// loading, so the event is held until a row carries it.
     pub fn open_event_in_trajectory(&mut self, session_id: String, event_id: String, tx: &mut Tx) {
         self.select_session(session_id, tx);
         self.traj_target = Some(event_id);
@@ -3952,7 +3597,13 @@ impl AppState {
     }
 
     pub fn select_ops_run(&mut self, run_id: String, tx: &mut Tx) {
-        self.ops_selected = Some(OpsSelection::MemoryRun(run_id));
+        self.ops_selected = Some(OpsSelection::MemoryRun(run_id.clone()));
+        if !matches!(
+            self.memory_run_changes.get(&run_id),
+            Some(MemoryChangesState::Loaded(_) | MemoryChangesState::Loading)
+        ) {
+            self.request_memory_run_changes(&run_id);
+        }
         tx.request_poll();
     }
 
@@ -4078,14 +3729,6 @@ impl AppState {
             (Some(row), None) => format!("{row:?}"),
             (None, _) => format!("row:{index}"),
         }
-    }
-
-    /// From a session to the question its trajectory answers, keeping the
-    /// session the ops screen was talking about.
-    pub fn jump_to_trajectory(&mut self, session_id: String, tx: &mut Tx) {
-        self.select_session(session_id, tx);
-        self.session_tab = SessionTab::Trajectory;
-        tx.request_poll();
     }
 
     /// The inbox narrows as the person types; no key confirms a search.
@@ -4227,29 +3870,66 @@ impl AppState {
         if self.memory_runs_inflight {
             return;
         }
-        if self.endpoints.is_none() || self.token.trim().is_empty() {
+        let Some(endpoints) = self.endpoints.clone() else {
+            return;
+        };
+        if self.token.trim().is_empty() {
             return;
         }
         self.memory_runs_inflight = true;
-        self.request_memory_run_page(0, Vec::new());
+        if self
+            .send_http(
+                endpoints.http("/api/memory-runs?limit=100"),
+                HttpPending::MemoryRuns,
+                Duration::from_secs(30),
+            )
+            .is_none()
+        {
+            self.memory_runs_inflight = false;
+        }
     }
 
-    fn request_memory_run_page(&mut self, after_seq: u64, gathered: Vec<crate::model::MemoryRun>) {
-        let Some(endpoints) = self.endpoints.clone() else {
-            self.memory_runs_inflight = false;
-            self.memory_runner_error = Some("Hub URL が設定から消えました".to_owned());
+    /// The applied Memory changes of one run. Each run id is one path segment,
+    /// so it is percent-encoded whole.
+    fn request_memory_run_changes(&mut self, run_id: &str) {
+        if self.frozen_wall_now.is_some() {
+            return;
+        }
+        let Some(endpoints) = self
+            .endpoints
+            .clone()
+            .filter(|_| !self.token.trim().is_empty())
+        else {
+            self.memory_run_changes.insert(
+                run_id.to_owned(),
+                MemoryChangesState::Failed("Hub に接続されていません".to_owned()),
+            );
             return;
         };
-        self.send_http(
-            endpoints.http(&format!(
-                "/api/events?kind=memory_run&after_seq={after_seq}&limit={PAGE_SIZE}"
-            )),
-            HttpPending::MemoryRuns { gathered },
-            Duration::from_secs(30),
-        );
+        if matches!(
+            self.memory_run_changes.get(run_id),
+            Some(MemoryChangesState::Loading)
+        ) {
+            return;
+        }
+        let encoded =
+            percent_encoding::utf8_percent_encode(run_id, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        self.memory_run_changes
+            .insert(run_id.to_owned(), MemoryChangesState::Loading);
+        if self
+            .send_http(
+                endpoints.http(&format!("/api/memory-runs/{encoded}/changes")),
+                HttpPending::MemoryRunChanges {
+                    run_id: run_id.to_owned(),
+                },
+                Duration::from_secs(30),
+            )
+            .is_none()
+        {
+            // `send_http` already recorded the failure on the run's entry.
+        }
     }
-
-    pub fn request_ownership(&mut self, _session_id: String) {}
 
     /// The node the open chat picker lists models for.
     pub fn model_picker_node(&self) -> Option<String> {
@@ -4476,16 +4156,6 @@ impl AppState {
             .find(|summary| summary.session_id == session_id)
     }
 
-    pub fn open_evidence(&mut self, event_id: String, quote: String) {
-        self.evidence = Some(EvidenceDetail { event_id, quote });
-    }
-
-    pub fn insert_composer_text(&mut self, text: &str) {
-        self.draft = TextEdit::new(text);
-        self.draft.focused = true;
-        self.composer_error = None;
-    }
-
     pub fn toggle_thinking(&mut self, key: String) {
         if let Some(data) = self.selected_data_mut()
             && !data.expanded_thinking.remove(&key)
@@ -4558,7 +4228,13 @@ impl AppState {
         self.settings_error = None;
         self.composer_error = None;
         self.last_error = None;
-        self.evidence = None;
+        self.ops_selected = None;
+        self.memory.clear();
+        self.memory_error = None;
+        self.memory_runs.clear();
+        self.memory_run_changes.clear();
+        self.memory_runner_error = None;
+        self.memory_cursor = MemoryRunCursor::Unknown;
         self.new_session = None;
         self.node_models.clear();
         // A scene decides its own screen; the default is the session.
@@ -4592,7 +4268,7 @@ impl AppState {
         self.sessions.push(summary.clone());
         let mut data = SessionData::from_summary(summary);
         for event in events {
-            data.apply_event(event, self.show_silent);
+            data.apply_event(event);
         }
         data.loaded = true;
         data.subscribed = true;
@@ -4608,12 +4284,12 @@ impl AppState {
         if let Some(data) = self.selected_data_mut() {
             data.running = true;
             data.apply_stream(&json!({
-                "kind": "assistant_delta",
-                "delta": "日本語のストリーミング応答を確認しています。"
+                "kind": "text",
+                "text": "日本語のストリーミング応答を確認しています。"
             }));
             data.apply_stream(&json!({
                 "kind": "thought",
-                "delta": "まず既存の方針とイベント列を照合します。"
+                "text": "まず既存の方針とイベント列を照合します。"
             }));
         }
     }
@@ -4654,11 +4330,6 @@ impl AppState {
             rune::release_instance();
         }
     }
-}
-
-#[allow(dead_code)]
-fn normalize_path(path: &str) -> String {
-    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
 fn image_mime(path: &Path) -> Option<&'static str> {

@@ -58,13 +58,6 @@ pub static SPIN: Icon = Icon {
     body: r#"<path d="M7.83 2.17A4 4 0 1 0 7.83 7.83" fill="none" stroke="currentColor" stroke-width="2"/>"#,
 };
 
-/// → — a link to another screen.
-pub static ARROW_RIGHT: Icon = Icon {
-    name: "pinest-arrow-right",
-    view: 16.0,
-    body: r#"<path d="M3.6 8H12.2M9 4.8L12.4 8L9 11.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 /// + — start a new session in a project.
 pub static PLUS: Icon = Icon {
     name: "pinest-plus",

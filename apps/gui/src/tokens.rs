@@ -95,7 +95,7 @@ pub mod measure {
     pub const DETAIL_MIN: f32 = 300.0;
     pub const TRAJ_SEARCH: f32 = 200.0;
     /// The widest a lane track gets (a 2560pt window less the sidebar, the
-    /// label column and the padding), which bounds the observer lane's bars.
+    /// label column and the padding), which bounds the monitor lane's bars.
     pub const LANE_TRACK_MAX: f32 = 2200.0;
     /// The lane labels' column in the ribbon.
     pub const LANE_LABEL: f32 = 92.0;
@@ -106,8 +106,9 @@ pub mod measure {
     pub const KV_KEY_OPS: f32 = 96.0;
 }
 
-/// Colours the theme has no word for: the observer's purple and the guard's red
-/// are roles of their own, not the accent and the danger colour borrowed.
+/// Colours the theme has no word for: the Session Monitor's purple and the
+/// guard's red are roles of their own, not the accent and the danger colour
+/// borrowed.
 pub mod color {
     use rune::Color;
 
@@ -115,15 +116,15 @@ pub mod color {
         rune::color::hex(value).expect("valid design colour")
     }
 
-    pub fn observer() -> Color {
+    pub fn monitor() -> Color {
         hex("#a07ee8")
     }
 
-    pub fn observer_ink() -> Color {
+    pub fn monitor_ink() -> Color {
         hex("#c3a9f5")
     }
 
-    pub fn observer_fill() -> Color {
+    pub fn monitor_fill() -> Color {
         hex("#2a2140")
     }
 
@@ -155,11 +156,7 @@ pub mod color {
         hex("#4a6fb3")
     }
 
-    pub fn lane_observer() -> Color {
+    pub fn lane_monitor() -> Color {
         hex("#3d3a48")
-    }
-
-    pub fn lane_observer_failed() -> Color {
-        hex("#6b5524")
     }
 }
