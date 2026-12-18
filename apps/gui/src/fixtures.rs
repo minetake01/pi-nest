@@ -45,6 +45,26 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 state.settings.voice_engine = crate::config::VoiceEngine::Cloud;
             }
         }
+        "settings-session-monitor" => {
+            state.show_settings = true;
+            state.settings_section = crate::app::SettingsSection::SessionMonitor;
+            state.settings.session_monitor_enabled = true;
+            state.settings.session_monitor_type = crate::config::SessionMonitorType::Decision;
+            state.settings.session_monitor_llm_base_url = "https://llm.example.com/v1".to_owned();
+            state.settings.session_monitor_llm_model = "llm-monitor".to_owned();
+            state.settings.session_monitor_decision_base_url =
+                "https://decision.example.com/v1".to_owned();
+            state.settings.session_monitor_decision_model = "decision-monitor".to_owned();
+            state.session_monitor_url_input =
+                rune::TextEdit::new("https://decision.example.com/v1");
+            state.session_monitor_model_input = rune::TextEdit::new("decision-monitor");
+            state.session_monitor_decision_key = "fixture-key".to_owned();
+        }
+        "settings-session-monitor-error" => {
+            state.show_settings = true;
+            state.settings_section = crate::app::SettingsSection::SessionMonitor;
+            state.settings_error = Some("LLM のベース URL を入力してください".to_owned());
+        }
         "mixed" => mixed(state),
         "new-session" => {
             mixed(state);

@@ -14,6 +14,22 @@ export interface NodeConfig {
   guardAllow: GuardAction[];
   observerMode: PolicyMode;
   observerModel: string | null;
+  /**
+   * The Session Monitor's active model connection. Absent disables automatic
+   * supplement delivery; the model type selects the OpenAI-compatible protocol.
+   */
+  sessionMonitor: SessionMonitorConfig | null;
+}
+
+export const SESSION_MONITOR_TYPES = ["llm", "decision"] as const;
+export type SessionMonitorModelType = (typeof SESSION_MONITOR_TYPES)[number];
+
+export interface SessionMonitorConfig {
+  type: SessionMonitorModelType;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  intervalMs: number;
 }
 
 export function defaultAgentDir(): string {
@@ -70,6 +86,7 @@ export function loadNodeConfig(
   const observerMode: PolicyMode =
     rawObsMode === "active" ? "active" : "shadow";
   const observerModel = env["PI_NEST_NODE_OBSERVER_MODEL"]?.trim() || null;
+  const sessionMonitor = loadSessionMonitorConfig(env);
 
   return {
     hubUrl,
@@ -82,5 +99,76 @@ export function loadNodeConfig(
     guardAllow,
     observerMode,
     observerModel,
+    sessionMonitor,
+  };
+}
+
+const SESSION_MONITOR_INTERVAL_FALLBACK_MS = 30_000;
+const SESSION_MONITOR_MIN_INTERVAL_MS = 1_000;
+
+function requireMonitorEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+): string {
+  const value = env[name]?.trim();
+  if (!value) {
+    throw new Error(`${name} is required when PI_NEST_SESSION_MONITOR_TYPE is set`);
+  }
+  return value;
+}
+
+/**
+ * Reads the one active model profile for the Session Monitor. A host that does
+ * not enable the monitor supplies no type; a partial enabled profile is a
+ * configuration error rather than a silently disabled feature.
+ */
+export function loadSessionMonitorConfig(
+  env: NodeJS.ProcessEnv,
+): SessionMonitorConfig | null {
+  const rawType = env["PI_NEST_SESSION_MONITOR_TYPE"]?.trim();
+  if (rawType === undefined || rawType.length === 0) {
+    return null;
+  }
+  if (rawType !== "llm" && rawType !== "decision") {
+    throw new Error(
+      `PI_NEST_SESSION_MONITOR_TYPE must be "llm" or "decision", got ${rawType}`,
+    );
+  }
+  const rawBaseUrl = requireMonitorEnv(
+    env,
+    "PI_NEST_SESSION_MONITOR_BASE_URL",
+  );
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBaseUrl);
+  } catch {
+    throw new Error("PI_NEST_SESSION_MONITOR_BASE_URL must be an absolute URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("PI_NEST_SESSION_MONITOR_BASE_URL must use http or https");
+  }
+  const model = requireMonitorEnv(env, "PI_NEST_SESSION_MONITOR_MODEL");
+  const apiKey = requireMonitorEnv(env, "PI_NEST_SESSION_MONITOR_API_KEY");
+
+  const rawInterval = env["PI_NEST_SESSION_MONITOR_INTERVAL_MS"]?.trim();
+  const parsedInterval =
+    rawInterval === undefined || rawInterval.length === 0
+      ? SESSION_MONITOR_INTERVAL_FALLBACK_MS
+      : Number(rawInterval);
+  if (
+    !Number.isSafeInteger(parsedInterval) ||
+    parsedInterval < SESSION_MONITOR_MIN_INTERVAL_MS
+  ) {
+    throw new Error(
+      `PI_NEST_SESSION_MONITOR_INTERVAL_MS must be an integer >= ${SESSION_MONITOR_MIN_INTERVAL_MS}`,
+    );
+  }
+
+  return {
+    type: rawType,
+    baseUrl: rawBaseUrl.replace(/\/+$/u, ""),
+    model,
+    apiKey,
+    intervalMs: parsedInterval,
   };
 }

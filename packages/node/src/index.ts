@@ -7,4 +7,7 @@ export * from "./project-resolver.js";
 export * from "./recorder.js";
 export * from "./runtime.js";
 export * from "./scratch.js";
+export * from "./session-monitor.js";
+export * from "./session-monitor-model.js";
+export * from "./workspace-read.js";
 export * from "./ws-client.js";

@@ -30,3 +30,13 @@ export const OBSERVER_TIMEOUT_MS = 30_000;
 export const OBSERVER_HISTORY_LIMIT = 20;
 export const OBSERVER_MAX_UNITS = 10;
 export const OBSERVER_MAX_EVENTS = 10;
+
+/** Session Monitor prompt sizes. The monitor is an optional reference, not a transcript. */
+export const SESSION_MONITOR_CANDIDATE_LIMIT = 6;
+export const SESSION_MONITOR_MAX_QUOTES = 6;
+export const SESSION_MONITOR_MAX_NOTE_CHARS = 1_800;
+export const SESSION_MONITOR_THOUGHT_LIMIT = 8_000;
+export const SESSION_MONITOR_RECENT_TOOL_LIMIT = 8;
+export const SESSION_MONITOR_MODEL_TIMEOUT_MS = 60_000;
+export const SESSION_MONITOR_WORKSPACE_ENTRY_LIMIT = 80;
+export const SESSION_MONITOR_WORKSPACE_FILE_CHARS = 1_500;

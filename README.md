@@ -13,8 +13,9 @@
 - **PiNest MCP Server**: Hub が `POST /mcp`（Streamable HTTP JSON-RPC 2.0）でホストし、Pi セッションへ `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` / `session_context` / `event_get` を提供します。`hub:meta` トークンには加えて `events_after` / `memory_apply_patch` を公開します。
 - **Global Memory 初期注入**: Global Memory を Markdown に整形し、Pi セッションの `appendSystemPrompt` へ注入します。`AGENTS.md` や `CLAUDE.md` などのグローバル設定ファイルは書き換えません。
 - **承認ゲート（`ApprovalGate`）**: Pi のツール呼び出し（`bash` / `powershell`）の許可要求を `@pi-nest/guard` で評価します（`auto_safe` / `supervised` / `allow_all`）。判定できない操作は GUI へ通知し、人間が許可・拒否できます。
-- **Observer（記憶想起補助）**: `@pi-nest/observer` がセッション途中のツール呼び出し・ステップに対して Global / Project Memory の関連知識を照合し、根拠検証（`verifyEvidence`）を通過した内容のみを実行中の Pi セッションへ `steer` 注入、それ以外は `ui_only` ノートとして提示します。
-- **Meta Runner**: `@pi-nest/meta-runner` が Hub がアイドル状態のときにカーソル CAS で新規の `user_message` を走査し、その全文だけを自動文脈としてクリーンプロファイルの Pi セッションへ渡します。前後の文脈や全文は Pi が Hub `/mcp` の `session_*` / `event_get` で取得し、Memory を冪等に更新します。
+- **Observer（記憶想起補助）**: `@pi-nest/observer` がセッション途中のツール呼び出し・ステップに対して Global / Project Memory の関連知識を照合し、根拠検証（`verifyEvidence`）を通過した内容のみを実行中の Pi セッションへ `steer` 注入、それ以外は `ui_only` ノートとして提示します。Session Monitor が設定されているノードでは、補足の二重注入を避けるため Session Monitor が自動補足を担います。
+- **Session Monitor**: Node がプロンプト受理直後に非同期で監視を始め、ターン中は定期実行します。ユーザー指示、その時点の思考と直近のツール利用、読み取り専用のワークスペースビュー、Project Memory の候補を材料に、補足する価値があるかを判断します。LLM は原文からの抽出範囲を返し、OpenAI Decisions 互換の判断モデルは候補選択を返します。どちらもモデルに補足文を自由生成させず、Node が検証済みの原文と出典だけを `steer` し、`observer_note` に `session_monitor` の実行情報を添えて記録します。Global Memory は従来どおりセッション開始時のシステムプロンプトへ入り、Session Monitor は Project Memory だけを補足します。ワークスペースの編集、シェルの実行、Memory の更新、承認操作は行いません。
+- **Memory Runner**: `@pi-nest/meta-runner` が Hub がアイドル状態のときにカーソル CAS で新規の `user_message` を走査し、その全文だけを自動文脈としてクリーンプロファイルの Pi セッションへ渡します。前後の文脈や全文は Pi が Hub `/mcp` の `session_*` / `event_get` で取得し、Memory を冪等に更新します。Session Monitor とは別プロセス・別カーソルで動き、実行中セッションへの補足は行いません。
 
 ## 要件
 
@@ -179,6 +180,13 @@ export type EventKind =
 | `PI_NEST_NODE_OBSERVER_MODE` | `shadow` | `shadow` または `active` |
 | `PI_NEST_NODE_OBSERVER_MODEL` | - | Observer 用モデル（`provider/model`） |
 | `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する release アクション ID のカンマ区切り |
+| `PI_NEST_SESSION_MONITOR_TYPE` | 未設定（無効） | `llm`（OpenAI 互換 Chat Completions）または `decision`（OpenAI Decisions） |
+| `PI_NEST_SESSION_MONITOR_BASE_URL` | 必須（有効時） | `/v1` まで含む OpenAI 互換 API のベース URL |
+| `PI_NEST_SESSION_MONITOR_MODEL` | 必須（有効時） | モデル ID（例: opencode Go の Jev は `jev-1.14`） |
+| `PI_NEST_SESSION_MONITOR_API_KEY` | 必須（有効時） | Bearer API キー。GUI から起動されたノードには OS 資格情報ストアから環境変数で渡されます |
+| `PI_NEST_SESSION_MONITOR_INTERVAL_MS` | `30000` | ターン中の定期監視間隔（ms、1000 以上） |
+
+GUI の「セッション監視」では、監視の有効化と使用するモデルタイプ（LLM / 判断モデル）、タイプごとのベース URL・モデル ID・API キーを設定できます。どちらのタイプも OpenAI 互換 API を使い、LLM は `{base_url}/chat/completions`、判断モデルは `{base_url}/decisions` を呼びます。opencode Go の Jev を使う場合は、判断モデルのベース URL に `https://opencode.ai/inference/go/openai/v1`、モデル ID に `jev-1.14` を指定します。
 
 ### Meta Runner（`@pi-nest/meta-runner`）
 

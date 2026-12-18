@@ -85,6 +85,55 @@ describe("normalized canonical events", () => {
       meta: BASE_META,
     });
     expect(extractEventText(noteEv)).toContain("Android");
+
+    const monitorNote = createCanonicalEvent({
+      session_id: "sess-1",
+      actor: "observer",
+      kind: "observer_note",
+      payload: {
+        mode: "active",
+        delivered: "steer",
+        content: "[PiNest Memory]\n- target is Android in Unity.",
+        unit_ids: ["u-1"],
+        evidence: [{ event_id: userEv.event_id, quote: "Fail-Fast" }],
+        session_monitor: {
+          phase: "periodic",
+          model_type: "decision",
+          model: "opencode-go/jev-1.14",
+          confidence: 0.82,
+        },
+      },
+      meta: BASE_META,
+    });
+    expect(
+      (parseCanonicalEvent(monitorNote).payload as { session_monitor: unknown })
+        .session_monitor,
+    ).toMatchObject({
+      phase: "periodic",
+      model_type: "decision",
+      confidence: 0.82,
+    });
+    expect(() =>
+      createCanonicalEvent({
+        session_id: "sess-1",
+        actor: "observer",
+        kind: "observer_note",
+        payload: {
+          mode: "active",
+          delivered: "steer",
+          content: "bad confidence",
+          unit_ids: [],
+          evidence: [],
+          session_monitor: {
+            phase: "periodic",
+            model_type: "llm",
+            model: "m",
+            confidence: 1.5,
+          },
+        },
+        meta: BASE_META,
+      }),
+    ).toThrow(/confidence/u);
   });
 
   it("parses internal snake_case protocol requests", () => {

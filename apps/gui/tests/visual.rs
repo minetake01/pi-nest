@@ -205,8 +205,15 @@ fn scenes_have_the_expected_structure_and_text() {
     // Settings are a dialog of sections; the first one is the connection,
     // and it says where each value it shows came from.
     let settings = run_scene(&dir, "settings");
-    for section in ["接続", "ローカルノード", "表示", "音声入力", "通知", "情報"]
-    {
+    for section in [
+        "接続",
+        "ローカルノード",
+        "セッション監視",
+        "表示",
+        "音声入力",
+        "通知",
+        "情報",
+    ] {
         assert!(has(&settings, section), "settings section {section}");
     }
     assert!(has(&settings, "UI トークン"));
@@ -235,6 +242,29 @@ fn scenes_have_the_expected_structure_and_text() {
     ] {
         assert!(has(&cloud, text), "cloud voice settings has {text}");
     }
+
+    let monitor = run_scene(&dir, "settings-session-monitor");
+    for text in [
+        "セッション監視",
+        "モデルタイプ",
+        "LLM",
+        "判断モデル",
+        "ベース URL",
+        "モデル ID",
+        "API キー",
+        "保存済み（OS の資格情報ストア）",
+        "ローカルノードの再起動で反映されます",
+    ] {
+        assert!(has(&monitor, text), "session monitor settings has {text}");
+    }
+    assert!(
+        !strings(&monitor)
+            .iter()
+            .any(|text| text.contains("fixture-key")),
+        "a saved API key must never be drawn"
+    );
+    let monitor_error = run_scene(&dir, "settings-session-monitor-error");
+    assert!(has(&monitor_error, "LLM のベース URL を入力してください"));
 
     let long = run_scene(&dir, "long");
     assert!(has(&long, "質問 79"));

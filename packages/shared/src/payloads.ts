@@ -119,6 +119,15 @@ export interface ObserverNotePayload {
   evidence: SteeringEvidence[];
   target_event_id?: string;
   duration_ms?: number;
+  /** Present when the Session Monitor, rather than tool-time recall, produced the note. */
+  session_monitor?: SessionMonitorNoteMeta;
+}
+
+export interface SessionMonitorNoteMeta {
+  phase: "initial" | "periodic";
+  model_type: "llm" | "decision";
+  model: string;
+  confidence?: number;
 }
 
 export interface CompactionPayload {
@@ -320,6 +329,37 @@ export function parseObserverNotePayload(
     `${path}.duration_ms`,
     { min: 0 },
   );
+  const monitor = record["session_monitor"];
+  let sessionMonitor: SessionMonitorNoteMeta | undefined;
+  if (monitor !== undefined) {
+    const meta = expectRecord(monitor, `${path}.session_monitor`);
+    const confidence = meta["confidence"];
+    if (
+      confidence !== undefined &&
+      (typeof confidence !== "number" ||
+        !Number.isFinite(confidence) ||
+        confidence < 0 ||
+        confidence > 1)
+    ) {
+      throw new ValidationError(
+        `${path}.session_monitor.confidence`,
+        "expected a finite number between 0 and 1",
+      );
+    }
+    sessionMonitor = {
+      phase: expectEnum(meta["phase"], `${path}.session_monitor.phase`, [
+        "initial",
+        "periodic",
+      ] as const),
+      model_type: expectEnum(
+        meta["model_type"],
+        `${path}.session_monitor.model_type`,
+        ["llm", "decision"] as const,
+      ),
+      model: expectString(meta["model"], `${path}.session_monitor.model`),
+      ...(confidence === undefined ? {} : { confidence }),
+    };
+  }
   return {
     mode: expectEnum(record["mode"], `${path}.mode`, POLICY_MODES),
     delivered: expectEnum(
@@ -335,6 +375,7 @@ export function parseObserverNotePayload(
     ),
     ...(targetEventId === undefined ? {} : { target_event_id: targetEventId }),
     ...(durationMs === undefined ? {} : { duration_ms: durationMs }),
+    ...(sessionMonitor === undefined ? {} : { session_monitor: sessionMonitor }),
   };
 }
 

@@ -14,12 +14,21 @@ use std::time::{Duration, Instant};
 
 use rune::Waker;
 
-use crate::config::{HubEndpoints, StartupConfig};
+use crate::config::{
+    HubEndpoints, SessionMonitorType, StartupConfig, validate_session_monitor_api_key,
+    validate_session_monitor_connection,
+};
 
 const BACKOFF_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 const MAX_RAPID_FAILURES: u32 = 5;
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const SESSION_MONITOR_ENV_KEYS: [&str; 4] = [
+    "PI_NEST_SESSION_MONITOR_TYPE",
+    "PI_NEST_SESSION_MONITOR_BASE_URL",
+    "PI_NEST_SESSION_MONITOR_MODEL",
+    "PI_NEST_SESSION_MONITOR_API_KEY",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalNodeStatus {
@@ -81,7 +90,7 @@ pub struct LocalNodeEvent {
 }
 
 enum NodeCommand {
-    Restart,
+    Restart(Box<NodeConfig>),
     Stop,
 }
 
@@ -106,8 +115,8 @@ impl LocalNodeHandle {
         }
     }
 
-    pub fn restart(&self) {
-        let _ = self.commands.send(NodeCommand::Restart);
+    pub fn restart(&self, config: NodeConfig) {
+        let _ = self.commands.send(NodeCommand::Restart(Box::new(config)));
     }
 
     pub fn drain(&self) -> Vec<LocalNodeEvent> {
@@ -147,7 +156,17 @@ pub struct NodeConfig {
     pub observer_model: Option<String>,
     pub approval_mode: Option<String>,
     pub guard_allow: Option<String>,
+    /// Set only while Session Monitor is enabled. The API key reaches the node
+    /// through its environment and is never written to the log or settings.
+    pub session_monitor: Option<SessionMonitorEnv>,
     pub log_path: PathBuf,
+}
+
+pub struct SessionMonitorEnv {
+    pub kind: SessionMonitorType,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
 }
 
 impl NodeConfig {
@@ -171,6 +190,7 @@ impl NodeConfig {
                 script.display()
             ));
         }
+        let session_monitor = session_monitor_env(startup)?;
         Ok(Self {
             repo_root,
             script,
@@ -187,6 +207,7 @@ impl NodeConfig {
             observer_model: startup.observer_model.clone(),
             approval_mode: startup.approval_mode.clone(),
             guard_allow: startup.guard_allow.clone(),
+            session_monitor,
             log_path: log_path(),
         })
     }
@@ -215,12 +236,56 @@ impl NodeConfig {
         if let Some(allow) = &self.guard_allow {
             env.push(("PI_NEST_NODE_GUARD_ALLOW".to_owned(), allow.clone()));
         }
+        if let Some(monitor) = &self.session_monitor {
+            env.push((
+                "PI_NEST_SESSION_MONITOR_TYPE".to_owned(),
+                monitor.kind.env_value().to_owned(),
+            ));
+            env.push((
+                "PI_NEST_SESSION_MONITOR_BASE_URL".to_owned(),
+                monitor.base_url.clone(),
+            ));
+            env.push((
+                "PI_NEST_SESSION_MONITOR_MODEL".to_owned(),
+                monitor.model.clone(),
+            ));
+            env.push((
+                "PI_NEST_SESSION_MONITOR_API_KEY".to_owned(),
+                monitor.api_key.clone(),
+            ));
+        }
         env
     }
 }
 
+/// The environment the node needs for Session Monitor, or nothing while it is
+/// off. Enabled means all four values are present; the failure names a missing
+/// field but never the key itself.
+fn session_monitor_env(startup: &StartupConfig) -> Result<Option<SessionMonitorEnv>, String> {
+    let settings = &startup.settings;
+    if !settings.session_monitor_enabled {
+        return Ok(None);
+    }
+    let kind = settings.session_monitor_type;
+    let base_url = settings.session_monitor_base_url(kind).trim().to_owned();
+    let model = settings.session_monitor_model(kind).trim().to_owned();
+    validate_session_monitor_connection(kind, &base_url, &model)
+        .and_then(|()| validate_session_monitor_api_key(kind, startup.session_monitor_key(kind)))
+        .map_err(|error| format!("セッション監視を有効にできません: {error}"))?;
+    Ok(Some(SessionMonitorEnv {
+        kind,
+        base_url,
+        model,
+        api_key: startup
+            .session_monitor_key(kind)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned(),
+    }))
+}
+
 fn supervise(
-    config: NodeConfig,
+    mut config: NodeConfig,
     commands: Receiver<NodeCommand>,
     events: Sender<LocalNodeEvent>,
     waker: Waker,
@@ -352,13 +417,14 @@ fn supervise(
         }
 
         match commands.recv_timeout(Duration::from_millis(100)) {
-            Ok(NodeCommand::Restart) => {
+            Ok(NodeCommand::Restart(next)) => {
                 if let Some(job) = &job {
                     job.terminate();
                 }
                 if let Some(mut process) = child.take() {
                     let _ = process.wait();
                 }
+                config = *next;
                 attempt = 0;
                 rapid_failures = 0;
                 failed = false;
@@ -393,6 +459,11 @@ fn supervise(
 fn spawn(config: &NodeConfig) -> Result<Child, String> {
     let log = open_log(&config.log_path);
     let mut command = Command::new(&config.node_bin);
+    // Session Monitor values come only from this GUI's settings. A value in
+    // the launching shell must not make a disabled monitor look enabled.
+    for key in SESSION_MONITOR_ENV_KEYS {
+        command.env_remove(key);
+    }
     command
         .arg(&config.script)
         .current_dir(&config.repo_root)
@@ -703,6 +774,7 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Settings;
 
     fn test_node() -> NodeConfig {
         NodeConfig {
@@ -717,6 +789,12 @@ mod tests {
             observer_model: Some("provider/model".to_owned()),
             approval_mode: Some("auto_safe".to_owned()),
             guard_allow: Some("git.push".to_owned()),
+            session_monitor: Some(SessionMonitorEnv {
+                kind: SessionMonitorType::Llm,
+                base_url: "https://llm.example.com/v1".to_owned(),
+                model: "monitor-model".to_owned(),
+                api_key: "monitor-secret".to_owned(),
+            }),
             log_path: PathBuf::from("C:/logs/pi-node.log"),
         }
     }
@@ -738,6 +816,115 @@ mod tests {
         )));
         assert!(!env.iter().any(|(key, _)| key == "PI_NEST_UI_TOKEN"));
         assert!(!env.iter().any(|(key, _)| key == "PI_NEST_HUB_WS_URL"));
+    }
+
+    #[test]
+    fn session_monitor_env_uses_the_selected_type_and_omits_it_when_disabled() {
+        let env = test_node().env();
+        assert!(env.contains(&("PI_NEST_SESSION_MONITOR_TYPE".to_owned(), "llm".to_owned())));
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_BASE_URL".to_owned(),
+            "https://llm.example.com/v1".to_owned()
+        )));
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_MODEL".to_owned(),
+            "monitor-model".to_owned()
+        )));
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_API_KEY".to_owned(),
+            "monitor-secret".to_owned()
+        )));
+        assert_eq!(
+            env.iter()
+                .filter(|(_, value)| value == "monitor-secret")
+                .count(),
+            1
+        );
+
+        let mut decision = test_node();
+        decision.session_monitor = Some(SessionMonitorEnv {
+            kind: SessionMonitorType::Decision,
+            base_url: "http://127.0.0.1:9000/v1".to_owned(),
+            model: "decision-model".to_owned(),
+            api_key: "decision-secret".to_owned(),
+        });
+        let env = decision.env();
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_TYPE".to_owned(),
+            "decision".to_owned()
+        )));
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_BASE_URL".to_owned(),
+            "http://127.0.0.1:9000/v1".to_owned()
+        )));
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_MODEL".to_owned(),
+            "decision-model".to_owned()
+        )));
+        assert!(env.contains(&(
+            "PI_NEST_SESSION_MONITOR_API_KEY".to_owned(),
+            "decision-secret".to_owned()
+        )));
+
+        let mut disabled = test_node();
+        disabled.session_monitor = None;
+        let env = disabled.env();
+        for key in [
+            "PI_NEST_SESSION_MONITOR_TYPE",
+            "PI_NEST_SESSION_MONITOR_BASE_URL",
+            "PI_NEST_SESSION_MONITOR_MODEL",
+            "PI_NEST_SESSION_MONITOR_API_KEY",
+        ] {
+            assert!(
+                !env.iter().any(|(name, _)| name == key),
+                "{key} must not be passed while Session Monitor is off"
+            );
+        }
+    }
+
+    #[test]
+    fn session_monitor_env_is_built_only_when_enabled_with_all_fields() {
+        let mut startup = StartupConfig {
+            settings: Settings::default(),
+            ..StartupConfig::default()
+        };
+        startup.settings.session_monitor_type = SessionMonitorType::Decision;
+        startup.settings.session_monitor_decision_base_url =
+            "https://decision.example.com/v1".to_owned();
+        startup.settings.session_monitor_decision_model = "decision-model".to_owned();
+        startup.session_monitor_llm_key = Some("llm-key".to_owned());
+        startup.session_monitor_decision_key = Some("decision-key".to_owned());
+
+        assert!(
+            session_monitor_env(&startup)
+                .expect("disabled succeeds")
+                .is_none()
+        );
+
+        startup.settings.session_monitor_enabled = true;
+        let monitor = session_monitor_env(&startup)
+            .expect("enabled succeeds")
+            .expect("enabled passes values");
+        assert_eq!(monitor.kind, SessionMonitorType::Decision);
+        assert_eq!(monitor.base_url, "https://decision.example.com/v1");
+        assert_eq!(monitor.model, "decision-model");
+        assert_eq!(monitor.api_key, "decision-key");
+
+        startup.session_monitor_decision_key = None;
+        let error = session_monitor_env(&startup)
+            .err()
+            .expect("a missing key is refused");
+        assert!(error.contains("API キー"));
+        assert!(!error.contains("decision-key"));
+
+        startup.session_monitor_decision_key = Some("decision-key".to_owned());
+        startup.settings.session_monitor_decision_base_url =
+            "ftp://decision.example.com".to_owned();
+        let error = session_monitor_env(&startup)
+            .err()
+            .expect("a non-http URL is refused");
+        assert!(error.contains("http://"));
+        assert!(!error.contains("decision-key"));
     }
 
     #[test]

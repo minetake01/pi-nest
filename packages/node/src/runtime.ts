@@ -26,6 +26,9 @@ import {
 import { ProjectResolver, readGitInfo } from "./project-resolver.js";
 import { EventRecorder } from "./recorder.js";
 import { ScratchWorkspaces } from "./scratch.js";
+import { SessionMonitor } from "./session-monitor.js";
+import type { MonitorToolUse } from "./session-monitor-model.js";
+import { readWorkspaceSnapshot } from "./workspace-read.js";
 import { NodeTransport } from "./ws-client.js";
 
 /** Global Memory enters Pi's system prompt; no harness file is written. */
@@ -44,6 +47,10 @@ interface LiveSession {
   handle: PiSessionHandle;
   recorder: EventRecorder;
   observer: MemoryRecallObserver;
+  monitor: SessionMonitor | null;
+  monitorTurnId: number | null;
+  turnThought: string;
+  turnTools: MonitorToolUse[];
   thoughtBuf: string;
   textBuf: string;
   running: boolean;
@@ -151,6 +158,7 @@ export class NodeRuntime {
   async stop(): Promise<void> {
     for (const live of this.sessions.values()) {
       this.gate.cancelSession(live.sessionId);
+      live.monitor?.close();
       await live.handle.close().catch(() => undefined);
     }
     this.sessions.clear();
@@ -277,11 +285,72 @@ export class NodeRuntime {
           handle,
           recorder,
           observer,
+          monitor: null,
+          monitorTurnId: null,
+          turnThought: "",
+          turnTools: [],
           thoughtBuf: "",
           textBuf: "",
           running: false,
         };
-        this.sessions.set(sessionId, liveRef);
+        const liveSession: LiveSession = liveRef;
+        this.sessions.set(sessionId, liveSession);
+        if (this.config.sessionMonitor !== null) {
+          const monitorConfig = this.config.sessionMonitor;
+          liveSession.monitor = new SessionMonitor({
+            config: monitorConfig,
+            memory,
+            readProjectId: () => liveSession.binding.projectId,
+            readTurn: () => ({
+              thought: liveSession.turnThought,
+              tools: [...liveSession.turnTools],
+            }),
+            readWorkspace: () =>
+              readWorkspaceSnapshot(liveSession.cwd, liveSession.binding.git),
+            deliver: async (delivery) => {
+              if (
+                !liveSession.running ||
+                liveSession.monitorTurnId !== delivery.turn_id
+              ) {
+                return false;
+              }
+              const result = await liveSession.handle
+                .steer(delivery.content)
+                .catch(() => ({
+                  accepted: false,
+                  delivered: "unsupported" as const,
+                }));
+              if (!result.accepted) return false;
+              if (
+                !liveSession.running ||
+                liveSession.monitorTurnId !== delivery.turn_id
+              ) {
+                return false;
+              }
+              await liveSession.recorder.recordObserverNote({
+                mode: "active",
+                delivered: "steer",
+                content: delivery.content,
+                unit_ids: delivery.unit_ids,
+                evidence: delivery.evidence,
+                ...(delivery.target_event_id === undefined
+                  ? {}
+                  : { target_event_id: delivery.target_event_id }),
+                duration_ms: delivery.duration_ms,
+                session_monitor: {
+                  phase: delivery.phase,
+                  model_type: delivery.model_type,
+                  model: delivery.model,
+                  ...(delivery.confidence === undefined
+                    ? {}
+                    : { confidence: delivery.confidence }),
+                },
+              });
+              return true;
+            },
+            logger: this.logger,
+          });
+        }
 
         await recorder.recordSessionMeta({
           cwd,
@@ -313,23 +382,36 @@ export class NodeRuntime {
         }
         live.running = true;
         live.observer.resetTurnBudget();
+        live.turnThought = "";
+        live.turnTools = [];
+        live.monitorTurnId = null;
 
         const userText = blocks
           .filter((b) => b.type === "text")
           .map((b) => b.text ?? "")
           .join("\n");
-        await live.recorder.recordUserMessage({
+        const userEvent = await live.recorder.recordUserMessage({
           text: userText,
           source: "user",
         });
 
         try {
-          const result = await live.handle.prompt(blocks);
+          // Start Pi's turn before arming the monitor: an immediate initial
+          // supplement must be steered into a turn that already exists.
+          const promptResult = live.handle.prompt(blocks);
+          live.monitorTurnId =
+            live.monitor?.startTurn({
+              prompt: userText,
+              userEventId: userEvent.event_id,
+            }) ?? null;
+          const result = await promptResult;
           await this.flushBuffers(live);
           await live.recorder.flush();
           return { stop_reason: result.stopReason };
         } finally {
           live.running = false;
+          live.monitorTurnId = null;
+          live.monitor?.endTurn();
         }
       }
 
@@ -406,6 +488,7 @@ export class NodeRuntime {
     switch (ev.kind) {
       case "thought_chunk":
         live.thoughtBuf += ev.text;
+        live.turnThought += ev.text;
         this.transport.notify(PROTOCOL_METHODS.sessionStream, {
           session_id: live.sessionId,
           kind: "thought",
@@ -423,6 +506,16 @@ export class NodeRuntime {
         break;
 
       case "tool_call": {
+        live.turnTools.push({
+          name: ev.name,
+          ...(ev.title === undefined ? {} : { title: ev.title }),
+          ...(ev.input === undefined
+            ? {}
+            : { input: JSON.stringify(ev.input).slice(0, 800) }),
+        });
+        if (live.turnTools.length > 32) {
+          live.turnTools.splice(0, live.turnTools.length - 32);
+        }
         void this.flushBuffers(live).then(async () => {
           const recorded = await live.recorder.recordToolCall({
             tool_call_id: ev.tool_call_id,
@@ -497,6 +590,9 @@ export class NodeRuntime {
     toolInput: unknown,
     targetEventId: string,
   ): Promise<void> {
+    // Session Monitor owns automatic supplements while it is configured. The
+    // tool-time recall observer must not deliver a second note for the same turn.
+    if (live.monitor !== null) return;
     try {
       const note = await live.observer.observe(
         {

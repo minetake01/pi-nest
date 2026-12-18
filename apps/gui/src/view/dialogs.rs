@@ -55,6 +55,7 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         SettingsSection::Connection => connection_page(state, k),
         SettingsSection::LocalNode => local_node_page(state, k),
         SettingsSection::Models => models_page(state, k, &mut popovers),
+        SettingsSection::SessionMonitor => session_monitor_page(state, k),
         SettingsSection::Auth => auth_page(state, k, &mut popovers),
         SettingsSection::Display => display_page(state, k),
         SettingsSection::Voice => voice_page(state, k),
@@ -529,6 +530,133 @@ fn models_page(state: &AppState, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
             k,
         ));
     }
+    out
+}
+
+fn session_monitor_page(state: &AppState, k: &Kit) -> Vec<El> {
+    let kind = state.settings.session_monitor_type;
+    let enabled = state.settings.session_monitor_enabled;
+    let key_saved = !state.session_monitor_key(kind).trim().is_empty();
+    let mut out = vec![note(
+        "ローカルノードが実行するセッション監視の設定です。監視を有効にすると、選んだモデルタイプの接続先へ問い合わせます。",
+        k.c.text_muted,
+        k,
+    )];
+    if let Some(warning) = &state.session_monitor_key_warning {
+        out.push(note(warning, k.c.warning.fg, k));
+    }
+    out.push(field(
+        "監視",
+        Switch::new(enabled)
+            .label("セッション監視を有効にする")
+            .on_toggle(move |s: &mut AppState| s.set_session_monitor_enabled(!enabled))
+            .build(k),
+        k,
+    ));
+    let mut types = row().gap(space::S2);
+    for value in [
+        crate::config::SessionMonitorType::Llm,
+        crate::config::SessionMonitorType::Decision,
+    ] {
+        let on = kind == value;
+        types = types.child(
+            Button::new(value.label())
+                .variant(if on {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut AppState| s.set_session_monitor_type(value))
+                .build(k)
+                .key(format!("session-monitor-type:{}", value.env_value())),
+        );
+    }
+    out.push(field("モデルタイプ", types, k));
+    out.push(field(
+        "ベース URL",
+        TextInput::new(&state.session_monitor_url_input)
+            .width(None)
+            .placeholder("https://api.example.com/v1")
+            .on_edit(|s: &mut AppState| &mut s.session_monitor_url_input)
+            .on_submit(|s: &mut AppState, _tx| s.apply_session_monitor_config())
+            .build(k)
+            .key("settings-session-monitor-base-url"),
+        k,
+    ));
+    out.push(field(
+        "モデル ID",
+        TextInput::new(&state.session_monitor_model_input)
+            .width(None)
+            .placeholder("モデル ID を入力")
+            .on_edit(|s: &mut AppState| &mut s.session_monitor_model_input)
+            .on_submit(|s: &mut AppState, _tx| s.apply_session_monitor_config())
+            .build(k)
+            .key("settings-session-monitor-model"),
+        k,
+    ));
+    out.push(
+        row().w_full().justify_end().child(
+            Button::new("URL とモデルを保存")
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut AppState| s.apply_session_monitor_config())
+                .build(k)
+                .key("settings-session-monitor-apply"),
+        ),
+    );
+    let key_state = if key_saved {
+        "保存済み（OS の資格情報ストア）"
+    } else {
+        "未設定"
+    };
+    out.push(field(
+        "API キー",
+        col()
+            .w_full()
+            .gap(space::S2)
+            .child(
+                TextInput::new(&state.session_monitor_key_input)
+                    .width(None)
+                    .placeholder("API キーを入力")
+                    .secure()
+                    .on_edit(|s: &mut AppState| &mut s.session_monitor_key_input)
+                    .on_submit(|s: &mut AppState, _tx| s.save_session_monitor_key())
+                    .build(k)
+                    .key("settings-session-monitor-key"),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(space::S2)
+                    .center_y()
+                    .child(text(key_state).font(k.ty.small).color(k.c.text_muted))
+                    .child(spacer())
+                    .child(
+                        Button::new("キーを保存")
+                            .variant(ButtonVariant::Neutral)
+                            .on_press(|s: &mut AppState| s.save_session_monitor_key())
+                            .build(k)
+                            .key("settings-session-monitor-key-save"),
+                    )
+                    .child(
+                        Button::new("キーを削除")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut AppState| s.forget_session_monitor_key())
+                            .build(k)
+                            .key("settings-session-monitor-key-delete"),
+                    ),
+            ),
+        k,
+    ));
+    out.push(note(
+        "API キーは OS の資格情報ストアに保存し、設定ファイルには書きません。画面には保存済みかどうかだけを表示します。監視を有効にしたままキーを削除すると、監視は無効になります。",
+        k.c.text_faint,
+        k,
+    ));
+    out.push(note(
+        "変更はローカルノードの再起動で反映されます。実行中のセッションがあるときは、再起動の確認を表示します。",
+        k.c.text_faint,
+        k,
+    ));
     out
 }
 

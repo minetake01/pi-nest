@@ -16,6 +16,12 @@ const TOKEN_ACCOUNT: &str = "hub-token";
 /// service, so writing it to `SERVICE` would replace the Hub UI token.
 const VOICE_SERVICE: &str = "dev.pinest.gui.voice";
 const VOICE_KEY_ACCOUNT: &str = "cloud-api-key";
+/// Session Monitor keys get their own services as well: Rune keeps one item
+/// per service, and the two model types need separate keys.
+const SESSION_MONITOR_LLM_SERVICE: &str = "dev.pinest.gui.session-monitor.llm";
+const SESSION_MONITOR_LLM_ACCOUNT: &str = "llm-api-key";
+const SESSION_MONITOR_DECISION_SERVICE: &str = "dev.pinest.gui.session-monitor.decision";
+const SESSION_MONITOR_DECISION_ACCOUNT: &str = "decision-api-key";
 const DEFAULT_HUB_URL: &str = "http://127.0.0.1:8080";
 
 #[derive(Clone, Default)]
@@ -36,6 +42,11 @@ pub struct StartupConfig {
     /// enters `Settings` or the JSON file.
     pub voice_key: Option<String>,
     pub voice_key_warning: Option<String>,
+    /// Session Monitor keys, read from their own credential-store entries.
+    /// They never enter `Settings` or the JSON file.
+    pub session_monitor_llm_key: Option<String>,
+    pub session_monitor_decision_key: Option<String>,
+    pub session_monitor_key_warning: Option<String>,
     /// The session was named at launch, not remembered from the last one: a
     /// named session that is missing is an error to say, a remembered one is
     /// simply gone.
@@ -95,6 +106,46 @@ impl VoiceEngine {
     }
 }
 
+/// Which model Session Monitor asks. Each type has its own endpoint, model and
+/// credential-store entry; only the chosen type is handed to the local node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMonitorType {
+    #[default]
+    Llm,
+    Decision,
+}
+
+impl SessionMonitorType {
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionMonitorType::Llm => "LLM",
+            SessionMonitorType::Decision => "判断モデル",
+        }
+    }
+
+    pub fn env_value(self) -> &'static str {
+        match self {
+            SessionMonitorType::Llm => "llm",
+            SessionMonitorType::Decision => "decision",
+        }
+    }
+
+    fn service(self) -> &'static str {
+        match self {
+            SessionMonitorType::Llm => SESSION_MONITOR_LLM_SERVICE,
+            SessionMonitorType::Decision => SESSION_MONITOR_DECISION_SERVICE,
+        }
+    }
+
+    fn account(self) -> &'static str {
+        match self {
+            SessionMonitorType::Llm => SESSION_MONITOR_LLM_ACCOUNT,
+            SessionMonitorType::Decision => SESSION_MONITOR_DECISION_ACCOUNT,
+        }
+    }
+}
+
 /// What the settings screen keeps between launches, in `gui-config.json`.
 /// Every field is written each time; a field the file does not have yet (one
 /// a newer build added) takes its default, so a new setting never costs the
@@ -120,6 +171,15 @@ pub struct Settings {
     pub observer_mode: Option<String>,
     /// The observer model; unset uses the node default.
     pub observer_model: Option<String>,
+    /// Session Monitor: the local node reads these at start. Whichever type is
+    /// chosen uses its own endpoint and model; its API key lives in the OS
+    /// credential store, never here.
+    pub session_monitor_enabled: bool,
+    pub session_monitor_type: SessionMonitorType,
+    pub session_monitor_llm_base_url: String,
+    pub session_monitor_llm_model: String,
+    pub session_monitor_decision_base_url: String,
+    pub session_monitor_decision_model: String,
     /// Display and notification preferences.
     pub show_silent: bool,
     /// Runs of uneventful tool calls collapse into one row.
@@ -142,10 +202,59 @@ impl Default for Settings {
             local_node: true,
             observer_mode: None,
             observer_model: None,
+            session_monitor_enabled: false,
+            session_monitor_type: SessionMonitorType::Llm,
+            session_monitor_llm_base_url: String::new(),
+            session_monitor_llm_model: String::new(),
+            session_monitor_decision_base_url: String::new(),
+            session_monitor_decision_model: String::new(),
             show_silent: false,
             fold_steps: true,
             notify: true,
             notify_sound: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn session_monitor_base_url(&self, kind: SessionMonitorType) -> &str {
+        match kind {
+            SessionMonitorType::Llm => &self.session_monitor_llm_base_url,
+            SessionMonitorType::Decision => &self.session_monitor_decision_base_url,
+        }
+    }
+
+    pub fn session_monitor_model(&self, kind: SessionMonitorType) -> &str {
+        match kind {
+            SessionMonitorType::Llm => &self.session_monitor_llm_model,
+            SessionMonitorType::Decision => &self.session_monitor_decision_model,
+        }
+    }
+
+    pub fn set_session_monitor_connection(
+        &mut self,
+        kind: SessionMonitorType,
+        base_url: String,
+        model: String,
+    ) {
+        match kind {
+            SessionMonitorType::Llm => {
+                self.session_monitor_llm_base_url = base_url;
+                self.session_monitor_llm_model = model;
+            }
+            SessionMonitorType::Decision => {
+                self.session_monitor_decision_base_url = base_url;
+                self.session_monitor_decision_model = model;
+            }
+        }
+    }
+}
+
+impl StartupConfig {
+    pub fn session_monitor_key(&self, kind: SessionMonitorType) -> Option<&str> {
+        match kind {
+            SessionMonitorType::Llm => self.session_monitor_llm_key.as_deref(),
+            SessionMonitorType::Decision => self.session_monitor_decision_key.as_deref(),
         }
     }
 }
@@ -175,6 +284,10 @@ pub fn load_startup() -> StartupConfig {
     ]);
     let (stored_token, token_store_warning) = read_stored_token();
     let (voice_key, voice_key_warning) = read_voice_key();
+    let (session_monitor_llm_key, llm_key_warning) =
+        read_session_monitor_key(SessionMonitorType::Llm);
+    let (session_monitor_decision_key, decision_key_warning) =
+        read_session_monitor_key(SessionMonitorType::Decision);
     let (token, token_source) = first_of([
         (cli.token.clone(), Source::Cli),
         (env_string("PI_NEST_UI_TOKEN"), Source::Env),
@@ -231,6 +344,9 @@ pub fn load_startup() -> StartupConfig {
             .or_else(|| settings.session_id.clone()),
         voice_key,
         voice_key_warning,
+        session_monitor_llm_key,
+        session_monitor_decision_key,
+        session_monitor_key_warning: llm_key_warning.or(decision_key_warning),
         show_silent: cli.show_silent
             || env_flag("PI_NEST_SHOW_SILENT")
             || runtime_bool(&runtime, &["show_silent", "showSilent"])
@@ -530,6 +646,90 @@ pub fn forget_voice_key() -> Result<(), String> {
         .map_err(|error| format!("音声入力の API キーを削除できませんでした: {error}"))
 }
 
+fn read_session_monitor_key(kind: SessionMonitorType) -> (Option<String>, Option<String>) {
+    let credentials = rune::credentials::Credentials::system();
+    match credentials.read(kind.service()) {
+        Ok(Some(credential)) => (
+            Some(
+                String::from_utf8_lossy(credential.secret())
+                    .trim()
+                    .to_owned(),
+            )
+            .filter(|key| !key.is_empty()),
+            None,
+        ),
+        Ok(None) => (None, None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "セッション監視（{}）の資格情報ストアを使えません: {error}",
+                kind.label()
+            )),
+        ),
+    }
+}
+
+pub fn store_session_monitor_key(kind: SessionMonitorType, key: &str) -> Result<(), String> {
+    let credentials = rune::credentials::Credentials::system();
+    credentials
+        .write(kind.service(), kind.account(), key.as_bytes())
+        .map_err(|error| {
+            format!(
+                "セッション監視（{}）の API キーを保存できませんでした: {error}",
+                kind.label()
+            )
+        })
+}
+
+pub fn forget_session_monitor_key(kind: SessionMonitorType) -> Result<(), String> {
+    let credentials = rune::credentials::Credentials::system();
+    credentials.delete(kind.service()).map_err(|error| {
+        format!(
+            "セッション監視（{}）の API キーを削除できませんでした: {error}",
+            kind.label()
+        )
+    })
+}
+
+/// A Session Monitor endpoint must be a usable HTTP(S) URL and name a model;
+/// the provider is free-form because both are typed by the person.
+pub fn validate_session_monitor_connection(
+    kind: SessionMonitorType,
+    base_url: &str,
+    model: &str,
+) -> Result<(), String> {
+    let base_url = base_url.trim();
+    if base_url.is_empty() {
+        return Err(format!("{} のベース URL を入力してください", kind.label()));
+    }
+    let url = url::Url::parse(base_url).map_err(|_| {
+        format!(
+            "{} のベース URL が不正です。http:// または https:// の URL を入力してください",
+            kind.label()
+        )
+    })?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(format!(
+            "{} のベース URL は http:// または https:// の URL を入力してください",
+            kind.label()
+        ));
+    }
+    if model.trim().is_empty() {
+        return Err(format!("{} のモデル ID を入力してください", kind.label()));
+    }
+    Ok(())
+}
+
+pub fn validate_session_monitor_api_key(
+    kind: SessionMonitorType,
+    api_key: Option<&str>,
+) -> Result<(), String> {
+    if api_key.map(str::trim).unwrap_or("").is_empty() {
+        return Err(format!("{} の API キーを保存してください", kind.label()));
+    }
+    Ok(())
+}
+
 /// Where the GUI keeps data too large for the settings file: downloaded
 /// speech runtimes and models. `PI_NEST_DATA_DIR` overrides it for tests and
 /// for a user who keeps models on another disk.
@@ -666,6 +866,88 @@ mod tests {
             serde_json::from_value::<Settings>(json!({ "voice_engine": "cloud" })).expect("reads");
         assert_eq!(older.voice_engine, VoiceEngine::Cloud);
         assert!(older.voice_enabled);
+    }
+
+    #[test]
+    fn session_monitor_settings_round_trip_without_an_api_key() {
+        let defaults = Settings::default();
+        assert!(!defaults.session_monitor_enabled);
+        assert_eq!(defaults.session_monitor_type, SessionMonitorType::Llm);
+        assert!(defaults.session_monitor_llm_base_url.is_empty());
+        assert!(defaults.session_monitor_llm_model.is_empty());
+        assert!(defaults.session_monitor_decision_base_url.is_empty());
+        assert!(defaults.session_monitor_decision_model.is_empty());
+
+        let mut settings = defaults.clone();
+        settings.session_monitor_enabled = true;
+        settings.session_monitor_type = SessionMonitorType::Decision;
+        settings.set_session_monitor_connection(
+            SessionMonitorType::Llm,
+            "http://localhost:11434/v1".to_owned(),
+            "llm-monitor".to_owned(),
+        );
+        settings.set_session_monitor_connection(
+            SessionMonitorType::Decision,
+            "https://decision.example.com/v1".to_owned(),
+            "decision-monitor".to_owned(),
+        );
+
+        let saved = serde_json::to_value(&settings).expect("serializes");
+        assert_eq!(saved["session_monitor_enabled"], true);
+        assert_eq!(saved["session_monitor_type"], "decision");
+        assert_eq!(
+            saved["session_monitor_decision_base_url"],
+            "https://decision.example.com/v1"
+        );
+        assert_eq!(saved["session_monitor_decision_model"], "decision-monitor");
+        assert!(saved.get("session_monitor_api_key").is_none());
+        assert_eq!(
+            serde_json::from_value::<Settings>(saved).expect("reads"),
+            settings
+        );
+
+        let older = serde_json::from_value::<Settings>(json!({
+            "session_monitor_enabled": true
+        }))
+        .expect("reads");
+        assert_eq!(older.session_monitor_type, SessionMonitorType::Llm);
+        assert!(older.session_monitor_llm_base_url.is_empty());
+        assert!(older.session_monitor_decision_base_url.is_empty());
+        assert!(
+            serde_json::from_value::<Settings>(json!({
+                "session_monitor_type": "unknown"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn session_monitor_validation_requires_http_and_all_fields() {
+        use SessionMonitorType::{Decision, Llm};
+        assert!(
+            validate_session_monitor_connection(Llm, "https://llm.example.com/v1", "m").is_ok()
+        );
+        assert!(
+            validate_session_monitor_connection(Decision, "http://127.0.0.1:8080/v1", "m").is_ok()
+        );
+        assert!(validate_session_monitor_connection(Llm, "", "m").is_err());
+        assert!(validate_session_monitor_connection(Llm, "ftp://llm.example.com", "m").is_err());
+        assert!(validate_session_monitor_connection(Llm, "llm.example.com", "m").is_err());
+        assert!(validate_session_monitor_connection(Llm, "https://llm.example.com", " ").is_err());
+        assert!(validate_session_monitor_api_key(Llm, None).is_err());
+        assert!(validate_session_monitor_api_key(Decision, Some("   ")).is_err());
+        assert!(validate_session_monitor_api_key(Decision, Some("key")).is_ok());
+    }
+
+    #[test]
+    fn session_monitor_credentials_are_separate_from_each_other_and_other_keys() {
+        use SessionMonitorType::{Decision, Llm};
+        assert_ne!(Llm.service(), Decision.service());
+        assert_ne!(Llm.account(), Decision.account());
+        for kind in [Llm, Decision] {
+            assert_ne!(kind.service(), SERVICE);
+            assert_ne!(kind.service(), VOICE_SERVICE);
+        }
     }
 
     #[test]

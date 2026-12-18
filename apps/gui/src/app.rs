@@ -76,6 +76,7 @@ pub enum SettingsSection {
     Connection,
     LocalNode,
     Models,
+    SessionMonitor,
     Auth,
     Display,
     Voice,
@@ -84,10 +85,11 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 8] = [
+    pub const ALL: [SettingsSection; 9] = [
         SettingsSection::Connection,
         SettingsSection::LocalNode,
         SettingsSection::Models,
+        SettingsSection::SessionMonitor,
         SettingsSection::Auth,
         SettingsSection::Display,
         SettingsSection::Voice,
@@ -100,6 +102,7 @@ impl SettingsSection {
             SettingsSection::Connection => "接続",
             SettingsSection::LocalNode => "ローカルノード",
             SettingsSection::Models => "モデル",
+            SettingsSection::SessionMonitor => "セッション監視",
             SettingsSection::Auth => "プロバイダ認証",
             SettingsSection::Display => "表示",
             SettingsSection::Voice => "音声入力",
@@ -323,6 +326,14 @@ pub struct AppState {
     pub voice_cloud_url_input: TextEdit,
     pub voice_cloud_model_input: TextEdit,
     pub voice_language_input: TextEdit,
+    /// Session Monitor: the selected type's editable endpoint and model, plus
+    /// the write-only key field. Saved keys stay in the OS credential store.
+    pub session_monitor_llm_key: String,
+    pub session_monitor_decision_key: String,
+    pub session_monitor_key_warning: Option<String>,
+    pub session_monitor_key_input: TextEdit,
+    pub session_monitor_url_input: TextEdit,
+    pub session_monitor_model_input: TextEdit,
     pub observer_model_input: TextEdit,
     pub guard_allow_input: TextEdit,
     /// The local node's default-model chooser.
@@ -459,6 +470,19 @@ impl AppState {
         let voice_cloud_model_input = TextEdit::new(startup.settings.voice_cloud_model.clone());
         let voice_language_input =
             TextEdit::new(startup.settings.voice_language.clone().unwrap_or_default());
+        let session_monitor_type = startup.settings.session_monitor_type;
+        let session_monitor_url_input = TextEdit::new(
+            startup
+                .settings
+                .session_monitor_base_url(session_monitor_type)
+                .to_owned(),
+        );
+        let session_monitor_model_input = TextEdit::new(
+            startup
+                .settings
+                .session_monitor_model(session_monitor_type)
+                .to_owned(),
+        );
         let local_node_status = if mode.verification {
             LocalNodeStatus::Disabled("検証モード".to_owned())
         } else if mode.no_local_node {
@@ -504,6 +528,15 @@ impl AppState {
             voice_cloud_url_input,
             voice_cloud_model_input,
             voice_language_input,
+            session_monitor_llm_key: startup.session_monitor_llm_key.clone().unwrap_or_default(),
+            session_monitor_decision_key: startup
+                .session_monitor_decision_key
+                .clone()
+                .unwrap_or_default(),
+            session_monitor_key_warning: startup.session_monitor_key_warning.clone(),
+            session_monitor_key_input: TextEdit::new("").secure(),
+            session_monitor_url_input,
+            session_monitor_model_input,
             token,
             ws_open: false,
             net: NetHandle::new(),
@@ -722,8 +755,26 @@ impl AppState {
         if !self.mode.local_node() || !self.settings.local_node {
             return;
         }
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.local_node_status = LocalNodeStatus::Waiting("Hub URL が不正".to_owned());
+            self.refresh_tray();
+            return;
+        };
+        let config = match NodeConfig::build(&self.startup, &endpoints) {
+            Ok(config) => config,
+            Err(error) => {
+                if let Some(node) = self.local_node.take() {
+                    node.stop();
+                }
+                self.local_node_status = LocalNodeStatus::Waiting(error);
+                self.refresh_tray();
+                return;
+            }
+        };
         if let Some(node) = &self.local_node {
-            node.restart();
+            // The supervisor keeps the config from its last start, so hand the
+            // restarted child the settings on screen now.
+            node.restart(config);
             self.local_node_status = LocalNodeStatus::Starting;
             self.refresh_tray();
             return;
@@ -907,6 +958,165 @@ impl AppState {
             Err(error) => {
                 self.voice_key_warning = Some(error.clone());
                 self.voice_ui.error = Some(error);
+            }
+        }
+    }
+
+    /// The key saved for this type. The value only decides whether the screen
+    /// says "保存済み"; it is never drawn.
+    pub fn session_monitor_key(&self, kind: config::SessionMonitorType) -> &str {
+        match kind {
+            config::SessionMonitorType::Llm => &self.session_monitor_llm_key,
+            config::SessionMonitorType::Decision => &self.session_monitor_decision_key,
+        }
+    }
+
+    fn set_session_monitor_key_value(&mut self, kind: config::SessionMonitorType, key: String) {
+        match kind {
+            config::SessionMonitorType::Llm => self.session_monitor_llm_key = key,
+            config::SessionMonitorType::Decision => self.session_monitor_decision_key = key,
+        }
+    }
+
+    fn show_session_monitor_inputs(&mut self) {
+        let kind = self.settings.session_monitor_type;
+        self.session_monitor_url_input =
+            TextEdit::new(self.settings.session_monitor_base_url(kind).to_owned());
+        self.session_monitor_model_input =
+            TextEdit::new(self.settings.session_monitor_model(kind).to_owned());
+    }
+
+    fn sync_session_monitor_startup(&mut self) {
+        let llm_key = self.session_monitor_llm_key.trim().to_owned();
+        let decision_key = self.session_monitor_decision_key.trim().to_owned();
+        self.startup.settings = self.settings.clone();
+        self.startup.session_monitor_llm_key = (!llm_key.is_empty()).then_some(llm_key);
+        self.startup.session_monitor_decision_key =
+            (!decision_key.is_empty()).then_some(decision_key);
+    }
+
+    /// Switching Session Monitor on applies the endpoint on screen after
+    /// checking it can actually start; switching it off always goes through.
+    pub fn set_session_monitor_enabled(&mut self, on: bool) {
+        let kind = self.settings.session_monitor_type;
+        if on {
+            let base_url = self.session_monitor_url_input.text.trim().to_owned();
+            let model = self.session_monitor_model_input.text.trim().to_owned();
+            let key = self.session_monitor_key(kind).trim().to_owned();
+            if let Err(error) = config::validate_session_monitor_connection(kind, &base_url, &model)
+                .and_then(|()| config::validate_session_monitor_api_key(kind, Some(key.as_str())))
+            {
+                self.settings_error = Some(error);
+                return;
+            }
+            self.settings
+                .set_session_monitor_connection(kind, base_url, model);
+        }
+        self.settings.session_monitor_enabled = on;
+        self.settings_error = None;
+        self.save_settings();
+        self.sync_session_monitor_startup();
+        self.confirm_restart_with_running(if on {
+            "セッション監視の有効化"
+        } else {
+            "セッション監視の無効化"
+        });
+    }
+
+    /// The type decides which endpoint, model and key the node receives. While
+    /// monitoring is on, the destination type must already be complete.
+    pub fn set_session_monitor_type(&mut self, kind: config::SessionMonitorType) {
+        if kind == self.settings.session_monitor_type {
+            return;
+        }
+        if self.settings.session_monitor_enabled {
+            let base_url = self
+                .settings
+                .session_monitor_base_url(kind)
+                .trim()
+                .to_owned();
+            let model = self.settings.session_monitor_model(kind).trim().to_owned();
+            let key = self.session_monitor_key(kind).trim().to_owned();
+            if let Err(error) = config::validate_session_monitor_connection(kind, &base_url, &model)
+                .and_then(|()| config::validate_session_monitor_api_key(kind, Some(key.as_str())))
+            {
+                self.settings_error = Some(error);
+                return;
+            }
+        }
+        self.settings.session_monitor_type = kind;
+        self.settings_error = None;
+        self.show_session_monitor_inputs();
+        self.session_monitor_key_input = TextEdit::new("").secure();
+        self.save_settings();
+        self.sync_session_monitor_startup();
+        self.confirm_restart_with_running("セッション監視のモデルタイプ変更");
+    }
+
+    pub fn apply_session_monitor_config(&mut self) {
+        let kind = self.settings.session_monitor_type;
+        let base_url = self.session_monitor_url_input.text.trim().to_owned();
+        let model = self.session_monitor_model_input.text.trim().to_owned();
+        let key = self.session_monitor_key(kind).trim().to_owned();
+        let mut checked = config::validate_session_monitor_connection(kind, &base_url, &model);
+        if checked.is_ok() && self.settings.session_monitor_enabled {
+            checked = config::validate_session_monitor_api_key(kind, Some(key.as_str()));
+        }
+        if let Err(error) = checked {
+            self.settings_error = Some(error);
+            return;
+        }
+        self.settings
+            .set_session_monitor_connection(kind, base_url, model);
+        self.settings_error = None;
+        self.save_settings();
+        self.sync_session_monitor_startup();
+        self.confirm_restart_with_running("セッション監視の接続先変更");
+    }
+
+    /// Keys only leave for the OS credential store; the in-memory copy exists
+    /// to tell "保存済み" from "未設定" and to hand the value to a restarted node.
+    pub fn save_session_monitor_key(&mut self) {
+        let kind = self.settings.session_monitor_type;
+        let key = self.session_monitor_key_input.text.trim().to_owned();
+        if key.is_empty() {
+            self.settings_error = Some(format!("{} の API キーを入力してください", kind.label()));
+            return;
+        }
+        match config::store_session_monitor_key(kind, &key) {
+            Ok(()) => {
+                self.set_session_monitor_key_value(kind, key);
+                self.session_monitor_key_input = TextEdit::new("").secure();
+                self.session_monitor_key_warning = None;
+                self.settings_error = None;
+                self.sync_session_monitor_startup();
+                self.confirm_restart_with_running("セッション監視の API キー保存");
+            }
+            Err(error) => {
+                self.session_monitor_key_warning = Some(error.clone());
+                self.settings_error = Some(error);
+            }
+        }
+    }
+
+    /// A type cannot stay enabled after its only key is gone, so deleting the
+    /// active type's key also turns monitoring off before the restart.
+    pub fn forget_session_monitor_key(&mut self) {
+        let kind = self.settings.session_monitor_type;
+        match config::forget_session_monitor_key(kind) {
+            Ok(()) => {
+                self.set_session_monitor_key_value(kind, String::new());
+                self.session_monitor_key_input = TextEdit::new("").secure();
+                self.session_monitor_key_warning = None;
+                self.settings_error = None;
+                self.settings.session_monitor_enabled = false;
+                self.save_settings();
+                self.sync_session_monitor_startup();
+                self.confirm_restart_with_running("セッション監視の API キー削除");
+            }
+            Err(error) => {
+                self.session_monitor_key_warning = Some(error.clone());
+                self.settings_error = Some(error);
             }
         }
     }
@@ -4284,6 +4494,19 @@ impl AppState {
         self.voice_cloud_url_input = TextEdit::new(self.settings.voice_cloud_url.clone());
         self.voice_cloud_model_input = TextEdit::new(self.settings.voice_cloud_model.clone());
         self.voice_language_input = TextEdit::new("");
+        self.session_monitor_llm_key.clear();
+        self.session_monitor_decision_key.clear();
+        self.session_monitor_key_warning = None;
+        self.session_monitor_key_input = TextEdit::new("").secure();
+        self.settings.session_monitor_enabled = false;
+        self.settings.session_monitor_type = config::SessionMonitorType::Llm;
+        self.settings.session_monitor_llm_base_url.clear();
+        self.settings.session_monitor_llm_model.clear();
+        self.settings.session_monitor_decision_base_url.clear();
+        self.settings.session_monitor_decision_model.clear();
+        self.session_monitor_url_input = TextEdit::new("");
+        self.session_monitor_model_input = TextEdit::new("");
+        self.settings_error = None;
         self.composer_error = None;
         self.last_error = None;
         self.evidence = None;

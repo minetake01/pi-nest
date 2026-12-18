@@ -54,6 +54,14 @@ fn scene_settings_voice_cloud(state: &mut app::AppState) {
     fixtures::apply_scene(state, "settings-voice-cloud");
 }
 
+fn scene_settings_session_monitor(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-session-monitor");
+}
+
+fn scene_settings_session_monitor_error(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-session-monitor-error");
+}
+
 fn scene_mixed(state: &mut app::AppState) {
     fixtures::apply_scene(state, "mixed");
 }
@@ -167,6 +175,11 @@ fn main() {
         ("settings-auth", scene_settings_auth),
         ("settings-voice", scene_settings_voice),
         ("settings-voice-cloud", scene_settings_voice_cloud),
+        ("settings-session-monitor", scene_settings_session_monitor),
+        (
+            "settings-session-monitor-error",
+            scene_settings_session_monitor_error,
+        ),
         ("mixed", scene_mixed),
         ("conversation", scene_conversation),
         ("voice", scene_voice),
