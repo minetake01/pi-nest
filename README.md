@@ -8,13 +8,14 @@
 
 ## アーキテクチャ
 
-- **実行バックエンド**: 組み込み Pi（`@earendil-works/pi-coding-agent`）を Node プロセス内で直接駆動します。外部 ACP エージェントやハーネス切替は持ちません。
+- **実行ノード**: `packages/node-go` の Go プロセスです。モデル参照 `backend:provider/model` を解決し、API キー系は公式 SDK で直接、サブスク系は任意で起動する CLIProxyAPI サイドカー経由で呼びます。セッション・Session Monitor・Memory Runner は同じモデル層とエージェント実行層を使います。
 - **GUI ↔ Hub ↔ Node**: 単一の **内部 `snake_case` JSON-RPC 2.0 プロトコル**（WebSocket `/ws`）および HTTP API。
-- **PiNest MCP Server**: Hub が `POST /mcp`（Streamable HTTP JSON-RPC 2.0）でホストし、Pi セッションへ `memory_search` / `memory_get` / `session_list` / `session_search` / `session_read` / `session_context` / `event_get` を提供します。`hub:memory` トークンには加えて `events_after` / `memory_apply_patch` を公開します。
-- **Global Memory 初期注入**: Global Memory を Markdown に整形し、Pi セッションの `appendSystemPrompt` へ注入します。`AGENTS.md` や `CLAUDE.md` などのグローバル設定ファイルは書き換えません。
-- **承認ゲート（`ApprovalGate`）**: Pi のツール呼び出し（`bash` / `powershell`）の許可要求を `@pi-nest/guard` で評価します（`auto_safe` / `supervised` / `allow_all`）。判定できない操作は GUI へ通知し、人間が許可・拒否できます。
-- **Session Monitor**: Node がプロンプト受理直後に非同期で監視を始め、ターン中は定期実行します。ユーザー指示、その時点の思考と直近のツール利用、読み取り専用のワークスペースビュー、Project Memory の候補を材料に、補足する価値があるかを判断します。LLM は原文からの抽出範囲を返し、OpenAI Decisions 互換の判断モデルは候補選択を返します。どちらもモデルに補足文を自由生成させず、Node が検証済みの原文と出典だけを実行中の Pi セッションへ `steer` し、`session_monitor_note` に実行フェーズとモデル情報を添えて記録します。Global Memory はセッション開始時のシステムプロンプトへ入り、Session Monitor は Project Memory だけを補足します。ワークスペースの編集、シェルの実行、Memory の更新、承認操作は行いません。Session Monitor を設定しないノードでは自動補足を行いません。
-- **Memory Runner**: `@pi-nest/memory-runner` が Hub がアイドル状態のときにカーソル CAS で新規の `user_message` を走査し、その全文だけを自動文脈としてクリーンプロファイルの Pi セッションへ渡します。前後の文脈や全文は Pi が Hub `/mcp` の `session_*` / `event_get` で取得し、Memory を冪等に更新します。Session Monitor とは別プロセス・別カーソルで動き、実行中セッションへの補足は行いません。実行記録は会話イベントではなく専用の履歴に保存し、変更内容は Memory の適用履歴を実行 ID で参照します。
+- **ハーネスツール**: メモリ検索・取得とセッション/イベント検索はノードのネイティブツールです。外部 MCP サーバーは公式 Go SDK で接続し、承認ゲートの対象になります。Hub の `POST /mcp` は外部クライアント向けに残しています。
+- **Global Memory 初期注入**: Global Memory を Markdown に整形し、セッションのシステムプロンプトへ注入します。`AGENTS.md` や `CLAUDE.md` などのグローバル設定ファイルは書き換えません。
+- **承認ゲート**: すべてのシェルと MCP ツール呼び出しの許可要求を、モデルがツール名・説明・引数から判断します（`supervised` / `auto_safe` / `allow_all`）。判断できない操作は GUI へ通知し、人間が許可・拒否できます。
+- **不変コンテキスト履歴**: モデルに実際に渡したリクエストと応答を SHA-256 の内容アドレスで保存し、正規化イベントは追記専用です。`/compact` は要約を追記し、元の履歴は消しません。
+- **Session Monitor**: ノード内で、実行中のターンのユーザー要求・思考・直近のツール呼び出しと Project Memory の候補から、補足する価値があるかを判断します。モデルには補足文を書かせず、完全一致で検証した記憶本文と出典だけを実行中のターンへ渡します。
+- **Memory Runner**: Hub がアイドルのとき、未処理の `user_message` だけをクリーンプロファイルのエージェントへ渡し、メモリツールだけで Memory を更新します。成功時はカーソルを比較交換で進め、実行記録を残します。
 - **セッションの所属**: セッションは作成時に割り当てたノードに永久に属します。別ノードへ引き継がず、同じノードの保存済み実行状態からだけ再開します。GUI はどの端末からでも所有ノード上のセッションを操作できます。
 
 ## 要件
@@ -201,32 +202,34 @@ export type EventKind =
 | `PI_NEST_HUB_BEARER_TOKENS` | 必須 | `[{ "token", "subject", "scopes?", "node_id?" }]` |
 | `PI_NEST_HUB_BLOB_DRIVER` | `local` | `local` または `s3` |
 
-### Node（`@pi-nest/node`）
+### Node（Go: `packages/node-go`）
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
 | `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub HTTP URL |
 | `PI_NEST_HUB_TOKEN` | 必須 | `hub:node` トークン |
 | `PI_NEST_NODE_ID` | 必須 | 永続ノード ID |
-| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | epoch・プロジェクトマップ・Pi 実行状態・設定保存先 |
-| `PI_NEST_NODE_AGENT_DIR` | `~/.pi-nest/agent` | 組み込み Pi 用設定・認証ディレクトリ |
+| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | epoch・プロジェクトマップ・セッション・スナップショット・設定保存先 |
 | `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | `auto_safe` / `supervised` / `allow_all` |
-| `PI_NEST_NODE_GUARD_ALLOW` | 空 | 許可する release アクション ID のカンマ区切り |
-| `PI_NEST_SESSION_MONITOR_TYPE` | 未設定（無効） | `llm`（OpenAI 互換 Chat Completions）または `decision`（OpenAI Decisions） |
-| `PI_NEST_SESSION_MONITOR_BASE_URL` | 必須（有効時） | `/v1` まで含む OpenAI 互換 API のベース URL |
-| `PI_NEST_SESSION_MONITOR_MODEL` | 必須（有効時） | モデル ID（例: opencode Go の Jev は `jev-1.14`） |
-| `PI_NEST_SESSION_MONITOR_API_KEY` | 必須（有効時） | Bearer API キー。GUI から起動されたノードには OS 資格情報ストアから環境変数で渡されます |
+| `PI_NEST_MODEL_SETTINGS` | `<STATE_DIR>/models.json` | プロバイダの認証情報・手動モデル・判断モデルの保存先 |
+| `PI_NEST_MODELS_DEV_URL` | `https://models.dev/api.json` | モデル能力カタログの取得先 |
+| `PI_NEST_SESSION_MONITOR_TYPE` | 未設定（無効） | `llm`（チャット補完で抜粋を選択）または `decision`（`/v1/decisions` で候補を選択） |
+| `PI_NEST_SESSION_MONITOR_MODEL` | 必須（有効時） | モデル参照（`backend:provider/model`）。旧GUI形式ではモデル ID を指定し `BASE_URL` と `API_KEY` を併用 |
+| `PI_NEST_SESSION_MONITOR_BASE_URL` | 旧GUI形式のとき必須 | `/v1` まで含む OpenAI 互換 API のベース URL |
+| `PI_NEST_SESSION_MONITOR_API_KEY` | 旧GUI形式のとき必須 | 旧GUI形式の Bearer API キー |
 | `PI_NEST_SESSION_MONITOR_INTERVAL_MS` | `30000` | ターン中の定期監視間隔（ms、1000 以上） |
 
-GUI の「セッション監視」では、監視の有効化と使用するモデルタイプ（LLM / 判断モデル）、タイプごとのベース URL・モデル ID・API キーを設定できます。どちらのタイプも OpenAI 互換 API を使い、LLM は `{base_url}/chat/completions`、判断モデルは `{base_url}/decisions` を呼びます。opencode Go の Jev を使う場合は、判断モデルのベース URL に `https://opencode.ai/inference/go/openai/v1`、モデル ID に `jev-1.14` を指定します。
+GUI の「セッション監視」では、監視の有効化と使用するモデルタイプ（LLM / 判断モデル）、タイプごとのベース URL・モデル ID・API キーを設定できます。Go ノードはその組み合わせを `direct:session-monitor/<モデル ID>` という専用プロバイダとして統一モデル層に載せ、LLM はチャット補完、判断モデルは `{base_url}/decisions` を呼びます。
 
-### Memory Runner（`@pi-nest/memory-runner`）
+### Memory Runner（Go: `cmd/pi-nest-memory`）
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
 | `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub HTTP URL |
 | `PI_NEST_MEMORY_TOKEN` | 必須 | `hub:memory` + `hub:read` トークン |
-| `PI_NEST_MEMORY_MODEL` | - | モデル指定 |
+| `PI_NEST_MEMORY_MODEL` | 必須 | モデル参照（`backend:provider/model`） |
 | `PI_NEST_MEMORY_CURSOR` | `memory/global` | 処理済み `user_message` のカーソル名 |
 | `PI_NEST_MEMORY_INTERVAL_MS` | `300000` | ポーリング間隔（ms） |
 | `PI_NEST_MEMORY_ONLY_WHEN_IDLE` | `true` | Hub にアクティブセッションがないときだけ実行 |
+| `PI_NEST_MEMORY_STATE_DIR` | `~/.pi-nest/memory-runner/state` | セッション・スナップショット・カタログの保存先 |
+| `PI_NEST_MEMORY_WORKDIR` | `~/.pi-nest/memory-runner/workspace` | 実行時の作業ディレクトリ |

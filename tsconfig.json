@@ -4,8 +4,6 @@
     { "path": "./packages/shared" },
     { "path": "./packages/plugins/memory" },
     { "path": "./packages/plugins/guard" },
-    { "path": "./packages/hub" },
-    { "path": "./packages/node" },
-    { "path": "./packages/memory-runner" }
+    { "path": "./packages/hub" }
   ]
 }

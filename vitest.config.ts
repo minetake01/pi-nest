@@ -10,27 +10,20 @@ const memoryEntry = fileURLToPath(
 const guardEntry = fileURLToPath(
   new URL("./packages/plugins/guard/src/index.ts", import.meta.url),
 );
-const nodeEntry = fileURLToPath(
-  new URL("./packages/node/src/index.ts", import.meta.url),
-);
-
 export default defineConfig({
   resolve: {
     alias: {
       "@pi-nest/shared": sharedEntry,
       "@pi-nest/memory": memoryEntry,
       "@pi-nest/guard": guardEntry,
-      "@pi-nest/node": nodeEntry,
     },
   },
   test: {
     projects: [
       "packages/shared",
       "packages/hub",
-      "packages/node",
       "packages/plugins/memory",
       "packages/plugins/guard",
-      "packages/memory-runner",
     ],
     testTimeout: 10_000,
     hookTimeout: 10_000,

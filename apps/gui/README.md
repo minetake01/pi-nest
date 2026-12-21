@@ -245,9 +245,12 @@ If the tray cannot be created, the window stays visible and close really quits;
 `--minimized` also falls back to a visible window. This is deliberate: a
 keep-running process without a tray would be unreachable.
 
-A normal launch starts `node <repo>/packages/node/dist/main.js` unless
-`--no-local-node` / `PI_NEST_NO_LOCAL_NODE` is set or the settings dialog turned
-it off. The GUI:
+A normal launch starts the Go node binary
+`<repo>/packages/node-go/bin/pi-nest-node.exe` (or `pi-nest-node` on Unix)
+unless `--no-local-node` / `PI_NEST_NO_LOCAL_NODE` is set or the settings
+dialog turned it off. `--node-bin` / `PI_NEST_NODE_BIN` can name another Go
+node executable. Build it with `pnpm build:node`; the GUI never builds it.
+The GUI:
 
 - Maps the UI and node tokens separately.
 - Uses `PI_NEST_NODE_ID` → runtime-env `nodeId` / `node_id` →
@@ -269,10 +272,10 @@ it off. The GUI:
 - Writes stdout/stderr to `~/.pi-nest/logs/pi-node.log` (override the directory
   with `PI_NEST_LOG_DIR`), rotating at 5 MiB.
 
-The child's working directory and script are resolved from `--repo-root` /
+The child's working directory and binary are resolved from `--repo-root` /
 `PI_NEST_REPO_ROOT` / runtime-env `repoRoot`, falling back to the repository
 this binary was built in. A packaged GUI outside the repo must pass
-`--repo-root`; the node script is never built automatically.
+`--repo-root`; the node binary is never built automatically.
 
 `on_quit` stops the supervisor, terminates the Job Object tree, stops the
 network workers, drops the tray and only then releases the single-instance
