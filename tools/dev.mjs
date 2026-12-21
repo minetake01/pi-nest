@@ -53,7 +53,7 @@ const dataDir = join(repo, "data", "dev");
 const hubDir = join(dataDir, "hub");
 const hubMain = join(repo, "packages", "hub", "dist", "main.js");
 const nodeBinName = process.platform === "win32" ? "pi-nest-node.exe" : "pi-nest-node";
-const nodeBin = join(repo, "packages", "node-go", "bin", nodeBinName);
+const nodeBin = join(repo, "packages", "node", "bin", nodeBinName);
 const guiBin =
   process.env.PI_NEST_GUI_BIN ??
   join(
@@ -175,7 +175,7 @@ const token = () => randomBytes(24).toString("hex");
 async function main() {
   if (!noBuild) {
     run("pnpm build");
-    run(`go build -C packages/node-go -o bin/${nodeBinName} ./cmd/pi-nest-node`);
+    run(`go build -C packages/node -o bin/${nodeBinName} ./cmd/pi-nest-node`);
     if (withGui) {
       run("cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml");
     }

@@ -8,13 +8,9 @@ coverage/
 data/
 *.log
 
-# Rust GUI
-apps/gui/target/
-apps/gui/out/
-
 # Tauri desktop build output
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 
 # Go node build output
-packages/node-go/bin/
+packages/node/bin/

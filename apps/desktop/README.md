@@ -27,7 +27,7 @@ this PC with a node token, node id, state directory and approval mode),
 sidecar (status, install, update and Codex OAuth), and Hub-managed skills
 and MCP servers (list, delete, add from JSON, upload a skill folder).
 
-The local node is looked up at `packages/node-go/bin/pi-nest-node(.exe)`
+The local node is looked up at `packages/node/bin/pi-nest-node(.exe)`
 from the executable's ancestors, or at `PI_NEST_NODE_BIN`. It is started
 as a child with the node token in its environment and killed on quit.
 The node id, state directory and approval mode are remembered in the

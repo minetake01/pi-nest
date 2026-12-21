@@ -9,7 +9,7 @@ const repo = fileURLToPath(new URL("..", import.meta.url));
 const name = process.platform === "win32" ? "pi-nest-node.exe" : "pi-nest-node";
 const result = spawnSync(
   "go",
-  ["build", "-C", join(repo, "packages", "node-go"), "-o", `bin/${name}`, "./cmd/pi-nest-node"],
+  ["build", "-C", join(repo, "packages", "node"), "-o", `bin/${name}`, "./cmd/pi-nest-node"],
   { stdio: "inherit" },
 );
 if (result.error) {

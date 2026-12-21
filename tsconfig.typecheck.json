@@ -10,8 +10,7 @@
     "paths": {
       "@pi-nest/shared": ["./packages/shared/src/index.ts"],
       "@pi-nest/hub": ["./packages/hub/src/index.ts"],
-      "@pi-nest/memory": ["./packages/plugins/memory/src/index.ts"],
-      "@pi-nest/guard": ["./packages/plugins/guard/src/index.ts"]
+      "@pi-nest/memory": ["./packages/plugins/memory/src/index.ts"]
     }
   },
   "include": [
@@ -20,8 +19,6 @@
     "packages/hub/src/**/*.ts",
     "packages/hub/test/**/*.ts",
     "packages/plugins/memory/src/**/*.ts",
-    "packages/plugins/memory/test/**/*.ts",
-    "packages/plugins/guard/src/**/*.ts",
-    "packages/plugins/guard/test/**/*.ts"
+    "packages/plugins/memory/test/**/*.ts"
   ]
 }

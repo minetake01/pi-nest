@@ -1,14 +1,13 @@
 # PiNest
 
 [![CI](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml)
-[![GUI](https://github.com/minetake01/pi-nest/actions/workflows/gui.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/gui.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 組み込みのコーディングエージェント Pi（`@earendil-works/pi-coding-agent`）を実行バックエンドに据え、共有メモリ・横断履歴検索・承認ゲート・複数 PC リモート操作を提供する Pi ベースのハーネスです。
 
 ## アーキテクチャ
 
-- **実行ノード**: `packages/node-go` の Go プロセスです。モデル参照 `backend:provider/model` を解決し、API キー系は公式 SDK で直接、サブスク系は任意で起動する CLIProxyAPI サイドカー経由で呼びます。セッション・Session Monitor・Memory Runner は同じモデル層とエージェント実行層を使います。
+- **実行ノード**: `packages/node` の Go プロセスです。モデル参照 `backend:provider/model` を解決し、API キー系は公式 SDK で直接、サブスク系は任意で起動する CLIProxyAPI サイドカー経由で呼びます。セッション・Session Monitor・Memory Runner は同じモデル層とエージェント実行層を使います。
 - **GUI ↔ Hub ↔ Node**: 単一の **内部 `snake_case` JSON-RPC 2.0 プロトコル**（WebSocket `/ws`）および HTTP API。
 - **ハーネスツール**: メモリ検索・取得とセッション/イベント検索はノードのネイティブツールです。外部 MCP サーバーは公式 Go SDK で接続し、承認ゲートの対象になります。Hub の `POST /mcp` は外部クライアント向けに残しています。
 - **Global Memory 初期注入**: Global Memory を Markdown に整形し、セッションのシステムプロンプトへ注入します。`AGENTS.md` や `CLAUDE.md` などのグローバル設定ファイルは書き換えません。
@@ -24,7 +23,7 @@
 - pnpm 11
 - TypeScript 7 strict / ESM / NodeNext
 - Git（プロジェクト解決用）
-- Rust（`apps/gui` ビルド時）
+- Rust（`apps/desktop` ビルド時）
 
 ## コマンド
 
@@ -46,24 +45,11 @@ pnpm memory      # ビルド済み Memory Runner を起動
 | --- | --- | --- |
 | TypeScript 全体を検証 | `pnpm check` | `typecheck` → `build` → `test`（CI の typescript ジョブと同じ順） |
 | TypeScript だけビルド | `pnpm build` | `tsc -b` の差分ビルド |
-| GUI だけビルド | `pnpm build:gui` | debug の `apps/gui/target/debug/pinest-gui.exe` を更新 |
-| 両方をビルド | `pnpm build:all` | `pnpm build && pnpm build:gui` |
-| GUI を起動 | `pnpm gui` | GUI をビルドして実行（引数は `--` の後ろ） |
-| GUI のユニットテスト | `pnpm test:gui:unit` | 画面を描画しないので速い |
-| GUI の全テスト | `pnpm test:gui` | シーン描画・レイアウト・ローカル node のガードも含む |
-| 全部の検証 | `pnpm test:all` | `pnpm check` + `pnpm test:gui` |
+| デスクトップ GUI をビルド | `pnpm build:desktop` | `apps/desktop/dist` の画面を更新 |
+| デスクトップ GUI を起動 | `pnpm desktop` | Tauri の開発モードで起動 |
 
 - `pnpm test` はワークスペースのパッケージを `dist` 経由で import するため、実行するなら `pnpm build` の後。`pnpm check` はその順序を守る。
-- GUI の全テストは実際に `pinest-gui` をヘッドレスで起動して全シーンを描画する。D3D12（なければ WARP）が必要で、GPU のない環境では `PINEST_SKIP_VISUAL=1` を付けると描画テストを飛ばす。
-- GUI のテストが作る一時ファイルは `apps/gui/target/tmp/` に置かれる。
-
-`apps/gui` を直接触るときの検証:
-
-```sh
-cargo fmt --manifest-path apps/gui/Cargo.toml -- --check
-cargo clippy --manifest-path apps/gui/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path apps/gui/Cargo.toml
-```
+- デスクトップ GUI の検証は `pnpm --dir apps/desktop exec tsc --noEmit`、`pnpm build:desktop`、`cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml`。
 
 ### ローカルだけで動かす
 
@@ -77,7 +63,7 @@ pnpm dev
 - ビルドしてから起動するので、変更を反映したいときはそのまま `pnpm dev` でよい。`--no-build` でビルドを省略、`--port 8091` でポートを変更できる。
 - GUI は Tauri + SolidJS 版（`apps/desktop`）を Vite と一緒に起動し、起動引数の Hub URL とトークンで自動接続する。GUI の設定は `data/dev/appdata/` に隔離される。Node はスクリプトが管理し、GUI からは起動しない。
 - GUI のウィンドウを閉じるか Ctrl+C で Hub・Node・Vite も止まる。
-- GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にある。旧 Rune GUI を使うなら `pnpm gui -- --hub-url http://127.0.0.1:8090 --token <ui token> --node-id dev-node --no-local-node`。
+- GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にある。
 - dev の GUI もローカルノードとして `dev-node` を見る（`--node-id dev-node`）。通常の `~/.pi-nest/runtime-env.json` にあるノード ID は使わない。
 - 組み込み Pi の認証は通常どおり `~/.pi-nest/agent/` を使う（`PI_NEST_NODE_AGENT_DIR` で変更できる）。
 
@@ -87,24 +73,22 @@ pnpm dev
 packages/
   shared/                 # 正規化イベント / 内部プロトコル / Memory / Project / Hub client 型
   hub/                    # Event Store / Project / Cursor / Blob / WS Relay / MCP Server (/mcp)
-  node/                   # Pi 実行ランタイム / セッション記録 / 承認ゲート / Session Monitor
+  node/                   # Go 実行ノード（モデル層 / エージェント / 承認 / Session Monitor / Memory Runner）
   plugins/
     memory/               # Blob-backed MemoryProvider / 日英 BM25 検索 / Global Markdown 生成
-    guard/                # コマンド分類・承認ポリシー評価
-  memory-runner/          # 非同期 Memory 更新ランナー（クリーン Pi + Hub /mcp）
 apps/
-  gui/                    # Rust / Rune のネイティブ UI（Hub HTTP / WS のみ利用）
+  desktop/                # Tauri 2 + SolidJS 2 のデスクトップ GUI
 tools/
   dev.mjs                 # 使い捨ての Hub + Node + GUI を立てる pnpm dev
 ```
 
 ## Go 実行ノード
 
-実行ノードは `packages/node-go` の Go プロセスです。`pnpm dev` は Go ノードをビルドして起動します。
+実行ノードは `packages/node` の Go プロセスです。`pnpm dev` は Go ノードをビルドして起動します。
 
 ### Tauri + SolidJS のデスクトップ GUI
 
-`apps/desktop` に Tauri 2 + SolidJS 2 の新しい GUI があります。Rust 側は Hub との WebSocket、RPC の待ち合わせ、認証付き HTTP 取得だけを持ち、画面は SolidJS です。`apps/gui` の Rune GUI はまだ残っており、新しい GUI が同等の機能を持つまで併存します。
+`apps/desktop` に Tauri 2 + SolidJS 2 の GUI があります。Rust 側は Hub との WebSocket、RPC の待ち合わせ、認証付き HTTP 取得だけを持ち、画面は SolidJS です。
 
 ```sh
 pnpm install
@@ -114,15 +98,13 @@ cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 現時点でできること: Hub URL と UI トークンでの接続（設定から変更・再接続）、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信と実行中のターンへの差し込み・停止、モデル選択、承認要求の許可・拒否、ローカル Go ノードの起動・停止、サイドカーの更新確認・インストール・更新適用・Codex ログイン、Hub 管理のスキルと MCP の一覧・削除・JSON 登録・フォルダアップロード、記憶と Memory Runner 実行記録の閲覧。
 
-### 移行状況と未確認のこと
-
-`pnpm dev` は Tauri + SolidJS 版（`apps/desktop`）を起動します。新しい GUI は接続、履歴、送信・差し込み・停止、モデル選択、承認、ローカルノード、サイドカー、スキルと MCP の管理、記憶の閲覧まで扱います。旧 Rune GUI（`apps/gui`）は、実行の軌跡、ノードとメモリの概要、音声入力、トレイなど、まだ新しい GUI に移していない画面のために残しています（`pnpm gui`）。
+### 未確認のこと
 
 実アカウントでの Codex OAuth の同意は、利用者の認証操作が必要なためこの環境では確認していません。それ以外のサイドカー操作（起動、状態、更新、旧版の保持）は実際のバイナリで確認済みです。
 
 ```sh
-go -C packages/node-go test ./...
-go -C packages/node-go build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
+go -C packages/node test ./...
+go -C packages/node build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
 ```
 
 - モデル参照は `backend:provider/model`（例: `direct:openai/gpt-5`、`sidecar:codex/gpt-5`）。API キー系はノードから公式 SDK で直接呼び、サブスク系は CLIProxyAPI サイドカー経由です。
@@ -133,7 +115,7 @@ go -C packages/node-go build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
 
 ### Memory Runner
 
-Memory Runner も Go 製で、ノードと同じモデル層とエージェントループを使います。`pnpm memory`（`go -C packages/node-go run ./cmd/pi-nest-memory`）で起動します。
+Memory Runner も Go 製で、ノードと同じモデル層とエージェントループを使います。`pnpm memory`（`go -C packages/node run ./cmd/pi-nest-memory`）で起動します。
 
 - 入力は未処理の `user_message` だけです。Hub がアイドルのとき、カーソル以降のユーザー発言をまとめて1回の実行で処理します。
 - 使えるツールはメモリとセッションの読み取り、および `events_after`・`memory_apply_patch` の書き込みだけで、ファイルやシェルのツールは持ちません。
@@ -218,7 +200,7 @@ export type EventKind =
 | `PI_NEST_HUB_BEARER_TOKENS` | 必須 | `[{ "token", "subject", "scopes?", "node_id?" }]` |
 | `PI_NEST_HUB_BLOB_DRIVER` | `local` | `local` または `s3` |
 
-### Node（Go: `packages/node-go`）
+### Node（Go: `packages/node`）
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
@@ -230,12 +212,10 @@ export type EventKind =
 | `PI_NEST_MODEL_SETTINGS` | `<STATE_DIR>/models.json` | プロバイダの認証情報・手動モデル・判断モデルの保存先 |
 | `PI_NEST_MODELS_DEV_URL` | `https://models.dev/api.json` | モデル能力カタログの取得先 |
 | `PI_NEST_SESSION_MONITOR_TYPE` | 未設定（無効） | `llm`（チャット補完で抜粋を選択）または `decision`（`/v1/decisions` で候補を選択） |
-| `PI_NEST_SESSION_MONITOR_MODEL` | 必須（有効時） | モデル参照（`backend:provider/model`）。旧GUI形式ではモデル ID を指定し `BASE_URL` と `API_KEY` を併用 |
-| `PI_NEST_SESSION_MONITOR_BASE_URL` | 旧GUI形式のとき必須 | `/v1` まで含む OpenAI 互換 API のベース URL |
-| `PI_NEST_SESSION_MONITOR_API_KEY` | 旧GUI形式のとき必須 | 旧GUI形式の Bearer API キー |
+| `PI_NEST_SESSION_MONITOR_MODEL` | 必須（有効時） | モデル参照（`backend:provider/model`） |
 | `PI_NEST_SESSION_MONITOR_INTERVAL_MS` | `30000` | ターン中の定期監視間隔（ms、1000 以上） |
 
-GUI の「セッション監視」では、監視の有効化と使用するモデルタイプ（LLM / 判断モデル）、タイプごとのベース URL・モデル ID・API キーを設定できます。Go ノードはその組み合わせを `direct:session-monitor/<モデル ID>` という専用プロバイダとして統一モデル層に載せ、LLM はチャット補完、判断モデルは `{base_url}/decisions` を呼びます。
+Session Monitor は `PI_NEST_SESSION_MONITOR_TYPE` と `PI_NEST_SESSION_MONITOR_MODEL` を設定すると有効になります。ノードと同じ統一モデル層の認証情報を使い、LLM はチャット補完、判断モデルは `{base_url}/decisions` を呼びます。
 
 ### Memory Runner（Go: `cmd/pi-nest-memory`）
 

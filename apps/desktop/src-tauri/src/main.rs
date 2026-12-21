@@ -88,7 +88,7 @@ fn find_node_binary() -> Result<PathBuf, String> {
     for ancestor in exe.ancestors() {
         let candidate = ancestor
             .join("packages")
-            .join("node-go")
+            .join("node")
             .join("bin")
             .join(name);
         if candidate.is_file() {
