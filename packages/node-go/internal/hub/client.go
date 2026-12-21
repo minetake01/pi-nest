@@ -176,6 +176,23 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 	return body.Projects, nil
 }
 
+// Definitions returns the Hub-owned skill and MCP definitions manifest.
+func (c *Client) Definitions(ctx context.Context) ([]byte, error) {
+	response, err := c.send(ctx, http.MethodGet, "/api/definitions", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, readAPIError(response)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read Hub definitions: %w", err)
+	}
+	return data, nil
+}
+
 func (c *Client) send(ctx context.Context, method, path string, body any, contentType string) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {

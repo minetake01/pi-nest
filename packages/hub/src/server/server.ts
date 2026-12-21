@@ -9,6 +9,7 @@ import { createHttpHandler } from "./http.js";
 import { HUB_VERSION } from "./info.js";
 import { consoleLogger, type Logger } from "./logger.js";
 import { WebSocketRelay } from "./websocket.js";
+import { DefinitionsStore } from "../definitions/store.js";
 
 export interface HubServerOptions {
   hub: Hub;
@@ -54,6 +55,8 @@ export class HubServer {
         verifier: options.verifier,
         logger: this.logger,
         info: { version: HUB_VERSION, started_at: new Date().toISOString() },
+        definitions: new DefinitionsStore(options.hub.blobs),
+        onDefinitionsChanged: () => this.relay.notifyDefinitionsChanged(),
       }),
     );
     this.relay = new WebSocketRelay({

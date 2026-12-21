@@ -41,6 +41,7 @@ type Options struct {
 	GetConfig         func() RuntimeConfig
 	OnRegistered      func(epoch uint64)
 	OnRequest         func(context.Context, string, json.RawMessage) (any, error)
+	OnNotification    func(method string, params json.RawMessage)
 	Logger            func(string)
 }
 
@@ -279,7 +280,11 @@ func (t *Transport) readLoop(conn *websocket.Conn) {
 		case message.IsRequest():
 			go t.handleRequest(conn, message)
 		case message.IsNotification():
-			t.opts.Logger(fmt.Sprintf("[node] ignore Hub notification %s", message.Method))
+			if t.opts.OnNotification != nil {
+				go t.opts.OnNotification(message.Method, message.Params)
+			} else {
+				t.opts.Logger(fmt.Sprintf("[node] ignore Hub notification %s", message.Method))
+			}
 		}
 	}
 }

@@ -33,6 +33,11 @@ import type { Hub } from "../hub.js";
 import type { HubInfo } from "./info.js";
 import { handleMcpRequest } from "../mcp/server.js";
 import type { Logger } from "./logger.js";
+import {
+  DefinitionsStore,
+  parseMcpServerInput,
+  parseSkillInput,
+} from "../definitions/store.js";
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_BLOB_BYTES = 64 * 1024 * 1024;
@@ -43,6 +48,8 @@ export interface HttpHandlerOptions {
   verifier: TokenVerifier;
   logger: Logger;
   info: HubInfo;
+  definitions: DefinitionsStore;
+  onDefinitionsChanged?: () => void;
 }
 
 function methodNotAllowed(response: ServerResponse, allow: readonly string[]): void {
@@ -559,6 +566,66 @@ async function route(
     sendJson(response, 200, {
       node_id: principal.nodeId ?? null,
     });
+    return;
+  }
+
+  if (url.pathname === "/api/definitions") {
+    if (method !== "GET") {
+      methodNotAllowed(response, ["GET"]);
+      return;
+    }
+    requireAnyScope(principal, ["hub:ui", "hub:read", "hub:node"]);
+    sendJson(response, 200, await options.definitions.read());
+    return;
+  }
+
+  if (url.pathname.startsWith("/api/definitions/skills/")) {
+    requireAnyScope(principal, ["hub:ui"]);
+    const id = decodeURIComponent(url.pathname.slice("/api/definitions/skills/".length));
+    if (method === "PUT") {
+      const body = await readJsonBody(request);
+      const skill = parseSkillInput(id, body);
+      await options.definitions.upsertSkill(skill);
+      options.onDefinitionsChanged?.();
+      sendJson(response, 200, { skill });
+      return;
+    }
+    if (method === "DELETE") {
+      const deleted = await options.definitions.deleteSkill(id);
+      if (!deleted) {
+        throw new HttpError(404, "not_found", `Skill ${id} does not exist`);
+      }
+      options.onDefinitionsChanged?.();
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    methodNotAllowed(response, ["PUT", "DELETE"]);
+    return;
+  }
+
+  if (url.pathname.startsWith("/api/definitions/mcp-servers/")) {
+    requireAnyScope(principal, ["hub:ui"]);
+    const id = decodeURIComponent(
+      url.pathname.slice("/api/definitions/mcp-servers/".length),
+    );
+    if (method === "PUT") {
+      const body = await readJsonBody(request);
+      const server = parseMcpServerInput(id, body);
+      await options.definitions.upsertMcpServer(server);
+      options.onDefinitionsChanged?.();
+      sendJson(response, 200, { mcp_server: server });
+      return;
+    }
+    if (method === "DELETE") {
+      const deleted = await options.definitions.deleteMcpServer(id);
+      if (!deleted) {
+        throw new HttpError(404, "not_found", `MCP server ${id} does not exist`);
+      }
+      options.onDefinitionsChanged?.();
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    methodNotAllowed(response, ["PUT", "DELETE"]);
     return;
   }
 

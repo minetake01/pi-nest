@@ -304,6 +304,20 @@ export class WebSocketRelay {
     });
   }
 
+  /**
+   * Tell every connected node that Hub-owned skill and MCP definitions changed
+   * so it can sync without waiting for the next restart.
+   */
+  notifyDefinitionsChanged(): void {
+    const payload = jsonRpcNotification(
+      PROTOCOL_METHODS.definitionsChanged,
+      {},
+    );
+    for (const client of this.nodeClients.values()) {
+      this.send(client, payload);
+    }
+  }
+
   private handleMessage(client: ClientState, raw: string): void {
     let parsed: unknown;
     try {

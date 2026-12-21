@@ -63,6 +63,7 @@ export const PROTOCOL_METHODS = {
   hubNodesChanged: "hub.nodes_changed",
   sessionStream: "session.stream",
   sessionPermissionRequested: "session.permission_requested",
+  definitionsChanged: "definitions.changed",
 } as const;
 
 export const PROTOCOL_VERSION = 2;

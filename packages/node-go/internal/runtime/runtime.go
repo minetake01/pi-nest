@@ -13,6 +13,7 @@ import (
 	"github.com/minetake01/pi-nest/node-go/internal/agent"
 	"github.com/minetake01/pi-nest/node-go/internal/approval"
 	"github.com/minetake01/pi-nest/node-go/internal/config"
+	"github.com/minetake01/pi-nest/node-go/internal/definitions"
 	"github.com/minetake01/pi-nest/node-go/internal/hub"
 	"github.com/minetake01/pi-nest/node-go/internal/identity"
 	"github.com/minetake01/pi-nest/node-go/internal/mcptools"
@@ -60,6 +61,8 @@ type Runtime struct {
 	mcpConns       []*mcptools.Connection
 	sidecar        *sidecar.Manager
 	sidecarProcess *sidecar.Process
+	mcpToolNames   []string
+	mcpMu          sync.Mutex
 }
 
 func New(cfg config.Config, logger func(string)) *Runtime {
@@ -111,6 +114,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.loadNodeSettings(); err != nil {
 		return err
 	}
+	r.syncDefinitions(ctx)
 	r.loadMCPServers(ctx)
 
 	wsURL, err := r.config.WebSocketURL()
@@ -129,8 +133,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 		GetConfig: func() transport.RuntimeConfig {
 			return transport.RuntimeConfig{ApprovalMode: string(r.config.ApprovalMode), GuardAllow: []string{}}
 		},
-		OnRequest: r.handleRequest,
-		Logger:    r.logger,
+		OnRequest:      r.handleRequest,
+		OnNotification: r.handleNotification,
+		Logger:         r.logger,
 	})
 	if err != nil {
 		return err
@@ -193,6 +198,47 @@ func (r *Runtime) startSidecar(ctx context.Context) {
 // loadMCPServers connects the Hub-distributed MCP server definitions cached on
 // this node. A server that fails to start is logged and skipped; it must not
 // take the whole node down.
+// syncDefinitions fetches the Hub-owned skill and MCP definitions and writes
+// them into the node state. It is called at startup and again whenever the Hub
+// announces a change.
+func (r *Runtime) syncDefinitions(ctx context.Context) {
+	data, err := r.client.Definitions(ctx)
+	if err != nil {
+		r.logger(fmt.Sprintf("[node] fetch Hub definitions: %v", err))
+		return
+	}
+	if err := definitions.Apply(ctx, data, r.config.StateDir, r.logger); err != nil {
+		r.logger(fmt.Sprintf("[node] apply Hub definitions: %v", err))
+	}
+}
+
+func (r *Runtime) handleNotification(method string, _ json.RawMessage) {
+	if method != "definitions.changed" {
+		return
+	}
+	r.mcpMu.Lock()
+	defer r.mcpMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	r.syncDefinitions(ctx)
+	r.reloadMCPServers(ctx)
+}
+
+// reloadMCPServers drops the old MCP connections and tools and connects the
+// definitions that were just synced. The next model request sees the new tool
+// list; a running tool call is not interrupted.
+func (r *Runtime) reloadMCPServers(ctx context.Context) {
+	for _, connection := range r.mcpConns {
+		_ = connection.Close()
+	}
+	r.mcpConns = nil
+	for _, name := range r.mcpToolNames {
+		r.toolbox.Remove(name)
+	}
+	r.mcpToolNames = nil
+	r.loadMCPServers(ctx)
+}
+
 func (r *Runtime) loadMCPServers(ctx context.Context) {
 	path := filepath.Join(r.config.StateDir, "mcp-servers.json")
 	raw, err := os.ReadFile(path)
@@ -221,6 +267,7 @@ func (r *Runtime) loadMCPServers(ctx context.Context) {
 		}
 		for _, adapter := range adapters {
 			r.toolbox.Register(adapter)
+			r.mcpToolNames = append(r.mcpToolNames, adapter.Name())
 		}
 		r.mcpConns = append(r.mcpConns, connection)
 		r.logger(fmt.Sprintf("[node] MCP server %s: %d tools", server.Server, len(adapters)))
