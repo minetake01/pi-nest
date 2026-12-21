@@ -85,6 +85,44 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
                 "http://127.0.0.1:1455/auth/callback?code=fixture&state=fixture-state",
             );
         }
+        "settings-definitions" => {
+            state.show_settings = true;
+            state.settings_section = crate::app::SettingsSection::Definitions;
+            state.definitions.loaded = true;
+            state.definitions.skills = vec![
+                crate::definitions::SkillRow {
+                    id: "review".to_owned(),
+                    name: "review".to_owned(),
+                    description: "変更をレビューする".to_owned(),
+                    source: "folder".to_owned(),
+                    version: 3,
+                    files: 2,
+                },
+                crate::definitions::SkillRow {
+                    id: "deploy".to_owned(),
+                    name: "deploy".to_owned(),
+                    description: "リリースを配る".to_owned(),
+                    source: "command".to_owned(),
+                    version: 1,
+                    files: 0,
+                },
+            ];
+            state.definitions.mcp_servers = vec![crate::definitions::McpRow {
+                id: "browser".to_owned(),
+                name: "browser".to_owned(),
+                command: vec![
+                    "npx".to_owned(),
+                    "@modelcontextprotocol/server-playwright".to_owned(),
+                ],
+                url: String::new(),
+                version: 2,
+                files: 0,
+            }];
+            state.definition_id_input = rune::TextEdit::new("review");
+            state.definition_json_input = rune::TextEdit::new(
+                "{\"name\":\"review\",\"description\":\"変更をレビューする\",\"source\":\"command\",\"install_command\":\"npx skills add review\",\"files\":[]}",
+            );
+        }
         "mixed" => mixed(state),
         "new-session" => {
             mixed(state);

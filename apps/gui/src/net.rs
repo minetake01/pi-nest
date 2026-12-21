@@ -31,6 +31,13 @@ pub enum NetCommand {
 #[derive(Clone, Debug)]
 pub enum HttpCommand {
     Get { id: u64, url: String, token: String },
+    Json {
+        id: u64,
+        method: String,
+        url: String,
+        token: String,
+        body: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -121,6 +128,27 @@ impl NetHandle {
     pub fn http_get(&self, id: u64, url: String, token: String) -> Result<(), String> {
         self.http_tx
             .send(HttpCommand::Get { id, url, token })
+            .map_err(|_| "The HTTP worker has stopped".to_owned())
+    }
+
+    /// Sends one JSON request (PUT or DELETE) for the Hub management APIs
+    /// that are not readable with GET.
+    pub fn http_json(
+        &self,
+        id: u64,
+        method: &str,
+        url: String,
+        token: String,
+        body: Option<String>,
+    ) -> Result<(), String> {
+        self.http_tx
+            .send(HttpCommand::Json {
+                id,
+                method: method.to_owned(),
+                url,
+                token,
+                body,
+            })
             .map_err(|_| "The HTTP worker has stopped".to_owned())
     }
 
@@ -458,6 +486,21 @@ fn http_loop(
                 let _ = events.send(NetEvent::Http { id, status, body });
                 wake(&waker);
             }
+            Ok(HttpCommand::Json {
+                id,
+                method,
+                url,
+                token,
+                body,
+            }) => {
+                let result = fetch_json(&agent, &method, &url, &token, body.as_deref());
+                let (status, body) = match result {
+                    Ok((status, body)) => (status, Ok(body)),
+                    Err(error) => (0, Err(error)),
+                };
+                let _ = events.send(NetEvent::Http { id, status, body });
+                wake(&waker);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -492,4 +535,39 @@ fn fetch(agent: &ureq::Agent, url: &str, token: &str) -> Result<(u16, Vec<u8>), 
         .read_to_end(&mut body)
         .map_err(|error| format!("reading {url} failed: {error}"))?;
     Ok((status, body))
+}
+
+fn fetch_json(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    let authorization = format!("Bearer {token}");
+    let mut response = match method {
+        "PUT" => agent
+            .put(url)
+            .header("Authorization", &authorization)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .send(body.unwrap_or("{}"))
+            .map_err(|error| format!("PUT {url} failed: {error}"))?,
+        "DELETE" => agent
+            .delete(url)
+            .header("Authorization", &authorization)
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|error| format!("DELETE {url} failed: {error}"))?,
+        other => return Err(format!("unsupported HTTP method {other}")),
+    };
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(MAX_HTTP_BODY as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("reading {url} failed: {error}"))?;
+    Ok((status, bytes))
 }

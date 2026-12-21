@@ -5,6 +5,7 @@
 
 mod app;
 mod config;
+mod definitions;
 mod desktop;
 mod fixtures;
 mod local_node;
@@ -45,6 +46,10 @@ fn scene_settings_models(state: &mut app::AppState) {
 
 fn scene_settings_sidecar(state: &mut app::AppState) {
     fixtures::apply_scene(state, "settings-sidecar");
+}
+
+fn scene_settings_definitions(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-definitions");
 }
 
 fn scene_settings_auth(state: &mut app::AppState) {
@@ -186,6 +191,7 @@ fn main() {
             scene_settings_session_monitor_error,
         ),
         ("settings-sidecar", scene_settings_sidecar),
+        ("settings-definitions", scene_settings_definitions),
         ("mixed", scene_mixed),
         ("conversation", scene_conversation),
         ("voice", scene_voice),

@@ -77,6 +77,7 @@ pub enum SettingsSection {
     LocalNode,
     Models,
     Sidecar,
+    Definitions,
     SessionMonitor,
     Auth,
     Display,
@@ -86,11 +87,12 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 10] = [
+    pub const ALL: [SettingsSection; 11] = [
         SettingsSection::Connection,
         SettingsSection::LocalNode,
         SettingsSection::Models,
         SettingsSection::Sidecar,
+        SettingsSection::Definitions,
         SettingsSection::SessionMonitor,
         SettingsSection::Auth,
         SettingsSection::Display,
@@ -105,6 +107,7 @@ impl SettingsSection {
             SettingsSection::LocalNode => "ローカルノード",
             SettingsSection::Models => "モデル",
             SettingsSection::Sidecar => "サイドカー",
+            SettingsSection::Definitions => "スキルとMCP",
             SettingsSection::SessionMonitor => "セッション監視",
             SettingsSection::Auth => "プロバイダ認証",
             SettingsSection::Display => "表示",
@@ -212,6 +215,10 @@ enum HttpPending {
     MemoryRuns,
     MemoryRunChanges { run_id: String },
     HubInfo,
+    Definitions,
+    DefinitionMutation {
+        notice: String,
+    },
 }
 
 /// The applied Memory changes of one Memory Runner run, read on demand.
@@ -333,6 +340,11 @@ pub struct AppState {
     /// The CLIProxyAPI sidecar page: status, operations and login in flight.
     pub sidecar: crate::sidecar::SidecarUi,
     pub sidecar_redirect_input: TextEdit,
+    /// Hub-managed skills and MCP servers, plus the small JSON editor used to
+    /// add or replace one.
+    pub definitions: crate::definitions::DefinitionsUi,
+    pub definition_id_input: TextEdit,
+    pub definition_json_input: TextEdit,
     /// The credential entry dialog's key field. Never saved, never logged.
     pub credential_input: TextEdit,
     /// The provider the credential dialog is entering a key for.
@@ -505,6 +517,9 @@ impl AppState {
             auth_provider_combo: rune_kit::ComboboxState::default(),
             sidecar: crate::sidecar::SidecarUi::default(),
             sidecar_redirect_input: TextEdit::new(""),
+            definitions: crate::definitions::DefinitionsUi::default(),
+            definition_id_input: TextEdit::new(""),
+            definition_json_input: TextEdit::new(""),
             credential_input: TextEdit::new("").secure(),
             credential_provider: None,
             settings: startup.settings.clone(),
@@ -2322,6 +2337,10 @@ impl AppState {
             HttpPending::HubInfo => {
                 self.hub_info = Err(error);
             }
+            HttpPending::Definitions | HttpPending::DefinitionMutation { .. } => {
+                self.definitions.loading = false;
+                self.definitions.error = Some(error);
+            }
         }
     }
 
@@ -2389,6 +2408,11 @@ impl AppState {
                 }
                 HttpPending::HubInfo => {
                     self.hub_info = Err("Hub 情報の取得がタイムアウトしました".to_owned());
+                }
+                HttpPending::Definitions | HttpPending::DefinitionMutation { .. } => {
+                    self.definitions.loading = false;
+                    self.definitions.error =
+                        Some("定義の取得がタイムアウトしました".to_owned());
                 }
             }
         }
@@ -2574,6 +2598,45 @@ impl AppState {
                     serde_json::from_slice::<crate::model::HubInfo>(&body)
                         .map_err(|error| format!("hub: {error}"))
                 });
+                true
+            }
+            HttpPending::Definitions => {
+                self.definitions.loading = false;
+                match (status, body) {
+                    (200, Ok(bytes)) => match crate::definitions::parse_manifest(&bytes) {
+                        Ok((skills, mcp_servers)) => {
+                            self.definitions.skills = skills;
+                            self.definitions.mcp_servers = mcp_servers;
+                            self.definitions.loaded = true;
+                            self.definitions.error = None;
+                        }
+                        Err(error) => self.definitions.error = Some(error),
+                    },
+                    (_, Ok(bytes)) => {
+                        self.definitions.error = Some(format!(
+                            "定義を取得できませんでした（HTTP {status}）: {}",
+                            String::from_utf8_lossy(&bytes).chars().take(200).collect::<String>()
+                        ));
+                    }
+                    (_, Err(error)) => self.definitions.error = Some(error),
+                }
+                true
+            }
+            HttpPending::DefinitionMutation { notice } => {
+                match (status, body) {
+                    (200..=299, _) => {
+                        self.definitions.notice = Some(notice);
+                        self.definition_json_input = TextEdit::new("");
+                        self.request_definitions();
+                    }
+                    (_, Ok(bytes)) => {
+                        self.definitions.error = Some(format!(
+                            "保存できませんでした（HTTP {status}）: {}",
+                            String::from_utf8_lossy(&bytes).chars().take(200).collect::<String>()
+                        ));
+                    }
+                    (_, Err(error)) => self.definitions.error = Some(error),
+                }
                 true
             }
             HttpPending::HistoryPage {
@@ -4220,6 +4283,116 @@ impl AppState {
         if sent.is_none() {
             self.sidecar.oauth_busy = false;
             self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn request_definitions(&mut self) {
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
+            return;
+        };
+        self.definitions.loading = true;
+        self.definitions.error = None;
+        let sent = self.send_http(
+            endpoints.http("/api/definitions"),
+            HttpPending::Definitions,
+            Duration::from_secs(20),
+        );
+        if sent.is_none() {
+            self.definitions.loading = false;
+        }
+    }
+
+    fn send_http_json(
+        &mut self,
+        method: &str,
+        url: String,
+        body: Option<String>,
+        kind: HttpPending,
+        timeout: Duration,
+    ) -> Option<u64> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending_http.insert(
+            id,
+            HttpPendingEntry {
+                kind: kind.clone(),
+                sent: Instant::now(),
+                timeout,
+            },
+        );
+        if let Err(error) = self
+            .net
+            .http_json(id, method, url, self.token.clone(), body)
+        {
+            self.pending_http.remove(&id);
+            self.handle_http_send_failure(&kind, error);
+            return None;
+        }
+        Some(id)
+    }
+
+    pub fn save_definition(&mut self, kind: &str) {
+        let id = self.definition_id_input.text.trim().to_owned();
+        let body = self.definition_json_input.text.trim().to_owned();
+        if id.is_empty() || body.is_empty() {
+            self.definitions.error = Some("ID と JSON を入力してください".to_owned());
+            return;
+        }
+        if serde_json::from_str::<Value>(&body).is_err() {
+            self.definitions.error = Some("JSON として読めません".to_owned());
+            return;
+        }
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
+            return;
+        };
+        let label = if kind == "skills" {
+            "スキル"
+        } else {
+            "MCP サーバー"
+        };
+        self.definitions.error = None;
+        self.definitions.notice = None;
+        let url = endpoints.http(&format!("/api/definitions/{kind}/{id}"));
+        let sent = self.send_http_json(
+            "PUT",
+            url,
+            Some(body),
+            HttpPending::DefinitionMutation {
+                notice: format!("{label}を保存しました"),
+            },
+            Duration::from_secs(30),
+        );
+        if sent.is_none() {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn delete_definition(&mut self, kind: &str, id: &str) {
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
+            return;
+        };
+        let label = if kind == "skills" {
+            "スキル"
+        } else {
+            "MCP サーバー"
+        };
+        self.definitions.error = None;
+        self.definitions.notice = None;
+        let url = endpoints.http(&format!("/api/definitions/{kind}/{id}"));
+        let sent = self.send_http_json(
+            "DELETE",
+            url,
+            None,
+            HttpPending::DefinitionMutation {
+                notice: format!("{label}を削除しました"),
+            },
+            Duration::from_secs(30),
+        );
+        if sent.is_none() {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
         }
     }
 

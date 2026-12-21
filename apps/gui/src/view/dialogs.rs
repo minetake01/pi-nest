@@ -56,6 +56,7 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         SettingsSection::LocalNode => local_node_page(state, k),
         SettingsSection::Models => models_page(state, k, &mut popovers),
         SettingsSection::Sidecar => sidecar_page(state, k),
+        SettingsSection::Definitions => definitions_page(state, k),
         SettingsSection::SessionMonitor => session_monitor_page(state, k),
         SettingsSection::Auth => auth_page(state, k, &mut popovers),
         SettingsSection::Display => display_page(state, k),
@@ -299,6 +300,166 @@ fn connection_page(state: &AppState, k: &Kit) -> Vec<El> {
                 .on_press_tx(|s: &mut AppState, tx| s.connect_from_settings(tx))
                 .build(k)
                 .key("settings-connect"),
+            ),
+    );
+    out
+}
+
+fn definitions_page(state: &AppState, k: &Kit) -> Vec<El> {
+    let mut out = vec![
+        note(
+            "Hub に保存したスキルと MCP サーバーの定義は、すべてのノードに配布されます。ノードは起動時と変更時に同期します。",
+            k.c.text_muted,
+            k,
+        ),
+    ];
+    if let Some(error) = &state.definitions.error {
+        out.push(note(error, k.c.danger.fg, k));
+    }
+    if let Some(notice) = &state.definitions.notice {
+        out.push(note(notice, k.c.text_muted, k));
+    }
+    out.push(
+        row().w_full().gap(space::S2).child(
+            Button::new("一覧を更新")
+                .variant(ButtonVariant::Outline)
+                .disabled(state.definitions.loading)
+                .on_press(|s: &mut AppState| s.request_definitions())
+                .build(k)
+                .key("definitions-refresh"),
+        ),
+    );
+    out.push(
+        text("スキル")
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base),
+    );
+    if state.definitions.skills.is_empty() {
+        out.push(note(
+            if state.definitions.loaded {
+                "スキルはまだありません"
+            } else {
+                "一覧を取得してください"
+            },
+            k.c.text_faint,
+            k,
+        ));
+    }
+    for skill in &state.definitions.skills {
+        let id = skill.id.clone();
+        let mut row_el = row().w_full().gap(space::S2).items_start();
+        row_el = row_el.child(
+            text(format!("{} — {}", skill.name, skill.description))
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
+        row_el = row_el.child(
+            text(format!("v{} / {} / ファイル{}", skill.version, skill.source, skill.files))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+        row_el = row_el.child(
+            Button::new("削除")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut AppState| s.delete_definition("skills", &id))
+                .build(k)
+                .key(format!("definition-delete:skills:{}", skill.id)),
+        );
+        out.push(row_el);
+    }
+    out.push(
+        text("MCP サーバー")
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base),
+    );
+    if state.definitions.mcp_servers.is_empty() {
+        out.push(note(
+            if state.definitions.loaded {
+                "MCP サーバーはまだありません"
+            } else {
+                "一覧を取得してください"
+            },
+            k.c.text_faint,
+            k,
+        ));
+    }
+    for server in &state.definitions.mcp_servers {
+        let id = server.id.clone();
+        let target = if server.url.is_empty() {
+            server.command.join(" ")
+        } else {
+            server.url.clone()
+        };
+        let mut row_el = row().w_full().gap(space::S2).items_start();
+        row_el = row_el.child(
+            text(format!("{} — {}", server.name, target))
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
+        row_el = row_el.child(
+            text(format!("v{} / ファイル{}", server.version, server.files))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+        row_el = row_el.child(
+            Button::new("削除")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut AppState| s.delete_definition("mcp-servers", &id))
+                .build(k)
+                .key(format!("definition-delete:mcp-servers:{}", server.id)),
+        );
+        out.push(row_el);
+    }
+    out.push(
+        text("定義を追加・置き換え")
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base),
+    );
+    out.push(
+        TextInput::new(&state.definition_id_input)
+            .width(None)
+            .placeholder("ID（英数字の短い名前）")
+            .on_edit(|s: &mut AppState| &mut s.definition_id_input)
+            .build(k)
+            .key("definition-id")
+            .w_full(),
+    );
+    out.push(
+        TextInput::new(&state.definition_json_input)
+            .width(None)
+            .placeholder("定義の JSON を貼り付け")
+            .on_edit(|s: &mut AppState| &mut s.definition_json_input)
+            .build(k)
+            .key("definition-json")
+            .w_full(),
+    );
+    out.push(note(
+        "スキル: {\"name\":\"…\",\"description\":\"…\",\"source\":\"command\",\"install_command\":\"…\",\"files\":[]}。フォルダ登録は source を folder にし files に path と content_base64 を並べます。MCP: {\"name\":\"…\",\"command\":[\"…\"],\"env\":{},\"headers\":{},\"files\":[]}。",
+        k.c.text_faint,
+        k,
+    ));
+    out.push(
+        row()
+            .gap(space::S2)
+            .child(
+                Button::new("スキルとして保存")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut AppState| s.save_definition("skills"))
+                    .build(k)
+                    .key("definition-save:skills"),
+            )
+            .child(
+                Button::new("MCP として保存")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut AppState| s.save_definition("mcp-servers"))
+                    .build(k)
+                    .key("definition-save:mcp-servers"),
             ),
     );
     out
