@@ -400,10 +400,13 @@ fn tool_line(
     k: &Kit,
 ) -> El {
     let open = state.is_tool_open(&item.id);
-    // The guard verdict about this call is what the badge on the line says.
+    // Only a refusal stops the call. An allowed permission event is still a
+    // verdict record, but showing it as "stopped by guard" would claim the
+    // tool never ran when it did.
     let guard = state
         .selected_data()
-        .and_then(|data| data.guard_for(tool_call_id, item.event_id.as_deref()));
+        .and_then(|data| data.guard_for(tool_call_id, item.event_id.as_deref()))
+        .filter(|guard| guard.outcome == "block");
     let summary = tool_summary(name, args);
     let key = item.id.clone();
     let mut line = row()
