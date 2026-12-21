@@ -128,6 +128,26 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 	return stopReason, nil
 }
 
+// AppendUserMessage adds a user message to the session without calling the
+// model. A slash command uses this for the original command text so the
+// injected skill body and the command enter the same model request.
+func (a *Agent) AppendUserMessage(ctx context.Context, session *Session, input model.Message) error {
+	if session == nil {
+		return fmt.Errorf("session is required")
+	}
+	if input.Role == "" {
+		input.Role = model.RoleUser
+	}
+	if input.Role != model.RoleUser {
+		return fmt.Errorf("turn input must be a user message, got %q", input.Role)
+	}
+	session.Messages = append(session.Messages, input)
+	if err := a.record(ctx, session, Event{Kind: EventUserMessage, Text: joinText(input.Content)}); err != nil {
+		return err
+	}
+	return a.options.Sessions.Save(session)
+}
+
 func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, error) {
 	environment := &tools.Environment{
 		Cwd:       session.Cwd,

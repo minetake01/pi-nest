@@ -230,7 +230,7 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 			return nil, err
 		}
 		commandMessage := model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}}
-		if _, err := agentInstance.RunTurn(runCtx, live.session, commandMessage); err != nil {
+		if err := agentInstance.AppendUserMessage(runCtx, live.session, commandMessage); err != nil {
 			return nil, err
 		}
 		injected := model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(skill.Expand())}}
