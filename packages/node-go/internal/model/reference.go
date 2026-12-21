@@ -26,9 +26,9 @@ const (
 // backend + provider + model. The backend decides whether the node talks to
 // the provider directly or through the subscription sidecar.
 type Reference struct {
-	Backend  Backend
-	Provider string
-	Model    string
+	Backend  Backend `json:"backend"`
+	Provider string  `json:"provider"`
+	Model    string  `json:"model"`
 }
 
 func (r Reference) String() string {

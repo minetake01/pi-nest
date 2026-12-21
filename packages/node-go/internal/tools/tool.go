@@ -66,8 +66,8 @@ func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Enviro
 }
 
 type ReadRecord struct {
-	Hash [32]byte
-	Size int64
+	Hash [32]byte `json:"hash"`
+	Size int64    `json:"size"`
 }
 
 // ReadState remembers what the agent has actually read in this session. It is
@@ -104,6 +104,24 @@ func (s *ReadState) Check(path string, current []byte, operation string) error {
 		return fmt.Errorf("file changed since it was last read. Read it again before %s: %s", operation, path)
 	}
 	return nil
+}
+
+func (s *ReadState) Records() map[string]ReadRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make(map[string]ReadRecord, len(s.files))
+	for path, record := range s.files {
+		result[path] = record
+	}
+	return result
+}
+
+func NewReadStateFromRecords(records map[string]ReadRecord) *ReadState {
+	state := &ReadState{files: make(map[string]ReadRecord, len(records))}
+	for path, record := range records {
+		state.files[path] = record
+	}
+	return state
 }
 
 func stateKey(path string) string {
