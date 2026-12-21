@@ -35,15 +35,36 @@ func (r Reference) String() string {
 	return fmt.Sprintf("%s:%s:%s", r.Backend, r.Provider, r.Model)
 }
 
+// ProtocolString is the GUI-facing spelling: backend:provider/model. The
+// parser also accepts the canonical backend:provider:model form.
+func (r Reference) ProtocolString() string {
+	return fmt.Sprintf("%s:%s/%s", r.Backend, r.Provider, r.Model)
+}
+
 func ParseReference(value string) (Reference, error) {
-	parts := strings.SplitN(strings.TrimSpace(value), ":", 3)
-	if len(parts) != 3 {
+	trimmed := strings.TrimSpace(value)
+	backendPart, rest, ok := strings.Cut(trimmed, ":")
+	if !ok {
 		return Reference{}, fmt.Errorf("model reference must be backend:provider:model, got %q", value)
 	}
+	slash := strings.Index(rest, "/")
+	colon := strings.Index(rest, ":")
+	var provider, model string
+	if slash >= 0 && (colon < 0 || slash < colon) {
+		// The existing GUI joins provider and model with a slash. Accept that
+		// spelling at the protocol boundary while keeping the backend explicit.
+		provider = rest[:slash]
+		model = rest[slash+1:]
+	} else {
+		provider, model, ok = strings.Cut(rest, ":")
+		if !ok {
+			return Reference{}, fmt.Errorf("model reference must be backend:provider:model, got %q", value)
+		}
+	}
 	ref := Reference{
-		Backend:  Backend(parts[0]),
-		Provider: parts[1],
-		Model:    parts[2],
+		Backend:  Backend(backendPart),
+		Provider: provider,
+		Model:    model,
 	}
 	if err := ref.Validate(); err != nil {
 		return Reference{}, err

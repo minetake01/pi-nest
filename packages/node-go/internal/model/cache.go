@@ -1,0 +1,75 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+)
+
+const ModelsDevURL = "https://models.dev/api.json"
+
+// LoadCatalogWithCache uses a local copy when present and fetches models.dev
+// only when the cache is missing or unreadable. The cache is written
+// atomically so an interrupted fetch cannot replace a working catalog.
+func LoadCatalogWithCache(ctx context.Context, cachePath, url string, client *http.Client) (*Catalog, error) {
+	if cachePath != "" {
+		if catalog, err := LoadCatalogFile(cachePath); err == nil {
+			return catalog, nil
+		}
+	}
+	if url == "" {
+		return nil, fmt.Errorf("models.dev catalog URL is empty")
+	}
+	catalog, err := FetchCatalog(ctx, url, client)
+	if err != nil {
+		return nil, err
+	}
+	if cachePath != "" {
+		if err := saveCatalog(cachePath, catalog); err != nil {
+			return nil, err
+		}
+	}
+	return catalog, nil
+}
+
+func saveCatalog(path string, catalog *Catalog) error {
+	// The catalog is a map of raw provider data; fetch/parse already proved it
+	// valid. Keep the exact models.dev shape in a small, stable cache envelope.
+	// Re-marshaling the typed subset would drop fields the next parse ignores
+	// but that future versions may need, so write the provider map directly.
+	providers := make(map[string]any, len(catalog.providers))
+	for providerID, provider := range catalog.providers {
+		providers[providerID] = provider
+	}
+	data, err := json.Marshal(providers)
+	if err != nil {
+		return fmt.Errorf("encode models.dev cache: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create models.dev cache directory: %w", err)
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), "models.dev-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create models.dev cache: %w", err)
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("replace models.dev cache: %w", err)
+	}
+	return nil
+}

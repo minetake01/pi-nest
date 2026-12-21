@@ -74,3 +74,14 @@ func (r *Registry) ManualModels() []Model {
 	}
 	return result
 }
+
+// ModelsFor lists the catalog entries for a models.dev provider id.
+func (r *Registry) ModelsFor(catalogProviderID string) []ModelInfo {
+	r.mu.RLock()
+	catalog := r.catalog
+	r.mu.RUnlock()
+	if catalog == nil {
+		return nil
+	}
+	return catalog.Models(catalogProviderID)
+}

@@ -19,12 +19,14 @@ const (
 )
 
 type Config struct {
-	HubURL       string
-	HubToken     string
-	NodeID       string
-	HostOS       string
-	StateDir     string
-	ApprovalMode ApprovalMode
+	HubURL            string
+	HubToken          string
+	NodeID            string
+	HostOS            string
+	StateDir          string
+	ApprovalMode      ApprovalMode
+	ModelSettingsPath string
+	ModelsDevURL      string
 }
 
 func Load() (Config, error) {
@@ -72,13 +74,24 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("PI_NEST_NODE_APPROVAL_MODE must be supervised, auto_safe, or allow_all, got %q", rawApproval)
 	}
 
+	modelSettingsPath := strings.TrimSpace(getenv("PI_NEST_MODEL_SETTINGS"))
+	if modelSettingsPath == "" {
+		modelSettingsPath = filepath.Join(stateDir, "models.json")
+	}
+	modelsDevURL := strings.TrimSpace(getenv("PI_NEST_MODELS_DEV_URL"))
+	if modelsDevURL == "" {
+		modelsDevURL = "https://models.dev/api.json"
+	}
+
 	return Config{
-		HubURL:       strings.TrimRight(hubURL, "/"),
-		HubToken:     token,
-		NodeID:       nodeID,
-		HostOS:       DetectHostOS(runtime.GOOS),
-		StateDir:     stateDir,
-		ApprovalMode: approvalMode,
+		HubURL:            strings.TrimRight(hubURL, "/"),
+		HubToken:          token,
+		NodeID:            nodeID,
+		HostOS:            DetectHostOS(runtime.GOOS),
+		StateDir:          stateDir,
+		ApprovalMode:      approvalMode,
+		ModelSettingsPath: modelSettingsPath,
+		ModelsDevURL:      modelsDevURL,
 	}, nil
 }
 

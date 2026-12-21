@@ -25,6 +25,7 @@ type ManualModel struct {
 type Settings struct {
 	Providers    map[string]ProviderCredential `json:"providers"`
 	ManualModels []ManualModel                 `json:"manual_models,omitempty"`
+	JudgeModel   *Reference                    `json:"judge_model,omitempty"`
 }
 
 func LoadSettings(path string) (*Settings, error) {

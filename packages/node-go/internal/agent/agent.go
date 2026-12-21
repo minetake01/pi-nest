@@ -62,6 +62,7 @@ type Options struct {
 	Approval     approval.Authorizer
 	Sink         Sink
 	SystemPrompt func(*Session) (string, error)
+	Steer        func(session *Session) []model.Message
 	MaxSteps     int
 }
 
@@ -133,6 +134,20 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		ReadState: tools.NewReadStateFromRecords(session.Reads),
 	}
 	for step := 0; step < a.options.MaxSteps; step++ {
+		if a.options.Steer != nil {
+			for _, steered := range a.options.Steer(session) {
+				if steered.Role == "" {
+					steered.Role = model.RoleUser
+				}
+				session.Messages = append(session.Messages, steered)
+				if err := a.record(ctx, session, Event{
+					Kind: EventUserMessage,
+					Text: joinText(steered.Content),
+				}); err != nil {
+					return "", err
+				}
+			}
+		}
 		systemPrompt := ""
 		if a.options.SystemPrompt != nil {
 			prompt, err := a.options.SystemPrompt(session)
@@ -141,10 +156,14 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			}
 			systemPrompt = prompt
 		}
+		contextMessages := session.Messages
+		if session.ContextStart > 0 && session.ContextStart < len(session.Messages) {
+			contextMessages = session.Messages[session.ContextStart:]
+		}
 		request := model.Request{
 			Model:         session.Model,
 			System:        systemPrompt,
-			Messages:      session.Messages,
+			Messages:      contextMessages,
 			Tools:         a.options.Tools.Definitions(),
 			ThinkingLevel: session.ThinkingLevel,
 		}

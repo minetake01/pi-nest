@@ -137,6 +137,15 @@ func (c *Catalog) Models(providerID string) []ModelInfo {
 	return result
 }
 
+func (c *Catalog) ProviderIDs() []string {
+	result := make([]string, 0, len(c.providers))
+	for providerID := range c.providers {
+		result = append(result, providerID)
+	}
+	slices.Sort(result)
+	return result
+}
+
 func modelInfo(model catalogModel) ModelInfo {
 	name := model.Name
 	if name == "" {

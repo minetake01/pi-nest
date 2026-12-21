@@ -24,6 +24,7 @@ type Session struct {
 	Model         model.Reference             `json:"model"`
 	ThinkingLevel string                      `json:"thinking_level,omitempty"`
 	Messages      []model.Message             `json:"messages"`
+	ContextStart  int                         `json:"context_start,omitempty"`
 	Status        string                      `json:"status"`
 	Turn          int                         `json:"turn"`
 	Reads         map[string]tools.ReadRecord `json:"reads,omitempty"`
