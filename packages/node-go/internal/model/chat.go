@@ -48,12 +48,14 @@ type ToolResult struct {
 // and tool results in the same vocabulary lets the node snapshot exactly what
 // the model saw without depending on a provider's wire format.
 type Content struct {
-	Type       ContentType `json:"type"`
-	Text       string      `json:"text,omitempty"`
-	Image      *Image      `json:"image,omitempty"`
-	Thinking   string      `json:"thinking,omitempty"`
-	ToolCall   *ToolCall   `json:"tool_call,omitempty"`
-	ToolResult *ToolResult `json:"tool_result,omitempty"`
+	Type             ContentType `json:"type"`
+	Text             string      `json:"text,omitempty"`
+	Image            *Image      `json:"image,omitempty"`
+	Thinking         string      `json:"thinking,omitempty"`
+	Signature        string      `json:"signature,omitempty"`
+	ThoughtSignature []byte      `json:"thought_signature,omitempty"`
+	ToolCall         *ToolCall   `json:"tool_call,omitempty"`
+	ToolResult       *ToolResult `json:"tool_result,omitempty"`
 }
 
 type Message struct {
