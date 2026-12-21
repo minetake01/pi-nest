@@ -1,0 +1,119 @@
+package approval
+
+import (
+	"context"
+	"fmt"
+)
+
+type Mode string
+
+const (
+	ModeSupervised Mode = "supervised"
+	ModeAutoSafe   Mode = "auto_safe"
+	ModeAllowAll   Mode = "allow_all"
+)
+
+type Decision string
+
+const (
+	DecisionAllowOnce  Decision = "allow_once"
+	DecisionRejectOnce Decision = "reject_once"
+	DecisionCancelled  Decision = "cancelled"
+)
+
+type Option struct {
+	OptionID string `json:"option_id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+
+type Request struct {
+	RequestID   string
+	SessionID   string
+	ToolName    string
+	Title       string
+	Description string
+	Command     string
+	Options     []Option
+}
+
+type Result struct {
+	Decision  Decision
+	DecidedBy string
+	Reason    string
+}
+
+type HumanApprover interface {
+	RequestApproval(ctx context.Context, request Request) (Decision, error)
+}
+
+type Judge interface {
+	Judge(ctx context.Context, request Request) (safe bool, reason string, err error)
+}
+
+type Authorizer interface {
+	Authorize(ctx context.Context, request Request) (Result, error)
+}
+
+type Gate struct {
+	mode  Mode
+	judge Judge
+	human HumanApprover
+}
+
+func NewGate(mode Mode, judge Judge, human HumanApprover) (*Gate, error) {
+	switch mode {
+	case ModeSupervised, ModeAutoSafe, ModeAllowAll:
+	default:
+		return nil, fmt.Errorf("unknown approval mode %q", mode)
+	}
+	return &Gate{mode: mode, judge: judge, human: human}, nil
+}
+
+func (g *Gate) Authorize(ctx context.Context, request Request) (Result, error) {
+	if g == nil {
+		return Result{Decision: DecisionCancelled, DecidedBy: "gate", Reason: "approval gate is not configured"}, nil
+	}
+	if len(request.Options) == 0 {
+		request.Options = []Option{
+			{OptionID: "allow_once", Name: "Allow", Kind: "allow_once"},
+			{OptionID: "reject_once", Name: "Reject", Kind: "reject_once"},
+		}
+	}
+	switch g.mode {
+	case ModeAllowAll:
+		return Result{Decision: DecisionAllowOnce, DecidedBy: "gate", Reason: "approval mode allow_all"}, nil
+	case ModeSupervised:
+		return g.askHuman(ctx, request)
+	case ModeAutoSafe:
+		if g.judge == nil {
+			return g.askHuman(ctx, request)
+		}
+		safe, reason, err := g.judge.Judge(ctx, request)
+		if err != nil {
+			return g.askHuman(ctx, request)
+		}
+		if safe {
+			return Result{Decision: DecisionAllowOnce, DecidedBy: "gate", Reason: reason}, nil
+		}
+		return g.askHuman(ctx, request)
+	default:
+		return Result{}, fmt.Errorf("unknown approval mode %q", g.mode)
+	}
+}
+
+func (g *Gate) askHuman(ctx context.Context, request Request) (Result, error) {
+	if g.human == nil {
+		return Result{Decision: DecisionCancelled, DecidedBy: "gate", Reason: "human approval is unavailable"}, nil
+	}
+	decision, err := g.human.RequestApproval(ctx, request)
+	if err != nil {
+		return Result{Decision: DecisionCancelled, DecidedBy: "user", Reason: err.Error()}, nil
+	}
+	switch decision {
+	case DecisionAllowOnce, DecisionRejectOnce, DecisionCancelled:
+	default:
+		return Result{Decision: DecisionCancelled, DecidedBy: "user", Reason: "invalid approval response"}, nil
+	}
+	return Result{Decision: decision, DecidedBy: "user"}, nil
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/minetake01/pi-nest/node-go/internal/approval"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/snapshot"
 	"github.com/minetake01/pi-nest/node-go/internal/tools"
@@ -20,6 +21,7 @@ const (
 	EventToolCall         EventKind = "tool_call"
 	EventToolResult       EventKind = "tool_result"
 	EventTurnUsage        EventKind = "turn_usage"
+	EventPermission       EventKind = "permission"
 )
 
 type Event struct {
@@ -31,6 +33,12 @@ type Event struct {
 	ToolStatus string
 	Usage      *model.Usage
 	Model      string
+	RequestID  string
+	Title      string
+	Command    string
+	Decision   string
+	DecidedBy  string
+	Reason     string
 }
 
 type StreamNotification struct {
@@ -51,6 +59,7 @@ type Options struct {
 	Snapshots    *snapshot.Store
 	Tools        *tools.Registry
 	ClientFor    func(context.Context, model.Reference) (model.Client, error)
+	Approval     approval.Authorizer
 	Sink         Sink
 	SystemPrompt func(*Session) (string, error)
 	MaxSteps     int
@@ -182,9 +191,36 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			}); err != nil {
 				return "", err
 			}
-			result, executeErr := a.options.Tools.Execute(ctx, call, environment)
-			if executeErr != nil {
-				result = tools.Result{Text: executeErr.Error(), IsError: true}
+			result := tools.Result{}
+			allowed := true
+			if tool, ok := a.options.Tools.Get(call.Name); ok {
+				if candidate, ok := tool.(tools.ApprovalCandidate); ok {
+					request, needsApproval := candidate.ApprovalRequest(call)
+					if needsApproval {
+						request.RequestID = call.ID
+						request.SessionID = session.SessionID
+						authorization, approvalErr := a.authorize(ctx, request)
+						if approvalErr != nil {
+							result = tools.Result{Text: approvalErr.Error(), IsError: true}
+							allowed = false
+						} else {
+							if err := a.recordPermission(ctx, session, request, authorization); err != nil {
+								return "", err
+							}
+							if authorization.Decision != approval.DecisionAllowOnce {
+								result = tools.Result{Text: "Rejected by approval gate", IsError: true}
+								allowed = false
+							}
+						}
+					}
+				}
+			}
+			if allowed {
+				var executeErr error
+				result, executeErr = a.options.Tools.Execute(ctx, call, environment)
+				if executeErr != nil {
+					result = tools.Result{Text: executeErr.Error(), IsError: true}
+				}
 			}
 			session.Reads = environment.ReadState.Records()
 			status := "completed"
@@ -225,6 +261,37 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		}
 	}
 	return "", fmt.Errorf("agent exceeded %d model steps in one turn", a.options.MaxSteps)
+}
+
+func (a *Agent) authorize(ctx context.Context, request approval.Request) (approval.Result, error) {
+	if a.options.Approval == nil {
+		return approval.Result{
+			Decision:  approval.DecisionCancelled,
+			DecidedBy: "gate",
+			Reason:    "approval gate is unavailable",
+		}, nil
+	}
+	return a.options.Approval.Authorize(ctx, request)
+}
+
+func (a *Agent) recordPermission(ctx context.Context, session *Session, request approval.Request, result approval.Result) error {
+	decision := "cancelled"
+	switch result.Decision {
+	case approval.DecisionAllowOnce:
+		decision = "allow"
+	case approval.DecisionRejectOnce:
+		decision = "reject"
+	}
+	return a.record(ctx, session, Event{
+		Kind:      EventPermission,
+		RequestID: request.RequestID,
+		ToolName:  request.ToolName,
+		Title:     request.Title,
+		Command:   request.Command,
+		Decision:  decision,
+		DecidedBy: result.DecidedBy,
+		Reason:    result.Reason,
+	})
 }
 
 func (a *Agent) consumeStream(ctx context.Context, session *Session, stream <-chan model.StreamEvent) (*model.Response, error) {

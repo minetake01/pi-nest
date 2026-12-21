@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/minetake01/pi-nest/node-go/internal/approval"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/snapshot"
 	"github.com/minetake01/pi-nest/node-go/internal/tools"
@@ -74,6 +77,10 @@ func (s *recordingSink) Stream(_ context.Context, _ *Session, notification Strea
 }
 
 func newTestAgent(t *testing.T, client model.Client, sink Sink) (*Agent, *SessionStore, *snapshot.Store) {
+	return newTestAgentWith(t, client, sink, tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}), nil)
+}
+
+func newTestAgentWith(t *testing.T, client model.Client, sink Sink, registry *tools.Registry, authorizer approval.Authorizer) (*Agent, *SessionStore, *snapshot.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	sessions, err := OpenSessionStore(filepath.Join(dir, "sessions"))
@@ -84,7 +91,6 @@ func newTestAgent(t *testing.T, client model.Client, sink Sink) (*Agent, *Sessio
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry := tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{})
 	agent, err := NewAgent(Options{
 		Sessions:  sessions,
 		Snapshots: snapshots,
@@ -92,7 +98,8 @@ func newTestAgent(t *testing.T, client model.Client, sink Sink) (*Agent, *Sessio
 		ClientFor: func(context.Context, model.Reference) (model.Client, error) {
 			return client, nil
 		},
-		Sink: sink,
+		Approval: authorizer,
+		Sink:     sink,
 		SystemPrompt: func(*Session) (string, error) {
 			return "system prompt", nil
 		},
@@ -101,6 +108,16 @@ func newTestAgent(t *testing.T, client model.Client, sink Sink) (*Agent, *Sessio
 		t.Fatal(err)
 	}
 	return agent, sessions, snapshots
+}
+
+type fakeAuthorizer struct {
+	result   approval.Result
+	requests []approval.Request
+}
+
+func (a *fakeAuthorizer) Authorize(_ context.Context, request approval.Request) (approval.Result, error) {
+	a.requests = append(a.requests, request)
+	return a.result, nil
 }
 
 func TestAgentRunsTextTurnAndSnapshotsContext(t *testing.T) {
@@ -235,6 +252,82 @@ func TestAgentExecutesToolAndContinues(t *testing.T) {
 	}
 	if len(sink.streams) == 0 || !strings.Contains(streamKinds(sink.streams), "tool_update") {
 		t.Fatalf("streams = %+v", sink.streams)
+	}
+}
+
+func TestAgentGatesShellCommandsThroughApproval(t *testing.T) {
+	shellName := tools.ShellNameForOS(runtime.GOOS)
+	if _, err := exec.LookPath(shellName); err != nil {
+		t.Skipf("%s is not installed: %v", shellName, err)
+	}
+	shell, err := tools.NewShellTool(shellName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		decision approval.Decision
+		allowed  bool
+	}{
+		{name: "allow", decision: approval.DecisionAllowOnce, allowed: true},
+		{name: "reject", decision: approval.DecisionRejectOnce, allowed: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reference := model.Reference{Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test"}
+			client := &scriptedClient{responses: []model.Response{
+				{
+					Model: reference,
+					Message: model.Message{Role: model.RoleAssistant, Content: []model.Content{
+						model.ToolCallContent(model.ToolCall{
+							ID:        "call-shell",
+							Name:      shellName,
+							Arguments: json.RawMessage(`{"command":"echo hi"}`),
+						}),
+					}},
+					StopReason: model.StopToolUse,
+				},
+				{
+					Model:      reference,
+					Message:    model.Message{Role: model.RoleAssistant, Content: []model.Content{model.TextContent("done")}},
+					StopReason: model.StopEndTurn,
+				},
+			}}
+			sink := &recordingSink{}
+			authorizer := &fakeAuthorizer{result: approval.Result{Decision: test.decision, DecidedBy: "user"}}
+			agent, _, _ := newTestAgentWith(t, client, sink, tools.NewRegistry(shell), authorizer)
+			session := NewSession("session-shell", "node-1", t.TempDir(), nil, reference)
+			if _, err := agent.RunTurn(context.Background(), session, model.Message{
+				Role:    model.RoleUser,
+				Content: []model.Content{model.TextContent("run echo")},
+			}); err != nil {
+				t.Fatalf("RunTurn: %v", err)
+			}
+			if len(authorizer.requests) != 1 || authorizer.requests[0].Command != "echo hi" || authorizer.requests[0].RequestID != "call-shell" {
+				t.Fatalf("approval requests = %+v", authorizer.requests)
+			}
+			permissionFound := false
+			for _, event := range sink.events {
+				if event.Kind == EventPermission {
+					permissionFound = true
+					if event.RequestID != "call-shell" || event.Command != "echo hi" {
+						t.Fatalf("permission event = %+v", event)
+					}
+				}
+			}
+			if !permissionFound {
+				t.Fatal("permission event not recorded")
+			}
+			toolMessage := session.Messages[2]
+			if test.allowed {
+				if toolMessage.Content[0].ToolResult.IsError || !strings.Contains(toolMessage.Content[0].ToolResult.Text, "hi") {
+					t.Fatalf("allowed tool result = %+v", toolMessage)
+				}
+			} else {
+				if !toolMessage.Content[0].ToolResult.IsError || !strings.Contains(toolMessage.Content[0].ToolResult.Text, "Rejected") {
+					t.Fatalf("rejected tool result = %+v", toolMessage)
+				}
+			}
+		})
 	}
 }
 

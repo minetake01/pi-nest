@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/minetake01/pi-nest/node-go/internal/approval"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 )
 
@@ -27,6 +28,10 @@ type Tool interface {
 	Name() string
 	Definition() model.ToolDefinition
 	Execute(ctx context.Context, args json.RawMessage, env *Environment) (Result, error)
+}
+
+type ApprovalCandidate interface {
+	ApprovalRequest(call model.ToolCall) (approval.Request, bool)
 }
 
 type Registry struct {
@@ -49,6 +54,11 @@ func (r *Registry) Definitions() []model.ToolDefinition {
 		definitions = append(definitions, r.tools[name].Definition())
 	}
 	return definitions
+}
+
+func (r *Registry) Get(name string) (Tool, bool) {
+	tool, ok := r.tools[name]
+	return tool, ok
 }
 
 func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Environment) (Result, error) {
