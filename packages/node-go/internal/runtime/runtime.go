@@ -20,6 +20,7 @@ import (
 	"github.com/minetake01/pi-nest/node-go/internal/mcptools"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/project"
+	"github.com/minetake01/pi-nest/node-go/internal/sessionmonitor"
 	"github.com/minetake01/pi-nest/node-go/internal/sidecar"
 	"github.com/minetake01/pi-nest/node-go/internal/skills"
 	"github.com/minetake01/pi-nest/node-go/internal/snapshot"
@@ -39,6 +40,10 @@ type liveSession struct {
 	running  bool
 	cancel   context.CancelFunc
 	steer    []string
+
+	monitor        *sessionmonitor.Monitor
+	monitorThought string
+	monitorTools   []sessionmonitor.ToolUse
 }
 
 type Runtime struct {
@@ -361,6 +366,13 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 		GitHead:   git.Head,
 	}
 	live = &liveSession{session: session, recorder: recorder}
+	if r.config.SessionMonitorType != "" {
+		reference, err := model.ParseReference(r.config.SessionMonitorModel)
+		if err != nil {
+			return nil, fmt.Errorf("parse session monitor model: %w", err)
+		}
+		live.monitor = r.newMonitor(live, reference)
+	}
 	r.mu.Lock()
 	if existing := r.live[sessionID]; existing != nil {
 		r.mu.Unlock()

@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // ApprovalMode is the node's shell and MCP tool approval policy.
@@ -27,6 +29,12 @@ type Config struct {
 	ApprovalMode      ApprovalMode
 	ModelSettingsPath string
 	ModelsDevURL      string
+
+	// SessionMonitorType is empty when the monitor is disabled. When set it
+	// selects the monitor's model interface ("llm").
+	SessionMonitorType     string
+	SessionMonitorModel    string
+	SessionMonitorInterval time.Duration
 }
 
 func Load() (Config, error) {
@@ -82,16 +90,35 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if modelsDevURL == "" {
 		modelsDevURL = "https://models.dev/api.json"
 	}
+	monitorType := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_TYPE"))
+	monitorModel := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_MODEL"))
+	if monitorType != "" {
+		if monitorType != "llm" && monitorType != "decision" {
+			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_TYPE must be llm or decision, got %q", monitorType)
+		}
+		if monitorModel == "" {
+			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_MODEL is required when PI_NEST_SESSION_MONITOR_TYPE is set")
+		}
+	}
+	monitorInterval := 30 * time.Second
+	if raw := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_INTERVAL_MS")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1000 {
+			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_INTERVAL_MS must be an integer >= 1000")
+		}
+		monitorInterval = time.Duration(value) * time.Millisecond
+	}
 
 	return Config{
-		HubURL:            strings.TrimRight(hubURL, "/"),
-		HubToken:          token,
-		NodeID:            nodeID,
-		HostOS:            DetectHostOS(runtime.GOOS),
-		StateDir:          stateDir,
-		ApprovalMode:      approvalMode,
-		ModelSettingsPath: modelSettingsPath,
-		ModelsDevURL:      modelsDevURL,
+		HubURL:             strings.TrimRight(hubURL, "/"),
+		HubToken:           token,
+		NodeID:             nodeID,
+		HostOS:             DetectHostOS(runtime.GOOS),
+		StateDir:           stateDir,
+		ApprovalMode:       approvalMode,
+		ModelSettingsPath:  modelSettingsPath,
+		ModelsDevURL:       modelsDevURL,
+		SessionMonitorType: monitorType, SessionMonitorModel: monitorModel, SessionMonitorInterval: monitorInterval,
 	}, nil
 }
 

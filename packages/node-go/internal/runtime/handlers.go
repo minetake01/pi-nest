@@ -191,6 +191,9 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 	live.mu.Unlock()
 	defer func() {
 		cancel()
+		if live.monitor != nil {
+			live.monitor.EndTurn()
+		}
 		live.mu.Lock()
 		live.running = false
 		live.cancel = nil
@@ -213,6 +216,10 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		}
 	}
 	text := strings.Join(texts, "\n")
+	if live.monitor != nil {
+		live.resetMonitorTurn()
+		live.monitor.StartTurn(text)
+	}
 	commandName, _, isCommand := parseSlashCommand(text)
 	if isCommand {
 		if commandName == "compact" {

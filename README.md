@@ -123,6 +123,15 @@ Memory Runner も Go 製で、ノードと同じモデル層とエージェン�
 - 成功時はカーソルを比較交換で進め、実行記録（処理範囲・トークン数・ツール回数）を Hub に残します。失敗時はカーソルを進めず、失敗として記録します。
 - 必要な環境変数は `PI_NEST_MEMORY_TOKEN`（`hub:memory` スコープ）と `PI_NEST_MEMORY_MODEL`（`backend:provider/model`）。モデルの認証情報は `PI_NEST_MODEL_SETTINGS` または状態ディレクトリの `models.json` です。
 
+### Session Monitor
+
+Session Monitor はノード内で動き、実行中のターンにプロジェクトメモリからの補足を届けるかどうかを判断します。
+
+- `PI_NEST_SESSION_MONITOR_TYPE` を `llm` または `decision` にすると有効になります。無効時は何もしません。`PI_NEST_SESSION_MONITOR_MODEL` にモデル参照（`backend:provider/model`）を指定し、間隔は `PI_NEST_SESSION_MONITOR_INTERVAL_MS`（1000 以上、既定 30000）で変えられます。
+- モデルはノードと同じ統一モデル層を通ります。`llm` はチャット補完で候補からの抜粋を JSON で選び、`decision` は同じ認証情報で OpenAI 互換の `/v1/decisions` を呼びます。
+- 判断材料はそのターンのユーザー要求、思考、最近のツール呼び出し、プロジェクトメモリの候補だけです。モデルが選んだ引用が候補の本文と完全一致しない場合や、選択肢にない記憶を指した場合は破棄します。
+- 届ける文は固定の見出しと検証済みの記憶本文だけで、モデルが書いた文は含めません。ターンが終わると監視も止まり、次のターンの候補は引き継ぎません。
+
 ## Canonical Event Store
 
 イベントストアは追記専用（append-only）です。すべての Pi セッション出力は共通の正規化イベントへ変換して保存されます。

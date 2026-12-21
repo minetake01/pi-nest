@@ -13,6 +13,7 @@ type hubSink struct {
 }
 
 func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agent.Event) error {
+	s.live.observeMonitor(event)
 	recorder := s.live.recorder
 	switch event.Kind {
 	case agent.EventUserMessage:
