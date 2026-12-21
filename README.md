@@ -114,7 +114,9 @@ pnpm --dir apps/desktop dev
 cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-現時点でできること: Hub URL と UI トークンでの接続（設定から変更・再接続）、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信、モデル選択、承認要求の許可・拒否、ローカル Go ノードの起動・停止、サイドカーの状態確認・インストール・更新・Codex ログイン、Hub 管理のスキルと MCP の一覧・削除・JSON 登録・フォルダアップロード。
+現時点でできること: Hub URL と UI トークンでの接続（設定から変更・再接続）、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信と実行中のターンへの差し込み・停止、モデル選択、承認要求の許可・拒否、ローカル Go ノードの起動・停止、サイドカーの更新確認・インストール・更新適用・Codex ログイン、Hub 管理のスキルと MCP の一覧・削除・JSON 登録・フォルダアップロード。
+
+旧 Rune GUI にだけある画面（実行中の軌跡、ノード・メモリの概要、音声入力など）はまだ新しい GUI に移していません。
 
 ```sh
 go -C packages/node-go test ./...
@@ -124,7 +126,7 @@ go -C packages/node-go build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
 - モデル参照は `backend:provider/model`（例: `direct:openai/gpt-5`、`sidecar:codex/gpt-5`）。API キー系はノードから公式 SDK で直接呼び、サブスク系は CLIProxyAPI サイドカー経由です。
 - モデルの認証情報と手動モデル定義は `PI_NEST_MODEL_SETTINGS`（既定はノード状態ディレクトリの `models.json`）に置きます。判断モデルは同じファイルの `judge_model` で指定します。
 - サイドカーはオプトインです。`pi-nest-node sidecar status|install|update` で導入・状態確認を行い、ノード起動時に接続します。初回インストール時はリリースのチェックサムを検証します。
-- コンテキストのスナップショットはノード状態ディレクトリの `snapshots/` に SHA-256 の内容アドレスで保存し、読み出し時に検証します。
+- コンテキストのスナップショットはノード状態ディレクトリの `snapshots/` と Hub の write-once ストア（`/api/snapshots/<sha256>`）に SHA-256 の内容アドレスで保存し、読み出し時に検証します。Hub では同じ内容の再送だけを許し、上書きと削除はできません。
 - スキルは Hub 管理のものとプロジェクトの `.agents/skills` を読みます。外部 MCP サーバーの定義は Hub が配布し、ノードは `mcp-servers.json` として反映します。
 
 ### Memory Runner

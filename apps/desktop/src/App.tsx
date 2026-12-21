@@ -180,13 +180,18 @@ export default function App() {
       setStreaming("");
       if (running()) {
         await call("sessions.steer", { session_id: sessionId, text });
+        await refreshLists();
       } else {
-        await call("sessions.prompt", {
+        // The prompt RPC answers when the turn ends, so it must not hold the
+        // composer: the user needs to steer or cancel while it is running.
+        void call("sessions.prompt", {
           session_id: sessionId,
           blocks: [{ type: "text", text }],
-        });
+        })
+          .catch((cause) => setError(String(cause)))
+          .finally(() => void refreshLists());
+        await refreshLists();
       }
-      await refreshLists();
     } catch (cause) {
       setError(String(cause));
     } finally {
