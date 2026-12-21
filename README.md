@@ -104,6 +104,18 @@ tools/
 
 実行ノードは `packages/node-go` の Go プロセスです。`pnpm dev` は Go ノードをビルドして起動します。
 
+### Tauri + SolidJS のデスクトップ GUI
+
+`apps/desktop` に Tauri 2 + SolidJS 2 の新しい GUI があります。Rust 側は Hub との WebSocket、RPC の待ち合わせ、認証付き HTTP 取得だけを持ち、画面は SolidJS です。`apps/gui` の Rune GUI はまだ残っており、新しい GUI が同等の機能を持つまで併存します。
+
+```sh
+pnpm install
+pnpm --dir apps/desktop dev
+cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
+```
+
+現時点でできること: Hub URL と UI トークンでの接続、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信、承認要求の許可・拒否。
+
 ```sh
 go -C packages/node-go test ./...
 go -C packages/node-go build -o bin/pi-nest-node.exe ./cmd/pi-nest-node

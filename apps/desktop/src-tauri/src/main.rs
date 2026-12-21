@@ -1,0 +1,204 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tauri::{Emitter, State};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+
+struct HubState {
+    pending: Pending,
+    next_id: AtomicU64,
+    outbound: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    hub_url: Mutex<String>,
+    token: Mutex<String>,
+}
+
+impl HubState {
+    fn new() -> Self {
+        Self {
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: AtomicU64::new(1),
+            outbound: Mutex::new(None),
+            tasks: Mutex::new(Vec::new()),
+            hub_url: Mutex::new(String::new()),
+            token: Mutex::new(String::new()),
+        }
+    }
+}
+
+fn websocket_url(hub_url: &str) -> Result<String, String> {
+    let mut parsed = url::Url::parse(hub_url).map_err(|error| error.to_string())?;
+    match parsed.scheme() {
+        "http" => {
+            parsed.set_scheme("ws").map_err(|_| "invalid URL".to_owned())?;
+        }
+        "https" => {
+            parsed.set_scheme("wss").map_err(|_| "invalid URL".to_owned())?;
+        }
+        other => return Err(format!("unsupported URL scheme {other}")),
+    }
+    let path = format!("{}/ws", parsed.path().trim_end_matches('/'));
+    parsed.set_path(&path);
+    parsed.set_query(None);
+    Ok(parsed.to_string())
+}
+
+/// Opens the Hub WebSocket. Responses go to the waiting `rpc` call; every
+/// other message is forwarded to the Solid frontend as `hub-event`.
+#[tauri::command]
+async fn connect(
+    app: tauri::AppHandle,
+    state: State<'_, HubState>,
+    hub_url: String,
+    token: String,
+) -> Result<(), String> {
+    let ws_url = websocket_url(&hub_url)?;
+    let mut request = ws_url
+        .as_str()
+        .into_client_request()
+        .map_err(|error| error.to_string())?;
+    let header = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|error| error.to_string())?;
+    request.headers_mut().insert("Authorization", header);
+
+    let (stream, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(|error| format!("WebSocket connect failed: {error}"))?;
+    let (mut write, mut read) = stream.split();
+    let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
+
+    if let Ok(mut tasks) = state.tasks.lock() {
+        for task in tasks.drain(..) {
+            task.abort();
+        }
+    }
+    *state.outbound.lock().unwrap() = Some(outbound_tx);
+    *state.hub_url.lock().unwrap() = hub_url;
+    *state.token.lock().unwrap() = token;
+
+    let writer = tokio::spawn(async move {
+        while let Some(text) = outbound_rx.recv().await {
+            if write.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let pending = Arc::clone(&state.pending);
+    let reader_app = app.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(message) = read.next().await {
+            match message {
+                Ok(Message::Text(text)) => {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if let Some(id) = value.get("id").and_then(Value::as_u64) {
+                        let sender = pending.lock().unwrap().remove(&id);
+                        if let Some(sender) = sender {
+                            let _ = sender.send(value);
+                        }
+                    } else if value.get("method").is_some() {
+                        let _ = reader_app.emit("hub-event", value);
+                    }
+                }
+                Ok(Message::Close(_)) => break,
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        let _ = reader_app.emit("hub-closed", ());
+    });
+
+    state.tasks.lock().unwrap().extend([writer, reader]);
+    Ok(())
+}
+
+#[tauri::command]
+async fn rpc(
+    state: State<'_, HubState>,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    let method_name = method.clone();
+    let id = state.next_id.fetch_add(1, Ordering::SeqCst);
+    let (sender, receiver) = oneshot::channel();
+    state.pending.lock().unwrap().insert(id, sender);
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params.unwrap_or_else(|| json!({})),
+    });
+    let outbound = state
+        .outbound
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Hub に接続されていません".to_owned())?;
+    if outbound.send(message.to_string()).is_err() {
+        state.pending.lock().unwrap().remove(&id);
+        return Err("Hub との接続が切れました".to_owned());
+    }
+    match tokio::time::timeout(Duration::from_secs(120), receiver).await {
+        Ok(Ok(value)) => match value.get("error") {
+            Some(error) => Err(error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Hub request failed")
+                .to_owned()),
+            None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+        },
+        _ => {
+            state.pending.lock().unwrap().remove(&id);
+            Err(format!("{method_name} がタイムアウトしました"))
+        }
+    }
+}
+
+#[tauri::command]
+async fn http_get(state: State<'_, HubState>, path: String) -> Result<Value, String> {
+    let base = state.hub_url.lock().unwrap().clone();
+    let token = state.token.lock().unwrap().clone();
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut response = ureq::get(&url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|error| error.to_string())?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| error.to_string())?;
+        if !(200..300).contains(&status) {
+            return Err(format!(
+                "HTTP {status}: {}",
+                body.chars().take(300).collect::<String>()
+            ));
+        }
+        serde_json::from_str::<Value>(&body).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(HubState::new())
+        .invoke_handler(tauri::generate_handler![connect, rpc, http_get])
+        .run(tauri::generate_context!())
+        .expect("error while running PiNest desktop");
+}

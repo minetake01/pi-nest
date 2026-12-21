@@ -22,6 +22,7 @@
     "build:all": "pnpm build && pnpm build:gui",
     "build:gui": "cargo build --manifest-path apps/gui/Cargo.toml",
     "gui": "cargo run --manifest-path apps/gui/Cargo.toml --",
+    "desktop": "pnpm --dir apps/desktop tauri dev",
     "test:gui": "cargo test --manifest-path apps/gui/Cargo.toml",
     "test:gui:unit": "cargo test --manifest-path apps/gui/Cargo.toml --bin pinest-gui",
     "test:all": "pnpm check && pnpm test:gui",

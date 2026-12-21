@@ -53,3 +53,20 @@ jobs:
           cache-dependency-path: packages/node-go/go.sum
       - run: go vet ./...
       - run: go test ./...
+
+  desktop:
+    name: desktop / windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/desktop build
+      - run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
