@@ -104,13 +104,15 @@ export default function App() {
     }
   }
 
-  async function connect() {
+  async function connect(overrideUrl?: string, overrideToken?: string) {
+    const url = overrideUrl ?? hubUrl();
+    const uiToken = overrideToken ?? token();
     setBusy(true);
     setError("");
     try {
-      localStorage.setItem("pinest.hubUrl", hubUrl());
-      localStorage.setItem("pinest.token", token());
-      await invoke("connect", { hubUrl: hubUrl(), token: token() });
+      localStorage.setItem("pinest.hubUrl", url);
+      localStorage.setItem("pinest.token", uiToken);
+      await invoke("connect", { hubUrl: url, token: uiToken });
       await call("hub.hello");
       setConnected(true);
       await refreshLists();
@@ -258,6 +260,16 @@ export default function App() {
         setConnected(false);
         setError("Hub との接続が切れました");
       });
+      try {
+        const args = await invoke<{ hubUrl: string; token: string; nodeId: string }>("startup_args");
+        if (args.hubUrl && args.token && !connected()) {
+          setHubUrl(args.hubUrl);
+          setToken(args.token);
+          await connect(args.hubUrl, args.token);
+        }
+      } catch (cause) {
+        setError(String(cause));
+      }
     })();
   });
 
@@ -397,7 +409,7 @@ export default function App() {
             setHubUrl(url);
             setToken(value);
             setShowSettings(false);
-            void connect();
+            void connect(url, value);
           }}
           onClose={() => setShowSettings(false)}
         />

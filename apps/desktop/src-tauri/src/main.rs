@@ -437,6 +437,25 @@ fn open_url(url: String) -> Result<(), String> {
     spawned.map(|_| ()).map_err(|error| error.to_string())
 }
 
+/// Development launchers pass the throwaway Hub URL and tokens on the command
+/// line so a dev run never needs the real settings file.
+#[tauri::command]
+fn startup_args() -> Value {
+    let mut hub_url = String::new();
+    let mut token = String::new();
+    let mut node_id = String::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--hub-url" => hub_url = args.next().unwrap_or_default(),
+            "--token" => token = args.next().unwrap_or_default(),
+            "--node-id" => node_id = args.next().unwrap_or_default(),
+            _ => {}
+        }
+    }
+    json!({ "hubUrl": hub_url, "token": token, "nodeId": node_id })
+}
+
 #[derive(serde::Serialize)]
 struct FolderFile {
     path: String,
@@ -501,6 +520,7 @@ fn main() {
             http_json,
             open_url,
             read_folder,
+            startup_args,
             local_node_status,
             start_local_node,
             stop_local_node

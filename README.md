@@ -75,11 +75,9 @@ pnpm dev
 
 - Hub は `http://127.0.0.1:8090`（データは `data/dev/hub/`）、Node は `dev-node`（状態は `data/dev/node/`）。トークンは起動ごとに生成され、`data/dev/env.json` に書かれる。`data/` 以下は git に入らない。
 - ビルドしてから起動するので、変更を反映したいときはそのまま `pnpm dev` でよい。`--no-build` でビルドを省略、`--port 8091` でポートを変更できる。
-- GUI は `--no-local-node` で起動し、Node はスクリプトが管理する。`--hub-url` と `--token` が通常の接続情報より優先され、GUI の設定は `data/dev/appdata/` に隔離されるので、普段の `gui-config.json` は書き換わらない。ただし OS の資格情報ストアは共有なので、dev の GUI の設定画面から接続を保存すると普段の UI トークンが置き換わる。
-- GUI を閉じる（トレイから完全終了）か Ctrl+C で Hub と Node も止まる。ウィンドウを閉じるだけではトレイに残る（通常起動と同じ）。
-- PiNest GUI は単一インスタンスなので、別の GUI が起動していると新しい窓は開かない。先に閉じてから実行する。
-- GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にあり、GUI を後から繋ぐなら:
-  `pnpm gui -- --hub-url http://127.0.0.1:8090 --token <ui token> --node-id dev-node --no-local-node`
+- GUI は Tauri + SolidJS 版（`apps/desktop`）を Vite と一緒に起動し、起動引数の Hub URL とトークンで自動接続する。GUI の設定は `data/dev/appdata/` に隔離される。Node はスクリプトが管理し、GUI からは起動しない。
+- GUI のウィンドウを閉じるか Ctrl+C で Hub・Node・Vite も止まる。
+- GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にある。旧 Rune GUI を使うなら `pnpm gui -- --hub-url http://127.0.0.1:8090 --token <ui token> --node-id dev-node --no-local-node`。
 - dev の GUI もローカルノードとして `dev-node` を見る（`--node-id dev-node`）。通常の `~/.pi-nest/runtime-env.json` にあるノード ID は使わない。
 - 組み込み Pi の認証は通常どおり `~/.pi-nest/agent/` を使う（`PI_NEST_NODE_AGENT_DIR` で変更できる）。
 

@@ -59,11 +59,13 @@ const guiBin =
   join(
     repo,
     "apps",
-    "gui",
+    "desktop",
+    "src-tauri",
     "target",
     "debug",
-    process.platform === "win32" ? "pinest-gui.exe" : "pinest-gui",
+    process.platform === "win32" ? "pinest-desktop.exe" : "pinest-desktop",
   );
+const viteBin = join(repo, "apps", "desktop", "node_modules", "vite", "bin", "vite.js");
 
 mkdirSync(hubDir, { recursive: true });
 
@@ -152,6 +154,22 @@ async function waitForHub(timeoutMs) {
   return false;
 }
 
+async function waitForVite(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && !stopping) {
+    try {
+      const response = await fetch("http://localhost:1420/", {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (response.ok) return true;
+    } catch {
+      // Not up yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+}
+
 const token = () => randomBytes(24).toString("hex");
 
 async function main() {
@@ -159,7 +177,7 @@ async function main() {
     run("pnpm build");
     run(`go build -C packages/node-go -o bin/${nodeBinName} ./cmd/pi-nest-node`);
     if (withGui) {
-      run("cargo build --manifest-path apps/gui/Cargo.toml");
+      run("cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml");
     }
   }
   requireFile("Hub", hubMain);
@@ -246,10 +264,16 @@ async function main() {
   delete guiEnv.PI_NEST_UI_TOKEN;
   delete guiEnv.PI_NEST_NODE_TOKEN;
   guiEnv.APPDATA = join(dataDir, "appdata");
+  start("Vite", process.execPath, [viteBin, "apps/desktop"], { ...process.env });
+  if (!(await waitForVite(30_000))) {
+    console.error("[dev] Vite が http://localhost:1420 で応答しません");
+    stop(1);
+    return;
+  }
   const gui = start(
     "GUI",
     guiBin,
-    ["--hub-url", hubUrl, "--token", uiToken, "--node-id", nodeId, "--no-local-node"],
+    ["--hub-url", hubUrl, "--token", uiToken, "--node-id", nodeId],
     guiEnv,
   );
   const launchedAt = Date.now();
