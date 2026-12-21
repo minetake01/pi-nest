@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,9 +26,22 @@ type Options struct {
 	ReadTurn      func() (thought string, tools []ToolUse)
 	QueryMemory   func(ctx context.Context, projectID, query string, limit int) ([]Candidate, error)
 	Decide        func(ctx context.Context, reference model.Reference, body map[string]any) (map[string]any, error)
-	Deliver       func(content string) bool
+	Deliver       func(delivery Delivery) bool
 	Logger        func(string)
 	Timeout       time.Duration
+}
+
+// Delivery is one verified supplement the runtime should record and offer to
+// the running turn. The monitor supplies the evidence fields; the runtime
+// owns the canonical event and the steer queue.
+type Delivery struct {
+	Phase      Phase
+	ModelType  string
+	Model      string
+	Content    string
+	UnitIDs    []string
+	DurationMS int64
+	Confidence *float64
 }
 
 type turn struct {
@@ -135,6 +149,7 @@ func (m *Monitor) run(t *turn, phase Phase) {
 		return
 	}
 	defer m.schedule(t)
+	started := time.Now()
 	thought, tools := m.options.ReadTurn()
 	thought = clipTail(strings.TrimSpace(thought), thoughtLimit)
 	if len(tools) > recentToolLimit {
@@ -197,7 +212,20 @@ func (m *Monitor) run(t *turn, phase Phase) {
 	if !m.isCurrent(t) {
 		return
 	}
-	if !m.options.Deliver(content) {
+	unitIDs := make([]string, 0, len(selected))
+	for id := range selected {
+		unitIDs = append(unitIDs, id)
+	}
+	sort.Strings(unitIDs)
+	if !m.options.Deliver(Delivery{
+		Phase:      phase,
+		ModelType:  m.options.Config.Type,
+		Model:      m.options.Config.Model.ProtocolString(),
+		Content:    content,
+		UnitIDs:    unitIDs,
+		DurationMS: time.Since(started).Milliseconds(),
+		Confidence: plan.Confidence,
+	}) {
 		return
 	}
 	for id := range selected {

@@ -65,7 +65,7 @@ func TestMonitorDeliversGroundedSupplementOnce(t *testing.T) {
 	reply, _ := json.Marshal(map[string]any{"excerpts": []any{map[string]any{"unit_id": "u1", "quote": "Use pnpm, never npm."}}})
 	client := &fakeMonitorClient{reply: string(reply)}
 	project := "p1"
-	delivered := make(chan string, 1)
+	delivered := make(chan Delivery, 1)
 	monitor := New(Options{
 		Config:        Config{Type: "llm", Model: model.Reference{Backend: model.BackendDirect, Provider: "openai", Model: "monitor"}, Interval: time.Hour},
 		ClientFor:     func(context.Context, model.Reference) (model.Client, error) { return client, nil },
@@ -77,8 +77,8 @@ func TestMonitorDeliversGroundedSupplementOnce(t *testing.T) {
 			}
 			return []Candidate{{UnitID: "u1", Scope: "project:p1", Content: "Use pnpm, never npm."}}, nil
 		},
-		Deliver: func(content string) bool {
-			delivered <- content
+		Deliver: func(delivery Delivery) bool {
+			delivered <- delivery
 			return true
 		},
 	})
@@ -87,9 +87,15 @@ func TestMonitorDeliversGroundedSupplementOnce(t *testing.T) {
 		t.Fatal("StartTurn returned 0")
 	}
 	select {
-	case content := <-delivered:
-		if !strings.Contains(content, "- Use pnpm, never npm.") {
-			t.Fatalf("delivered = %q", content)
+	case delivery := <-delivered:
+		if !strings.Contains(delivery.Content, "- Use pnpm, never npm.") {
+			t.Fatalf("delivered = %q", delivery.Content)
+		}
+		if delivery.Phase != PhaseInitial || delivery.ModelType != "llm" || delivery.Model != "direct:openai/monitor" {
+			t.Fatalf("delivery = %+v", delivery)
+		}
+		if len(delivery.UnitIDs) != 1 || delivery.UnitIDs[0] != "u1" {
+			t.Fatalf("unit ids = %v", delivery.UnitIDs)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("monitor did not deliver")
@@ -102,7 +108,7 @@ func TestMonitorDeliversGroundedSupplementOnce(t *testing.T) {
 
 func TestMonitorDecisionTypeSelectsCandidate(t *testing.T) {
 	project := "p1"
-	delivered := make(chan string, 1)
+	delivered := make(chan Delivery, 1)
 	var body map[string]any
 	monitor := New(Options{
 		Config:        Config{Type: "decision", Model: model.Reference{Backend: model.BackendSidecar, Provider: "codex", Model: "judge-model"}, Interval: time.Hour},
@@ -117,17 +123,20 @@ func TestMonitorDecisionTypeSelectsCandidate(t *testing.T) {
 				"name": "supplement", "type": "choice", "choice": "m1", "confidence": 0.8,
 			}}}, nil
 		},
-		Deliver: func(content string) bool {
-			delivered <- content
+		Deliver: func(delivery Delivery) bool {
+			delivered <- delivery
 			return true
 		},
 	})
 	defer monitor.Close()
 	monitor.StartTurn("fix the build")
 	select {
-	case content := <-delivered:
-		if !strings.Contains(content, "- Use pnpm, never npm.") {
-			t.Fatalf("delivered = %q", content)
+	case delivery := <-delivered:
+		if !strings.Contains(delivery.Content, "- Use pnpm, never npm.") {
+			t.Fatalf("delivered = %q", delivery.Content)
+		}
+		if delivery.ModelType != "decision" || delivery.Confidence == nil {
+			t.Fatalf("delivery = %+v", delivery)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("decision monitor did not deliver")

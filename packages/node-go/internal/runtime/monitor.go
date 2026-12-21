@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/minetake01/pi-nest/node-go/internal/agent"
+	"github.com/minetake01/pi-nest/node-go/internal/hub"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/sessionmonitor"
 )
@@ -35,13 +36,25 @@ func (r *Runtime) newMonitor(live *liveSession, reference model.Reference) *sess
 			}
 			return client.Decide(ctx, body)
 		},
-		Deliver: func(content string) bool {
+		Deliver: func(delivery sessionmonitor.Delivery) bool {
 			live.mu.Lock()
 			defer live.mu.Unlock()
 			if !live.running {
 				return false
 			}
-			live.steer = append(live.steer, content)
+			if _, err := live.recorder.Append(context.Background(), hub.ActorMonitor, "session_monitor_note", hub.SessionMonitorNotePayload{
+				Phase:      string(delivery.Phase),
+				ModelType:  delivery.ModelType,
+				Model:      delivery.Model,
+				Content:    delivery.Content,
+				UnitIDs:    delivery.UnitIDs,
+				DurationMS: delivery.DurationMS,
+				Confidence: delivery.Confidence,
+			}); err != nil {
+				r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
+				return false
+			}
+			live.steer = append(live.steer, delivery.Content)
 			return true
 		},
 		Logger: r.logger,
