@@ -214,6 +214,20 @@ func (r *Runtime) startSidecar(ctx context.Context) {
 		APIKey:  process.APIKey,
 	})
 	r.logger(fmt.Sprintf("[node] sidecar %s ready on loopback port %d", process.Version, process.Port))
+	// Checking for a newer release is the only automatic update step; applying
+	// it stays a GUI action so a working login is never swapped underneath.
+	go func() {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		release, err := r.sidecar.Latest(checkCtx)
+		if err != nil {
+			r.logger(fmt.Sprintf("[node] sidecar update check failed: %v", err))
+			return
+		}
+		if release.Version != state.Version {
+			r.logger(fmt.Sprintf("[node] sidecar update available: %s (installed %s)", release.Version, state.Version))
+		}
+	}()
 }
 
 // loadMCPServers connects the Hub-distributed MCP server definitions cached on

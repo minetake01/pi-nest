@@ -376,7 +376,7 @@ export default function Settings(props: {
             </table>
           </Show>
           <div class="row">
-            <button disabled={busy()} onClick={() => void refreshSidecar()}>状態を確認</button>
+            <button disabled={busy()} onClick={() => void refreshSidecar()}>更新を確認</button>
             <button disabled={busy() || !!status()?.installed} onClick={() => void runSidecar("nodes.sidecar_install", "インストールしました")}>インストール</button>
             <button disabled={busy() || !status()?.update_available} onClick={() => void runSidecar("nodes.sidecar_update", "更新しました")}>更新を適用</button>
           </div>
