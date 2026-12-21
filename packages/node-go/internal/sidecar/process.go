@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,8 @@ type State struct {
 
 type Process struct {
 	cmd           *exec.Cmd
+	stopOnce      sync.Once
+	stopErr       error
 	BaseURL       string
 	Port          int
 	APIKey        string
@@ -64,7 +67,20 @@ func (p *Process) Stop() error {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return nil
 	}
-	return p.cmd.Process.Kill()
+	// Wait for the process to be gone, not just for Kill to be requested.
+	// Windows keeps its log and executable handles locked until then, and an
+	// update must be able to replace the old version's files.
+	p.stopOnce.Do(func() {
+		_ = p.cmd.Process.Kill()
+		done := make(chan error, 1)
+		go func() { done <- p.cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			p.stopErr = fmt.Errorf("sidecar process did not exit")
+		}
+	})
+	return p.stopErr
 }
 
 func (m *Manager) StatePath() string {
@@ -192,6 +208,9 @@ func (m *Manager) Start(ctx context.Context, version string) (*Process, error) {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("start CLIProxyAPI: %w", err)
 	}
+	// The child has its own copy of the handle; the parent must let go or the
+	// log stays locked (and a failed update can never remove this version).
+	_ = logFile.Close()
 	process := &Process{
 		cmd:           command,
 		BaseURL:       fmt.Sprintf("http://127.0.0.1:%d", port),
@@ -202,7 +221,6 @@ func (m *Manager) Start(ctx context.Context, version string) (*Process, error) {
 	}
 	if err := waitHealthy(ctx, process); err != nil {
 		_ = process.Stop()
-		_ = logFile.Close()
 		return nil, err
 	}
 	return process, nil
