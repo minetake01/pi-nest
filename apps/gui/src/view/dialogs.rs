@@ -330,6 +330,15 @@ fn definitions_page(state: &AppState, k: &Kit) -> Vec<El> {
         ),
     );
     out.push(
+        row().w_full().gap(space::S2).child(
+            Button::new("フォルダからスキルを追加")
+                .variant(ButtonVariant::Outline)
+                .on_press_tx(|s: &mut AppState, tx| s.pick_skill_folder(tx))
+                .build(k)
+                .key("definitions-upload-skill"),
+        ),
+    );
+    out.push(
         text("スキル")
             .font(k.ty.ui_medium)
             .color(k.c.text_base),

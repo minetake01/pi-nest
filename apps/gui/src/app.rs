@@ -4396,6 +4396,83 @@ impl AppState {
         }
     }
 
+    /// Picks a local skill folder and uploads its files to the Hub. The Hub
+    /// stores the bytes and distributes them to every node; nothing here reads
+    /// a node-local path.
+    pub fn pick_skill_folder(&mut self, tx: &mut Tx) {
+        tx.open_folder(
+            FileDialogOptions {
+                title: "スキルのフォルダを選択".to_owned(),
+                ..FileDialogOptions::default()
+            },
+            |s: &mut AppState, result, _tx| match result {
+                Ok(Some(path)) => s.upload_skill_folder(&path),
+                Ok(None) => {}
+                Err(error) => {
+                    s.definitions.error =
+                        Some(format!("フォルダ選択を開けませんでした: {}", error.0));
+                }
+            },
+        );
+    }
+
+    fn upload_skill_folder(&mut self, folder: &Path) {
+        let Some(name) = folder.file_name().and_then(|value| value.to_str()) else {
+            self.definitions.error = Some("フォルダ名を読めません".to_owned());
+            return;
+        };
+        let id: String = name
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                    character.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let id = id.trim_matches('-').to_owned();
+        if id.is_empty() {
+            self.definitions.error = Some("フォルダ名を ID に使えません".to_owned());
+            return;
+        }
+        let files = match collect_definition_files(folder) {
+            Ok(files) => files,
+            Err(error) => {
+                self.definitions.error = Some(error);
+                return;
+            }
+        };
+        let description = read_skill_description(folder);
+        let body = json!({
+            "name": name,
+            "description": description,
+            "source": "folder",
+            "install_command": null,
+            "files": files,
+        })
+        .to_string();
+        let Some(endpoints) = self.endpoints.clone() else {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
+            return;
+        };
+        self.definitions.error = None;
+        self.definitions.notice = None;
+        let url = endpoints.http(&format!("/api/definitions/skills/{id}"));
+        let sent = self.send_http_json(
+            "PUT",
+            url,
+            Some(body),
+            HttpPending::DefinitionMutation {
+                notice: format!("スキル {id} をアップロードしました"),
+            },
+            Duration::from_secs(60),
+        );
+        if sent.is_none() {
+            self.definitions.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
     /// Switches the open session's model. Session-scoped on purpose: the
     /// default lives in the node's settings, edited from the settings screen.
     pub fn set_session_model(&mut self, model: String) {
@@ -4924,6 +5001,54 @@ impl std::fmt::Debug for AppState {
     }
 }
 
+/// Reads a picked folder into the Hub definition's file list. Paths are
+/// relative to the folder and use forward slashes; the Hub computes digests.
+fn collect_definition_files(root: &Path) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut total: u64 = 0;
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let metadata = entry.metadata().map_err(|error| error.to_string())?;
+            if metadata.is_dir() {
+                stack.push(path);
+            } else if metadata.is_file() {
+                if metadata.len() > 4 * 1024 * 1024 {
+                    return Err(format!("ファイルが大きすぎます: {}", path.display()));
+                }
+                total += metadata.len();
+                if total > 16 * 1024 * 1024 {
+                    return Err("フォルダが大きすぎます（16MB まで）".to_owned());
+                }
+                if out.len() >= 200 {
+                    return Err("ファイル数が多すぎます（200 まで）".to_owned());
+                }
+                let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+                let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                out.push(json!({ "path": relative, "content_base64": base64_encode(&bytes) }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Reads the description line from SKILL.md's front matter, when present.
+fn read_skill_description(root: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(root.join("SKILL.md")) else {
+        return String::new();
+    };
+    for line in text.lines().take(30) {
+        if let Some(value) = line.strip_prefix("description:") {
+            return value.trim().to_owned();
+        }
+    }
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5027,5 +5152,28 @@ mod tests {
             blocks[1],
             json!({ "type": "image", "data": expected, "mimeType": "image/png" })
         );
+    }
+
+    #[test]
+    fn a_skill_folder_is_read_into_relative_encoded_files() {
+        let root = std::env::temp_dir().join(format!("pinest-skill-{}", std::process::id()));
+        let nested = root.join("references");
+        std::fs::create_dir_all(&nested).expect("create fixture dirs");
+        std::fs::write(
+            root.join("SKILL.md"),
+            "---\nname: review\ndescription: Review changes\n---\nBody",
+        )
+        .expect("write SKILL.md");
+        std::fs::write(nested.join("notes.txt"), "notes").expect("write notes");
+        let files = collect_definition_files(&root).expect("collect files");
+        assert_eq!(files.len(), 2);
+        let paths: Vec<&str> = files
+            .iter()
+            .filter_map(|file| file["path"].as_str())
+            .collect();
+        assert!(paths.contains(&"SKILL.md"));
+        assert!(paths.contains(&"references/notes.txt"));
+        assert_eq!(read_skill_description(&root), "Review changes");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
