@@ -37,6 +37,13 @@ func NewFactory(config FactoryConfig) *Factory {
 	}
 }
 
+// SetSidecar attaches the running sidecar endpoint. It is called after the
+// node starts the optional sidecar; a missing endpoint means sidecar models
+// are unavailable rather than routed to a direct provider.
+func (f *Factory) SetSidecar(endpoint *SidecarEndpoint) {
+	f.sidecar = endpoint
+}
+
 func (f *Factory) Client(ctx context.Context, reference Reference) (Client, error) {
 	if err := reference.Validate(); err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/minetake01/pi-nest/node-go/internal/agent"
 	"github.com/minetake01/pi-nest/node-go/internal/approval"
@@ -17,6 +18,7 @@ import (
 	"github.com/minetake01/pi-nest/node-go/internal/mcptools"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/project"
+	"github.com/minetake01/pi-nest/node-go/internal/sidecar"
 	"github.com/minetake01/pi-nest/node-go/internal/skills"
 	"github.com/minetake01/pi-nest/node-go/internal/snapshot"
 	"github.com/minetake01/pi-nest/node-go/internal/tools"
@@ -51,11 +53,13 @@ type Runtime struct {
 	toolbox   *tools.Registry
 	projects  *project.Resolver
 
-	mu       sync.Mutex
-	live     map[string]*liveSession
-	nodeCfg  nodeSettings
-	pending  map[string]chan approval.Decision
-	mcpConns []*mcptools.Connection
+	mu             sync.Mutex
+	live           map[string]*liveSession
+	nodeCfg        nodeSettings
+	pending        map[string]chan approval.Decision
+	mcpConns       []*mcptools.Connection
+	sidecar        *sidecar.Manager
+	sidecarProcess *sidecar.Process
 }
 
 func New(cfg config.Config, logger func(string)) *Runtime {
@@ -95,6 +99,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return err
 	}
 	r.factory = model.NewFactory(model.FactoryConfig{Settings: r.settings})
+	r.startSidecar(ctx)
 
 	shellName := tools.ShellNameForOS(r.config.HostOS)
 	shell, err := tools.NewShellTool(shellName)
@@ -147,9 +152,42 @@ func (r *Runtime) Stop() {
 	for _, connection := range r.mcpConns {
 		_ = connection.Close()
 	}
+	if r.sidecarProcess != nil {
+		_ = r.sidecarProcess.Stop()
+	}
 	if r.transport != nil {
 		r.transport.Stop()
 	}
+}
+
+// startSidecar launches CLIProxyAPI only when a version has been installed and
+// recorded. The sidecar stays optional: a missing install or a failed start
+// leaves the node usable for direct API-key models.
+func (r *Runtime) startSidecar(ctx context.Context) {
+	r.sidecar = sidecar.NewManager(filepath.Join(r.config.StateDir, "sidecar"))
+	state, err := r.sidecar.CurrentState()
+	if err != nil {
+		r.logger(fmt.Sprintf("[node] read sidecar state: %v", err))
+		return
+	}
+	if state.Version == "" {
+		return
+	}
+	if !r.sidecar.Installed(state.Version) {
+		r.logger(fmt.Sprintf("[node] sidecar version %s is recorded but not installed", state.Version))
+		return
+	}
+	process, err := r.sidecar.Start(ctx, state.Version)
+	if err != nil {
+		r.logger(fmt.Sprintf("[node] sidecar start failed: %v", err))
+		return
+	}
+	r.sidecarProcess = process
+	r.factory.SetSidecar(&model.SidecarEndpoint{
+		BaseURL: process.BaseURL + "/v1",
+		APIKey:  process.APIKey,
+	})
+	r.logger(fmt.Sprintf("[node] sidecar %s ready on loopback port %d", process.Version, process.Port))
 }
 
 // loadMCPServers connects the Hub-distributed MCP server definitions cached on
@@ -432,6 +470,11 @@ func (r *Runtime) nodeModels() (map[string]any, error) {
 			ID: manual.Model, Name: manual.Name, Capabilities: manual.Capabilities,
 		}, true))
 	}
+	sidecarModels := r.sidecarModelEntries()
+	if len(sidecarModels) > 0 {
+		addProvider("sidecar:cliproxyapi", true, "CLIProxyAPI")
+		models = append(models, sidecarModels...)
+	}
 
 	defaults := map[string]any{"provider": nil, "model": nil, "thinking_level": r.nodeCfg.ThinkingLevel}
 	if r.nodeCfg.DefaultModel != "" {
@@ -498,6 +541,14 @@ func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
 			"group": manual.Provider,
 		})
 	}
+	for _, entry := range r.sidecarModelEntries() {
+		provider, _ := entry["provider"].(string)
+		modelOptions = append(modelOptions, map[string]any{
+			"value": fmt.Sprintf("%s/%v", provider, entry["id"]),
+			"name":  entry["name"],
+			"group": provider,
+		})
+	}
 	thinkingOptions := []map[string]any{
 		{"value": "off", "name": "Off"}, {"value": "minimal", "name": "Minimal"}, {"value": "low", "name": "Low"},
 		{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}, {"value": "xhigh", "name": "XHigh"}, {"value": "max", "name": "Max"},
@@ -514,6 +565,35 @@ func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
 
 func (r *Runtime) commands(session *agent.Session) []skills.Command {
 	return skills.Commands(r.projectSkills(session.Cwd))
+}
+
+// sidecarModelEntries lists models the running CLIProxyAPI exposes. They are
+// always sidecar-backed references so a sidecar outage cannot silently use a
+// direct API key with the same provider name.
+func (r *Runtime) sidecarModelEntries() []map[string]any {
+	if r.sidecarProcess == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	models, err := r.sidecarProcess.ListModels(ctx)
+	if err != nil {
+		r.logger(fmt.Sprintf("[node] list sidecar models: %v", err))
+		return nil
+	}
+	result := make([]map[string]any, 0, len(models))
+	for _, item := range models {
+		provider := item.OwnedBy
+		if provider == "" {
+			provider = "cliproxyapi"
+		}
+		reference := model.Reference{Backend: model.BackendSidecar, Provider: provider, Model: item.ID}
+		result = append(result, r.modelEntry(reference, model.ModelInfo{
+			ID: item.ID, Name: item.ID,
+			Capabilities: model.Capabilities{Tools: true},
+		}, true))
+	}
+	return result
 }
 
 func (r *Runtime) notify(method string, params any) {

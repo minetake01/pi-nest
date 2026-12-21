@@ -31,6 +31,35 @@ type Process struct {
 	Version       string
 }
 
+type Model struct {
+	ID      string `json:"id"`
+	OwnedBy string `json:"owned_by"`
+}
+
+// ListModels asks the running sidecar which subscription models it exposes.
+func (p *Process) ListModels(ctx context.Context) ([]Model, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.BaseURL+"/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+p.APIKey)
+	response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("list sidecar models: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("list sidecar models: HTTP %d", response.StatusCode)
+	}
+	var body struct {
+		Data []Model `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("parse sidecar models: %w", err)
+	}
+	return body.Data, nil
+}
+
 func (p *Process) Stop() error {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return nil
@@ -40,6 +69,36 @@ func (p *Process) Stop() error {
 
 func (m *Manager) StatePath() string {
 	return filepath.Join(m.Root, "state.json")
+}
+
+// CurrentState returns the persisted sidecar state without creating keys. A
+// missing state means the sidecar has never been installed.
+func (m *Manager) CurrentState() (State, error) {
+	raw, err := os.ReadFile(m.StatePath())
+	if os.IsNotExist(err) {
+		return State{}, nil
+	}
+	if err != nil {
+		return State{}, err
+	}
+	var state State
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return State{}, fmt.Errorf("parse sidecar state: %w", err)
+	}
+	return state, nil
+}
+
+func (m *Manager) SaveVersion(version string) error {
+	state, err := m.loadOrCreateState()
+	if err != nil {
+		return err
+	}
+	state.Version = version
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(m.StatePath(), data, 0o600)
 }
 
 func (m *Manager) loadOrCreateState() (State, error) {
