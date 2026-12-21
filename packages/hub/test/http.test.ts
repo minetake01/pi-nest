@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { makeEvent } from "./support/events.js";
 import {
   httpJson,
@@ -772,5 +773,38 @@ describe("HTTP transport", () => {
     expect(regressed.body).toMatchObject({
       error: { code: "cursor_regression" },
     });
+  });
+});
+
+describe("context snapshots", () => {
+  it("stores a digest once, verifies reads and refuses replacement or deletion", async () => {
+    const data = Buffer.from(JSON.stringify({ messages: [{ role: "user", text: "hello" }] }));
+    const digest = createHash("sha256").update(data).digest("hex");
+    const url = `${testHub.baseUrl}/api/snapshots/${digest}`;
+    const auth = { Authorization: "Bearer test-token" };
+    const put = await fetch(url, { method: "PUT", headers: auth, body: data });
+    expect(put.status).toBe(201);
+    expect(await put.json()).toMatchObject({ digest, existed: false });
+
+    const again = await fetch(url, { method: "PUT", headers: auth, body: data });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ digest, existed: true });
+
+    const read = await fetch(url, { headers: auth });
+    expect(read.status).toBe(200);
+    expect(Buffer.from(await read.arrayBuffer())).toEqual(data);
+
+    const mismatch = await fetch(url, { method: "PUT", headers: auth, body: Buffer.from("other") });
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ error: { code: "digest_mismatch" } });
+
+    const remove = await fetch(url, { method: "DELETE", headers: auth });
+    expect(remove.status).toBe(405);
+
+    const blobKey = encodeURIComponent(`snapshots/v1/${digest}`);
+    expect((await fetch(`${testHub.baseUrl}/api/blobs/${blobKey}`, { headers: auth })).status).toBe(403);
+    expect(
+      (await fetch(`${testHub.baseUrl}/api/blobs/${blobKey}`, { method: "PUT", headers: auth, body: "x" })).status,
+    ).toBe(403);
   });
 });

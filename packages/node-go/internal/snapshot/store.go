@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Digest is the lowercase SHA-256 of a snapshot's bytes.
@@ -19,7 +21,8 @@ func (d Digest) String() string { return string(d) }
 // its content hash, so the same bytes are written once and a different value
 // can never replace an existing snapshot.
 type Store struct {
-	root string
+	root     string
+	uploader func(ctx context.Context, digest Digest, data []byte) error
 }
 
 func Open(root string) (*Store, error) {
@@ -44,7 +47,7 @@ func (s *Store) Put(data []byte) (Digest, error) {
 		if err := s.verify(path, digest); err != nil {
 			return "", err
 		}
-		return digest, nil
+		return s.finish(digest, data)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("stat snapshot: %w", err)
 	}
@@ -74,9 +77,27 @@ func (s *Store) Put(data []byte) (Digest, error) {
 			if verifyErr := s.verify(path, digest); verifyErr != nil {
 				return "", verifyErr
 			}
-			return digest, nil
+			return s.finish(digest, data)
 		}
 		return "", fmt.Errorf("publish snapshot: %w", err)
+	}
+	return s.finish(digest, data)
+}
+
+// SetUploader makes Put copy every snapshot to another write-once store (the
+// Hub) after the local copy is verified. A failed upload fails the Put: a
+// snapshot that exists only on this node does not survive the device.
+func (s *Store) SetUploader(uploader func(ctx context.Context, digest Digest, data []byte) error) {
+	s.uploader = uploader
+}
+
+func (s *Store) finish(digest Digest, data []byte) (Digest, error) {
+	if s.uploader != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.uploader(ctx, digest, data); err != nil {
+			return "", fmt.Errorf("upload snapshot %s: %w", digest, err)
+		}
 	}
 	return digest, nil
 }

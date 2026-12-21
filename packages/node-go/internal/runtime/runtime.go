@@ -91,6 +91,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.snapshots.SetUploader(func(ctx context.Context, digest snapshot.Digest, data []byte) error {
+		return r.client.PutSnapshot(ctx, digest.String(), data)
+	})
 	r.sessions, err = agent.OpenSessionStore(filepath.Join(r.config.StateDir, "sessions"))
 	if err != nil {
 		return err

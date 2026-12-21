@@ -1,6 +1,8 @@
 package snapshot
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,6 +33,40 @@ func TestPutIsContentAddressedAndReadable(t *testing.T) {
 	}
 	if !store.Has(first) {
 		t.Fatal("Has returned false")
+	}
+}
+
+func TestPutUploadsEverySnapshotAndFailsWhenUploadFails(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploads := 0
+	var uploaded Digest
+	store.SetUploader(func(_ context.Context, digest Digest, data []byte) error {
+		uploads++
+		uploaded = digest
+		if string(data) != "hello" {
+			t.Fatalf("uploaded = %q", data)
+		}
+		return nil
+	})
+	digest, err := store.Put([]byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uploads != 1 || uploaded != digest {
+		t.Fatalf("uploads = %d, uploaded = %q, digest = %q", uploads, uploaded, digest)
+	}
+	if _, err := store.Put([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if uploads != 2 {
+		t.Fatalf("an existing snapshot was not offered to the uploader again: %d", uploads)
+	}
+	store.SetUploader(func(context.Context, Digest, []byte) error { return errors.New("offline") })
+	if _, err := store.Put([]byte("other")); err == nil {
+		t.Fatal("Put succeeded although the upload failed")
 	}
 }
 

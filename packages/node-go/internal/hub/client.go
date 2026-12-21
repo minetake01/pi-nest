@@ -88,6 +88,20 @@ func (c *Client) PutBlob(ctx context.Context, key string, data []byte, contentTy
 	}, nil
 }
 
+// PutSnapshot uploads a content-addressed context snapshot. The Hub creates a
+// digest only once and accepts a repeated upload of the same bytes.
+func (c *Client) PutSnapshot(ctx context.Context, digest string, data []byte) error {
+	response, err := c.send(ctx, http.MethodPut, "/api/snapshots/"+url.PathEscape(digest), data, "application/json")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return readAPIError(response)
+	}
+	return nil
+}
+
 func (c *Client) FindProjectByAlias(ctx context.Context, alias string) (*Project, error) {
 	response, err := c.send(ctx, http.MethodGet, "/api/projects/resolve?alias="+url.QueryEscape(alias), nil, "")
 	if err != nil {

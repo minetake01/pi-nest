@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import {
   SESSION_STATUSES,
   ValidationError,
@@ -223,6 +224,13 @@ function requireBlobScope(
   key: string,
   write: boolean,
 ): void {
+  if (key.startsWith("snapshots/")) {
+    throw new HttpError(
+      403,
+      "forbidden",
+      "Snapshots are write-once and only available through /api/snapshots",
+    );
+  }
   if (principal.scopes.includes("hub:memory")) {
     if (!key.startsWith("memory/")) {
       throw new HttpError(
@@ -912,6 +920,53 @@ async function route(
     }
     const changes = await readMemoryRunChanges(options.hub, runId);
     sendJson(response, 200, { changes });
+    return;
+  }
+
+  // Context snapshots are content addressed and must never be replaced or
+  // removed: the Hub's general blob store allows both. This route only
+  // creates a digest once and verifies the bytes on every read.
+  const snapshotMatch = /^\/api\/snapshots\/([0-9a-f]{64})$/.exec(url.pathname);
+  if (snapshotMatch !== null) {
+    const digest = snapshotMatch[1]!;
+    const key = "snapshots/v1/" + digest;
+    if (method === "GET") {
+      requireAnyScope(principal, ["hub:read", "hub:write", "hub:node", "hub:ui"]);
+      const object = await options.hub.blobs.get(key);
+      const actual = createHash("sha256").update(object.data).digest("hex");
+      if (actual !== digest) {
+        throw new HttpError(500, "snapshot_corrupt", "Snapshot does not match its digest");
+      }
+      response.statusCode = 200;
+      response.setHeader("Content-Type", "application/json");
+      response.setHeader("Content-Length", object.data.byteLength);
+      response.end(Buffer.from(object.data));
+      return;
+    }
+    if (method === "PUT") {
+      requireAnyScope(principal, ["hub:write", "hub:node"]);
+      const data = await readBody(request, MAX_BLOB_BYTES);
+      if (data.length === 0) {
+        throw new HttpError(400, "invalid_request", "Snapshot body is required");
+      }
+      const actual = createHash("sha256").update(data).digest("hex");
+      if (actual !== digest) {
+        throw new HttpError(400, "digest_mismatch", "Snapshot body does not match its digest");
+      }
+      if ((await options.hub.blobs.head(key)) !== null) {
+        const existing = await options.hub.blobs.get(key);
+        const stored = createHash("sha256").update(existing.data).digest("hex");
+        if (stored !== digest) {
+          throw new HttpError(409, "snapshot_conflict", "A different snapshot already uses this digest");
+        }
+        sendJson(response, 200, { digest, existed: true });
+        return;
+      }
+      await options.hub.blobs.put(key, data, { contentType: "application/json" });
+      sendJson(response, 201, { digest, existed: false });
+      return;
+    }
+    methodNotAllowed(response, ["GET", "PUT"]);
     return;
   }
 

@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,5 +142,28 @@ func TestAPIErrorMessage(t *testing.T) {
 	err := &APIError{Status: 500, Code: "hub_error", Message: "boom"}
 	if !strings.Contains(err.Error(), "hub_error") || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPutSnapshotUsesDigestPathAndSurfacesFailure(t *testing.T) {
+	var gotPath, gotMethod, gotBody string
+	status := http.StatusCreated
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod = r.URL.Path, r.Method
+		data, _ := io.ReadAll(r.Body)
+		gotBody = string(data)
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "token", server.Client())
+	if err := client.PutSnapshot(context.Background(), "abc123", []byte("snapshot")); err != nil {
+		t.Fatalf("PutSnapshot: %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/api/snapshots/abc123" || gotBody != "snapshot" {
+		t.Fatalf("request = %s %s %q", gotMethod, gotPath, gotBody)
+	}
+	status = http.StatusConflict
+	if err := client.PutSnapshot(context.Background(), "abc123", []byte("snapshot")); err == nil {
+		t.Fatal("a Hub conflict was ignored")
 	}
 }
