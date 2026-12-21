@@ -1,9 +1,11 @@
 import { ValidationError } from "@pi-nest/shared";
+import { createHash } from "node:crypto";
 import type { BlobStore } from "../blob/interfaces.js";
 
 export interface DefinitionFile {
   path: string;
   content_base64: string;
+  sha256: string;
 }
 
 export interface SkillDefinition {
@@ -14,6 +16,7 @@ export interface SkillDefinition {
   install_command: string | null;
   files: DefinitionFile[];
   updated_at: string;
+  version: number;
 }
 
 export interface McpServerDefinition {
@@ -25,6 +28,7 @@ export interface McpServerDefinition {
   headers: Record<string, string>;
   files: DefinitionFile[];
   updated_at: string;
+  version: number;
 }
 
 export interface DefinitionsManifest {
@@ -74,7 +78,11 @@ function parseFiles(value: unknown): DefinitionFile[] {
     if (size > MAX_FILE_BYTES) {
       throw new ValidationError(`files[${index}].content_base64`, "file exceeds the 4MB limit");
     }
-    files.push({ path: normalized, content_base64: content });
+    files.push({
+      path: normalized,
+      content_base64: content,
+      sha256: createHash("sha256").update(Buffer.from(content, "base64")).digest("hex"),
+    });
   }
   return files;
 }
@@ -107,6 +115,7 @@ export function parseSkillInput(id: string, value: unknown): SkillDefinition {
     install_command: typeof installCommand === "string" ? installCommand : null,
     files: parseFiles(record["files"]),
     updated_at: new Date().toISOString(),
+    version: 0,
   };
 }
 
@@ -135,6 +144,7 @@ export function parseMcpServerInput(id: string, value: unknown): McpServerDefini
     headers: parseStringMap(record["headers"], "headers"),
     files: parseFiles(record["files"]),
     updated_at: new Date().toISOString(),
+    version: 0,
   };
 }
 
@@ -159,6 +169,15 @@ export class DefinitionsStore {
     if (parsed.version !== 1) {
       return emptyManifest();
     }
+    // Older manifests predate per-file digests and definition versions.
+    for (const definition of [...parsed.skills, ...parsed.mcp_servers]) {
+      definition.version ??= 0;
+      for (const file of definition.files) {
+        file.sha256 ??= createHash("sha256")
+          .update(Buffer.from(file.content_base64, "base64"))
+          .digest("hex");
+      }
+    }
     return parsed;
   }
 
@@ -178,6 +197,8 @@ export class DefinitionsStore {
 
   async upsertSkill(skill: SkillDefinition): Promise<SkillDefinition> {
     return this.mutate(async (manifest) => {
+      const previous = manifest.skills.find((item) => item.id === skill.id);
+      skill.version = (previous?.version ?? 0) + 1;
       manifest.skills = manifest.skills.filter((item) => item.id !== skill.id);
       manifest.skills.push(skill);
       manifest.updated_at = new Date().toISOString();
@@ -199,6 +220,8 @@ export class DefinitionsStore {
 
   async upsertMcpServer(server: McpServerDefinition): Promise<McpServerDefinition> {
     return this.mutate(async (manifest) => {
+      const previous = manifest.mcp_servers.find((item) => item.id === server.id);
+      server.version = (previous?.version ?? 0) + 1;
       manifest.mcp_servers = manifest.mcp_servers.filter((item) => item.id !== server.id);
       manifest.mcp_servers.push(server);
       manifest.updated_at = new Date().toISOString();

@@ -126,3 +126,18 @@ func TestApplyRejectsEscapingFilePaths(t *testing.T) {
 		t.Fatal("file escaped the state directory")
 	}
 }
+
+func TestApplyRejectsFileDigestMismatch(t *testing.T) {
+	stateDir := t.TempDir()
+	manifest := Manifest{Version: 1, Skills: []Skill{{
+		ID: "bad-digest", Name: "bad-digest", Description: "bad", Source: "folder",
+		Files: []File{{Path: "SKILL.md", ContentBase64: base64.StdEncoding.EncodeToString([]byte("body")), SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}},
+	}}}
+	data, _ := json.Marshal(manifest)
+	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "skills", "bad-digest", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatal("a file with a mismatched digest was written")
+	}
+}

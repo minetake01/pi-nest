@@ -96,4 +96,21 @@ describe("Hub-managed definitions", () => {
     });
     expect(response.status).toBe(400);
   });
+
+  it("records file digests and increments the definition version", async () => {
+    hub = await startTestHub();
+    const first = await httpJson(hub.baseUrl, "/api/definitions/skills/review", {
+      method: "PUT",
+      body: skillBody(),
+    });
+    const firstSkill = (first.body as { skill: { version: number; files: Array<{ sha256: string }> } }).skill;
+    expect(firstSkill.version).toBe(1);
+    expect(firstSkill.files[0]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const second = await httpJson(hub.baseUrl, "/api/definitions/skills/review", {
+      method: "PUT",
+      body: skillBody(),
+    });
+    expect((second.body as { skill: { version: number } }).skill.version).toBe(2);
+  });
 });

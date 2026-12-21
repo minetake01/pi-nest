@@ -2,7 +2,9 @@ package definitions
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +21,7 @@ import (
 type File struct {
 	Path          string `json:"path"`
 	ContentBase64 string `json:"content_base64"`
+	SHA256        string `json:"sha256"`
 }
 
 type Skill struct {
@@ -151,6 +154,12 @@ func writeFiles(root string, files []File) error {
 		data, err := base64.StdEncoding.DecodeString(file.ContentBase64)
 		if err != nil {
 			return fmt.Errorf("decode %s: %w", file.Path, err)
+		}
+		if file.SHA256 != "" {
+			sum := sha256.Sum256(data)
+			if !strings.EqualFold(hex.EncodeToString(sum[:]), file.SHA256) {
+				return fmt.Errorf("sha256 mismatch for %s", file.Path)
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
