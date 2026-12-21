@@ -1,6 +1,8 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Badge, Dialog, Dot, Field, Kv, Note, Quote, Section } from "./design/components";
+import { Icon } from "./design/icons";
 
 type SidecarStatus = {
   installed: boolean;
@@ -302,197 +304,319 @@ export default function Settings(props: {
     void loadMemory();
   });
 
+  const sections = [
+    { id: "connection", label: "接続" },
+    { id: "node", label: "ローカルノード" },
+    { id: "sidecar", label: "サイドカー" },
+    { id: "definitions", label: "スキルと MCP" },
+    { id: "memory", label: "メモリ" },
+  ] as const;
+  const title = () => sections.find((item) => item.id === section())!.label;
+
   return (
-    <div class="settings">
-      <div class="settings-head">
-        <strong>設定</strong>
-        <button onClick={() => props.onClose()}>閉じる</button>
-      </div>
-      <div class="settings-tabs">
-        <button class={section() === "connection" ? "tab active" : "tab"} onClick={() => setSection("connection")}>
-          接続
-        </button>
-        <button class={section() === "node" ? "tab active" : "tab"} onClick={() => setSection("node")}>
-          ローカルノード
-        </button>
-        <button class={section() === "sidecar" ? "tab active" : "tab"} onClick={() => setSection("sidecar")}>
-          サイドカー
-        </button>
-        <button class={section() === "definitions" ? "tab active" : "tab"} onClick={() => setSection("definitions")}>
-          スキルとMCP
-        </button>
-        <button class={section() === "memory" ? "tab active" : "tab"} onClick={() => setSection("memory")}>
-          メモリ
-        </button>
-      </div>
-      <div style={{ display: section() === "connection" ? "block" : "none" }}>
-        <div class="settings-body">
-          <p>接続先の Hub と UI トークンを変えて再接続します。</p>
-          <input placeholder="Hub URL" value={connectUrl()} onInput={(e) => setConnectUrl(e.currentTarget.value)} />
-          <input placeholder="UI token" type="password" value={connectToken()} onInput={(e) => setConnectToken(e.currentTarget.value)} />
-          <div class="row">
-            <button onClick={() => props.onConnect(connectUrl(), connectToken())}>再接続</button>
-          </div>
-        </div>
-      </div>
-      <div style={{ display: section() === "node" ? "block" : "none" }}>
-        <div class="settings-body">
-          <p>この PC で Go の実行ノードを起動します。ノードのトークンは Hub の設定で発行したものを入力してください。</p>
-          <Show when={nodeError()}><div class="error">{nodeError()}</div></Show>
-          <Show when={nodeStatus()}>
-            <div class="notice">
-              状態: {nodeStatus()!.message}
-              {nodeStatus()!.pid ? ` (pid ${nodeStatus()!.pid})` : ""}
-            </div>
-          </Show>
-          <input placeholder="ノードトークン" type="password" value={nodeToken()} onInput={(e) => setNodeToken(e.currentTarget.value)} />
-          <input
-            placeholder="ノード ID"
-            value={nodeIdInput()}
-            onInput={(e) => {
-              setNodeIdInput(e.currentTarget.value);
-              localStorage.setItem("pinest.nodeId", e.currentTarget.value);
-            }}
-          />
-          <input
-            placeholder="状態ディレクトリ（省略可）"
-            value={nodeStateDir()}
-            onInput={(e) => {
-              setNodeStateDir(e.currentTarget.value);
-              localStorage.setItem("pinest.nodeStateDir", e.currentTarget.value);
-            }}
-          />
-          <label>
-            承認モード:
-            <select
-              value={approvalMode()}
-              onChange={(e) => {
-                setApprovalMode(e.currentTarget.value);
-                localStorage.setItem("pinest.approvalMode", e.currentTarget.value);
-              }}
-            >
-              <option value="auto_safe">auto_safe</option>
-              <option value="supervised">supervised</option>
-              <option value="allow_all">allow_all</option>
-            </select>
-          </label>
-          <div class="row">
-            <button onClick={() => void startLocalNode()}>起動</button>
-            <button onClick={() => void stopLocalNode()}>停止</button>
-            <button onClick={() => void refreshLocalNode()}>状態を確認</button>
-          </div>
-        </div>
-      </div>
-      <div style={{ display: section() === "sidecar" ? "block" : "none" }}>
-        <div class="settings-body">
-          <p>CLIProxyAPI はサブスクリプションのモデルを使うための任意のサイドカーです。ノードがインストール・起動・更新と認証情報の管理を行います。</p>
-          <Show when={sidecarError()}><div class="error">{sidecarError()}</div></Show>
-          <Show when={sidecarNotice()}><div class="notice">{sidecarNotice()}</div></Show>
-          <Show when={status()}>
-            <table class="kv">
-              <tbody>
-                <tr><th>バージョン</th><td>{status()!.version || "未インストール"}</td></tr>
-                <tr><th>状態</th><td>{status()!.running ? "稼働中" : "停止"}</td></tr>
-                <tr><th>最新</th><td>{status()!.latest || "不明"}{status()!.update_available ? "（更新あり）" : ""}</td></tr>
-              </tbody>
-            </table>
-          </Show>
-          <div class="row">
-            <button disabled={busy()} onClick={() => void refreshSidecar()}>更新を確認</button>
-            <button disabled={busy() || !!status()?.installed} onClick={() => void runSidecar("nodes.sidecar_install", "インストールしました")}>インストール</button>
-            <button disabled={busy() || !status()?.update_available} onClick={() => void runSidecar("nodes.sidecar_update", "更新しました")}>更新を適用</button>
-          </div>
-          <h4>サブスクリプション</h4>
-          <Show when={!oauthUrl()}>
-            <button disabled={busy()} onClick={() => void startOAuth()}>Codex でログイン</button>
-          </Show>
-          <Show when={oauthUrl()}>
-            <div class="oauth-url">{oauthUrl()}</div>
-            <div class="row">
-              <button onClick={() => void invoke("open_url", { url: oauthUrl() })}>ブラウザで開く</button>
-              <button onClick={() => void pollOAuth()}>状態を確認</button>
-              <button onClick={() => void cancelOAuth()}>キャンセル</button>
-            </div>
-            <input placeholder="ブラウザで遷移した先の URL" value={redirect()} onInput={(e) => setRedirect(e.currentTarget.value)} />
-            <button onClick={() => void submitRedirect()}>この URL を送る</button>
-          </Show>
-          <Show when={oauthMessage()}><div class="notice">{oauthMessage()}</div></Show>
-        </div>
-      </div>
-      <div style={{ display: section() === "definitions" ? "block" : "none" }}>
-        <div class="settings-body">
-          <p>Hub に保存したスキルと MCP サーバーの定義は、すべてのノードに配布されます。</p>
-          <Show when={defError()}><div class="error">{defError()}</div></Show>
-          <Show when={defNotice()}><div class="notice">{defNotice()}</div></Show>
-          <div class="row">
-            <button onClick={() => void loadDefinitions()}>一覧を更新</button>
-            <button onClick={() => void uploadSkillFolder()}>フォルダからスキルを追加</button>
-          </div>
-          <h4>スキル</h4>
-          <For each={skills()}>
-            {(skill) => (
-              <div class="definition-row">
-                <span>{skill.name} — {skill.description}</span>
-                <span class="dim">v{skill.version} / {skill.source} / ファイル{skill.files}</span>
-                <button onClick={() => void deleteDefinition("skills", skill.id)}>削除</button>
-              </div>
+    <Dialog title="設定" onClose={() => props.onClose()}>
+      <div class="settings-body">
+        <nav class="settings-nav" role="tablist">
+          <For each={sections}>
+            {(item) => (
+              <button
+                class={`settings-nav-row row-btn${section() === item.id ? " on" : ""}`}
+                role="tab"
+                aria-selected={section() === item.id ? "true" : "false"}
+                onClick={() => setSection(item.id)}
+              >
+                {item.label}
+              </button>
             )}
           </For>
-          <h4>MCP サーバー</h4>
-          <For each={mcps()}>
-            {(server) => (
-              <div class="definition-row">
-                <span>{server.name} — {server.url || server.command.join(" ")}</span>
-                <span class="dim">v{server.version} / ファイル{server.files}</span>
-                <button onClick={() => void deleteDefinition("mcp-servers", server.id)}>削除</button>
+        </nav>
+        <div class="settings-page">
+          <div class="settings-content">
+            <div class="settings-title">{title()}</div>
+            <Show when={section() === "connection"}>
+              <p class="lead">接続先の Hub と UI トークンを変えて再接続します。</p>
+              <Field label="Hub URL">
+                <input class="input" value={connectUrl()} onInput={(e) => setConnectUrl(e.currentTarget.value)} />
+              </Field>
+              <Field label="UI トークン">
+                <input class="input" type="password" value={connectToken()} onInput={(e) => setConnectToken(e.currentTarget.value)} />
+              </Field>
+              <div class="actions">
+                <button class="btn primary" onClick={() => props.onConnect(connectUrl(), connectToken())}>
+                  再接続
+                </button>
               </div>
-            )}
-          </For>
-          <h4>定義を追加・置き換え</h4>
-          <input placeholder="ID（英数字の短い名前）" value={defId()} onInput={(e) => setDefId(e.currentTarget.value)} />
-          <textarea placeholder="定義の JSON を貼り付け" value={defJson()} onInput={(e) => setDefJson(e.currentTarget.value)} />
-          <div class="row">
-            <button onClick={() => void saveDefinition("skills")}>スキルとして保存</button>
-            <button onClick={() => void saveDefinition("mcp-servers")}>MCP として保存</button>
-          </div>
-        </div>
-      </div>
-      <div style={{ display: section() === "memory" ? "block" : "none" }}>
-        <div class="settings-body">
-          <p>Hub が保持する記憶と Memory Runner の実行記録です。</p>
-          <Show when={memoryError()}><div class="error">{memoryError()}</div></Show>
-          <div class="row"><button onClick={() => void loadMemory()}>読み直す</button></div>
-          <For each={memoryScopes()}>
-            {(scope: any) => (
-              <div>
-                <h4>
-                  {scope.scope} <span class="dim">版 {scope.revision} / パッチ {scope.applied_patches}</span>
-                </h4>
-                <For each={scope.units ?? []}>
-                  {(unit: any) => (
-                    <div class="definition-row">
-                      <span>{unit.content}</span>
-                      <span class="dim">{unit.id}</span>
+            </Show>
+            <Show when={section() === "node"}>
+              <p class="lead">この PC で Go の実行ノードを起動します。ノードのトークンは Hub の設定で発行したものを入力してください。</p>
+              <Show when={nodeStatus()}>
+                <Kv
+                  keyWidth={128}
+                  rows={[
+                    {
+                      key: "状態",
+                      value: (
+                        <span class="inline">
+                          <Dot tone={nodeStatus()!.running ? "ok" : undefined} />
+                          {nodeStatus()!.message}
+                          {nodeStatus()!.pid ? ` (pid ${nodeStatus()!.pid})` : ""}
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+              </Show>
+              <Field label="ノードトークン">
+                <input class="input" type="password" value={nodeToken()} onInput={(e) => setNodeToken(e.currentTarget.value)} />
+              </Field>
+              <Field label="ノード ID">
+                <input
+                  class="input"
+                  value={nodeIdInput()}
+                  onInput={(e) => {
+                    setNodeIdInput(e.currentTarget.value);
+                    localStorage.setItem("pinest.nodeId", e.currentTarget.value);
+                  }}
+                />
+              </Field>
+              <Field label="状態ディレクトリ" hint="空なら既定の場所を使います">
+                <input
+                  class="input"
+                  value={nodeStateDir()}
+                  onInput={(e) => {
+                    setNodeStateDir(e.currentTarget.value);
+                    localStorage.setItem("pinest.nodeStateDir", e.currentTarget.value);
+                  }}
+                />
+              </Field>
+              <Field label="承認モード">
+                <select
+                  class="select"
+                  value={approvalMode()}
+                  onChange={(e) => {
+                    setApprovalMode(e.currentTarget.value);
+                    localStorage.setItem("pinest.approvalMode", e.currentTarget.value);
+                  }}
+                >
+                  <option value="auto_safe">安全なものは自動で許可（auto_safe）</option>
+                  <option value="supervised">すべて確認する（supervised）</option>
+                  <option value="allow_all">すべて許可（allow_all）</option>
+                </select>
+              </Field>
+              <Show when={nodeError()}>
+                <Note tone="error">{nodeError()}</Note>
+              </Show>
+              <div class="actions">
+                <button class="btn ghost muted" onClick={() => void refreshLocalNode()}>
+                  状態を確認
+                </button>
+                <button class="btn danger" onClick={() => void stopLocalNode()}>
+                  停止
+                </button>
+                <button class="btn primary" onClick={() => void startLocalNode()}>
+                  起動
+                </button>
+              </div>
+            </Show>
+            <Show when={section() === "sidecar"}>
+              <p class="lead">CLIProxyAPI はサブスクリプションのモデルを使うための任意のサイドカーです。ノードがインストール・起動・更新と認証情報の管理を行います。</p>
+              <Show when={status()}>
+                <Kv
+                  keyWidth={128}
+                  rows={[
+                    { key: "バージョン", value: status()!.version || "未インストール" },
+                    {
+                      key: "状態",
+                      value: status()!.running ? <Badge tone="ok">稼働中</Badge> : <Badge>停止</Badge>,
+                    },
+                    {
+                      key: "最新",
+                      value: (
+                        <span class="inline">
+                          {status()!.latest || "不明"}
+                          <Show when={status()!.update_available}>
+                            <Badge tone="active">更新あり</Badge>
+                          </Show>
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+              </Show>
+              <div class="actions start">
+                <button class="btn" disabled={busy()} onClick={() => void refreshSidecar()}>
+                  更新を確認
+                </button>
+                <button class="btn" disabled={busy() || !!status()?.installed} onClick={() => void runSidecar("nodes.sidecar_install", "インストールしました")}>
+                  インストール
+                </button>
+                <button class="btn" disabled={busy() || !status()?.update_available} onClick={() => void runSidecar("nodes.sidecar_update", "更新しました")}>
+                  更新を適用
+                </button>
+              </div>
+              <Show when={sidecarError()}>
+                <Note tone="error">{sidecarError()}</Note>
+              </Show>
+              <Show when={sidecarNotice()}>
+                <Note tone="ok">{sidecarNotice()}</Note>
+              </Show>
+              <Section label="サブスクリプション" />
+              <Show
+                when={oauthUrl()}
+                fallback={
+                  <div class="actions start">
+                    <button class="btn" disabled={busy()} onClick={() => void startOAuth()}>
+                      Codex でログイン
+                    </button>
+                  </div>
+                }
+              >
+                <Quote source="ブラウザで開いて認証を完了してください">
+                  <span class="mono">{oauthUrl()}</span>
+                </Quote>
+                <div class="actions start">
+                  <button class="btn" onClick={() => void invoke("open_url", { url: oauthUrl() })}>
+                    ブラウザで開く
+                  </button>
+                  <button class="btn ghost muted" onClick={() => void pollOAuth()}>
+                    状態を確認
+                  </button>
+                  <button class="btn ghost muted" onClick={() => void cancelOAuth()}>
+                    キャンセル
+                  </button>
+                </div>
+                <Field label="遷移先の URL">
+                  <input class="input" value={redirect()} onInput={(e) => setRedirect(e.currentTarget.value)} />
+                </Field>
+                <div class="actions">
+                  <button class="btn primary" disabled={!redirect().trim()} onClick={() => void submitRedirect()}>
+                    この URL を送る
+                  </button>
+                </div>
+              </Show>
+              <Show when={oauthMessage()}>
+                <Note>{oauthMessage()}</Note>
+              </Show>
+            </Show>
+            <Show when={section() === "definitions"}>
+              <p class="lead">Hub に保存したスキルと MCP サーバーの定義は、すべてのノードに配布されます。</p>
+              <div class="actions start">
+                <button class="btn" onClick={() => void uploadSkillFolder()}>
+                  <Icon name="folder" size={13} />
+                  フォルダからスキルを追加
+                </button>
+                <button class="btn ghost muted" onClick={() => void loadDefinitions()}>
+                  一覧を更新
+                </button>
+              </div>
+              <Show when={defError()}>
+                <Note tone="error">{defError()}</Note>
+              </Show>
+              <Show when={defNotice()}>
+                <Note tone="ok">{defNotice()}</Note>
+              </Show>
+              <Section label="スキル" count={skills().length} />
+              <div class="list">
+                <For each={skills()} fallback={<div class="list-empty dim">ありません</div>}>
+                  {(skill) => (
+                    <div class="list-row">
+                      <div class="list-main">
+                        <span class="list-name">{skill.name}</span>
+                        <span class="list-desc">{skill.description}</span>
+                      </div>
+                      <span class="dim">
+                        v{skill.version} · {skill.source} · ファイル {skill.files}
+                      </span>
+                      <button class="btn sm ghost danger" onClick={() => void deleteDefinition("skills", skill.id)}>
+                        削除
+                      </button>
                     </div>
                   )}
                 </For>
-                <Show when={(scope.units ?? []).length === 0}>
-                  <div class="dim">記憶はありません</div>
-                </Show>
               </div>
-            )}
-          </For>
-          <h4>Memory Runner の実行</h4>
-          <For each={memoryRuns()}>
-            {(run: any) => (
-              <div class="definition-row">
-                <span>{run.run_id}</span>
-                <span class="dim">{run.status} / {run.event_count} 件</span>
+              <Section label="MCP サーバー" count={mcps().length} />
+              <div class="list">
+                <For each={mcps()} fallback={<div class="list-empty dim">ありません</div>}>
+                  {(server) => (
+                    <div class="list-row">
+                      <div class="list-main">
+                        <span class="list-name">{server.name}</span>
+                        <span class="list-desc mono">{server.url || server.command.join(" ")}</span>
+                      </div>
+                      <span class="dim">
+                        v{server.version} · ファイル {server.files}
+                      </span>
+                      <button class="btn sm ghost danger" onClick={() => void deleteDefinition("mcp-servers", server.id)}>
+                        削除
+                      </button>
+                    </div>
+                  )}
+                </For>
               </div>
-            )}
-          </For>
+              <Section label="定義を追加・置き換え" />
+              <Field label="ID" hint="英数字の短い名前">
+                <input class="input" value={defId()} onInput={(e) => setDefId(e.currentTarget.value)} />
+              </Field>
+              <Field label="定義の JSON">
+                <textarea class="textarea" value={defJson()} onInput={(e) => setDefJson(e.currentTarget.value)} />
+              </Field>
+              <div class="actions">
+                <button class="btn" disabled={!defId().trim()} onClick={() => void saveDefinition("mcp-servers")}>
+                  MCP として保存
+                </button>
+                <button class="btn" disabled={!defId().trim()} onClick={() => void saveDefinition("skills")}>
+                  スキルとして保存
+                </button>
+              </div>
+            </Show>
+            <Show when={section() === "memory"}>
+              <p class="lead">Hub が保持する記憶と Memory Runner の実行記録です。</p>
+              <div class="actions start">
+                <button class="btn ghost muted" onClick={() => void loadMemory()}>
+                  読み直す
+                </button>
+              </div>
+              <Show when={memoryError()}>
+                <Note tone="error">{memoryError()}</Note>
+              </Show>
+              <For each={memoryScopes()}>
+                {(scope: any) => (
+                  <>
+                    <div class="section">
+                      <span>{scope.scope}</span>
+                      <span class="count">
+                        版 {scope.revision} · パッチ {scope.applied_patches}
+                      </span>
+                    </div>
+                    <div class="list">
+                      <For each={scope.units ?? []} fallback={<div class="list-empty dim">記憶はありません</div>}>
+                        {(unit: any) => (
+                          <div class="list-row">
+                            <span class="list-desc base">{unit.content}</span>
+                            <span class="dim mono">{unit.id}</span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </>
+                )}
+              </For>
+              <Section label="Memory Runner の実行" count={memoryRuns().length} />
+              <div class="list">
+                <For each={memoryRuns()} fallback={<div class="list-empty dim">ありません</div>}>
+                  {(run: any) => (
+                    <div class="list-row">
+                      <span class="list-desc mono base">{run.run_id}</span>
+                      <Badge tone={run.status === "failed" ? "error" : run.status === "completed" ? "ok" : "plain"}>{run.status}</Badge>
+                      <span class="dim">{run.event_count} 件</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

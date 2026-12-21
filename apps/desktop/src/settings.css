@@ -1,0 +1,144 @@
+/* Settings: the sections at the left, the chosen one at the right, 440 tall. */
+
+.settings-body {
+  display: flex;
+  height: var(--dialog-body);
+  min-height: 0;
+  flex-shrink: 1;
+  border-top: var(--hairline) solid var(--border-base);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: var(--s1);
+  width: var(--dialog-nav);
+  padding: var(--s3) var(--s2);
+  background: var(--bg-deep);
+  border-right: var(--hairline) solid var(--border-base);
+}
+
+.settings-nav-row {
+  display: flex;
+  align-items: center;
+  height: var(--row);
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  font: var(--ui);
+  letter-spacing: var(--tracking-ui);
+  color: var(--text-muted);
+}
+
+.settings-nav-row:hover {
+  background: var(--hover);
+}
+
+.settings-nav-row.on {
+  background: var(--pressed);
+  color: var(--text-base);
+}
+
+.settings-page {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+/* The padding belongs to the scrolled content, so the end keeps its 16. */
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s5);
+}
+
+.settings-title {
+  font: var(--ui-medium);
+}
+
+.settings-content .lead {
+  margin: 0;
+  font: var(--small);
+  line-height: var(--kv-line);
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+
+.settings-content .section {
+  padding: 0;
+  margin-bottom: calc(-1 * var(--s3));
+}
+
+.settings-content .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+.settings-content .actions.start {
+  justify-content: flex-start;
+}
+
+.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+/* A list of records: hairline rules between 28pt-or-taller rows. */
+.list {
+  display: flex;
+  flex-direction: column;
+  border: var(--hairline) solid var(--border-base);
+  border-radius: var(--r2);
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--row);
+  padding: var(--s2) var(--s3);
+}
+
+.list-row + .list-row {
+  border-top: var(--hairline) solid var(--border-muted);
+}
+
+.list-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.list-name {
+  font: var(--ui-medium);
+}
+
+.list-desc {
+  flex: 1;
+  min-width: 0;
+  font: var(--small);
+  line-height: 16px;
+  letter-spacing: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.list-desc.mono {
+  font: var(--mono);
+}
+
+.list-desc.base {
+  color: var(--text-base);
+}
+
+.list-row > .dim {
+  flex: none;
+}
+
+.list-empty {
+  padding: var(--s3);
+}

@@ -37,6 +37,28 @@ Stopping the local node also stops the sidecar it started: on Windows the
 app ends the process tree, because a plain kill would leave the sidecar
 running.
 
+## Design
+
+The screens follow the design the Rune GUI was drawn from, and
+`src/design/` holds it:
+
+- `tokens.css` — the palette (the drawings' #141414 page, #1b1b1b /
+  #232323 layers, #2c2c2c rules, #e6e6e6 / #a3a3a3 / #6f6f6f ink, #4c8dff
+  accent, the warning / danger / success / monitor roles), OpenCode's type
+  scale (Inter 13/20 for the UI, 11/12 small, IBM Plex Mono 12/18, with
+  Noto Sans JP for Japanese), the 2/4/8/12/16/24 spacing ladder, and the
+  fixed metrics: 28pt rows, 26pt event rows, a 44pt title bar, a 30pt tab
+  strip, a 272pt sidebar, a 760pt reading column and a 760×440 settings
+  dialog with a 180pt section list.
+- `components.tsx` / `components.css` — badges, chips, section labels,
+  key/value grids, quotes, dots, the spinner, buttons, the search field,
+  the title bar, tabs, banners, form rows and the dialog.
+- `icons.tsx` — the design's marks as SVG paths that take the text colour.
+
+The fonts are bundled under `src/assets/fonts/` with their licences
+(Inter and Noto Sans JP: OFL; IBM Plex Mono: OFL). A view takes its
+colours and sizes from the tokens rather than writing its own.
+
 ## Boundaries
 
 - The token never enters a URL query; the Rust side attaches it to the

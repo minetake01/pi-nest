@@ -1,0 +1,576 @@
+/* The pieces every screen shares. Each class is one component in components.tsx. */
+
+.icon {
+  flex: none;
+  display: block;
+}
+
+.icon.spin {
+  color: var(--text-accent);
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Buttons: 28 tall, 11 in, the theme's neutral fill with its 0.5pt ring. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  height: var(--control);
+  padding: 0 11px;
+  border: none;
+  border-radius: var(--r2);
+  font: var(--ui-medium);
+  letter-spacing: var(--tracking-ui);
+  white-space: nowrap;
+  color: var(--text-base);
+  background: var(--button-neutral);
+  box-shadow: var(--shadow-button);
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.btn:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn:focus-visible,
+.icon-btn:focus-visible,
+.chip:focus-visible,
+.tab:focus-visible,
+.row-btn:focus-visible {
+  outline: 1px solid var(--border-focus);
+  outline-offset: -1px;
+}
+
+.btn.sm {
+  height: var(--control-sm);
+  padding: 0 9px;
+  border-radius: 4px;
+  font: var(--small-medium);
+  letter-spacing: 0;
+}
+
+.btn.danger {
+  color: var(--danger-fg);
+}
+
+.btn.warning {
+  color: var(--warning-fg);
+}
+
+.btn.primary {
+  color: var(--text-contrast);
+  background: var(--accent);
+  box-shadow: none;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, white);
+}
+
+.btn.outline {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-muted);
+}
+
+.btn.ghost {
+  background: transparent;
+  box-shadow: none;
+}
+
+.btn.ghost.muted {
+  color: var(--text-muted);
+  font: var(--ui);
+}
+
+/* A square button around one icon: drawn small, pressed as 24. */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r1);
+  color: var(--text-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-base);
+}
+
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The fill carries the meaning, the text the fact. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: var(--badge);
+  padding: 0 6px;
+  border-radius: var(--r1);
+  font: var(--small);
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: var(--text-muted);
+  background: var(--layer-03);
+}
+
+.badge.sm {
+  height: var(--badge-sm);
+  padding: 0 var(--s2);
+}
+
+.badge.active {
+  color: var(--active-ink);
+  background: var(--active-fill);
+}
+
+.badge.warn {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+}
+
+.badge.error {
+  color: var(--failure-ink);
+  background: var(--failure-fill);
+}
+
+.badge.ok {
+  color: var(--success-fg);
+  background: var(--success-bg);
+}
+
+.badge.monitor {
+  color: var(--monitor-ink);
+  background: var(--monitor-fill);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: var(--chip);
+  padding: 0 var(--s3);
+  border: none;
+  border-radius: var(--r-pill);
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-muted);
+  background: var(--layer-03);
+  cursor: pointer;
+}
+
+.chip.tall {
+  height: var(--chip-tall);
+}
+
+.chip.on {
+  color: var(--chip-on-ink);
+  background: var(--chip-on-fill);
+}
+
+.dot {
+  flex: none;
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.dot.ok {
+  background: var(--success-fg);
+}
+
+.dot.warn {
+  background: var(--warning-fg);
+}
+
+.dot.error {
+  background: var(--danger-fg);
+}
+
+/* What a run of rows is, and how many. */
+.section {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: var(--sec);
+  padding: 0 var(--s4);
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-faint);
+}
+
+.section.warn {
+  color: var(--warning-fg);
+}
+
+.section .count {
+  color: var(--text-muted);
+}
+
+/* A key/value grid on the body's 20pt line; a long value wraps under itself. */
+.kv {
+  display: grid;
+  grid-template-columns: var(--kv-key-width, var(--kv-key)) minmax(0, 1fr);
+  column-gap: var(--s3);
+  font: var(--small);
+  line-height: var(--kv-line);
+  letter-spacing: 0;
+}
+
+.kv > dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+}
+
+.kv > dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-base);
+}
+
+.kv > dd.mono {
+  font: var(--mono);
+  line-height: var(--kv-line);
+}
+
+/* A quoted statement; the left rail says who spoke. */
+.quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin-bottom: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-left: 2px solid var(--quote-tint, var(--border-strong));
+  border-radius: var(--r1);
+  background: var(--quote-fill, var(--layer-01));
+  font: var(--small);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.quote .source {
+  color: var(--text-accent);
+}
+
+/* The design's search field: one hairline box, the lens, then the field. */
+.search {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 26px;
+  padding: 0 var(--s3);
+  border: var(--hairline) solid var(--border-base);
+  border-radius: var(--r1);
+  color: var(--text-faint);
+}
+
+.search:focus-within {
+  border-color: var(--border-focus);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: var(--ui);
+  letter-spacing: var(--tracking-ui);
+  color: var(--text-base);
+}
+
+.search input::placeholder {
+  color: var(--text-faint);
+}
+
+/* Text fields: the theme's input, a layer-01 box with a hairline. */
+.input,
+.textarea,
+.select {
+  width: 100%;
+  min-width: 0;
+  height: var(--control);
+  padding: 0 var(--s3);
+  border: var(--hairline) solid var(--border-base);
+  border-radius: var(--r2);
+  outline: none;
+  background: var(--layer-01);
+  font: var(--ui);
+  letter-spacing: var(--tracking-ui);
+  color: var(--text-base);
+}
+
+.textarea {
+  height: auto;
+  min-height: 96px;
+  padding: 6px var(--s3);
+  resize: vertical;
+  font: var(--mono);
+}
+
+.select {
+  appearance: none;
+  padding-right: 24px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6.4L8 9.9L11.5 6.4' fill='none' stroke='%236f6f6f' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  background-size: 12px;
+  cursor: pointer;
+}
+
+.select option {
+  background: var(--layer-03);
+}
+
+.input:focus,
+.textarea:focus,
+.select:focus {
+  border-color: var(--border-focus);
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--text-faint);
+}
+
+/* The screen's title bar: title, what describes it, actions at the far right. */
+.title-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--s3);
+  height: var(--head);
+  padding: 0 var(--s5);
+  background: var(--bg-base);
+  border-bottom: var(--hairline) solid var(--border-base);
+}
+
+.title-bar .title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--ui-medium);
+}
+
+.title-bar .describe {
+  flex: none;
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-faint);
+}
+
+.title-bar .actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-left: auto;
+}
+
+/* Tabs: plain text on the strip's hairline, the selected one with a 2pt rule. */
+.tab-strip {
+  display: flex;
+  flex: none;
+  gap: var(--s5);
+  height: var(--tabs);
+  padding: 0 var(--s5);
+  background: var(--bg-base);
+  border-bottom: var(--hairline) solid var(--border-base);
+}
+
+.tab {
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tab > span {
+  padding-bottom: var(--s2);
+  border-bottom: 2px solid transparent;
+}
+
+.tab.on {
+  color: var(--text-base);
+}
+
+.tab.on > span {
+  border-bottom-color: var(--text-accent);
+}
+
+/* One message for the whole screen, with the thing to do about it. */
+.banner {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--s3);
+  min-height: 30px;
+  padding: var(--s2) var(--s5);
+  font: var(--small);
+  line-height: var(--kv-line);
+  letter-spacing: 0;
+}
+
+.banner > .message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.banner.error {
+  color: var(--failure-text);
+  background: var(--guard-fill);
+}
+
+.banner.warn {
+  color: var(--warning-fg);
+  background: var(--warning-bg);
+}
+
+.banner.ok {
+  color: var(--success-fg);
+  background: var(--success-bg);
+}
+
+.banner.plain {
+  color: var(--text-muted);
+  background: var(--layer-01);
+}
+
+/* A labelled control in a form: a 128pt key column on a 28pt line. */
+.field {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  min-height: var(--row);
+}
+
+.field > .key {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: var(--field-key);
+  height: var(--row);
+  overflow: hidden;
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.field > .control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  flex: 1;
+  min-width: 0;
+}
+
+.field .hint {
+  font: var(--small);
+  line-height: 16px;
+  letter-spacing: 0;
+  color: var(--text-faint);
+}
+
+/* A small note under a form or a box: what went wrong, or what happened. */
+.note {
+  font: var(--small);
+  line-height: var(--kv-line);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+
+.note.error {
+  color: var(--danger-fg);
+}
+
+.note.ok {
+  color: var(--success-fg);
+}
+
+.dim {
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-faint);
+}
+
+.mono {
+  font: var(--mono);
+}
+
+/* A dialog over the window: a scrim, then an overlay-elevated card. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--s6);
+  background: var(--scrim);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--dialog), 100%);
+  max-height: 100%;
+  border-radius: 10px;
+  background: var(--layer-01);
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
+}
+
+.dialog > header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--head);
+  padding: 0 var(--s3) 0 var(--s5);
+  font: var(--ui-medium);
+}
+
+.dialog > header > .icon-btn {
+  margin-left: auto;
+}

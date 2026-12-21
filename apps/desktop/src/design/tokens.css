@@ -1,0 +1,194 @@
+/*
+ * The design the screens are drawn from: the drawings' palette laid over
+ * OpenCode's dark theme, its type scale, and its fixed metrics. A view takes
+ * every colour, height and width from here instead of inventing one.
+ */
+
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/InterVariable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../assets/fonts/IBMPlexMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../assets/fonts/IBMPlexMono-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Noto Sans JP";
+  src: url("../assets/fonts/NotoSansJP-VariableFont_wght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: block;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --page: #141414;
+  --bg-base: #141414;
+  --bg-deep: #101010;
+  --layer-01: #1b1b1b;
+  --layer-02: #1b1b1b;
+  --layer-03: #232323;
+  --layer-04: #2a2a2a;
+  --hover: #232323;
+  --pressed: #222a38;
+  --scrim: #00000099;
+
+  /* Rules */
+  --border-muted: #262626;
+  --border-base: #2c2c2c;
+  --border-strong: #3a3a3a;
+  --border-focus: #4c8dff;
+
+  /* Ink */
+  --text-base: #e6e6e6;
+  --text-muted: #a3a3a3;
+  --text-faint: #6f6f6f;
+  --text-accent: #4c8dff;
+  --text-contrast: #ffffff;
+  --accent: #4c8dff;
+
+  /* States: fill, ink, rule */
+  --success-bg: #183222;
+  --success-fg: #4fbf6a;
+  --success-border: #2b6b3f;
+  --warning-bg: #211c12;
+  --warning-fg: #e5a03a;
+  --warning-border: #4d3a17;
+  --danger-bg: #211616;
+  --danger-fg: #e5534b;
+  --danger-border: #5a2622;
+
+  /* Roles the theme has no word for */
+  --monitor: #a07ee8;
+  --monitor-ink: #c3a9f5;
+  --monitor-fill: #2a2140;
+  --failure-ink: #ff8a83;
+  --failure-fill: #3a1a18;
+  --failure-text: #ff9d96;
+  --guard-fill: #1e1414;
+  --active-fill: #1c2c4a;
+  --active-ink: #9cc0ff;
+  --chip-on-fill: #2a3550;
+  --chip-on-ink: #cfe0ff;
+  --button-neutral: #ffffff0f;
+
+  /* Elevation */
+  --shadow-button: 0 -0.5px 0 0 #ffffff1a, 0 0 0 0.5px #ffffff33, 0 1px 2px 0 #00000066;
+  --shadow-floating: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 4px 8px 0 #0000004d,
+    0 8px 16px 0 #0000004d;
+  --shadow-overlay: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 8px 16px 0 #0000004d,
+    0 16px 32px 0 #0000004d;
+
+  /* Type: size / line, Inter first and Noto Sans JP for Japanese */
+  --font-sans: "Inter", "Noto Sans JP", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans JP", ui-monospace, monospace;
+  --ui: 440 13px/20px var(--font-sans);
+  --ui-medium: 530 13px/20px var(--font-sans);
+  --small: 440 11px/12px var(--font-sans);
+  --small-medium: 530 11px/12px var(--font-sans);
+  --body: 400 14px/21px var(--font-sans);
+  --text-xsmall: 400 12px/18px var(--font-sans);
+  --mono: 400 12px/18px var(--font-mono);
+  --tracking-ui: -0.04px;
+
+  /* Spacing ladder */
+  --s1: 2px;
+  --s2: 4px;
+  --s3: 8px;
+  --s4: 12px;
+  --s5: 16px;
+  --s6: 24px;
+
+  /* Radii */
+  --r1: 3px;
+  --r2: 6px;
+  --r-pill: 10px;
+
+  /* Heights */
+  --hairline: 1px;
+  --dot: 7px;
+  --row: 28px;
+  --th: 24px;
+  --kv-line: 20px;
+  --sub-indent: 28px;
+  --sec: 26px;
+  --brand: 44px;
+  --chip: 20px;
+  --chip-tall: 22px;
+  --foot: 30px;
+  --head: 44px;
+  --tabs: 30px;
+  --health: 34px;
+  --turn: 30px;
+  --event: 26px;
+  --fold: 24px;
+  --badge: 18px;
+  --badge-sm: 16px;
+  --control: 28px;
+  --control-sm: 24px;
+
+  /* Measures */
+  --sidebar: 272px;
+  --chat: 760px;
+  --chat-min: 520px;
+  --who: 64px;
+  --kv-key: 88px;
+  --kv-key-ops: 96px;
+  --dialog: 760px;
+  --dialog-body: 440px;
+  --dialog-nav: 180px;
+  --field-key: 128px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--page);
+  color: var(--text-base);
+  font: var(--ui);
+  letter-spacing: var(--tracking-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  height: 100%;
+}
+
+::selection {
+  background: var(--pressed);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--layer-04);
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}

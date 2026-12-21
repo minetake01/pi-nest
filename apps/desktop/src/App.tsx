@@ -1,7 +1,10 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Settings from "./Settings";
+import Transcript, { type CanonicalEvent, usageLine } from "./Transcript";
+import { Badge, Banner, Dot, Field, Note, SearchField, Section, Spinner, StatusBadge, TitleBar, relativeTime } from "./design/components";
+import { Icon } from "./design/icons";
 
 type NodeSummary = {
   node_id: string;
@@ -15,15 +18,7 @@ type SessionSummary = {
   node_id: string;
   title?: string | null;
   status?: string;
-};
-
-type CanonicalEvent = {
-  event_id: string;
-  session_id: string;
-  ts: string;
-  actor: string;
-  kind: string;
-  payload: Record<string, any>;
+  updated_at?: string;
 };
 
 type PermissionRequest = {
@@ -273,133 +268,231 @@ export default function App() {
     })();
   });
 
-  function summary(event: CanonicalEvent): string {
-    switch (event.kind) {
-      case "tool_call":
-        return `${event.payload.name ?? "tool"} ${JSON.stringify(event.payload.input ?? {}).slice(0, 200)}`;
-      case "tool_result":
-        return `${event.payload.name ?? "tool"} → ${String(event.payload.text ?? "").slice(0, 400)}`;
-      case "permission":
-        return `${event.payload.tool_name ?? "tool"}: ${event.payload.decision ?? ""} (${event.payload.decided_by ?? ""})`;
-      case "turn_usage":
-        return `usage ${event.payload.total_tokens ?? 0} tokens`;
-      case "session_monitor_note":
-        return `${event.payload.content ?? ""}\n(${event.payload.phase ?? ""} / ${event.payload.model ?? ""})`;
-      case "compaction":
-        return String(event.payload.summary ?? "");
-      case "session_meta":
-        return `${event.payload.cwd ?? ""} ${event.payload.model ?? ""}`.trim();
-      case "thought":
-        return event.payload.text ?? "";
-      default:
-        return event.payload.text ?? "";
-    }
-  }
+  const [query, setQuery] = createSignal("");
+  const [now, setNow] = createSignal(Date.now());
+  onSettled(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  });
+
+  const selectedSession = () => sessions().find((item) => item.session_id === selected());
+  const titleOf = (session: SessionSummary) => session.title || session.session_id;
+
+  /** 要対応, 実行中, then 最近: what needs a person first. */
+  const inbox = createMemo(() => {
+    const needle = query().trim().toLowerCase();
+    const matching = sessions()
+      .filter((session) => !needle || titleOf(session).toLowerCase().includes(needle))
+      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
+    return [
+      { label: "要対応", warn: true, rows: matching.filter((s) => s.status === "awaiting_approval") },
+      { label: "実行中", warn: false, rows: matching.filter((s) => s.status === "active") },
+      { label: "最近", warn: false, rows: matching.filter((s) => s.status !== "active" && s.status !== "awaiting_approval") },
+    ].filter((group) => group.rows.length > 0);
+  });
+
+  const onlineNodes = () => nodes().filter((node) => node.online !== false);
+  const nodeSummary = () => {
+    const up = onlineNodes().length;
+    const all = nodes().length;
+    if (all === 0) return "ノードなし";
+    if (up === all) return onlineNodes().map((node) => node.name ?? node.node_id).join(", ");
+    return `オンライン ${up}/${all}`;
+  };
 
   return (
     <div class="app">
-      <header class="topbar">
-        <strong>PiNest</strong>
-        <Show when={!connected()}>
-          <input placeholder="Hub URL" value={hubUrl()} onInput={(e) => setHubUrl(e.currentTarget.value)} />
-          <input placeholder="UI token" type="password" value={token()} onInput={(e) => setToken(e.currentTarget.value)} />
-          <button disabled={busy()} onClick={() => void connect()}>
-            接続
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-name">PiNest</span>
+          <button class="btn" disabled={!connected()} onClick={() => void createSession()}>
+            ＋ 新規
           </button>
-        </Show>
-        <Show when={connected()}>
-          <span class="status">接続中 · {nodes().length} ノード</span>
-          <button onClick={() => setShowSettings(true)}>設定</button>
-          <button onClick={() => void refreshLists()}>更新</button>
-        </Show>
-      </header>
-      <Show when={error()}>
-        <div class="error">{error()}</div>
-      </Show>
-      <div class="body">
-        <aside class="sidebar">
-          <button class="new" onClick={() => void createSession()}>
-            + 新規セッション
-          </button>
-          <For each={sessions()}>
-            {(session) => (
-              <button
-                class={selected() === session.session_id ? "session active" : "session"}
-                onClick={() => void selectSession(session.session_id)}
-              >
-                <span class="session-title">{session.title ?? session.session_id}</span>
-                <span class="session-status">{session.status ?? ""}</span>
-              </button>
+        </div>
+        <div class="sidebar-search">
+          <SearchField value={query()} placeholder="セッションを検索" onInput={setQuery} />
+        </div>
+        <div class="inbox">
+          <For each={inbox()}>
+            {(group) => (
+              <>
+                <Section label={group.label} count={group.rows.length} warn={group.warn} />
+                <For each={group.rows}>
+                  {(session) => (
+                    <button
+                      class={`session-row row-btn${selected() === session.session_id ? " selected" : ""}`}
+                      onClick={() => void selectSession(session.session_id)}
+                    >
+                      <Show when={session.status === "awaiting_approval" || session.status === "active"}>
+                        <span class="mark">
+                          <Show when={session.status === "awaiting_approval"} fallback={<Spinner />}>
+                            <Dot tone="warn" />
+                          </Show>
+                        </span>
+                      </Show>
+                      <span class="session-title">{titleOf(session)}</span>
+                      <span class="time">{relativeTime(session.updated_at, now())}</span>
+                    </button>
+                  )}
+                </For>
+              </>
             )}
           </For>
-        </aside>
-        <main class="chat">
-          <Show when={selected()} fallback={<div class="placeholder">セッションを選択してください</div>}>
-            <div class="transcript">
-              <For each={events()}>
-                {(event) => (
-                  <div class={`event ${event.kind} ${event.actor}`}>
-                    <Show when={event.kind === "user_message" || event.kind === "assistant_message"}>
-                      <div class="bubble">{event.payload.text}</div>
-                    </Show>
-                    <Show when={event.kind !== "user_message" && event.kind !== "assistant_message"}>
-                      <div class="meta">{event.kind}</div>
-                      <pre class="event-text">{summary(event)}</pre>
-                    </Show>
-                  </div>
-                )}
-              </For>
-              <Show when={streaming()}>
-                <div class="event assistant_message agent">
-                  <div class="bubble">{streaming()}</div>
+          <Show when={connected() && sessions().length === 0}>
+            <div class="inbox-empty dim">セッションはまだありません</div>
+          </Show>
+        </div>
+        <footer class="sidebar-foot">
+          <Dot tone={connected() ? "ok" : "warn"} />
+          <span class="muted">{connected() ? "接続中" : busy() ? "接続しています" : "未接続"}</span>
+          <span class="faint">·</span>
+          <span class="foot-nodes">
+            <Dot tone={onlineNodes().length > 0 ? "ok" : undefined} />
+            <span class="muted">{nodeSummary()}</span>
+          </span>
+          <button class="icon-btn" aria-label="一覧を更新" disabled={!connected()} onClick={() => void refreshLists()}>
+            <Icon name="refresh" size={12} />
+          </button>
+          <button class="icon-btn" aria-label="設定" disabled={!connected()} onClick={() => setShowSettings(true)}>
+            <Icon name="gear" size={12} />
+          </button>
+        </footer>
+      </aside>
+      <main class="main">
+        <Show
+          when={connected()}
+          fallback={
+            <div class="connect">
+              <div class="connect-card">
+                <div class="connect-title">Hub に接続</div>
+                <Field label="Hub URL">
+                  <input class="input" value={hubUrl()} onInput={(e) => setHubUrl(e.currentTarget.value)} />
+                </Field>
+                <Field label="UI トークン" hint="hub:ui スコープのトークン">
+                  <input class="input" type="password" value={token()} onInput={(e) => setToken(e.currentTarget.value)} />
+                </Field>
+                <Show when={error()}>
+                  <Note tone="error">{error()}</Note>
+                </Show>
+                <div class="connect-actions">
+                  <button class="btn primary" disabled={busy()} onClick={() => void connect()}>
+                    接続
+                  </button>
                 </div>
-              </Show>
+              </div>
             </div>
+          }
+        >
+          <TitleBar
+            title={selectedSession() ? titleOf(selectedSession()!) : "新規セッション"}
+            describe={
+              <Show when={selectedSession()}>
+                <StatusBadge status={selectedSession()!.status} />
+                <span class="describe">{selectedSession()!.node_id}</span>
+              </Show>
+            }
+          />
+          <Show when={error()}>
+            <Banner
+              tone="error"
+              action={
+                <button class="btn sm ghost" onClick={() => setError("")}>
+                  閉じる
+                </button>
+              }
+            >
+              {error()}
+            </Banner>
+          </Show>
+          <div class="scroll">
+            <Show
+              when={selected()}
+              fallback={<div class="empty-hint">最初の指示を送ると新しいセッションが始まります</div>}
+            >
+              <Transcript events={events()} streaming={streaming()} />
+            </Show>
+          </div>
+          <div class="lane composer-lane">
             <Show when={permission()}>
-              <div class="permission">
-                <strong>承認が必要です: {permission()!.tool_name}</strong>
-                <div>{permission()!.title}</div>
-                <pre>{permission()!.command}</pre>
-                <button onClick={() => void respond("allow_once")}>許可</button>
-                <button onClick={() => void respond("reject_once")}>拒否</button>
+              <div class="approval">
+                <div class="approval-head">
+                  <Badge tone="warn">承認待ち</Badge>
+                  <span class="mono">{permission()!.tool_name}</span>
+                </div>
+                <Show when={permission()!.title}>
+                  <div>{permission()!.title}</div>
+                </Show>
+                <Show when={permission()!.command}>
+                  <pre class="approval-command">{permission()!.command}</pre>
+                </Show>
+                <div class="approval-actions">
+                  <button class="btn primary sm" onClick={() => void respond("allow_once")}>
+                    許可
+                  </button>
+                  <button class="btn danger sm" onClick={() => void respond("reject_once")}>
+                    拒否
+                  </button>
+                </div>
               </div>
             </Show>
             <div class="composer">
-              <Show when={models().length > 0}>
-                <select
-                  value={currentModel()}
-                  onChange={(e) => void changeModel(e.currentTarget.value)}
-                >
-                  <For each={models()}>
-                    {(item) => (
-                      <option value={`${item.provider}/${item.id}`}>
-                        {item.name ?? item.id} ({item.provider})
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </Show>
               <textarea
-                placeholder="指示を入力…"
+                class="composer-input"
+                rows={2}
+                placeholder={running() ? "実行中です。追加の指示は介入として送られます" : "指示を入力…"}
                 value={input()}
                 onInput={(e) => setInput(e.currentTarget.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
                     e.preventDefault();
                     void send();
                   }
                 }}
               />
-              <Show when={running()}>
-                <button onClick={() => void cancelTurn()}>停止</button>
-              </Show>
-              <button disabled={sending() || !input().trim()} onClick={() => void send()}>
-                {running() ? "差し込み" : "送信"}
-              </button>
+              <div class="composer-bar">
+                <Show when={models().length > 0}>
+                  <select
+                    class="model-picker"
+                    disabled={running()}
+                    value={currentModel()}
+                    onChange={(e) => void changeModel(e.currentTarget.value)}
+                  >
+                    <For each={models()}>
+                      {(item) => <option value={`${item.provider}/${item.id}`}>{item.name ?? item.id}</option>}
+                    </For>
+                  </select>
+                </Show>
+                <span class="spacer" />
+                <Show
+                  when={running()}
+                  fallback={
+                    <button
+                      class="send"
+                      aria-label="送信"
+                      disabled={sending() || !input().trim()}
+                      onClick={() => void send()}
+                    >
+                      <Icon name="arrow-up" size={14} />
+                    </button>
+                  }
+                >
+                  <button class="btn danger sm" onClick={() => void cancelTurn()}>
+                    停止
+                  </button>
+                  <button class="send" aria-label="介入として送る" disabled={sending() || !input().trim()} onClick={() => void send()}>
+                    <Icon name="arrow-up" size={14} />
+                  </button>
+                </Show>
+              </div>
             </div>
-          </Show>
-        </main>
-      </div>
+            <Show when={selected()}>
+              <div class="under">
+                <For each={usageLine(events())}>{(fact) => <span>{fact}</span>}</For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </main>
       <Show when={showSettings()}>
         <Settings
           nodeId={nodeId()}
