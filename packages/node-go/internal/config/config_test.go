@@ -130,4 +130,21 @@ func TestSessionMonitorConfiguration(t *testing.T) {
 	if _, err := LoadFrom(func(key string) string { return badType[key] }); err == nil {
 		t.Fatal("accepted an unknown monitor type")
 	}
+	legacy := map[string]string{
+		"PI_NEST_HUB_TOKEN": "token", "PI_NEST_NODE_ID": "node-1",
+		"PI_NEST_SESSION_MONITOR_TYPE": "llm",
+		"PI_NEST_SESSION_MONITOR_MODEL": "monitor-model",
+		"PI_NEST_SESSION_MONITOR_BASE_URL": "https://monitor.example.test/v1",
+		"PI_NEST_SESSION_MONITOR_API_KEY": "secret",
+	}
+	legacyConfig, err := LoadFrom(func(key string) string { return legacy[key] })
+	if err != nil {
+		t.Fatalf("legacy monitor env: %v", err)
+	}
+	if legacyConfig.SessionMonitorModel != "direct:session-monitor/monitor-model" {
+		t.Fatalf("legacy monitor model = %q", legacyConfig.SessionMonitorModel)
+	}
+	if legacyConfig.SessionMonitorBaseURL != "https://monitor.example.test/v1" || legacyConfig.SessionMonitorAPIKey != "secret" {
+		t.Fatalf("legacy monitor credential = %+v", legacyConfig)
+	}
 }

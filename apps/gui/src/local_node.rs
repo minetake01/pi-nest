@@ -146,8 +146,7 @@ impl Drop for LocalNodeHandle {
 
 pub struct NodeConfig {
     pub repo_root: PathBuf,
-    pub script: PathBuf,
-    pub node_bin: String,
+    pub program: PathBuf,
     pub hub_url: String,
     pub token: String,
     pub node_id: String,
@@ -177,26 +176,11 @@ impl NodeConfig {
                 "node token (tokens.node / PI_NEST_NODE_TOKEN) がありません".to_owned()
             })?;
         let repo_root = repo_root(startup.repo_root.as_deref());
-        let script = repo_root
-            .join("packages")
-            .join("node")
-            .join("dist")
-            .join("main.js");
-        if !script.is_file() {
-            return Err(format!(
-                "PiNest node が見つかりません: {} (pnpm build が必要です)",
-                script.display()
-            ));
-        }
+        let program = node_program(&repo_root, startup.node_bin.as_deref())?;
         let session_monitor = session_monitor_env(startup)?;
         Ok(Self {
             repo_root,
-            script,
-            node_bin: startup
-                .node_bin
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "node".to_owned()),
+            program,
             hub_url: endpoints.http_base.clone(),
             token,
             node_id: node_id(startup.node_id.as_deref()),
@@ -448,14 +432,13 @@ fn supervise(
 
 fn spawn(config: &NodeConfig) -> Result<Child, String> {
     let log = open_log(&config.log_path);
-    let mut command = Command::new(&config.node_bin);
+    let mut command = Command::new(&config.program);
     // Session Monitor values come only from this GUI's settings. A value in
     // the launching shell must not make a disabled monitor look enabled.
     for key in SESSION_MONITOR_ENV_KEYS {
         command.env_remove(key);
     }
     command
-        .arg(&config.script)
         .current_dir(&config.repo_root)
         .envs(config.env())
         .stdin(Stdio::null());
@@ -561,28 +544,44 @@ pub fn log_path() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("pinest-gui").join("pi-node.log"))
 }
 
-/// The node binary and script the auth commands run against. The same
-/// resolution as the supervised node, so the credential lands in the dir the
-/// running node reads.
-fn auth_command(startup: &StartupConfig) -> Result<(PathBuf, PathBuf), String> {
+/// The node binary the auth commands run against. The same resolution as the
+/// supervised node, so the credential lands in the settings the running node
+/// reads.
+fn auth_command(startup: &StartupConfig) -> Result<PathBuf, String> {
     let repo_root = repo_root(startup.repo_root.as_deref());
-    let script = repo_root
+    node_program(&repo_root, startup.node_bin.as_deref())
+}
+
+/// The Go execution node built by `pnpm build:node`, unless a caller names
+/// another node executable explicitly.
+fn node_program(repo_root: &Path, configured: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(value) = configured.map(str::trim).filter(|value| !value.is_empty()) {
+        let program = PathBuf::from(value);
+        if !program.is_file() {
+            return Err(format!(
+                "PiNest node が見つかりません: {}",
+                program.display()
+            ));
+        }
+        return Ok(program);
+    }
+    let name = if cfg!(windows) {
+        "pi-nest-node.exe"
+    } else {
+        "pi-nest-node"
+    };
+    let program = repo_root
         .join("packages")
-        .join("node")
-        .join("dist")
-        .join("main.js");
-    if !script.is_file() {
+        .join("node-go")
+        .join("bin")
+        .join(name);
+    if !program.is_file() {
         return Err(format!(
-            "PiNest node が見つかりません: {} (pnpm build が必要です)",
-            script.display()
+            "PiNest node が見つかりません: {} (pnpm build:node が必要です)",
+            program.display()
         ));
     }
-    let node_bin = startup
-        .node_bin
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "node".to_owned());
-    Ok((PathBuf::from(node_bin), script))
+    Ok(program)
 }
 
 impl crate::config::StartupConfig {
@@ -609,11 +608,10 @@ fn auth_env(startup: &crate::config::StartupConfig) -> Vec<(String, String)> {
  */
 pub fn run_auth_set(provider: &str, key: &str) -> Result<(), String> {
     let startup = startup_snapshot();
-    let (node_bin, script) = auth_command(&startup)?;
+    let program = auth_command(&startup)?;
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(&node_bin)
-        .arg(&script)
+    let mut child = Command::new(&program)
         .arg("auth")
         .arg("set")
         .arg(provider)
@@ -641,10 +639,9 @@ pub fn run_auth_set(provider: &str, key: &str) -> Result<(), String> {
 /// Runs `pi-nest-node auth remove <provider>`.
 pub fn run_auth_remove(provider: &str) -> Result<(), String> {
     let startup = startup_snapshot();
-    let (node_bin, script) = auth_command(&startup)?;
+    let program = auth_command(&startup)?;
     use std::process::{Command, Stdio};
-    let output = Command::new(&node_bin)
-        .arg(&script)
+    let output = Command::new(&program)
         .arg("auth")
         .arg("remove")
         .arg(provider)
@@ -769,8 +766,7 @@ mod tests {
     fn test_node() -> NodeConfig {
         NodeConfig {
             repo_root: PathBuf::from("C:/repo"),
-            script: PathBuf::from("C:/repo/packages/node/dist/main.js"),
-            node_bin: "node".to_owned(),
+            program: PathBuf::from("C:/repo/packages/node-go/bin/pi-nest-node.exe"),
             hub_url: "http://127.0.0.1:8080".to_owned(),
             token: "node-token".to_owned(),
             node_id: "gui-test".to_owned(),

@@ -35,6 +35,8 @@ type Config struct {
 	SessionMonitorType     string
 	SessionMonitorModel    string
 	SessionMonitorInterval time.Duration
+	SessionMonitorBaseURL  string
+	SessionMonitorAPIKey   string
 }
 
 func Load() (Config, error) {
@@ -92,12 +94,26 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	}
 	monitorType := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_TYPE"))
 	monitorModel := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_MODEL"))
+	monitorBaseURL := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_BASE_URL"))
+	monitorAPIKey := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_API_KEY"))
 	if monitorType != "" {
 		if monitorType != "llm" && monitorType != "decision" {
 			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_TYPE must be llm or decision, got %q", monitorType)
 		}
 		if monitorModel == "" {
 			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_MODEL is required when PI_NEST_SESSION_MONITOR_TYPE is set")
+		}
+		if !strings.Contains(monitorModel, ":") {
+			// The existing GUI supplies a base URL, a model name, and a key
+			// instead of a model reference. Route that through the same model
+			// layer as a dedicated OpenAI-compatible provider.
+			if monitorBaseURL == "" || monitorAPIKey == "" {
+				return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_MODEL must be a backend:provider/model reference, or PI_NEST_SESSION_MONITOR_BASE_URL and PI_NEST_SESSION_MONITOR_API_KEY must be set")
+			}
+			monitorModel = "direct:session-monitor/" + monitorModel
+		} else {
+			monitorBaseURL = ""
+			monitorAPIKey = ""
 		}
 	}
 	monitorInterval := 30 * time.Second
@@ -119,6 +135,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		ModelSettingsPath:  modelSettingsPath,
 		ModelsDevURL:       modelsDevURL,
 		SessionMonitorType: monitorType, SessionMonitorModel: monitorModel, SessionMonitorInterval: monitorInterval,
+		SessionMonitorBaseURL: monitorBaseURL, SessionMonitorAPIKey: monitorAPIKey,
 	}, nil
 }
 

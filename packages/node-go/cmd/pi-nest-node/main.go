@@ -8,11 +8,15 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/minetake01/pi-nest/node-go/internal/authcli"
 	"github.com/minetake01/pi-nest/node-go/internal/config"
 	"github.com/minetake01/pi-nest/node-go/internal/runtime"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "auth" {
+		os.Exit(authcli.Run(os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "sidecar" {
 		if err := runSidecarCLI(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

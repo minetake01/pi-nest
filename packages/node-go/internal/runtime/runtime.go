@@ -99,6 +99,14 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if r.config.SessionMonitorBaseURL != "" {
+		if r.settings.Providers == nil {
+			r.settings.Providers = map[string]model.ProviderCredential{}
+		}
+		r.settings.Providers["session-monitor"] = model.ProviderCredential{
+			APIKey: r.config.SessionMonitorAPIKey, BaseURL: r.config.SessionMonitorBaseURL,
+		}
+	}
 	catalog, catalogErr := model.LoadCatalogWithCache(ctx, filepath.Join(r.config.StateDir, "models.dev.json"), r.config.ModelsDevURL, nil)
 	if catalogErr != nil {
 		r.logger(fmt.Sprintf("[node] models.dev catalog unavailable: %v", catalogErr))
