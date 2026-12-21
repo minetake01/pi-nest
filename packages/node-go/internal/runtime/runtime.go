@@ -14,6 +14,7 @@ import (
 	"github.com/minetake01/pi-nest/node-go/internal/config"
 	"github.com/minetake01/pi-nest/node-go/internal/hub"
 	"github.com/minetake01/pi-nest/node-go/internal/identity"
+	"github.com/minetake01/pi-nest/node-go/internal/mcptools"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/project"
 	"github.com/minetake01/pi-nest/node-go/internal/skills"
@@ -50,10 +51,11 @@ type Runtime struct {
 	toolbox   *tools.Registry
 	projects  *project.Resolver
 
-	mu      sync.Mutex
-	live    map[string]*liveSession
-	nodeCfg nodeSettings
-	pending map[string]chan approval.Decision
+	mu       sync.Mutex
+	live     map[string]*liveSession
+	nodeCfg  nodeSettings
+	pending  map[string]chan approval.Decision
+	mcpConns []*mcptools.Connection
 }
 
 func New(cfg config.Config, logger func(string)) *Runtime {
@@ -104,6 +106,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.loadNodeSettings(); err != nil {
 		return err
 	}
+	r.loadMCPServers(ctx)
 
 	wsURL, err := r.config.WebSocketURL()
 	if err != nil {
@@ -141,8 +144,48 @@ func (r *Runtime) Stop() {
 		live.mu.Unlock()
 	}
 	r.mu.Unlock()
+	for _, connection := range r.mcpConns {
+		_ = connection.Close()
+	}
 	if r.transport != nil {
 		r.transport.Stop()
+	}
+}
+
+// loadMCPServers connects the Hub-distributed MCP server definitions cached on
+// this node. A server that fails to start is logged and skipped; it must not
+// take the whole node down.
+func (r *Runtime) loadMCPServers(ctx context.Context) {
+	path := filepath.Join(r.config.StateDir, "mcp-servers.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			r.logger(fmt.Sprintf("[node] read MCP server definitions: %v", err))
+		}
+		return
+	}
+	var servers []mcptools.ServerConfig
+	if err := json.Unmarshal(raw, &servers); err != nil {
+		r.logger(fmt.Sprintf("[node] parse MCP server definitions: %v", err))
+		return
+	}
+	for _, server := range servers {
+		connection, err := mcptools.Connect(ctx, server, nil)
+		if err != nil {
+			r.logger(fmt.Sprintf("[node] MCP server %s unavailable: %v", server.Server, err))
+			continue
+		}
+		adapters, err := connection.ToolAdapters(ctx)
+		if err != nil {
+			r.logger(fmt.Sprintf("[node] MCP server %s tools unavailable: %v", server.Server, err))
+			_ = connection.Close()
+			continue
+		}
+		for _, adapter := range adapters {
+			r.toolbox.Register(adapter)
+		}
+		r.mcpConns = append(r.mcpConns, connection)
+		r.logger(fmt.Sprintf("[node] MCP server %s: %d tools", server.Server, len(adapters)))
 	}
 }
 

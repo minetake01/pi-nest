@@ -35,6 +35,7 @@ type ApprovalCandidate interface {
 }
 
 type Registry struct {
+	mu    sync.RWMutex
 	tools map[string]Tool
 	order []string
 }
@@ -49,6 +50,8 @@ func NewRegistry(tools ...Tool) *Registry {
 }
 
 func (r *Registry) Definitions() []model.ToolDefinition {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	definitions := make([]model.ToolDefinition, 0, len(r.order))
 	for _, name := range r.order {
 		definitions = append(definitions, r.tools[name].Definition())
@@ -57,12 +60,36 @@ func (r *Registry) Definitions() []model.ToolDefinition {
 }
 
 func (r *Registry) Get(name string) (Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	tool, ok := r.tools[name]
 	return tool, ok
 }
 
+// Register adds or replaces a tool. Hub-distributed MCP tools arrive after the
+// node has started, so the registry has to be safe to extend at runtime.
+func (r *Registry) Register(tool Tool) {
+	if tool == nil || tool.Name() == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.tools[tool.Name()]; !exists {
+		r.order = append(r.order, tool.Name())
+	}
+	r.tools[tool.Name()] = tool
+}
+
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.order...)
+}
+
 func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Environment) (Result, error) {
+	r.mu.RLock()
 	tool, ok := r.tools[call.Name]
+	r.mu.RUnlock()
 	if !ok {
 		return Result{Text: fmt.Sprintf("Unknown tool: %s", call.Name), IsError: true}, nil
 	}
