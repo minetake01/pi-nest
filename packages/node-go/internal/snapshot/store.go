@@ -1,0 +1,131 @@
+package snapshot
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Digest is the lowercase SHA-256 of a snapshot's bytes.
+type Digest string
+
+func (d Digest) String() string { return string(d) }
+
+// Store is a content-addressed, write-once snapshot store. A snapshot's key is
+// its content hash, so the same bytes are written once and a different value
+// can never replace an existing snapshot.
+type Store struct {
+	root string
+}
+
+func Open(root string) (*Store, error) {
+	if strings.TrimSpace(root) == "" {
+		return nil, fmt.Errorf("snapshot root is required")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, fmt.Errorf("create snapshot root: %w", err)
+	}
+	return &Store{root: root}, nil
+}
+
+func (s *Store) Put(data []byte) (Digest, error) {
+	sum := sha256.Sum256(data)
+	digest := Digest(hex.EncodeToString(sum[:]))
+	path := s.path(digest)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("create snapshot directory: %w", err)
+	}
+
+	if _, err := os.Stat(path); err == nil {
+		if err := s.verify(path, digest); err != nil {
+			return "", err
+		}
+		return digest, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("stat snapshot: %w", err)
+	}
+
+	temp, err := os.CreateTemp(filepath.Dir(path), ".snapshot-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create snapshot temporary file: %w", err)
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return "", fmt.Errorf("set snapshot permissions: %w", err)
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return "", fmt.Errorf("write snapshot: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return "", fmt.Errorf("close snapshot: %w", err)
+	}
+
+	// A hard link publishes the complete temp file only if the digest path does
+	// not exist. Unlike rename, it cannot replace an existing snapshot.
+	if err := os.Link(tempPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if verifyErr := s.verify(path, digest); verifyErr != nil {
+				return "", verifyErr
+			}
+			return digest, nil
+		}
+		return "", fmt.Errorf("publish snapshot: %w", err)
+	}
+	return digest, nil
+}
+
+func (s *Store) Get(digest Digest) ([]byte, error) {
+	if !validDigest(digest) {
+		return nil, fmt.Errorf("invalid snapshot digest %q", digest)
+	}
+	path := s.path(digest)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read snapshot %s: %w", digest, err)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != string(digest) {
+		return nil, fmt.Errorf("snapshot %s failed hash verification", digest)
+	}
+	return data, nil
+}
+
+func (s *Store) Has(digest Digest) bool {
+	if !validDigest(digest) {
+		return false
+	}
+	_, err := os.Stat(s.path(digest))
+	return err == nil
+}
+
+func (s *Store) verify(path string, digest Digest) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read existing snapshot %s: %w", digest, err)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != string(digest) {
+		return fmt.Errorf("existing snapshot %s is corrupt", digest)
+	}
+	return nil
+}
+
+func (s *Store) path(digest Digest) string {
+	value := string(digest)
+	return filepath.Join(s.root, value[:2], value)
+}
+
+func validDigest(digest Digest) bool {
+	if len(digest) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(string(digest))
+	return err == nil && strings.ToLower(string(digest)) == string(digest)
+}
