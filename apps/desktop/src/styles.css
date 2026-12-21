@@ -189,3 +189,81 @@ button:disabled {
   min-height: 60px;
   resize: vertical;
 }
+
+.composer select {
+  max-width: 260px;
+}
+
+.settings {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 24px;
+  overflow-y: auto;
+  background: rgba(10, 11, 14, 0.96);
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-tabs,
+.row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tab.active {
+  background: #2b3140;
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 900px;
+}
+
+.kv {
+  border-collapse: collapse;
+}
+
+.kv th {
+  padding: 2px 12px 2px 0;
+  color: #8b93a5;
+  font-weight: normal;
+  text-align: left;
+}
+
+.oauth-url {
+  font-family: "IBM Plex Mono", Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.notice {
+  color: #9bd49b;
+}
+
+.definition-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.definition-row span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dim {
+  color: #7c8598;
+  font-size: 12px;
+}

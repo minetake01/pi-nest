@@ -195,10 +195,74 @@ async fn http_get(state: State<'_, HubState>, path: String) -> Result<Value, Str
     .map_err(|error| error.to_string())?
 }
 
+/// Authenticated JSON write for the Hub's management endpoints (definitions).
+#[tauri::command]
+async fn http_json(
+    state: State<'_, HubState>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let base = state.hub_url.lock().unwrap().clone();
+    let token = state.token.lock().unwrap().clone();
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    tauri::async_runtime::spawn_blocking(move || {
+        let authorization = format!("Bearer {token}");
+        let mut response = match method.as_str() {
+            "PUT" => ureq::put(&url)
+                .header("Authorization", &authorization)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .send(body.unwrap_or_else(|| json!({})).to_string())
+                .map_err(|error| error.to_string())?,
+            "DELETE" => ureq::delete(&url)
+                .header("Authorization", &authorization)
+                .header("Accept", "application/json")
+                .call()
+                .map_err(|error| error.to_string())?,
+            other => return Err(format!("unsupported HTTP method {other}")),
+        };
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| error.to_string())?;
+        if !(200..300).contains(&status) {
+            return Err(format!(
+                "HTTP {status}: {}",
+                text.chars().take(300).collect::<String>()
+            ));
+        }
+        if text.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str::<Value>(&text).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Opens an authorization URL in the system browser. The URL only carries the
+/// OAuth start parameters; the management key stays in the node.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("cmd")
+        .args(["/c", "start", "", &url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(&url).spawn();
+    spawned.map(|_| ()).map_err(|error| error.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(HubState::new())
-        .invoke_handler(tauri::generate_handler![connect, rpc, http_get])
+        .invoke_handler(tauri::generate_handler![
+            connect, rpc, http_get, http_json, open_url
+        ])
         .run(tauri::generate_context!())
         .expect("error while running PiNest desktop");
 }

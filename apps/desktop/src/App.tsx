@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import Settings from "./Settings";
 
 type NodeSummary = {
   node_id: string;
@@ -33,6 +34,12 @@ type PermissionRequest = {
   command?: string;
 };
 
+type ModelInfo = {
+  provider: string;
+  id: string;
+  name?: string;
+};
+
 export default function App() {
   const [hubUrl, setHubUrl] = createSignal(localStorage.getItem("pinest.hubUrl") ?? "http://127.0.0.1:8080");
   const [token, setToken] = createSignal(localStorage.getItem("pinest.token") ?? "");
@@ -47,6 +54,11 @@ export default function App() {
   const [permission, setPermission] = createSignal<PermissionRequest | null>(null);
   const [streaming, setStreaming] = createSignal("");
   const [sending, setSending] = createSignal(false);
+  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [currentModel, setCurrentModel] = createSignal("");
+  const [showSettings, setShowSettings] = createSignal(false);
+
+  const nodeId = () => nodes()[0]?.node_id ?? "";
 
   async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     return (await invoke("rpc", { method, params })) as T;
@@ -59,6 +71,35 @@ export default function App() {
     setSessions(sessionResult.sessions ?? []);
   }
 
+  async function loadModels(node: string) {
+    if (!node) return;
+    try {
+      const result = await call<any>("nodes.models", { node_id: node });
+      setModels(result.models ?? []);
+      const defaults = result.defaults;
+      if (!currentModel() && defaults?.provider && defaults?.model) {
+        setCurrentModel(`${defaults.provider}/${defaults.model}`);
+      }
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
+  async function changeModel(value: string) {
+    setCurrentModel(value);
+    const sessionId = selected();
+    if (!sessionId) return;
+    try {
+      await call("sessions.set_config", {
+        session_id: sessionId,
+        config_id: "model",
+        value,
+      });
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
   async function connect() {
     setBusy(true);
     setError("");
@@ -69,6 +110,7 @@ export default function App() {
       await call("hub.hello");
       setConnected(true);
       await refreshLists();
+      await loadModels(nodeId());
     } catch (cause) {
       setError(String(cause));
       setConnected(false);
@@ -87,6 +129,8 @@ export default function App() {
       });
       setEvents(result.events ?? []);
       await call("sessions.subscribe", { session_id: sessionId });
+      const session = sessions().find((item) => item.session_id === sessionId);
+      if (session) await loadModels(session.node_id);
     } catch (cause) {
       setError(String(cause));
     }
@@ -99,7 +143,10 @@ export default function App() {
       return;
     }
     try {
-      const created = await call<{ session_id: string }>("sessions.create", { node_id: node.node_id });
+      const created = await call<{ session_id: string }>("sessions.create", {
+        node_id: node.node_id,
+        ...(currentModel() ? { model: currentModel() } : {}),
+      });
       await refreshLists();
       await selectSession(created.session_id);
     } catch (cause) {
@@ -117,7 +164,10 @@ export default function App() {
       if (!sessionId) {
         const node = nodes()[0];
         if (!node) throw new Error("ノードがありません");
-        const created = await call<{ session_id: string }>("sessions.create", { node_id: node.node_id });
+        const created = await call<{ session_id: string }>("sessions.create", {
+          node_id: node.node_id,
+          ...(currentModel() ? { model: currentModel() } : {}),
+        });
         sessionId = created.session_id;
         setSelected(sessionId);
         await refreshLists();
@@ -211,6 +261,7 @@ export default function App() {
         </Show>
         <Show when={connected()}>
           <span class="status">接続中 · {nodes().length} ノード</span>
+          <button onClick={() => setShowSettings(true)}>設定</button>
           <button onClick={() => void refreshLists()}>更新</button>
         </Show>
       </header>
@@ -266,6 +317,20 @@ export default function App() {
               </div>
             </Show>
             <div class="composer">
+              <Show when={models().length > 0}>
+                <select
+                  value={currentModel()}
+                  onChange={(e) => void changeModel(e.currentTarget.value)}
+                >
+                  <For each={models()}>
+                    {(item) => (
+                      <option value={`${item.provider}/${item.id}`}>
+                        {item.name ?? item.id} ({item.provider})
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </Show>
               <textarea
                 placeholder="指示を入力…"
                 value={input()}
@@ -284,6 +349,9 @@ export default function App() {
           </Show>
         </main>
       </div>
+      <Show when={showSettings()}>
+        <Settings nodeId={nodeId()} onClose={() => setShowSettings(false)} />
+      </Show>
     </div>
   );
 }
