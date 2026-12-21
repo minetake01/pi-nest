@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use base64::Engine;
 use serde_json::{json, Value};
 use tauri::{Emitter, State};
 use tokio::sync::{mpsc, oneshot};
@@ -257,11 +258,64 @@ fn open_url(url: String) -> Result<(), String> {
     spawned.map(|_| ()).map_err(|error| error.to_string())
 }
 
+#[derive(serde::Serialize)]
+struct FolderFile {
+    path: String,
+    content_base64: String,
+}
+
+/// Reads a folder the user picked for a Hub-managed skill. The Hub stores the
+/// bytes; nodes never need a local path. Limits keep an accidental huge pick
+/// from exhausting memory.
+#[tauri::command]
+fn read_folder(path: String) -> Result<Vec<FolderFile>, String> {
+    let root = std::path::PathBuf::from(&path);
+    let mut files: Vec<FolderFile> = Vec::new();
+    let mut stack = vec![root.clone()];
+    let mut total: u64 = 0;
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|error| error.to_string())?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            let entry_path = entry.path();
+            if kind.is_dir() {
+                stack.push(entry_path);
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let metadata = entry.metadata().map_err(|error| error.to_string())?;
+            if metadata.len() > 4 * 1024 * 1024 {
+                return Err(format!("ファイルが大きすぎます: {}", entry_path.display()));
+            }
+            total += metadata.len();
+            if total > 16 * 1024 * 1024 {
+                return Err("フォルダが大きすぎます（16MB まで）".to_owned());
+            }
+            if files.len() >= 200 {
+                return Err("ファイル数が多すぎます（200 まで）".to_owned());
+            }
+            let bytes = std::fs::read(&entry_path).map_err(|error| error.to_string())?;
+            let relative = entry_path
+                .strip_prefix(&root)
+                .map_err(|error| error.to_string())?;
+            files.push(FolderFile {
+                path: relative.to_string_lossy().replace('\\', "/"),
+                content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+    }
+    Ok(files)
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(HubState::new())
         .invoke_handler(tauri::generate_handler![
-            connect, rpc, http_get, http_json, open_url
+            connect, rpc, http_get, http_json, open_url, read_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running PiNest desktop");

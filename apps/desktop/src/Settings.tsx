@@ -1,5 +1,6 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 
 type SidecarStatus = {
   installed: boolean;
@@ -196,6 +197,38 @@ export default function Settings(props: { nodeId: string; onClose: () => void })
     }
   }
 
+  async function uploadSkillFolder() {
+    setDefError("");
+    setDefNotice("");
+    try {
+      const selected = await open({ directory: true, multiple: false, title: "スキルのフォルダを選択" });
+      if (typeof selected !== "string") return;
+      const files = await invoke<{ path: string; content_base64: string }[]>("read_folder", {
+        path: selected,
+      });
+      const name = selected.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "skill";
+      const id = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+      if (!id) throw new Error("フォルダ名を ID に使えません");
+      let description = "";
+      const skillFile = files.find((file) => file.path.toLowerCase() === "skill.md");
+      if (skillFile) {
+        const bytes = Uint8Array.from(atob(skillFile.content_base64), (c) => c.charCodeAt(0));
+        const content = new TextDecoder().decode(bytes);
+        const match = content.match(/^description:\s*(.+)$/m);
+        if (match) description = match[1].trim();
+      }
+      await invoke("http_json", {
+        method: "PUT",
+        path: `/api/definitions/skills/${id}`,
+        body: { name, description, source: "folder", install_command: null, files },
+      });
+      setDefNotice(`スキル ${id} をアップロードしました`);
+      await loadDefinitions();
+    } catch (cause) {
+      setDefError(String(cause));
+    }
+  }
+
   onSettled(() => {
     void refreshSidecar();
     void loadDefinitions();
@@ -256,7 +289,10 @@ export default function Settings(props: { nodeId: string; onClose: () => void })
           <p>Hub に保存したスキルと MCP サーバーの定義は、すべてのノードに配布されます。</p>
           <Show when={defError()}><div class="error">{defError()}</div></Show>
           <Show when={defNotice()}><div class="notice">{defNotice()}</div></Show>
-          <div class="row"><button onClick={() => void loadDefinitions()}>一覧を更新</button></div>
+          <div class="row">
+            <button onClick={() => void loadDefinitions()}>一覧を更新</button>
+            <button onClick={() => void uploadSkillFolder()}>フォルダからスキルを追加</button>
+          </div>
           <h4>スキル</h4>
           <For each={skills()}>
             {(skill) => (

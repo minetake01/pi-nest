@@ -12,6 +12,7 @@
   "dependencies": {
     "@solidjs/web": "^2.0.6",
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "solid-js": "^2.0.6"
   },
   "devDependencies": {
