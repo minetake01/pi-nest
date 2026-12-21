@@ -14,6 +14,7 @@ import (
 	"github.com/minetake01/pi-nest/node-go/internal/approval"
 	"github.com/minetake01/pi-nest/node-go/internal/config"
 	"github.com/minetake01/pi-nest/node-go/internal/definitions"
+	"github.com/minetake01/pi-nest/node-go/internal/harness"
 	"github.com/minetake01/pi-nest/node-go/internal/hub"
 	"github.com/minetake01/pi-nest/node-go/internal/identity"
 	"github.com/minetake01/pi-nest/node-go/internal/mcptools"
@@ -110,6 +111,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return err
 	}
 	r.toolbox = tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}, shell)
+	for _, tool := range harness.NewTools(r.client) {
+		r.toolbox.Register(tool)
+	}
 	r.projects = project.NewResolver(r.client, filepath.Join(r.config.StateDir, "projects.json"))
 	if err := r.loadNodeSettings(); err != nil {
 		return err

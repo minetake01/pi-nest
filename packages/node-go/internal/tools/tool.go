@@ -22,6 +22,7 @@ type Result struct {
 type Environment struct {
 	Cwd       string
 	ReadState *ReadState
+	ProjectID *string
 }
 
 type Tool interface {

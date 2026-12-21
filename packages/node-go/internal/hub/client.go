@@ -193,6 +193,29 @@ func (c *Client) Definitions(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
+// HarnessTool calls one read-only Hub harness tool natively for the node.
+func (c *Client) HarnessTool(ctx context.Context, name string, args map[string]any, projectID *string) (json.RawMessage, error) {
+	body := map[string]any{"name": name, "args": args}
+	if projectID != nil {
+		body["project_id"] = *projectID
+	}
+	response, err := c.send(ctx, http.MethodPost, "/api/harness-tools", body, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, readAPIError(response)
+	}
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
+		return nil, fmt.Errorf("decode harness tool result: %w", err)
+	}
+	return envelope.Result, nil
+}
+
 func (c *Client) send(ctx context.Context, method, path string, body any, contentType string) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {

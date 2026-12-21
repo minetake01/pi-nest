@@ -373,6 +373,25 @@ export async function handleMcpRequest(
   };
 }
 
+export const HARNESS_READ_TOOL_NAMES = READ_TOOLS.map((tool) => tool.name);
+
+/**
+ * Runs one read-only harness tool for the Go node's native tools. The node does
+ * not need the MCP protocol for its own memory and session access; this shares
+ * the same implementation as the MCP surface without exposing memory writes.
+ */
+export async function executeHarnessReadTool(
+  hub: Hub,
+  projectId: string | null,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  if (!READ_TOOLS.some((tool) => tool.name === name)) {
+    throw new Error(`Unknown harness read tool: ${name}`);
+  }
+  return executeMcpTool(hub, false, projectId, null, name, args);
+}
+
 async function executeMcpTool(
   hub: Hub,
   isMemoryRunner: boolean,

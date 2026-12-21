@@ -132,6 +132,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 	environment := &tools.Environment{
 		Cwd:       session.Cwd,
 		ReadState: tools.NewReadStateFromRecords(session.Reads),
+		ProjectID: session.ProjectID,
 	}
 	for step := 0; step < a.options.MaxSteps; step++ {
 		if a.options.Steer != nil {

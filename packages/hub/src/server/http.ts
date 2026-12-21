@@ -32,6 +32,7 @@ import { HttpError, toHttpFailure } from "./errors.js";
 import type { Hub } from "../hub.js";
 import type { HubInfo } from "./info.js";
 import { handleMcpRequest } from "../mcp/server.js";
+import { executeHarnessReadTool } from "../mcp/server.js";
 import type { Logger } from "./logger.js";
 import {
   DefinitionsStore,
@@ -576,6 +577,32 @@ async function route(
     }
     requireAnyScope(principal, ["hub:ui", "hub:read", "hub:node"]);
     sendJson(response, 200, await options.definitions.read());
+    return;
+  }
+
+  if (url.pathname === "/api/harness-tools") {
+    if (method !== "POST") {
+      methodNotAllowed(response, ["POST"]);
+      return;
+    }
+    requireAnyScope(principal, ["hub:node", "hub:ui", "hub:read"]);
+    const body = expectRecord(await readJsonBody(request), "body");
+    const name = expectString(body["name"], "body.name");
+    const argsValue = body["args"];
+    const args =
+      argsValue === undefined ? {} : expectRecord(argsValue, "body.args");
+    const projectIdValue = body["project_id"];
+    const projectId =
+      typeof projectIdValue === "string" && projectIdValue.length > 0
+        ? projectIdValue
+        : null;
+    const result = await executeHarnessReadTool(
+      options.hub,
+      projectId,
+      name,
+      args,
+    );
+    sendJson(response, 200, { result });
     return;
   }
 
