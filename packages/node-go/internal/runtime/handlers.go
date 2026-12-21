@@ -33,6 +33,47 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSessionSetConfig(raw)
 	case "agent.permission_respond":
 		return r.handlePermissionRespond(raw)
+	case "agent.sidecar_status":
+		return r.sidecarStatus(ctx)
+	case "agent.sidecar_install":
+		return r.sidecarInstall(ctx)
+	case "agent.sidecar_update":
+		return r.sidecarUpdate(ctx)
+	case "agent.sidecar_oauth_start":
+		var params struct {
+			Provider string `json:"provider"`
+		}
+		if err := decodeParams(raw, &params); err != nil {
+			return nil, err
+		}
+		return r.sidecarOAuthStart(ctx, params.Provider)
+	case "agent.sidecar_oauth_status":
+		var params struct {
+			State string `json:"state"`
+		}
+		if err := decodeParams(raw, &params); err != nil {
+			return nil, err
+		}
+		return r.sidecarOAuthStatus(ctx, params.State)
+	case "agent.sidecar_oauth_callback":
+		var params struct {
+			RedirectURL string `json:"redirect_url"`
+		}
+		if err := decodeParams(raw, &params); err != nil {
+			return nil, err
+		}
+		return r.sidecarOAuthCallback(ctx, params.RedirectURL)
+	case "agent.sidecar_oauth_cancel":
+		var params struct {
+			State string `json:"state"`
+		}
+		if err := decodeParams(raw, &params); err != nil {
+			return nil, err
+		}
+		if err := r.sidecarOAuthCancel(ctx, params.State); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("Unknown node RPC method: %s", method)
 	}

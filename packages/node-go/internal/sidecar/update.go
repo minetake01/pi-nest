@@ -36,11 +36,11 @@ func (m *Manager) Update(ctx context.Context, currentVersion string, current *Pr
 	}
 	next, err := start(ctx, release.Version)
 	if err != nil {
-		rollbackErr := m.restartPrevious(ctx, currentVersion, start)
+		previous, rollbackErr := m.restartPrevious(ctx, currentVersion, start)
 		if rollbackErr != nil {
 			return nil, "", fmt.Errorf("CLIProxyAPI %s failed to start (%w) and rollback to %s also failed: %v", release.Version, err, currentVersion, rollbackErr)
 		}
-		return nil, currentVersion, fmt.Errorf("CLIProxyAPI %s failed to start, rolled back to %s: %w", release.Version, currentVersion, err)
+		return previous, currentVersion, fmt.Errorf("CLIProxyAPI %s failed to start, rolled back to %s: %w", release.Version, currentVersion, err)
 	}
 	if err := m.SaveVersion(release.Version); err != nil {
 		return next, currentVersion, err
@@ -48,13 +48,12 @@ func (m *Manager) Update(ctx context.Context, currentVersion string, current *Pr
 	return next, release.Version, nil
 }
 
-func (m *Manager) restartPrevious(ctx context.Context, previousVersion string, start func(context.Context, string) (*Process, error)) error {
+func (m *Manager) restartPrevious(ctx context.Context, previousVersion string, start func(context.Context, string) (*Process, error)) (*Process, error) {
 	if previousVersion == "" {
-		return errors.New("no previous version to roll back to")
+		return nil, errors.New("no previous version to roll back to")
 	}
 	if !m.Installed(previousVersion) {
-		return fmt.Errorf("previous CLIProxyAPI %s is not installed", previousVersion)
+		return nil, fmt.Errorf("previous CLIProxyAPI %s is not installed", previousVersion)
 	}
-	_, err := start(ctx, previousVersion)
-	return err
+	return start(ctx, previousVersion)
 }

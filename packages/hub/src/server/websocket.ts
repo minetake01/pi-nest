@@ -628,6 +628,73 @@ export class WebSocketRelay {
         return;
       }
 
+      case PROTOCOL_METHODS.nodesSidecarStatus:
+      case PROTOCOL_METHODS.nodesSidecarInstall:
+      case PROTOCOL_METHODS.nodesSidecarUpdate: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.requireRole(client, "ui");
+        const params = isRecord(request.params) ? request.params : {};
+        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
+        const agentMethod =
+          request.method === PROTOCOL_METHODS.nodesSidecarInstall
+            ? PROTOCOL_METHODS.agentSidecarInstall
+            : request.method === PROTOCOL_METHODS.nodesSidecarUpdate
+              ? PROTOCOL_METHODS.agentSidecarUpdate
+              : PROTOCOL_METHODS.agentSidecarStatus;
+        const result = await this.callNode(nodeId, agentMethod, {});
+        this.send(client, jsonRpcResultResponse(request.id, result));
+        return;
+      }
+
+      case PROTOCOL_METHODS.nodesSidecarOAuthStart: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.requireRole(client, "ui");
+        const params = isRecord(request.params) ? request.params : {};
+        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
+        const provider = typeof params["provider"] === "string" ? params["provider"] : "";
+        const result = await this.callNode(
+          nodeId,
+          PROTOCOL_METHODS.agentSidecarOAuthStart,
+          { provider },
+        );
+        this.send(client, jsonRpcResultResponse(request.id, result));
+        return;
+      }
+
+      case PROTOCOL_METHODS.nodesSidecarOAuthStatus:
+      case PROTOCOL_METHODS.nodesSidecarOAuthCancel: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.requireRole(client, "ui");
+        const params = isRecord(request.params) ? request.params : {};
+        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
+        const state = typeof params["state"] === "string" ? params["state"] : "";
+        const result = await this.callNode(
+          nodeId,
+          request.method === PROTOCOL_METHODS.nodesSidecarOAuthStatus
+            ? PROTOCOL_METHODS.agentSidecarOAuthStatus
+            : PROTOCOL_METHODS.agentSidecarOAuthCancel,
+          { state },
+        );
+        this.send(client, jsonRpcResultResponse(request.id, result));
+        return;
+      }
+
+      case PROTOCOL_METHODS.nodesSidecarOAuthCallback: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.requireRole(client, "ui");
+        const params = isRecord(request.params) ? request.params : {};
+        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
+        const redirectUrl =
+          typeof params["redirect_url"] === "string" ? params["redirect_url"] : "";
+        const result = await this.callNode(
+          nodeId,
+          PROTOCOL_METHODS.agentSidecarOAuthCallback,
+          { redirect_url: redirectUrl },
+        );
+        this.send(client, jsonRpcResultResponse(request.id, result));
+        return;
+      }
+
       case PROTOCOL_METHODS.sessionsList: {
         requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         this.requireRole(client, "ui");

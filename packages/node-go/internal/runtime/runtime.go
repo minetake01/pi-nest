@@ -64,6 +64,7 @@ type Runtime struct {
 	sidecarProcess *sidecar.Process
 	mcpToolNames   []string
 	mcpMu          sync.Mutex
+	sidecarMu      sync.Mutex
 }
 
 func New(cfg config.Config, logger func(string)) *Runtime {

@@ -108,7 +108,7 @@ func TestUpdateRollsBackWhenNewVersionFailsToStart(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("err = %v", err)
 	}
-	if next != nil || version != "8.0.0" {
+	if next == nil || next.Version != "8.0.0" || version != "8.0.0" {
 		t.Fatalf("next=%v version=%q", next, version)
 	}
 	if len(started) != 2 || started[0] != "9.0.0" || started[1] != "8.0.0" {

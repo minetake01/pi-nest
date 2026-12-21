@@ -18,6 +18,7 @@ import (
 	"github.com/minetake01/pi-nest/node-go/internal/hub"
 	"github.com/minetake01/pi-nest/node-go/internal/model"
 	"github.com/minetake01/pi-nest/node-go/internal/project"
+	"github.com/minetake01/pi-nest/node-go/internal/sidecar"
 	"github.com/minetake01/pi-nest/node-go/internal/skills"
 	"github.com/minetake01/pi-nest/node-go/internal/snapshot"
 	"github.com/minetake01/pi-nest/node-go/internal/tools"
@@ -191,6 +192,22 @@ func TestSlashCommandParsing(t *testing.T) {
 	}
 	if _, _, ok := parseSlashCommand("hello /review"); ok {
 		t.Fatal("ordinary message parsed as command")
+	}
+}
+
+func TestSidecarStatusReportsNotInstalled(t *testing.T) {
+	rt := New(config.Config{StateDir: t.TempDir()}, nil)
+	rt.sidecar = sidecar.NewManager(filepath.Join(rt.config.StateDir, "sidecar"))
+	result, err := rt.handleRequest(context.Background(), "agent.sidecar_status", nil)
+	if err != nil {
+		t.Fatalf("sidecar_status: %v", err)
+	}
+	status := result.(map[string]any)
+	if status["installed"] != false || status["running"] != false {
+		t.Fatalf("status = %+v", status)
+	}
+	if _, err := rt.handleRequest(context.Background(), "agent.sidecar_oauth_start", json.RawMessage(`{"provider":"codex"}`)); err == nil {
+		t.Fatal("OAuth start succeeded without a running sidecar")
 	}
 }
 
