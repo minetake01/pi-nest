@@ -55,6 +55,7 @@ pub fn settings(state: &AppState, k: &Kit, layer: &mut Vec<El>) {
         SettingsSection::Connection => connection_page(state, k),
         SettingsSection::LocalNode => local_node_page(state, k),
         SettingsSection::Models => models_page(state, k, &mut popovers),
+        SettingsSection::Sidecar => sidecar_page(state, k),
         SettingsSection::SessionMonitor => session_monitor_page(state, k),
         SettingsSection::Auth => auth_page(state, k, &mut popovers),
         SettingsSection::Display => display_page(state, k),
@@ -300,6 +301,179 @@ fn connection_page(state: &AppState, k: &Kit) -> Vec<El> {
                 .key("settings-connect"),
             ),
     );
+    out
+}
+
+fn sidecar_page(state: &AppState, k: &Kit) -> Vec<El> {
+    let loading = state.sidecar.loading;
+    let mut out = vec![note(
+        "CLIProxyAPI はサブスクリプションのモデルを使うための任意のサイドカーです。ノードがインストール、起動、更新と認証情報の管理を行います。",
+        k.c.text_muted,
+        k,
+    )];
+    if let Some(error) = &state.sidecar.error {
+        out.push(note(error, k.c.danger.fg, k));
+    }
+    if let Some(notice) = &state.sidecar.notice {
+        out.push(note(notice, k.c.text_muted, k));
+    }
+    if let Some(status) = &state.sidecar.status {
+        let version = if status.version.is_empty() {
+            "未インストール".to_owned()
+        } else {
+            status.version.clone()
+        };
+        out.push(field("バージョン", mono(&version, k), k));
+        out.push(field(
+            "状態",
+            text(if status.running { "稼働中" } else { "停止" })
+                .font(k.ty.small)
+                .color(if status.running {
+                    k.c.text_base
+                } else {
+                    k.c.text_muted
+                }),
+            k,
+        ));
+        if !status.latest.is_empty() {
+            let latest = if status.update_available {
+                format!("新しいバージョン {} が利用可能です", status.latest)
+            } else {
+                "最新です".to_owned()
+            };
+            out.push(field(
+                "更新",
+                text(latest)
+                    .font(k.ty.small)
+                    .color(if status.update_available {
+                        k.c.warning.fg
+                    } else {
+                        k.c.text_muted
+                    }),
+                k,
+            ));
+        }
+    } else if loading {
+        out.push(note("状態を確認しています…", k.c.text_muted, k));
+    }
+    let installed = state
+        .sidecar
+        .status
+        .as_ref()
+        .map(|status| status.installed)
+        .unwrap_or(false);
+    let update_available = state
+        .sidecar
+        .status
+        .as_ref()
+        .map(|status| status.update_available)
+        .unwrap_or(false);
+    let controls = row()
+        .gap(space::S2)
+        .child(
+            Button::new("状態を確認")
+                .variant(ButtonVariant::Outline)
+                .disabled(loading)
+                .on_press(|s: &mut AppState| s.request_sidecar_status())
+                .build(k)
+                .key("sidecar-check"),
+        )
+        .child(
+            Button::new("インストール")
+                .variant(ButtonVariant::Outline)
+                .disabled(loading || installed)
+                .on_press(|s: &mut AppState| s.install_sidecar())
+                .build(k)
+                .key("sidecar-install"),
+        )
+        .child(
+            Button::new("更新を適用")
+                .variant(ButtonVariant::Contrast)
+                .disabled(loading || !update_available)
+                .on_press(|s: &mut AppState| s.update_sidecar())
+                .build(k)
+                .key("sidecar-update"),
+        );
+    out.push(field("操作", controls, k));
+    out.push(note(
+        "更新の確認はノード起動時にも行われます。適用はここから明示的に行います。",
+        k.c.text_faint,
+        k,
+    ));
+
+    let mut login = col().w_full().gap(space::S2);
+    if let Some(url) = &state.sidecar.oauth_url {
+        let url_for_open = url.clone();
+        login = login.child(mono(url, k));
+        login = login.child(
+            row().gap(space::S2).child(
+                Button::new("ブラウザで開く")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut AppState| {
+                        if let Err(error) = crate::sidecar::open_external(&url_for_open) {
+                            s.sidecar.error = Some(format!("ブラウザを開けませんでした: {error}"));
+                        }
+                    })
+                    .build(k)
+                    .key("sidecar-oauth-open"),
+            ),
+        );
+        login = login.child(
+            TextInput::new(&state.sidecar_redirect_input)
+                .width(None)
+                .placeholder("ブラウザで遷移した先の URL")
+                .on_edit(|s: &mut AppState| &mut s.sidecar_redirect_input)
+                .on_submit(|s: &mut AppState, _tx| s.submit_sidecar_redirect())
+                .build(k)
+                .key("sidecar-oauth-redirect")
+                .w_full(),
+        );
+        login = login.child(
+            row()
+                .gap(space::S2)
+                .child(
+                    Button::new("この URL を送る")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(|s: &mut AppState| s.submit_sidecar_redirect())
+                        .build(k)
+                        .key("sidecar-oauth-submit"),
+                )
+                .child(
+                    Button::new("状態を確認")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|s: &mut AppState| s.poll_sidecar_oauth())
+                        .build(k)
+                        .key("sidecar-oauth-poll"),
+                )
+                .child(
+                    Button::new("キャンセル")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|s: &mut AppState| s.cancel_sidecar_oauth())
+                        .build(k)
+                        .key("sidecar-oauth-cancel"),
+                ),
+        );
+    } else {
+        login = login.child(
+            row().gap(space::S2).child(
+                Button::new("Codex でログイン")
+                    .variant(ButtonVariant::Outline)
+                    .disabled(state.sidecar.oauth_busy)
+                    .on_press(|s: &mut AppState| s.start_sidecar_oauth())
+                    .build(k)
+                    .key("sidecar-oauth-start"),
+            ),
+        );
+    }
+    if let Some(message) = &state.sidecar.oauth_message {
+        login = login.child(note(message, k.c.text_muted, k));
+    }
+    out.push(field("サブスクリプション", login, k));
+    out.push(note(
+        "CLIProxyAPI の通常の OAuth を使います。トークンはサイドカーに保存され、GUI には渡りません。",
+        k.c.text_faint,
+        k,
+    ));
     out
 }
 

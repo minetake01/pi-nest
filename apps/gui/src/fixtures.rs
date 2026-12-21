@@ -65,6 +65,26 @@ pub fn apply_scene(state: &mut AppState, name: &str) {
             state.settings_section = crate::app::SettingsSection::SessionMonitor;
             state.settings_error = Some("LLM のベース URL を入力してください".to_owned());
         }
+        "settings-sidecar" => {
+            state.show_settings = true;
+            state.settings_section = crate::app::SettingsSection::Sidecar;
+            state.sidecar.status = Some(crate::sidecar::SidecarStatus {
+                installed: true,
+                version: "8.1.33".to_owned(),
+                running: true,
+                latest: "8.1.34".to_owned(),
+                update_available: true,
+            });
+            state.sidecar.oauth_url = Some(
+                "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_fixture&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid+profile+email&state=fixture-state".to_owned(),
+            );
+            state.sidecar.oauth_state = Some("fixture-state".to_owned());
+            state.sidecar.oauth_message =
+                Some("ブラウザで認証を完了し、遷移先の URL を貼り付けてください".to_owned());
+            state.sidecar_redirect_input = rune::TextEdit::new(
+                "http://127.0.0.1:1455/auth/callback?code=fixture&state=fixture-state",
+            );
+        }
         "mixed" => mixed(state),
         "new-session" => {
             mixed(state);

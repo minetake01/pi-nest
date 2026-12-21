@@ -76,6 +76,7 @@ pub enum SettingsSection {
     Connection,
     LocalNode,
     Models,
+    Sidecar,
     SessionMonitor,
     Auth,
     Display,
@@ -85,10 +86,11 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 9] = [
+    pub const ALL: [SettingsSection; 10] = [
         SettingsSection::Connection,
         SettingsSection::LocalNode,
         SettingsSection::Models,
+        SettingsSection::Sidecar,
         SettingsSection::SessionMonitor,
         SettingsSection::Auth,
         SettingsSection::Display,
@@ -102,6 +104,7 @@ impl SettingsSection {
             SettingsSection::Connection => "接続",
             SettingsSection::LocalNode => "ローカルノード",
             SettingsSection::Models => "モデル",
+            SettingsSection::Sidecar => "サイドカー",
             SettingsSection::SessionMonitor => "セッション監視",
             SettingsSection::Auth => "プロバイダ認証",
             SettingsSection::Display => "表示",
@@ -167,6 +170,13 @@ enum Pending {
     SetDefaults {
         node_id: String,
     },
+    SidecarStatus,
+    SidecarInstall,
+    SidecarUpdate,
+    SidecarOAuthStart,
+    SidecarOAuthStatus,
+    SidecarOAuthCallback,
+    SidecarOAuthCancel,
     /// `sessions.set_config`; the response carries the full option set.
     SetConfigOption {
         session_id: String,
@@ -320,6 +330,9 @@ pub struct AppState {
     pub defaults_model_combo: rune_kit::ComboboxState,
     /// The auth page's provider chooser.
     pub auth_provider_combo: rune_kit::ComboboxState,
+    /// The CLIProxyAPI sidecar page: status, operations and login in flight.
+    pub sidecar: crate::sidecar::SidecarUi,
+    pub sidecar_redirect_input: TextEdit,
     /// The credential entry dialog's key field. Never saved, never logged.
     pub credential_input: TextEdit,
     /// The provider the credential dialog is entering a key for.
@@ -490,6 +503,8 @@ impl AppState {
             guard_allow_input: TextEdit::new(startup.guard_allow.clone().unwrap_or_default()),
             defaults_model_combo: rune_kit::ComboboxState::default(),
             auth_provider_combo: rune_kit::ComboboxState::default(),
+            sidecar: crate::sidecar::SidecarUi::default(),
+            sidecar_redirect_input: TextEdit::new(""),
             credential_input: TextEdit::new("").secure(),
             credential_provider: None,
             settings: startup.settings.clone(),
@@ -1599,6 +1614,58 @@ impl AppState {
                 self.request_node_models(node_id);
                 true
             }
+            Pending::SidecarStatus => {
+                self.apply_sidecar_status(result);
+                true
+            }
+            Pending::SidecarInstall => {
+                self.apply_sidecar_status(result);
+                self.sidecar.notice = Some("インストールが完了しました".to_owned());
+                true
+            }
+            Pending::SidecarUpdate => {
+                self.apply_sidecar_status(result);
+                self.sidecar.notice = Some("更新が完了しました".to_owned());
+                true
+            }
+            Pending::SidecarOAuthStart => {
+                self.sidecar.oauth_busy = false;
+                let url = result
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let state = result
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if url.is_empty() {
+                    self.sidecar.error = Some("認証 URL が返りませんでした".to_owned());
+                } else {
+                    self.sidecar.oauth_url = Some(url);
+                    self.sidecar.oauth_state = Some(state);
+                    self.sidecar.oauth_message = Some(
+                        "ブラウザで認証を完了し、遷移先の URL を貼り付けてください".to_owned(),
+                    );
+                }
+                true
+            }
+            Pending::SidecarOAuthStatus => {
+                self.sidecar.oauth_busy = false;
+                self.sidecar.oauth_message = Some(Self::oauth_summary(result));
+                true
+            }
+            Pending::SidecarOAuthCallback => {
+                self.sidecar.oauth_busy = false;
+                self.sidecar.oauth_message = Some(Self::oauth_summary(result));
+                true
+            }
+            Pending::SidecarOAuthCancel => {
+                self.sidecar.clear_login();
+                self.sidecar.notice = Some("ログインをキャンセルしました".to_owned());
+                true
+            }
             Pending::SetConfigOption { session_id } => {
                 if let Some(data) = self.data.get_mut(&session_id) {
                     data.apply_config_options(result.get("config_options"));
@@ -1728,6 +1795,17 @@ impl AppState {
             Pending::SetDefaults { .. } => {
                 self.settings_error = Some(format!("既定モデルを保存できませんでした: {message}"));
             }
+            Pending::SidecarStatus | Pending::SidecarInstall | Pending::SidecarUpdate => {
+                self.sidecar.loading = false;
+                self.sidecar.error = Some(message.clone());
+            }
+            Pending::SidecarOAuthStart
+            | Pending::SidecarOAuthStatus
+            | Pending::SidecarOAuthCallback
+            | Pending::SidecarOAuthCancel => {
+                self.sidecar.oauth_busy = false;
+                self.sidecar.error = Some(message.clone());
+            }
             Pending::SetConfigOption { session_id } => {
                 self.composer_error = Some(format!("設定を変えられませんでした: {message}"));
                 let _ = session_id;
@@ -1774,6 +1852,17 @@ impl AppState {
             Pending::SetDefaults { .. } => {
                 self.settings_error =
                     Some("既定モデルの保存中に Hub との接続が切れました".to_owned());
+            }
+            Pending::SidecarStatus | Pending::SidecarInstall | Pending::SidecarUpdate => {
+                self.sidecar.loading = false;
+                self.sidecar.error = Some("Hub との接続が切れました".to_owned());
+            }
+            Pending::SidecarOAuthStart
+            | Pending::SidecarOAuthStatus
+            | Pending::SidecarOAuthCallback
+            | Pending::SidecarOAuthCancel => {
+                self.sidecar.oauth_busy = false;
+                self.sidecar.error = Some("Hub との接続が切れました".to_owned());
             }
             _ => {}
         }
@@ -2359,6 +2448,17 @@ impl AppState {
             }
             Pending::SetDefaults { .. } => {
                 self.settings_error = Some("既定モデルの保存がタイムアウトしました".to_owned());
+            }
+            Pending::SidecarStatus | Pending::SidecarInstall | Pending::SidecarUpdate => {
+                self.sidecar.loading = false;
+                self.sidecar.error = Some("サイドカーの操作がタイムアウトしました".to_owned());
+            }
+            Pending::SidecarOAuthStart
+            | Pending::SidecarOAuthStatus
+            | Pending::SidecarOAuthCallback
+            | Pending::SidecarOAuthCancel => {
+                self.sidecar.oauth_busy = false;
+                self.sidecar.error = Some("ログイン操作がタイムアウトしました".to_owned());
             }
             Pending::SetConfigOption { .. } => {
                 self.composer_error = Some("設定の変更がタイムアウトしました".to_owned());
@@ -3969,6 +4069,158 @@ impl AppState {
             None => crate::model::NodeModelsState::Failed("Hub に接続されていません".to_owned()),
         };
         self.node_models.insert(node_id, state);
+    }
+
+    fn apply_sidecar_status(&mut self, result: &Value) {
+        self.sidecar.loading = false;
+        match crate::sidecar::SidecarStatus::parse(result) {
+            Ok(status) => self.sidecar.status = Some(status),
+            Err(error) => self.sidecar.error = Some(error),
+        }
+    }
+
+    fn oauth_summary(value: &Value) -> String {
+        match value.get("status").and_then(Value::as_str).unwrap_or_default() {
+            "ok" => match value.get("completed").and_then(Value::as_bool) {
+                Some(true) => "ログインが完了しました".to_owned(),
+                _ => "認証の完了を確認しています".to_owned(),
+            },
+            "wait" => "認証の完了を待っています".to_owned(),
+            "error" => format!(
+                "ログインに失敗しました: {}",
+                value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("不明なエラー")
+            ),
+            other if !other.is_empty() => format!("認証状態: {other}"),
+            _ => value.to_string(),
+        }
+    }
+
+    pub fn request_sidecar_status(&mut self) {
+        let node_id = self.local_node_id();
+        self.sidecar.loading = true;
+        self.sidecar.error = None;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_STATUS,
+            json!({ "node_id": node_id }),
+            Pending::SidecarStatus,
+            Some(Duration::from_secs(20)),
+        );
+        if sent.is_none() {
+            self.sidecar.loading = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn install_sidecar(&mut self) {
+        let node_id = self.local_node_id();
+        self.sidecar.error = None;
+        self.sidecar.notice = None;
+        self.sidecar.loading = true;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_INSTALL,
+            json!({ "node_id": node_id }),
+            Pending::SidecarInstall,
+            Some(Duration::from_secs(300)),
+        );
+        if sent.is_none() {
+            self.sidecar.loading = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn update_sidecar(&mut self) {
+        let node_id = self.local_node_id();
+        self.sidecar.error = None;
+        self.sidecar.notice = None;
+        self.sidecar.loading = true;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_UPDATE,
+            json!({ "node_id": node_id }),
+            Pending::SidecarUpdate,
+            Some(Duration::from_secs(300)),
+        );
+        if sent.is_none() {
+            self.sidecar.loading = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    /// Begins the normal Codex OAuth flow through the node's management API.
+    pub fn start_sidecar_oauth(&mut self) {
+        let node_id = self.local_node_id();
+        self.sidecar.error = None;
+        self.sidecar.clear_login();
+        self.sidecar.oauth_busy = true;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_OAUTH_START,
+            json!({ "node_id": node_id, "provider": "codex" }),
+            Pending::SidecarOAuthStart,
+            Some(Duration::from_secs(30)),
+        );
+        if sent.is_none() {
+            self.sidecar.oauth_busy = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn poll_sidecar_oauth(&mut self) {
+        let Some(state) = self.sidecar.oauth_state.clone() else {
+            return;
+        };
+        let node_id = self.local_node_id();
+        self.sidecar.oauth_busy = true;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_OAUTH_STATUS,
+            json!({ "node_id": node_id, "state": state }),
+            Pending::SidecarOAuthStatus,
+            Some(Duration::from_secs(20)),
+        );
+        if sent.is_none() {
+            self.sidecar.oauth_busy = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn submit_sidecar_redirect(&mut self) {
+        let redirect = self.sidecar_redirect_input.text.trim().to_owned();
+        if redirect.is_empty() {
+            self.sidecar.error = Some("ブラウザで遷移した先の URL を貼り付けてください".to_owned());
+            return;
+        }
+        let node_id = self.local_node_id();
+        self.sidecar.error = None;
+        self.sidecar.oauth_busy = true;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_OAUTH_CALLBACK,
+            json!({ "node_id": node_id, "redirect_url": redirect }),
+            Pending::SidecarOAuthCallback,
+            Some(Duration::from_secs(60)),
+        );
+        if sent.is_none() {
+            self.sidecar.oauth_busy = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
+    }
+
+    pub fn cancel_sidecar_oauth(&mut self) {
+        let Some(state) = self.sidecar.oauth_state.clone() else {
+            return;
+        };
+        let node_id = self.local_node_id();
+        self.sidecar.oauth_busy = true;
+        let sent = self.send_request(
+            protocol::NODES_SIDECAR_OAUTH_CANCEL,
+            json!({ "node_id": node_id, "state": state }),
+            Pending::SidecarOAuthCancel,
+            Some(Duration::from_secs(20)),
+        );
+        if sent.is_none() {
+            self.sidecar.oauth_busy = false;
+            self.sidecar.error = Some("Hub に接続されていません".to_owned());
+        }
     }
 
     /// Switches the open session's model. Session-scoped on purpose: the

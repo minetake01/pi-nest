@@ -12,6 +12,7 @@ mod model;
 mod net;
 mod protocol;
 mod run_mode;
+mod sidecar;
 mod tokens;
 mod view;
 mod voice;
@@ -40,6 +41,10 @@ fn scene_settings(state: &mut app::AppState) {
 
 fn scene_settings_models(state: &mut app::AppState) {
     fixtures::apply_scene(state, "settings-models");
+}
+
+fn scene_settings_sidecar(state: &mut app::AppState) {
+    fixtures::apply_scene(state, "settings-sidecar");
 }
 
 fn scene_settings_auth(state: &mut app::AppState) {
@@ -180,6 +185,7 @@ fn main() {
             "settings-session-monitor-error",
             scene_settings_session_monitor_error,
         ),
+        ("settings-sidecar", scene_settings_sidecar),
         ("mixed", scene_mixed),
         ("conversation", scene_conversation),
         ("voice", scene_voice),
