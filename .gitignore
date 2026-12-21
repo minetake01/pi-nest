@@ -11,3 +11,6 @@ data/
 # Rust GUI
 apps/gui/target/
 apps/gui/out/
+
+# Go node build output
+packages/node-go/bin/
