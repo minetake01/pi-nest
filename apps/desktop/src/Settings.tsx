@@ -44,9 +44,9 @@ export default function Settings(props: {
   const [connectToken, setConnectToken] = createSignal(props.token);
 
   const [nodeToken, setNodeToken] = createSignal("");
-  const [nodeIdInput, setNodeIdInput] = createSignal("gui-local");
-  const [nodeStateDir, setNodeStateDir] = createSignal("");
-  const [approvalMode, setApprovalMode] = createSignal("auto_safe");
+  const [nodeIdInput, setNodeIdInput] = createSignal(localStorage.getItem("pinest.nodeId") ?? "gui-local");
+  const [nodeStateDir, setNodeStateDir] = createSignal(localStorage.getItem("pinest.nodeStateDir") ?? "");
+  const [approvalMode, setApprovalMode] = createSignal(localStorage.getItem("pinest.approvalMode") ?? "auto_safe");
   const [nodeStatus, setNodeStatus] = createSignal<{ running: boolean; pid: number | null; message: string } | null>(null);
   const [nodeError, setNodeError] = createSignal("");
 
@@ -324,11 +324,31 @@ export default function Settings(props: {
             </div>
           </Show>
           <input placeholder="ノードトークン" type="password" value={nodeToken()} onInput={(e) => setNodeToken(e.currentTarget.value)} />
-          <input placeholder="ノード ID" value={nodeIdInput()} onInput={(e) => setNodeIdInput(e.currentTarget.value)} />
-          <input placeholder="状態ディレクトリ（省略可）" value={nodeStateDir()} onInput={(e) => setNodeStateDir(e.currentTarget.value)} />
+          <input
+            placeholder="ノード ID"
+            value={nodeIdInput()}
+            onInput={(e) => {
+              setNodeIdInput(e.currentTarget.value);
+              localStorage.setItem("pinest.nodeId", e.currentTarget.value);
+            }}
+          />
+          <input
+            placeholder="状態ディレクトリ（省略可）"
+            value={nodeStateDir()}
+            onInput={(e) => {
+              setNodeStateDir(e.currentTarget.value);
+              localStorage.setItem("pinest.nodeStateDir", e.currentTarget.value);
+            }}
+          />
           <label>
             承認モード:
-            <select value={approvalMode()} onChange={(e) => setApprovalMode(e.currentTarget.value)}>
+            <select
+              value={approvalMode()}
+              onChange={(e) => {
+                setApprovalMode(e.currentTarget.value);
+                localStorage.setItem("pinest.approvalMode", e.currentTarget.value);
+              }}
+            >
               <option value="auto_safe">auto_safe</option>
               <option value="supervised">supervised</option>
               <option value="allow_all">allow_all</option>

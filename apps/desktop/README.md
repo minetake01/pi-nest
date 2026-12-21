@@ -30,6 +30,12 @@ and MCP servers (list, delete, add from JSON, upload a skill folder).
 The local node is looked up at `packages/node-go/bin/pi-nest-node(.exe)`
 from the executable's ancestors, or at `PI_NEST_NODE_BIN`. It is started
 as a child with the node token in its environment and killed on quit.
+The node id, state directory and approval mode are remembered in the
+webview storage; the node token is asked for each time.
+
+Stopping the local node also stops the sidecar it started: on Windows the
+app ends the process tree, because a plain kill would leave the sidecar
+running.
 
 ## Boundaries
 

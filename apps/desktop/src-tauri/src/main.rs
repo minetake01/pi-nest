@@ -43,10 +43,26 @@ impl Drop for LocalNodeState {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
-                let _ = child.kill();
+                kill_tree(&mut child);
             }
         }
     }
+}
+
+/// Stops the node and any sidecar it started. A plain kill on Windows leaves
+/// the sidecar child running because the node never gets to clean up after
+/// TerminateProcess.
+fn kill_tree(child: &mut Child) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[derive(serde::Serialize)]
@@ -182,8 +198,7 @@ fn start_local_node(
 fn stop_local_node(state: State<'_, LocalNodeState>) -> LocalNodeStatus {
     if let Ok(mut guard) = state.child.lock() {
         if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(&mut child);
         }
     }
     node_status(&state)
