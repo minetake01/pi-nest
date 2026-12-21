@@ -1,0 +1,144 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/minetake01/pi-nest/node-go/internal/model"
+)
+
+type Result struct {
+	Text    string
+	IsError bool
+}
+
+type Environment struct {
+	Cwd       string
+	ReadState *ReadState
+}
+
+type Tool interface {
+	Name() string
+	Definition() model.ToolDefinition
+	Execute(ctx context.Context, args json.RawMessage, env *Environment) (Result, error)
+}
+
+type Registry struct {
+	tools map[string]Tool
+	order []string
+}
+
+func NewRegistry(tools ...Tool) *Registry {
+	registry := &Registry{tools: make(map[string]Tool, len(tools))}
+	for _, tool := range tools {
+		registry.tools[tool.Name()] = tool
+		registry.order = append(registry.order, tool.Name())
+	}
+	return registry
+}
+
+func (r *Registry) Definitions() []model.ToolDefinition {
+	definitions := make([]model.ToolDefinition, 0, len(r.order))
+	for _, name := range r.order {
+		definitions = append(definitions, r.tools[name].Definition())
+	}
+	return definitions
+}
+
+func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Environment) (Result, error) {
+	tool, ok := r.tools[call.Name]
+	if !ok {
+		return Result{Text: fmt.Sprintf("Unknown tool: %s", call.Name), IsError: true}, nil
+	}
+	if env == nil {
+		return Result{}, fmt.Errorf("tool environment is required")
+	}
+	if env.ReadState == nil {
+		env.ReadState = NewReadState()
+	}
+	return tool.Execute(ctx, call.Arguments, env)
+}
+
+type ReadRecord struct {
+	Hash [32]byte
+	Size int64
+}
+
+// ReadState remembers what the agent has actually read in this session. It is
+// the guard behind read-before-write and detects files changed since the read.
+type ReadState struct {
+	mu    sync.Mutex
+	files map[string]ReadRecord
+}
+
+func NewReadState() *ReadState {
+	return &ReadState{files: make(map[string]ReadRecord)}
+}
+
+func (s *ReadState) MarkRead(path string, content []byte) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files[stateKey(path)] = ReadRecord{Hash: sha256Sum(content), Size: int64(len(content))}
+}
+
+func (s *ReadState) Check(path string, current []byte, operation string) error {
+	if s == nil {
+		return fmt.Errorf("file has not been read in this session. Read it first before %s: %s", operation, path)
+	}
+	s.mu.Lock()
+	record, ok := s.files[stateKey(path)]
+	s.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("file has not been read in this session. Read it first before %s: %s", operation, path)
+	}
+	if record.Hash != sha256Sum(current) || record.Size != int64(len(current)) {
+		return fmt.Errorf("file changed since it was last read. Read it again before %s: %s", operation, path)
+	}
+	return nil
+}
+
+func stateKey(path string) string {
+	key := filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	return key
+}
+
+func sha256Sum(content []byte) [32]byte {
+	return sha256Bytes(content)
+}
+
+func resolvePath(cwd, path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", path, err)
+	}
+	return filepath.Clean(absolute), nil
+}
+
+func fileExists(path string) (bool, error) {
+	_, err := os.Stat(path)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
