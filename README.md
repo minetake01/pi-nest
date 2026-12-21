@@ -99,6 +99,21 @@ tools/
   dev.mjs                 # 使い捨ての Hub + Node + GUI を立てる pnpm dev
 ```
 
+## Go 実行ノード
+
+実行ノードは `packages/node-go` の Go プロセスです。`pnpm dev` は Go ノードをビルドして起動します。
+
+```sh
+go -C packages/node-go test ./...
+go -C packages/node-go build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
+```
+
+- モデル参照は `backend:provider/model`（例: `direct:openai/gpt-5`、`sidecar:codex/gpt-5`）。API キー系はノードから公式 SDK で直接呼び、サブスク系は CLIProxyAPI サイドカー経由です。
+- モデルの認証情報と手動モデル定義は `PI_NEST_MODEL_SETTINGS`（既定はノード状態ディレクトリの `models.json`）に置きます。判断モデルは同じファイルの `judge_model` で指定します。
+- サイドカーはオプトインです。`pi-nest-node sidecar status|install|update` で導入・状態確認を行い、ノード起動時に接続します。初回インストール時はリリースのチェックサムを検証します。
+- コンテキストのスナップショットはノード状態ディレクトリの `snapshots/` に SHA-256 の内容アドレスで保存し、読み出し時に検証します。
+- スキルは Hub 管理のものとプロジェクトの `.agents/skills` を読みます。外部 MCP サーバーの定義は Hub が配布し、ノードは `mcp-servers.json` として反映します。
+
 ## Canonical Event Store
 
 イベントストアは追記専用（append-only）です。すべての Pi セッション出力は共通の正規化イベントへ変換して保存されます。
