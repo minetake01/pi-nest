@@ -114,6 +114,15 @@ go -C packages/node-go build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
 - コンテキストのスナップショットはノード状態ディレクトリの `snapshots/` に SHA-256 の内容アドレスで保存し、読み出し時に検証します。
 - スキルは Hub 管理のものとプロジェクトの `.agents/skills` を読みます。外部 MCP サーバーの定義は Hub が配布し、ノードは `mcp-servers.json` として反映します。
 
+### Memory Runner
+
+Memory Runner も Go 製で、ノードと同じモデル層とエージェントループを使います。`pnpm memory`（`go -C packages/node-go run ./cmd/pi-nest-memory`）で起動します。
+
+- 入力は未処理の `user_message` だけです。Hub がアイドルのとき、カーソル以降のユーザー発言をまとめて1回の実行で処理します。
+- 使えるツールはメモリとセッションの読み取り、および `events_after`・`memory_apply_patch` の書き込みだけで、ファイルやシェルのツールは持ちません。
+- 成功時はカーソルを比較交換で進め、実行記録（処理範囲・トークン数・ツール回数）を Hub に残します。失敗時はカーソルを進めず、失敗として記録します。
+- 必要な環境変数は `PI_NEST_MEMORY_TOKEN`（`hub:memory` スコープ）と `PI_NEST_MEMORY_MODEL`（`backend:provider/model`）。モデルの認証情報は `PI_NEST_MODEL_SETTINGS` または状態ディレクトリの `models.json` です。
+
 ## Canonical Event Store
 
 イベントストアは追記専用（append-only）です。すべての Pi セッション出力は共通の正規化イベントへ変換して保存されます。

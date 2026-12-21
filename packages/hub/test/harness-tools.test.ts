@@ -34,4 +34,13 @@ describe("native harness tools endpoint", () => {
     });
     expect(unknown.status).not.toBe(200);
   });
+
+  it("keeps Memory Runner write tools behind the memory scope", async () => {
+    hub = await startTestHub();
+    const response = await httpJson(hub.baseUrl, "/api/memory-runner-tools", {
+      method: "POST",
+      body: { run_id: "memory-1-2", name: "memory_apply_patch", args: {} },
+    });
+    expect(response.status).toBe(403);
+  });
 });

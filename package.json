@@ -17,7 +17,7 @@
     "hub": "node packages/hub/dist/main.js",
     "node": "go -C packages/node-go run ./cmd/pi-nest-node",
     "build:node": "go -C packages/node-go build -o bin/pi-nest-node ./cmd/pi-nest-node",
-    "memory": "node packages/memory-runner/dist/main.js",
+    "memory": "go -C packages/node-go run ./cmd/pi-nest-memory",
     "check": "pnpm typecheck && pnpm build && pnpm test",
     "build:all": "pnpm build && pnpm build:gui",
     "build:gui": "cargo build --manifest-path apps/gui/Cargo.toml",

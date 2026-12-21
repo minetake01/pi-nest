@@ -33,6 +33,7 @@ import type { Hub } from "../hub.js";
 import type { HubInfo } from "./info.js";
 import { handleMcpRequest } from "../mcp/server.js";
 import { executeHarnessReadTool } from "../mcp/server.js";
+import { executeMemoryRunnerTool } from "../mcp/server.js";
 import type { Logger } from "./logger.js";
 import {
   DefinitionsStore,
@@ -599,6 +600,28 @@ async function route(
     const result = await executeHarnessReadTool(
       options.hub,
       projectId,
+      name,
+      args,
+    );
+    sendJson(response, 200, { result });
+    return;
+  }
+
+  if (url.pathname === "/api/memory-runner-tools") {
+    if (method !== "POST") {
+      methodNotAllowed(response, ["POST"]);
+      return;
+    }
+    requireAnyScope(principal, ["hub:memory"]);
+    const body = expectRecord(await readJsonBody(request), "body");
+    const runId = expectString(body["run_id"], "body.run_id");
+    const name = expectString(body["name"], "body.name");
+    const argsValue = body["args"];
+    const args =
+      argsValue === undefined ? {} : expectRecord(argsValue, "body.args");
+    const result = await executeMemoryRunnerTool(
+      options.hub,
+      runId,
       name,
       args,
     );

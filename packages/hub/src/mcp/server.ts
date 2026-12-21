@@ -392,6 +392,22 @@ export async function executeHarnessReadTool(
   return executeMcpTool(hub, false, projectId, null, name, args);
 }
 
+/**
+ * Runs one Memory Runner write tool for the Go runner. The Hub still checks
+ * the hub:memory scope at the HTTP boundary and ties every patch to a run id.
+ */
+export async function executeMemoryRunnerTool(
+  hub: Hub,
+  runId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  if (!MEMORY_RUNNER_TOOLS.some((tool) => tool.name === name)) {
+    throw new Error(`Unknown Memory Runner tool: ${name}`);
+  }
+  return executeMcpTool(hub, true, null, runId, name, args);
+}
+
 async function executeMcpTool(
   hub: Hub,
   isMemoryRunner: boolean,
