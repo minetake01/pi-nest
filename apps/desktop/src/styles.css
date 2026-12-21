@@ -83,6 +83,40 @@
   background: var(--pressed);
 }
 
+.session-row.sub {
+  padding-left: var(--sub-indent);
+}
+
+/* A project in 最近: a 24pt fold row over its indented sessions. */
+.project-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  height: var(--fold);
+  padding: 0 var(--s4);
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-faint);
+}
+
+.project-row:hover {
+  background: var(--hover);
+}
+
+.project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-base);
+}
+
+.project-count {
+  flex: none;
+}
+
 .session-row .mark {
   display: flex;
   align-items: center;

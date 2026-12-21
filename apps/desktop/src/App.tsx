@@ -16,10 +16,23 @@ type NodeSummary = {
 type SessionSummary = {
   session_id: string;
   node_id: string;
+  project_id?: string | null;
   title?: string | null;
   status?: string;
   updated_at?: string;
 };
+
+type ProjectSummary = {
+  project_id: string;
+  name: string;
+};
+
+type InboxRow =
+  | { kind: "section"; label: string; count?: number; warn?: boolean }
+  | { kind: "project"; key: string; name: string; count: number; collapsed: boolean }
+  | { kind: "session"; session: SessionSummary; sub: boolean };
+
+const titleOf = (session: SessionSummary) => session.title || session.session_id;
 
 type PermissionRequest = {
   session_id: string;
@@ -43,6 +56,8 @@ export default function App() {
   const [error, setError] = createSignal("");
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
+  const [projects, setProjects] = createSignal<ProjectSummary[]>([]);
+  const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
   const [selected, setSelected] = createSignal<string | null>(null);
   const [events, setEvents] = createSignal<CanonicalEvent[]>([]);
   const [input, setInput] = createSignal("");
@@ -64,10 +79,14 @@ export default function App() {
   }
 
   async function refreshLists() {
-    const nodeResult = await call<{ nodes: NodeSummary[] }>("nodes.list");
+    const [nodeResult, sessionResult, projectResult] = await Promise.all([
+      call<{ nodes: NodeSummary[] }>("nodes.list"),
+      call<{ sessions: SessionSummary[] }>("sessions.list"),
+      invoke<{ projects: ProjectSummary[] }>("http_get", { path: "/api/projects" }),
+    ]);
     setNodes(nodeResult.nodes ?? []);
-    const sessionResult = await call<{ sessions: SessionSummary[] }>("sessions.list");
     setSessions(sessionResult.sessions ?? []);
+    setProjects(projectResult.projects ?? []);
   }
 
   async function loadModels(node: string) {
@@ -276,19 +295,68 @@ export default function App() {
   });
 
   const selectedSession = () => sessions().find((item) => item.session_id === selected());
-  const titleOf = (session: SessionSummary) => session.title || session.session_id;
+  const projectName = (projectId: string | null) =>
+    projectId === null
+      ? "プロジェクトなし"
+      : (projects().find((project) => project.project_id === projectId)?.name ?? projectId);
 
-  /** 要対応, 実行中, then 最近: what needs a person first. */
-  const inbox = createMemo(() => {
+  function toggleProject(key: string) {
+    setCollapsedProjects((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  /**
+   * 要対応, 実行中, then 最近: what needs a person first. Only 最近 is folded
+   * by project; the action queues stay one press away however many projects
+   * there are.
+   */
+  const inbox = createMemo<InboxRow[]>(() => {
     const needle = query().trim().toLowerCase();
     const matching = sessions()
       .filter((session) => !needle || titleOf(session).toLowerCase().includes(needle))
       .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
-    return [
-      { label: "要対応", warn: true, rows: matching.filter((s) => s.status === "awaiting_approval") },
-      { label: "実行中", warn: false, rows: matching.filter((s) => s.status === "active") },
-      { label: "最近", warn: false, rows: matching.filter((s) => s.status !== "active" && s.status !== "awaiting_approval") },
-    ].filter((group) => group.rows.length > 0);
+    const waiting = matching.filter((session) => session.status === "awaiting_approval");
+    const running = matching.filter((session) => session.status === "active");
+    const recent = matching.filter(
+      (session) => session.status !== "active" && session.status !== "awaiting_approval",
+    );
+
+    const rows: InboxRow[] = [];
+    if (waiting.length > 0) {
+      rows.push({ kind: "section", label: "要対応", warn: true, count: waiting.length });
+      for (const session of waiting) rows.push({ kind: "session", session, sub: false });
+    }
+    if (running.length > 0) {
+      rows.push({ kind: "section", label: "実行中", count: running.length });
+      for (const session of running) rows.push({ kind: "session", session, sub: false });
+    }
+    if (recent.length > 0) {
+      rows.push({ kind: "section", label: "最近" });
+      // The first encounter is the most recently updated session, so groups
+      // stand in the same recency order as the sessions they hold.
+      const groups = new Map<string, { key: string; name: string; sessions: SessionSummary[] }>();
+      for (const session of recent) {
+        const key = session.project_id ?? "";
+        let group = groups.get(key);
+        if (group === undefined) {
+          group = { key, name: projectName(session.project_id ?? null), sessions: [] };
+          groups.set(key, group);
+        }
+        group.sessions.push(session);
+      }
+      for (const group of groups.values()) {
+        const collapsed = collapsedProjects().has(group.key);
+        rows.push({ kind: "project", key: group.key, name: group.name, count: group.sessions.length, collapsed });
+        if (!collapsed) {
+          for (const session of group.sessions) rows.push({ kind: "session", session, sub: true });
+        }
+      }
+    }
+    return rows;
   });
 
   const onlineNodes = () => nodes().filter((node) => node.online !== false);
@@ -314,29 +382,47 @@ export default function App() {
         </div>
         <div class="inbox">
           <For each={inbox()}>
-            {(group) => (
-              <>
-                <Section label={group.label} count={group.rows.length} warn={group.warn} />
-                <For each={group.rows}>
-                  {(session) => (
+            {(row) => {
+              switch (row.kind) {
+                case "section":
+                  return <Section label={row.label} count={row.count} warn={row.warn} />;
+                case "project":
+                  return (
                     <button
-                      class={`session-row row-btn${selected() === session.session_id ? " selected" : ""}`}
-                      onClick={() => void selectSession(session.session_id)}
+                      class="project-row row-btn"
+                      aria-expanded={row.collapsed ? "false" : "true"}
+                      onClick={() => toggleProject(row.key)}
                     >
-                      <Show when={session.status === "awaiting_approval" || session.status === "active"}>
+                      <Icon name={row.collapsed ? "triangle-right" : "triangle-down"} size={10} />
+                      <span class="project-name">{row.name}</span>
+                      <Show when={row.collapsed}>
+                        <span class="project-count">{row.count}</span>
+                      </Show>
+                    </button>
+                  );
+                case "session":
+                  return (
+                    <button
+                      class={`session-row row-btn${row.sub ? " sub" : ""}${
+                        selected() === row.session.session_id ? " selected" : ""
+                      }`}
+                      onClick={() => void selectSession(row.session.session_id)}
+                    >
+                      <Show when={row.session.status === "awaiting_approval" || row.session.status === "active"}>
                         <span class="mark">
-                          <Show when={session.status === "awaiting_approval"} fallback={<Spinner />}>
+                          <Show when={row.session.status === "awaiting_approval"} fallback={<Spinner />}>
                             <Dot tone="warn" />
                           </Show>
                         </span>
                       </Show>
-                      <span class="session-title">{titleOf(session)}</span>
-                      <span class="time">{relativeTime(session.updated_at, now())}</span>
+                      <span class="session-title">{titleOf(row.session)}</span>
+                      <span class="time">{relativeTime(row.session.updated_at, now())}</span>
                     </button>
-                  )}
-                </For>
-              </>
-            )}
+                  );
+                default:
+                  return null;
+              }
+            }}
           </For>
           <Show when={connected() && sessions().length === 0}>
             <div class="inbox-empty dim">セッションはまだありません</div>
