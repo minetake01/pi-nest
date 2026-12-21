@@ -271,6 +271,14 @@ export default function App() {
         return `${event.payload.tool_name ?? "tool"}: ${event.payload.decision ?? ""} (${event.payload.decided_by ?? ""})`;
       case "turn_usage":
         return `usage ${event.payload.total_tokens ?? 0} tokens`;
+      case "session_monitor_note":
+        return `${event.payload.content ?? ""}\n(${event.payload.phase ?? ""} / ${event.payload.model ?? ""})`;
+      case "compaction":
+        return String(event.payload.summary ?? "");
+      case "session_meta":
+        return `${event.payload.cwd ?? ""} ${event.payload.model ?? ""}`.trim();
+      case "thought":
+        return event.payload.text ?? "";
       default:
         return event.payload.text ?? "";
     }

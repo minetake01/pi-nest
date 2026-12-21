@@ -39,7 +39,7 @@ export default function Settings(props: {
   onConnect: (hubUrl: string, token: string) => void;
   onClose: () => void;
 }) {
-  const [section, setSection] = createSignal<"connection" | "node" | "sidecar" | "definitions">("connection");
+  const [section, setSection] = createSignal<"connection" | "node" | "sidecar" | "definitions" | "memory">("connection");
   const [connectUrl, setConnectUrl] = createSignal(props.hubUrl);
   const [connectToken, setConnectToken] = createSignal(props.token);
 
@@ -98,6 +98,24 @@ export default function Settings(props: {
   const [defNotice, setDefNotice] = createSignal("");
   const [defId, setDefId] = createSignal("");
   const [defJson, setDefJson] = createSignal("");
+
+  const [memoryScopes, setMemoryScopes] = createSignal<any[]>([]);
+  const [memoryRuns, setMemoryRuns] = createSignal<any[]>([]);
+  const [memoryError, setMemoryError] = createSignal("");
+
+  async function loadMemory() {
+    setMemoryError("");
+    try {
+      const [memory, runs] = await Promise.all([
+        invoke<any>("http_get", { path: "/api/memory" }),
+        invoke<any>("http_get", { path: "/api/memory-runs?limit=20" }),
+      ]);
+      setMemoryScopes(memory.scopes ?? []);
+      setMemoryRuns(runs.runs ?? []);
+    } catch (cause) {
+      setMemoryError(String(cause));
+    }
+  }
 
   async function refreshSidecar() {
     setBusy(true);
@@ -281,6 +299,7 @@ export default function Settings(props: {
     void refreshSidecar();
     void loadDefinitions();
     void refreshLocalNode();
+    void loadMemory();
   });
 
   return (
@@ -301,6 +320,9 @@ export default function Settings(props: {
         </button>
         <button class={section() === "definitions" ? "tab active" : "tab"} onClick={() => setSection("definitions")}>
           スキルとMCP
+        </button>
+        <button class={section() === "memory" ? "tab active" : "tab"} onClick={() => setSection("memory")}>
+          メモリ
         </button>
       </div>
       <div style={{ display: section() === "connection" ? "block" : "none" }}>
@@ -433,6 +455,42 @@ export default function Settings(props: {
             <button onClick={() => void saveDefinition("skills")}>スキルとして保存</button>
             <button onClick={() => void saveDefinition("mcp-servers")}>MCP として保存</button>
           </div>
+        </div>
+      </div>
+      <div style={{ display: section() === "memory" ? "block" : "none" }}>
+        <div class="settings-body">
+          <p>Hub が保持する記憶と Memory Runner の実行記録です。</p>
+          <Show when={memoryError()}><div class="error">{memoryError()}</div></Show>
+          <div class="row"><button onClick={() => void loadMemory()}>読み直す</button></div>
+          <For each={memoryScopes()}>
+            {(scope: any) => (
+              <div>
+                <h4>
+                  {scope.scope} <span class="dim">版 {scope.revision} / パッチ {scope.applied_patches}</span>
+                </h4>
+                <For each={scope.units ?? []}>
+                  {(unit: any) => (
+                    <div class="definition-row">
+                      <span>{unit.content}</span>
+                      <span class="dim">{unit.id}</span>
+                    </div>
+                  )}
+                </For>
+                <Show when={(scope.units ?? []).length === 0}>
+                  <div class="dim">記憶はありません</div>
+                </Show>
+              </div>
+            )}
+          </For>
+          <h4>Memory Runner の実行</h4>
+          <For each={memoryRuns()}>
+            {(run: any) => (
+              <div class="definition-row">
+                <span>{run.run_id}</span>
+                <span class="dim">{run.status} / {run.event_count} 件</span>
+              </div>
+            )}
+          </For>
         </div>
       </div>
     </div>
