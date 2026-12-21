@@ -29,11 +29,17 @@ type Release struct {
 }
 
 type Manager struct {
-	Root   string
-	Repo   string
-	Client *http.Client
-	GOOS   string
-	GOARCH string
+	Root    string
+	Repo    string
+	Client  *http.Client
+	GOOS    string
+	GOARCH  string
+	APIBase string
+
+	// startProcess and stopProcess are hooks so the update/rollback sequence
+	// can be tested without launching a real CLIProxyAPI binary.
+	startProcess func(context.Context, string) (*Process, error)
+	stopProcess  func(*Process) error
 }
 
 func NewManager(root string) *Manager {
@@ -65,7 +71,11 @@ func (m *Manager) repo() string {
 
 // Latest reads the newest published CLIProxyAPI release.
 func (m *Manager) Latest(ctx context.Context) (Release, error) {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", m.repo())
+	apiBase := m.APIBase
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+	url := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, m.repo())
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return Release{}, err
