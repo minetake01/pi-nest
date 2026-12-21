@@ -92,6 +92,42 @@ func TestInstallRejectsBadChecksum(t *testing.T) {
 	}
 }
 
+// Release 8.1.34 ships cli-proxy-api.exe; installs must still land on the
+// canonical path every other version uses.
+func TestInstallAcceptsUpstreamRenamedBinary(t *testing.T) {
+	archive := buildZip(t, "cli-proxy-api.exe")
+	sum := sha256.Sum256(archive)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/asset":
+			_, _ = w.Write(archive)
+		case "/checksums.txt":
+			_, _ = fmt.Fprintf(w, "%s  CLIProxyAPI_8.1.34_windows_amd64.zip\n", hex.EncodeToString(sum[:]))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	manager := &Manager{Root: t.TempDir(), GOOS: "windows", GOARCH: "amd64", Client: server.Client()}
+	release := Release{Version: "8.1.34", Assets: map[string]string{
+		"CLIProxyAPI_8.1.34_windows_amd64.zip": server.URL + "/asset",
+		"checksums.txt":                        server.URL + "/checksums.txt",
+	}}
+	if err := manager.Install(context.Background(), release); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if !manager.Installed("8.1.34") {
+		t.Fatal("renamed binary was not installed at the canonical path")
+	}
+	data, err := os.ReadFile(manager.InstalledBinary("8.1.34"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "binary" {
+		t.Fatalf("binary = %q", data)
+	}
+}
+
 func TestAssetNameUsesReleaseNaming(t *testing.T) {
 	manager := &Manager{GOOS: "linux", GOARCH: "arm64"}
 	if got := manager.assetName("8.1.33"); got != "CLIProxyAPI_8.1.33_linux_aarch64.tar.gz" {

@@ -193,9 +193,18 @@ func (m *Manager) Install(ctx context.Context, release Release) error {
 			return err
 		}
 	}
-	binary, err := findBinary(extracted, binaryName(m.GOOS))
+	binary, err := findBinary(extracted, m.GOOS)
 	if err != nil {
 		return err
+	}
+	// Upstream renamed the executable in 8.1.34; the manager always starts the
+	// canonical name so installed versions stay uniform.
+	canonical := filepath.Join(filepath.Dir(binary), binaryName(m.GOOS))
+	if binary != canonical {
+		if err := os.Rename(binary, canonical); err != nil {
+			return fmt.Errorf("rename CLIProxyAPI binary: %w", err)
+		}
+		binary = canonical
 	}
 	versionDir := filepath.Join(m.Root, "versions", release.Version)
 	if err := os.MkdirAll(filepath.Dir(versionDir), 0o700); err != nil {
@@ -352,15 +361,25 @@ func safeJoin(root, name string) (string, error) {
 	return target, nil
 }
 
-func findBinary(root, name string) (string, error) {
+func findBinary(root, goos string) (string, error) {
 	var found string
+	candidates := []string{binaryName(goos)}
+	if goos == "windows" {
+		candidates = append(candidates, "cli-proxy-api.exe")
+	} else {
+		candidates = append(candidates, "cli-proxy-api")
+	}
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && strings.EqualFold(info.Name(), name) {
-			found = path
-			return filepath.SkipAll
+		if !info.IsDir() {
+			for _, candidate := range candidates {
+				if strings.EqualFold(info.Name(), candidate) {
+					found = path
+					return filepath.SkipAll
+				}
+			}
 		}
 		return nil
 	})
@@ -368,7 +387,7 @@ func findBinary(root, name string) (string, error) {
 		return "", err
 	}
 	if found == "" {
-		return "", fmt.Errorf("CLIProxyAPI archive did not contain %s", name)
+		return "", fmt.Errorf("CLIProxyAPI archive did not contain %s", binaryName(goos))
 	}
 	return found, nil
 }
