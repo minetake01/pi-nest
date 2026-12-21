@@ -32,8 +32,56 @@ async function rpc<T>(method: string, params: Record<string, unknown> = {}): Pro
   return (await invoke("rpc", { method, params })) as T;
 }
 
-export default function Settings(props: { nodeId: string; onClose: () => void }) {
-  const [section, setSection] = createSignal<"sidecar" | "definitions">("sidecar");
+export default function Settings(props: {
+  nodeId: string;
+  hubUrl: string;
+  token: string;
+  onConnect: (hubUrl: string, token: string) => void;
+  onClose: () => void;
+}) {
+  const [section, setSection] = createSignal<"connection" | "node" | "sidecar" | "definitions">("connection");
+  const [connectUrl, setConnectUrl] = createSignal(props.hubUrl);
+  const [connectToken, setConnectToken] = createSignal(props.token);
+
+  const [nodeToken, setNodeToken] = createSignal("");
+  const [nodeIdInput, setNodeIdInput] = createSignal("gui-local");
+  const [nodeStateDir, setNodeStateDir] = createSignal("");
+  const [approvalMode, setApprovalMode] = createSignal("auto_safe");
+  const [nodeStatus, setNodeStatus] = createSignal<{ running: boolean; pid: number | null; message: string } | null>(null);
+  const [nodeError, setNodeError] = createSignal("");
+
+  async function refreshLocalNode() {
+    try {
+      setNodeStatus(await invoke("local_node_status"));
+    } catch (cause) {
+      setNodeError(String(cause));
+    }
+  }
+
+  async function startLocalNode() {
+    setNodeError("");
+    try {
+      setNodeStatus(
+        await invoke("start_local_node", {
+          nodeToken: nodeToken(),
+          nodeId: nodeIdInput(),
+          stateDir: nodeStateDir(),
+          approvalMode: approvalMode(),
+        }),
+      );
+    } catch (cause) {
+      setNodeError(String(cause));
+    }
+  }
+
+  async function stopLocalNode() {
+    setNodeError("");
+    try {
+      setNodeStatus(await invoke("stop_local_node"));
+    } catch (cause) {
+      setNodeError(String(cause));
+    }
+  }
 
   const [status, setStatus] = createSignal<SidecarStatus | null>(null);
   const [sidecarError, setSidecarError] = createSignal("");
@@ -232,6 +280,7 @@ export default function Settings(props: { nodeId: string; onClose: () => void })
   onSettled(() => {
     void refreshSidecar();
     void loadDefinitions();
+    void refreshLocalNode();
   });
 
   return (
@@ -241,12 +290,56 @@ export default function Settings(props: { nodeId: string; onClose: () => void })
         <button onClick={() => props.onClose()}>閉じる</button>
       </div>
       <div class="settings-tabs">
+        <button class={section() === "connection" ? "tab active" : "tab"} onClick={() => setSection("connection")}>
+          接続
+        </button>
+        <button class={section() === "node" ? "tab active" : "tab"} onClick={() => setSection("node")}>
+          ローカルノード
+        </button>
         <button class={section() === "sidecar" ? "tab active" : "tab"} onClick={() => setSection("sidecar")}>
           サイドカー
         </button>
         <button class={section() === "definitions" ? "tab active" : "tab"} onClick={() => setSection("definitions")}>
           スキルとMCP
         </button>
+      </div>
+      <div style={{ display: section() === "connection" ? "block" : "none" }}>
+        <div class="settings-body">
+          <p>接続先の Hub と UI トークンを変えて再接続します。</p>
+          <input placeholder="Hub URL" value={connectUrl()} onInput={(e) => setConnectUrl(e.currentTarget.value)} />
+          <input placeholder="UI token" type="password" value={connectToken()} onInput={(e) => setConnectToken(e.currentTarget.value)} />
+          <div class="row">
+            <button onClick={() => props.onConnect(connectUrl(), connectToken())}>再接続</button>
+          </div>
+        </div>
+      </div>
+      <div style={{ display: section() === "node" ? "block" : "none" }}>
+        <div class="settings-body">
+          <p>この PC で Go の実行ノードを起動します。ノードのトークンは Hub の設定で発行したものを入力してください。</p>
+          <Show when={nodeError()}><div class="error">{nodeError()}</div></Show>
+          <Show when={nodeStatus()}>
+            <div class="notice">
+              状態: {nodeStatus()!.message}
+              {nodeStatus()!.pid ? ` (pid ${nodeStatus()!.pid})` : ""}
+            </div>
+          </Show>
+          <input placeholder="ノードトークン" type="password" value={nodeToken()} onInput={(e) => setNodeToken(e.currentTarget.value)} />
+          <input placeholder="ノード ID" value={nodeIdInput()} onInput={(e) => setNodeIdInput(e.currentTarget.value)} />
+          <input placeholder="状態ディレクトリ（省略可）" value={nodeStateDir()} onInput={(e) => setNodeStateDir(e.currentTarget.value)} />
+          <label>
+            承認モード:
+            <select value={approvalMode()} onChange={(e) => setApprovalMode(e.currentTarget.value)}>
+              <option value="auto_safe">auto_safe</option>
+              <option value="supervised">supervised</option>
+              <option value="allow_all">allow_all</option>
+            </select>
+          </label>
+          <div class="row">
+            <button onClick={() => void startLocalNode()}>起動</button>
+            <button onClick={() => void stopLocalNode()}>停止</button>
+            <button onClick={() => void refreshLocalNode()}>状態を確認</button>
+          </div>
+        </div>
       </div>
       <div style={{ display: section() === "sidecar" ? "block" : "none" }}>
         <div class="settings-body">

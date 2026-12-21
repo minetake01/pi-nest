@@ -350,7 +350,18 @@ export default function App() {
         </main>
       </div>
       <Show when={showSettings()}>
-        <Settings nodeId={nodeId()} onClose={() => setShowSettings(false)} />
+        <Settings
+          nodeId={nodeId()}
+          hubUrl={hubUrl()}
+          token={token()}
+          onConnect={(url, value) => {
+            setHubUrl(url);
+            setToken(value);
+            setShowSettings(false);
+            void connect();
+          }}
+          onClose={() => setShowSettings(false)}
+        />
       </Show>
     </div>
   );

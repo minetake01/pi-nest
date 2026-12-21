@@ -21,6 +21,16 @@ Hub HTTP API and subscribes to live updates. The composer sends prompts,
 and a permission request from the node is shown with allow / reject
 buttons.
 
+The settings panel has four sections: connection (change the Hub URL or
+UI token and reconnect), local node (start and stop the Go node binary on
+this PC with a node token, node id, state directory and approval mode),
+sidecar (status, install, update and Codex OAuth), and Hub-managed skills
+and MCP servers (list, delete, add from JSON, upload a skill folder).
+
+The local node is looked up at `packages/node-go/bin/pi-nest-node(.exe)`
+from the executable's ancestors, or at `PI_NEST_NODE_BIN`. It is started
+as a child with the node token in its environment and killed on quit.
+
 ## Boundaries
 
 - The token never enters a URL query; the Rust side attaches it to the

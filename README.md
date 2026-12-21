@@ -114,7 +114,7 @@ pnpm --dir apps/desktop dev
 cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-現時点でできること: Hub URL と UI トークンでの接続、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信、承認要求の許可・拒否。
+現時点でできること: Hub URL と UI トークンでの接続（設定から変更・再接続）、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信、モデル選択、承認要求の許可・拒否、ローカル Go ノードの起動・停止、サイドカーの状態確認・インストール・更新・Codex ログイン、Hub 管理のスキルと MCP の一覧・削除・JSON 登録・フォルダアップロード。
 
 ```sh
 go -C packages/node-go test ./...

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +25,168 @@ struct HubState {
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     hub_url: Mutex<String>,
     token: Mutex<String>,
+}
+
+struct LocalNodeState {
+    child: Mutex<Option<Child>>,
+}
+
+impl LocalNodeState {
+    fn new() -> Self {
+        Self {
+            child: Mutex::new(None),
+        }
+    }
+}
+
+impl Drop for LocalNodeState {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct LocalNodeStatus {
+    running: bool,
+    pid: Option<u32>,
+    message: String,
+}
+
+fn find_node_binary() -> Result<PathBuf, String> {
+    if let Ok(value) = std::env::var("PI_NEST_NODE_BIN") {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let name = if cfg!(windows) {
+        "pi-nest-node.exe"
+    } else {
+        "pi-nest-node"
+    };
+    for ancestor in exe.ancestors() {
+        let candidate = ancestor
+            .join("packages")
+            .join("node-go")
+            .join("bin")
+            .join(name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err("Go ノードのバイナリが見つかりません（pnpm build:node が必要です）".to_owned())
+}
+
+fn node_status(state: &LocalNodeState) -> LocalNodeStatus {
+    let mut guard = match state.child.lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return LocalNodeStatus {
+                running: false,
+                pid: None,
+                message: "状態を読めません".to_owned(),
+            }
+        }
+    };
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                *guard = None;
+                LocalNodeStatus {
+                    running: false,
+                    pid: None,
+                    message: format!("終了しました（{status}）"),
+                }
+            }
+            Ok(None) => LocalNodeStatus {
+                running: true,
+                pid: Some(child.id()),
+                message: "稼働中".to_owned(),
+            },
+            Err(error) => LocalNodeStatus {
+                running: false,
+                pid: None,
+                message: format!("状態を確認できません: {error}"),
+            },
+        }
+    } else {
+        LocalNodeStatus {
+            running: false,
+            pid: None,
+            message: "停止".to_owned(),
+        }
+    }
+}
+
+#[tauri::command]
+fn local_node_status(state: State<'_, LocalNodeState>) -> LocalNodeStatus {
+    node_status(&state)
+}
+
+#[tauri::command]
+fn start_local_node(
+    hub_state: State<'_, HubState>,
+    state: State<'_, LocalNodeState>,
+    node_token: String,
+    node_id: String,
+    state_dir: Option<String>,
+    approval_mode: Option<String>,
+) -> Result<LocalNodeStatus, String> {
+    if node_token.trim().is_empty() {
+        return Err("ノードトークンを入力してください".to_owned());
+    }
+    if node_id.trim().is_empty() {
+        return Err("ノード ID を入力してください".to_owned());
+    }
+    let hub_url = hub_state.hub_url.lock().unwrap().clone();
+    if hub_url.is_empty() {
+        return Err("先に Hub へ接続してください".to_owned());
+    }
+    let binary = find_node_binary()?;
+    let mut guard = state.child.lock().map_err(|_| "状態を読めません".to_owned())?;
+    if let Some(child) = guard.as_mut() {
+        if child.try_wait().ok().flatten().is_none() {
+            return Err("ローカルノードはすでに稼働しています".to_owned());
+        }
+        *guard = None;
+    }
+    let mut command = std::process::Command::new(&binary);
+    command
+        .env("PI_NEST_HUB_URL", &hub_url)
+        .env("PI_NEST_HUB_TOKEN", &node_token)
+        .env("PI_NEST_NODE_ID", &node_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(dir) = state_dir.filter(|value| !value.trim().is_empty()) {
+        command.env("PI_NEST_NODE_STATE_DIR", dir);
+    }
+    if let Some(mode) = approval_mode.filter(|value| !value.trim().is_empty()) {
+        command.env("PI_NEST_NODE_APPROVAL_MODE", mode);
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("ローカルノードを起動できません: {error}"))?;
+    *guard = Some(child);
+    // node_status locks the same child slot; release it before asking.
+    drop(guard);
+    Ok(node_status(&state))
+}
+
+#[tauri::command]
+fn stop_local_node(state: State<'_, LocalNodeState>) -> LocalNodeStatus {
+    if let Ok(mut guard) = state.child.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    node_status(&state)
 }
 
 impl HubState {
@@ -314,8 +478,17 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(HubState::new())
+        .manage(LocalNodeState::new())
         .invoke_handler(tauri::generate_handler![
-            connect, rpc, http_get, http_json, open_url, read_folder
+            connect,
+            rpc,
+            http_get,
+            http_json,
+            open_url,
+            read_folder,
+            local_node_status,
+            start_local_node,
+            stop_local_node
         ])
         .run(tauri::generate_context!())
         .expect("error while running PiNest desktop");
