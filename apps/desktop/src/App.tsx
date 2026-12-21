@@ -59,6 +59,10 @@ export default function App() {
   const [showSettings, setShowSettings] = createSignal(false);
 
   const nodeId = () => nodes()[0]?.node_id ?? "";
+  const running = () => {
+    const session = sessions().find((item) => item.session_id === selected());
+    return session?.status === "active" || session?.status === "awaiting_approval";
+  };
 
   async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     return (await invoke("rpc", { method, params })) as T;
@@ -174,14 +178,30 @@ export default function App() {
       }
       setInput("");
       setStreaming("");
-      await call("sessions.prompt", {
-        session_id: sessionId,
-        blocks: [{ type: "text", text }],
-      });
+      if (running()) {
+        await call("sessions.steer", { session_id: sessionId, text });
+      } else {
+        await call("sessions.prompt", {
+          session_id: sessionId,
+          blocks: [{ type: "text", text }],
+        });
+      }
+      await refreshLists();
     } catch (cause) {
       setError(String(cause));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function cancelTurn() {
+    const sessionId = selected();
+    if (!sessionId) return;
+    try {
+      await call("sessions.cancel", { session_id: sessionId });
+      await refreshLists();
+    } catch (cause) {
+      setError(String(cause));
     }
   }
 
@@ -208,6 +228,9 @@ export default function App() {
       if (current.some((item) => item.event_id === event.event_id)) return current;
       return [...current, event];
     });
+    if (event.kind === "assistant_message" || event.kind === "turn_usage" || event.kind === "permission") {
+      void refreshLists();
+    }
   }
 
   onSettled(() => {
@@ -342,8 +365,11 @@ export default function App() {
                   }
                 }}
               />
-              <button disabled={sending()} onClick={() => void send()}>
-                送信
+              <Show when={running()}>
+                <button onClick={() => void cancelTurn()}>停止</button>
+              </Show>
+              <button disabled={sending() || !input().trim()} onClick={() => void send()}>
+                {running() ? "差し込み" : "送信"}
               </button>
             </div>
           </Show>
