@@ -299,6 +299,10 @@ export class Hub {
     return this.database.addProjectAlias(projectId, alias);
   }
 
+  async setProjectName(projectId: string, name: string): Promise<Project> {
+    return this.database.setProjectName(projectId, name);
+  }
+
   async listProjects(): Promise<Project[]> {
     return this.database.listProjects();
   }

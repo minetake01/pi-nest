@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import Composer, { type Attachment, type RunConfig } from "./Composer";
 import Context from "./Context";
+import FolderDialog from "./FolderDialog";
+import ProjectDialog from "./ProjectDialog";
 import Settings from "./settings/Settings";
 import Transcript, { usageLine } from "./Transcript";
 import WindowBar from "./WindowBar";
@@ -25,7 +27,9 @@ import {
 import { BrandMark, Icon } from "./design/icons";
 import {
   defaultModelRef,
+  folderName,
   httpGet,
+  projectFolder,
   rpc,
   type CanonicalEvent,
   type EventTarget,
@@ -59,7 +63,10 @@ const sessionRow = (row: InboxRow) => (row.kind === "session" ? row : null);
 
 const PAGE = 500;
 const NO_PROJECT = "";
-const OTHER_FOLDER = "folder";
+/** A folder picked for a project that begins with the first message. */
+const PICKED_FOLDER = "folder";
+/** Not a place but the way to one: choosing it opens the folder picker. */
+const NEW_PROJECT = "new";
 
 /** The kinds whose recorded text a person would search for. */
 const SEARCHED_KINDS = new Set([
@@ -96,6 +103,7 @@ export default function App() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [showSettings, setShowSettings] = createSignal(false);
+  const [openProject, setOpenProject] = createSignal<string | null>(null);
 
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
@@ -113,8 +121,10 @@ export default function App() {
   const [renaming, setRenaming] = createSignal<string | null>(null);
 
   const [draftNode, setDraftNode] = createSignal("");
-  const [draftPlace, setDraftPlace] = createSignal(NO_PROJECT);
-  const [draftFolder, setDraftFolder] = createSignal("");
+  const [chosenPlace, setChosenPlace] = createSignal(NO_PROJECT);
+  const [pickedFolder, setPickedFolder] = createSignal<{ nodeId: string; path: string } | null>(null);
+  /** The other node whose folders are being walked, and who waits for the answer. */
+  const [picking, setPicking] = createSignal<{ nodeId: string; done: (path: string | null) => void } | null>(null);
   const [models, setModels] = createSignal<ModelInfo[]>([]);
   const [config, setConfig] = createSignal<RunConfig>({ model: "", thinking: "" });
 
@@ -137,20 +147,23 @@ export default function App() {
     return online.some((node) => node.node_id === draftNode()) ? draftNode() : (online[0]?.node_id ?? "");
   });
   const targetOnline = createMemo(() => onlineNodes().some((node) => node.node_id === targetNode()));
-  const localProjects = (node: NodeSummary | undefined) => node?.projects.filter((project) => project.local_path) ?? [];
-  const nodeProjects = () => localProjects(nodes().find((node) => node.node_id === targetNode()));
-  /** Where a new session in this project can run; the node already in view is kept when it can. */
-  const nodeFor = (place: string) => {
-    const able = onlineNodes().filter(
-      (node) => place === NO_PROJECT || localProjects(node).some((project) => project.project_id === place),
-    );
-    return able.find((node) => node.node_id === targetNode()) ?? able[0];
+  /** A picked folder exists only on the node it was picked on. */
+  const newFolder = () => {
+    const picked = pickedFolder();
+    return picked?.nodeId === targetNode() ? picked.path : "";
   };
+  const draftPlace = () => (chosenPlace() === PICKED_FOLDER && !newFolder() ? NO_PROJECT : chosenPlace());
+  const draftProject = () => (draftPlace() === NO_PROJECT || draftPlace() === PICKED_FOLDER ? null : draftPlace());
   const targetFolder = () => {
     if (selected()) return session()?.cwd ?? "";
-    if (draftPlace() === OTHER_FOLDER) return draftFolder().trim();
-    return nodeProjects().find((project) => project.project_id === draftPlace())?.local_path ?? "";
+    if (draftPlace() === PICKED_FOLDER) return newFolder();
+    return projectFolder(
+      nodes().find((node) => node.node_id === targetNode()),
+      draftPlace(),
+    );
   };
+  /** The project is chosen, but this node has not been told where it is. */
+  const lacksFolder = () => draftProject() !== null && !targetFolder();
   const blocked = () => {
     if (selected()) return targetOnline() ? "" : `このセッションのノード ${targetNode()} がオフラインです`;
     return targetNode() ? "" : "オンラインのノードがありません";
@@ -322,11 +335,46 @@ export default function App() {
   }
 
   function newSessionIn(place: string) {
-    const node = nodeFor(place);
-    if (!node) return;
     newSession();
-    setDraftNode(node.node_id);
-    setDraftPlace(place);
+    setChosenPlace(place);
+  }
+
+  /** The system's picker sees only this PC, so another node's folders are walked through the Hub. */
+  function pickFolder(nodeId: string): Promise<string | null> {
+    if (nodeId === localNodeId()) return open({ directory: true });
+    return new Promise((done) => setPicking({ nodeId, done }));
+  }
+
+  function endPicking(path: string | null) {
+    const current = picking();
+    setPicking(null);
+    current?.done(path);
+  }
+
+  async function choosePlace(place: string) {
+    if (place !== NEW_PROJECT) {
+      setChosenPlace(place);
+      return;
+    }
+    const nodeId = targetNode();
+    try {
+      const path = await pickFolder(nodeId);
+      if (!path) return;
+      setPickedFolder({ nodeId, path });
+      setChosenPlace(PICKED_FOLDER);
+    } catch (cause) {
+      fail(cause);
+    }
+  }
+
+  async function setProjectFolder(projectId: string) {
+    const nodeId = targetNode();
+    try {
+      const path = await pickFolder(nodeId);
+      if (path) await rpc("nodes.set_project_folder", { node_id: nodeId, project_id: projectId, local_path: path });
+    } catch (cause) {
+      fail(cause);
+    }
   }
 
   async function send(text: string, images: Attachment[]): Promise<boolean> {
@@ -340,18 +388,20 @@ export default function App() {
         return result.accepted;
       }
       if (!sessionId) {
-        if (draftPlace() === OTHER_FOLDER && !targetFolder()) throw new Error("作業フォルダを入力してください");
-        const created = await rpc<{ session_id: string }>("sessions.create", {
+        if (lacksFolder()) throw new Error(`${targetNode()} での ${projectName(draftProject())} のフォルダを選択してください`);
+        const created = await rpc<{ session_id: string; project_id: string | null }>("sessions.create", {
           node_id: targetNode(),
-          ...(draftPlace() === OTHER_FOLDER
-            ? { local_path: targetFolder() }
-            : draftPlace()
-              ? { project_id: draftPlace() }
+          ...(draftPlace() === PICKED_FOLDER
+            ? { local_path: newFolder() }
+            : draftProject()
+              ? { project_id: draftProject() }
               : {}),
           ...(config().model ? { model: config().model } : {}),
           ...(config().thinking ? { thinking_level: config().thinking } : {}),
         });
         sessionId = created.session_id;
+        // The picked folder is a project from now on.
+        if (draftPlace() === PICKED_FOLDER) setChosenPlace(created.project_id ?? NO_PROJECT);
         await refreshLists();
         await openSession(sessionId);
       }
@@ -406,6 +456,7 @@ export default function App() {
             break;
           case "hub.nodes_changed":
           case "hub.sessions_changed":
+          case "hub.projects_changed":
             queueRefresh();
             break;
           case "session.stream":
@@ -417,6 +468,8 @@ export default function App() {
       await listen("hub-closed", () => {
         setConnected(false);
         setShowSettings(false);
+        setOpenProject(null);
+        endPicking(null);
         setError("Hub との接続が切れました");
       });
       const args = await invoke<{ hubUrl: string; token: string; nodeId: string }>("startup_args");
@@ -560,13 +613,22 @@ export default function App() {
                           <span class="project-count">{project().count}</span>
                         </Show>
                       </button>
+                      <Show when={project().key}>
+                        <button
+                          class="icon-btn"
+                          aria-label={`${project().name} の設定`}
+                          title={`${project().name} の設定`}
+                          disabled={!connected()}
+                          onClick={() => setOpenProject(project().key)}
+                        >
+                          <Icon name="more" />
+                        </button>
+                      </Show>
                       <button
                         class="icon-btn"
                         aria-label={`${project().name} で新規セッション`}
-                        title={
-                          nodeFor(project().key) ? `${project().name} で新規セッション` : "このプロジェクトのフォルダを持つノードがオンラインではありません"
-                        }
-                        disabled={!connected() || !nodeFor(project().key)}
+                        title={`${project().name} で新規セッション`}
+                        disabled={!connected()}
                         onClick={() => newSessionIn(project().key)}
                       >
                         <Icon name="plus" />
@@ -758,10 +820,7 @@ export default function App() {
                           placeholder="オンラインのノードがありません"
                           value={targetNode()}
                           options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
-                          onChange={(value) => {
-                            setDraftNode(value);
-                            setDraftPlace(NO_PROJECT);
-                          }}
+                          onChange={setDraftNode}
                         />
                       </span>
                       <span class="place">
@@ -772,44 +831,28 @@ export default function App() {
                           value={draftPlace()}
                           options={[
                             { value: NO_PROJECT, label: "プロジェクトなし" },
-                            ...nodeProjects().map((project) => ({
-                              value: project.project_id,
-                              label: projectName(project.project_id),
-                            })),
-                            { value: OTHER_FOLDER, label: "ほかのフォルダ" },
+                            ...projects().map((project) => ({ value: project.project_id, label: project.name })),
+                            ...(newFolder() ? [{ value: PICKED_FOLDER, label: folderName(newFolder()) }] : []),
+                            { value: NEW_PROJECT, label: "新規プロジェクト" },
                           ]}
-                          onChange={setDraftPlace}
+                          disabled={!targetNode()}
+                          onChange={(place) => void choosePlace(place)}
                         />
                       </span>
                       <Show
-                        when={draftPlace() === OTHER_FOLDER}
+                        when={targetNode() && lacksFolder()}
                         fallback={
                           <span class="draft-path dim" title={targetFolder()}>
                             {targetFolder() || "空の作業フォルダを新しく作ります"}
                           </span>
                         }
                       >
-                        <div class="draft-folder inline-fields">
-                          <input
-                            class="input"
-                            aria-label="フォルダ"
-                            placeholder="ノード上の絶対パス"
-                            value={draftFolder()}
-                            onInput={(e) => setDraftFolder(e.currentTarget.value)}
-                          />
-                          <Show when={targetNode() === localNodeId()}>
-                            <button
-                              class="btn"
-                              onClick={() =>
-                                void open({ directory: true })
-                                  .then((path) => path && setDraftFolder(path))
-                                  .catch(fail)
-                              }
-                            >
-                              参照
-                            </button>
-                          </Show>
-                        </div>
+                        <span class="draft-unset">
+                          <span class="dim">このノードではフォルダが未設定です</span>
+                          <button class="btn sm" onClick={() => void setProjectFolder(draftProject()!)}>
+                            フォルダを選択
+                          </button>
+                        </span>
                       </Show>
                     </div>
                   </div>
@@ -892,6 +935,12 @@ export default function App() {
           </Show>
         </Show>
       </main>
+      <Show when={projects().find((project) => project.project_id === openProject())}>
+        {(project) => (
+          <ProjectDialog project={project()} nodes={nodes()} pickFolder={pickFolder} onClose={() => setOpenProject(null)} />
+        )}
+      </Show>
+      <Show when={picking()}>{(request) => <FolderDialog nodeId={request().nodeId} onClose={endPicking} />}</Show>
       <Show when={showSettings()}>
         <Settings
           nodes={onlineNodes()}

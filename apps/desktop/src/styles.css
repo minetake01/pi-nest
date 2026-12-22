@@ -136,7 +136,7 @@
   padding-left: 36px;
 }
 
-/* Two buttons on one row: the name folds it, the plus starts a session in it. */
+/* The name folds the row; the buttons beside it act on the project. */
 .project-row {
   gap: 0;
   padding: 0 3px 0 0;
@@ -356,8 +356,79 @@
   white-space: nowrap;
 }
 
-.draft-folder {
-  flex-basis: 100%;
+.draft-unset {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  margin-left: auto;
+}
+
+/* Walking the folders of another node. */
+.folder-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-height: 0;
+  padding: 0 24px 24px;
+}
+
+.folder-path {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--s3);
+}
+
+.folder-path > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* One height whatever the folder holds, so the buttons stay where they are. */
+.folder-list {
+  height: 360px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s2);
+  border-radius: var(--r-card);
+  background: var(--layer-02);
+}
+
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  height: var(--row);
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  font: var(--ui);
+}
+
+.folder-row:hover {
+  background: var(--hover);
+}
+
+.folder-row > .icon {
+  color: var(--text-muted);
+}
+
+.folder-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-empty {
+  padding: var(--s3) 10px;
+}
+
+.folder-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  gap: var(--s2);
 }
 
 .older {

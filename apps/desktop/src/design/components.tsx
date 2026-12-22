@@ -141,7 +141,10 @@ export function Field(props: { label: string; hint?: string; children: JSX.Eleme
 
 export type Option = { value: string; label: string; group?: string };
 
-/** A value outside the options is still shown, so nothing looks chosen that is not. */
+/**
+ * Shows `value` and nothing else: a choice the owner does not take leaves no
+ * trace, and a value outside the options is still shown.
+ */
 export function Select(props: {
   label: string;
   value: string;
@@ -175,7 +178,11 @@ export function Select(props: {
       aria-label={props.label}
       title={props.label}
       disabled={props.disabled}
-      onChange={(e) => props.onChange(e.currentTarget.value)}
+      onChange={(e) => {
+        const chosen = e.currentTarget.value;
+        e.currentTarget.value = props.value;
+        props.onChange(chosen);
+      }}
     >
       <Show when={missing()}>
         <option value={props.value} selected>
@@ -224,7 +231,7 @@ export function Note(props: { tone?: "error" | "ok"; children: JSX.Element }) {
   return <div class={`note ${props.tone ?? ""}`}>{props.children}</div>;
 }
 
-export function Dialog(props: { title: string; onClose: () => void; children: JSX.Element }) {
+export function Dialog(props: { title: string; compact?: boolean; onClose: () => void; children: JSX.Element }) {
   return (
     <div
       class="scrim"
@@ -235,7 +242,14 @@ export function Dialog(props: { title: string; onClose: () => void; children: JS
         if (e.key === "Escape") props.onClose();
       }}
     >
-      <section class="dialog" role="dialog" aria-label={props.title}>
+      <section
+        class={`dialog${props.compact ? " compact" : ""}`}
+        role="dialog"
+        aria-label={props.title}
+        tabindex={-1}
+        // Escape must reach this dialog, not the one or the page below it.
+        ref={(element) => queueMicrotask(() => element.focus())}
+      >
         <header>
           <span>{props.title}</span>
           <button class="icon-btn" aria-label="閉じる" onClick={() => props.onClose()}>

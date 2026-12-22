@@ -852,6 +852,17 @@ export class SqliteHubDatabase implements HubDatabase {
     return project;
   }
 
+  async setProjectName(projectId: string, name: string): Promise<Project> {
+    this.db
+      .prepare("UPDATE projects SET name = ? WHERE project_id = ?")
+      .run(name, projectId);
+    const project = await this.getProject(projectId);
+    if (project === null) {
+      throw new ProjectNotFoundError(projectId);
+    }
+    return project;
+  }
+
   async listProjects(): Promise<Project[]> {
     const rows = this.db
       .prepare(

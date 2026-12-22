@@ -18,7 +18,13 @@ export type SessionSummary = {
   cwd: string | null;
 };
 
-export type ProjectSummary = { project_id: string; name: string };
+export type ProjectSummary = { project_id: string; name: string; aliases: string[] };
+
+/** Where a project lives on a node; empty until someone sets it there. */
+export const projectFolder = (node: NodeSummary | undefined, projectId: string) =>
+  node?.projects.find((project) => project.project_id === projectId)?.local_path ?? "";
+
+export const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
 export type CanonicalEvent = {
   event_id: string;
@@ -95,14 +101,18 @@ export function createTask() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [notice, setNotice] = createSignal("");
+  const clear = () => {
+    setError("");
+    setNotice("");
+  };
   return {
     busy,
     error,
     notice,
+    clear,
     async run(work: () => Promise<unknown>, done = "") {
       setBusy(true);
-      setError("");
-      setNotice("");
+      clear();
       try {
         await work();
         setNotice(done);

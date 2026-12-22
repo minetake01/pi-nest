@@ -22,6 +22,9 @@ settings dialog holds what outlives a session.
 
 - `src/hub.ts` — the Hub calls and the types the screens share.
 - `src/App.tsx` — the sidebar, a session, and the start of a new one.
+- `src/ProjectDialog.tsx` — a project's name and its folder on each node.
+- `src/FolderDialog.tsx` — picks a folder on another node; this PC's folders
+  use the system's own picker.
 - `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — the parts of a
   session.
 - `src/settings/` — one file per settings page.

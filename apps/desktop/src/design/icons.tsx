@@ -10,6 +10,13 @@ const PATHS = {
   "chevron-right": () => <path d="M6.25 4.25L10 8L6.25 11.75" />,
   "arrow-up": () => <path d="M8 12.75V3.5M4 7.25L8 3.25L12 7.25" stroke-width="1.6" />,
   "arrow-right": () => <path d="M3 8H12.75M9 4.25L12.75 8L9 11.75" />,
+  more: () => (
+    <>
+      <circle cx="3.5" cy="8" r="1.15" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none" />
+      <circle cx="12.5" cy="8" r="1.15" fill="currentColor" stroke="none" />
+    </>
+  ),
   plus: () => <path d="M8 3V13M3 8H13" />,
   close: () => <path d="M4 4L12 12M12 4L4 12" />,
   minimize: () => <path d="M3.5 8H12.5" />,

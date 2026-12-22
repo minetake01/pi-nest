@@ -823,6 +823,18 @@ export class PostgresHubDatabase implements HubDatabase {
     });
   }
 
+  async setProjectName(projectId: string, name: string): Promise<Project> {
+    await this.driver.query(
+      `UPDATE projects SET name = $1 WHERE project_id = $2`,
+      [name, projectId],
+    );
+    const project = await this.getProject(projectId);
+    if (project === null) {
+      throw new ProjectNotFoundError(projectId);
+    }
+    return project;
+  }
+
   async listProjects(): Promise<Project[]> {
     const result = await this.driver.query<ProjectRow>(
       `SELECT project_id, name, created_at

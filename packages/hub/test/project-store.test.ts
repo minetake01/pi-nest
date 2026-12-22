@@ -62,11 +62,28 @@ describe("SqliteHubDatabase project store", () => {
     await database.close();
   });
 
+  it("renames a project without changing what identifies it", async () => {
+    const database = await openDatabase();
+    const alias = "https://github.com/foo/bar";
+    const project = await database.createProject({ name: "bar", aliases: [alias] });
+
+    await database.setProjectName(project.project_id, "Website");
+
+    expect(await database.findProjectByAlias(alias)).toEqual({
+      ...project,
+      name: "Website",
+    });
+    await database.close();
+  });
+
   it("reports missing projects without fabricating one", async () => {
     const database = await openDatabase();
     expect(await database.getProject("missing")).toBeNull();
     await expect(
       database.addProjectAlias("missing", "https://github.com/a/b.git"),
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    await expect(
+      database.setProjectName("missing", "Name"),
     ).rejects.toBeInstanceOf(ProjectNotFoundError);
     expect(
       await database.findProjectByAlias("https://github.com/a/b.git"),

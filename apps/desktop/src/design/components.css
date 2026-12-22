@@ -607,6 +607,11 @@ summary:focus-visible {
   background: var(--layer-01);
   box-shadow: var(--shadow-overlay);
   overflow: hidden;
+  outline: none;
+}
+
+.dialog.compact {
+  width: min(var(--dialog-compact), 100%);
 }
 
 .dialog > header {

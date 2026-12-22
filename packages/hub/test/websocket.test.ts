@@ -436,6 +436,31 @@ describe("WebSocket transport", () => {
     }
   });
 
+  it("tells every UI that a project was renamed", async () => {
+    const project = await testHub.hub.createProject({ name: "repo" });
+    const editor = await TestWebSocketClient.connect(testHub.wsUrl);
+    const other = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      other.send(jsonRpcRequest(1, PROTOCOL_METHODS.hubHello));
+      await other.next(isResponseWithId(1));
+
+      editor.send(
+        jsonRpcRequest(2, PROTOCOL_METHODS.projectsSetName, {
+          project_id: project.project_id,
+          name: "Website",
+        }),
+      );
+      expect(resultOf(await editor.next(isResponseWithId(2)))).toEqual({ ok: true });
+      await other.next(isNotification(PROTOCOL_METHODS.hubProjectsChanged));
+      expect(await testHub.hub.getProject(project.project_id)).toMatchObject({
+        name: "Website",
+      });
+    } finally {
+      await other.close();
+      await editor.close();
+    }
+  });
+
   it("publishes node runtime config via node.status", async () => {
     const node = await TestWebSocketClient.connect(testHub.wsUrl);
     const ui = await TestWebSocketClient.connect(testHub.wsUrl);

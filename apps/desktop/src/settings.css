@@ -56,6 +56,17 @@
   font: var(--heading);
 }
 
+/* A project's settings fill their own dialog, so they stand under its title. */
+.settings-content.project-settings {
+  overflow-y: auto;
+  padding: var(--s1) 24px 28px;
+}
+
+.project-alias {
+  line-height: var(--row);
+  overflow-wrap: anywhere;
+}
+
 .settings-content .lead {
   margin: calc(-1 * var(--s3)) 0 var(--s2);
   color: var(--text-muted);

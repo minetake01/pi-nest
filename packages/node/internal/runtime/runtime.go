@@ -306,7 +306,7 @@ func (r *Runtime) loadMCPServers(ctx context.Context) {
 }
 
 func (r *Runtime) knownProjects(context.Context) ([]transport.Project, error) {
-	entries, err := r.projects.Known(context.Background())
+	entries, err := r.projects.Known()
 	if err != nil {
 		return nil, err
 	}

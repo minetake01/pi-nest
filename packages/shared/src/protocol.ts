@@ -47,6 +47,9 @@ export const PROTOCOL_METHODS = {
   nodesSetManualModel: "nodes.set_manual_model",
   nodesRemoveManualModel: "nodes.remove_manual_model",
   nodesCommands: "nodes.commands",
+  nodesListFolders: "nodes.list_folders",
+  nodesSetProjectFolder: "nodes.set_project_folder",
+  projectsSetName: "projects.set_name",
   sessionsList: "sessions.list",
   sessionsCreate: "sessions.create",
   sessionsSubscribe: "sessions.subscribe",
@@ -78,6 +81,8 @@ export const PROTOCOL_METHODS = {
   agentNodeSetManualModel: "agent.node_set_manual_model",
   agentNodeRemoveManualModel: "agent.node_remove_manual_model",
   agentNodeCommands: "agent.node_commands",
+  agentNodeListFolders: "agent.node_list_folders",
+  agentNodeSetProjectFolder: "agent.node_set_project_folder",
   nodesSidecarStatus: "nodes.sidecar_status",
   nodesSidecarInstall: "nodes.sidecar_install",
   nodesSidecarStart: "nodes.sidecar_start",
@@ -102,6 +107,7 @@ export const PROTOCOL_METHODS = {
   hubEvent: "hub.event",
   hubNodesChanged: "hub.nodes_changed",
   hubSessionsChanged: "hub.sessions_changed",
+  hubProjectsChanged: "hub.projects_changed",
   sessionStream: "session.stream",
   sessionPermissionRequested: "session.permission_requested",
   definitionsChanged: "definitions.changed",
@@ -262,6 +268,11 @@ export interface SessionsSetConfigResult {
 export interface SessionsSetTitleParams {
   session_id: string;
   title: string;
+}
+
+export interface ProjectsSetNameParams {
+  project_id: string;
+  name: string;
 }
 
 export interface PermissionOption {
@@ -654,6 +665,17 @@ export function parseSessionsSetTitleParams(
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
     title: expectNonBlankText(record["title"], `${path}.title`),
+  };
+}
+
+export function parseProjectsSetNameParams(
+  value: unknown,
+  path = "params",
+): ProjectsSetNameParams {
+  const record = expectRecord(value, path);
+  return {
+    project_id: expectString(record["project_id"], `${path}.project_id`),
+    name: expectNonBlankText(record["name"], `${path}.name`),
   };
 }
 

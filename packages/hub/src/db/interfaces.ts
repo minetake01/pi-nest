@@ -58,6 +58,7 @@ export interface ProjectStore {
   getProject(projectId: string): Promise<Project | null>;
   findProjectByAlias(alias: string): Promise<Project | null>;
   addProjectAlias(projectId: string, alias: string): Promise<Project>;
+  setProjectName(projectId: string, name: string): Promise<Project>;
   listProjects(): Promise<Project[]>;
 }
 

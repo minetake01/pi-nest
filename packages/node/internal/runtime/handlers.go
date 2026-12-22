@@ -12,6 +12,7 @@ import (
 	"github.com/minetake01/pi-nest/node/internal/agent"
 	"github.com/minetake01/pi-nest/node/internal/hub"
 	"github.com/minetake01/pi-nest/node/internal/model"
+	"github.com/minetake01/pi-nest/node/internal/project"
 	"github.com/minetake01/pi-nest/node/internal/skills"
 )
 
@@ -31,6 +32,10 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSetManualModel(raw)
 	case "agent.node_remove_manual_model":
 		return r.handleRemoveManualModel(raw)
+	case "agent.node_set_project_folder":
+		return r.handleSetProjectFolder(ctx, raw)
+	case "agent.node_list_folders":
+		return r.handleListFolders(raw)
 	case "agent.node_commands":
 		return r.handleCommands(raw)
 	case "agent.node_set_defaults":
@@ -137,6 +142,47 @@ func (r *Runtime) handleSetDefaults(raw json.RawMessage) (any, error) {
 		"model":          reference.Model,
 		"thinking_level": r.nodeConfig().ThinkingLevel,
 	}, nil
+}
+
+// handleSetProjectFolder sets or, with a null path, removes where new sessions
+// of a project begin on this node. Existing sessions keep their folder.
+func (r *Runtime) handleSetProjectFolder(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		ProjectID string  `json:"project_id"`
+		LocalPath *string `json:"local_path"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if params.ProjectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	var err error
+	if params.LocalPath == nil {
+		err = r.projects.ClearFolder(params.ProjectID)
+	} else {
+		err = r.projects.SetFolder(ctx, params.ProjectID, *params.LocalPath)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.transport != nil {
+		if err := r.transport.PublishStatus(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+// handleListFolders lets a person on another machine walk to a folder here.
+func (r *Runtime) handleListFolders(raw json.RawMessage) (any, error) {
+	var params struct {
+		LocalPath *string `json:"local_path"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return project.ListFolders(params.LocalPath)
 }
 
 func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {

@@ -24,6 +24,7 @@ import {
   parseNodesModelsParams,
   parseNodesSetDefaultsParams,
   parsePermissionsRespondParams,
+  parseProjectsSetNameParams,
   parseNodeAddressedParams,
   parseSessionTarget,
   parseSessionsCreateParams,
@@ -111,6 +112,8 @@ const NODE_RELAY = new Map<string, { method: string; timeoutMs?: number }>([
   [PROTOCOL_METHODS.nodesSetManualModel, { method: PROTOCOL_METHODS.agentNodeSetManualModel }],
   [PROTOCOL_METHODS.nodesRemoveManualModel, { method: PROTOCOL_METHODS.agentNodeRemoveManualModel }],
   [PROTOCOL_METHODS.nodesCommands, { method: PROTOCOL_METHODS.agentNodeCommands }],
+  [PROTOCOL_METHODS.nodesListFolders, { method: PROTOCOL_METHODS.agentNodeListFolders }],
+  [PROTOCOL_METHODS.nodesSetProjectFolder, { method: PROTOCOL_METHODS.agentNodeSetProjectFolder }],
   [PROTOCOL_METHODS.nodesSidecarStatus, { method: PROTOCOL_METHODS.agentSidecarStatus }],
   [
     PROTOCOL_METHODS.nodesSidecarInstall,
@@ -885,6 +888,16 @@ export class WebSocketRelay {
         await this.hub.setSessionTitle(params.session_id, params.title);
         this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
         this.broadcastSessionsChanged();
+        return;
+      }
+
+      case PROTOCOL_METHODS.projectsSetName: {
+        requireAnyScope(client.principal, ["hub:ui"]);
+        this.requireRole(client, "ui");
+        const params = parseProjectsSetNameParams(request.params);
+        await this.hub.setProjectName(params.project_id, params.name);
+        this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
+        this.broadcastToUis(PROTOCOL_METHODS.hubProjectsChanged, {});
         return;
       }
 

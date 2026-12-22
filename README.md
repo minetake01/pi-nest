@@ -100,8 +100,8 @@ cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 | 場所 | できること |
 |---|---|
-| サイドバー | セッションの一覧（要対応・実行中・最近）、プロジェクトを選んだ状態での新規セッション、名前と本文の検索、接続先の変更 |
-| 新規セッション | ノードと作業場所（プロジェクトなし・既知のプロジェクト・フォルダ）の選択 |
+| サイドバー | セッションの一覧（要対応・実行中・最近）、プロジェクトを選んだ状態での新規セッション、プロジェクトの設定（名前、ノードごとのフォルダ）、名前と本文の検索、接続先の変更 |
+| 新規セッション | ノードと作業場所（プロジェクトなし・プロジェクト・新規プロジェクト）の選択。新規プロジェクトを選ぶとフォルダの選択画面が開く。プロジェクトのフォルダがそのノードで未設定なら、ここで選んで設定する |
 | 会話 | 送信・介入・停止、モデルと思考レベル、画像の添付、`/` コマンド、承認の許可・拒否、改名、過去の記録の読み込み |
 | モデルに渡した文脈 | モデル呼び出しごとの入力と応答のスナップショット |
 | 設定 → モデル | 既定のモデルと思考レベル、プロバイダの API キー・接続先・ヘッダー、カタログにないモデル |
@@ -176,6 +176,9 @@ export type EventKind =
 | `nodes.set_provider` / `nodes.remove_provider` | UI → Hub → Node | プロバイダの認証情報の保存・削除 |
 | `nodes.set_manual_model` / `nodes.remove_manual_model` | UI → Hub → Node | カタログにないモデルの登録・削除 |
 | `nodes.commands` | UI → Hub → Node | 作業フォルダで使えるスラッシュコマンド |
+| `nodes.list_folders` | UI → Hub → Node | ノード上のフォルダの一覧（`local_path` が null ならホーム）。別のノードのフォルダを選ぶときに使う |
+| `nodes.set_project_folder` | UI → Hub → Node | プロジェクトのフォルダの設定（`local_path` が null なら解除）。1 ノードに 1 か所 |
+| `projects.set_name` | UI → Hub | プロジェクト名の変更 |
 | `nodes.sidecar_*` | UI → Hub → Node | サイドカーの導入・起動・更新・ログイン・資格情報 |
 | `sessions.list` / `sessions.create` / `sessions.subscribe` / `sessions.unsubscribe` | UI → Hub | セッション一覧・作成・購読・購読解除 |
 | `sessions.prompt` / `sessions.steer` / `sessions.cancel` | UI → Hub → Node | プロンプト送信・ステアリング・キャンセル |
