@@ -13,10 +13,12 @@
     "windows": [
       {
         "title": "PiNest",
-        "width": 1280,
-        "height": 820,
+        "width": 1360,
+        "height": 880,
         "minWidth": 980,
-        "minHeight": 640
+        "minHeight": 640,
+        "decorations": false,
+        "backgroundColor": "#1b1b1b"
       }
     ],
     "security": {

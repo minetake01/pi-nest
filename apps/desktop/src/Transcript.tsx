@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { Badge, Spinner } from "./design/components";
-import { Icon } from "./design/icons";
+import { Disclosure, Icon } from "./design/icons";
 import type { CanonicalEvent } from "./hub";
 
 /** A tool call and the result that answers it, read as one line. */
@@ -58,7 +58,7 @@ function ToolLine(props: { item: ToolItem; opened: Opened }) {
   return (
     <div class="tool">
       <button class={`tool-line${failed() ? " failed" : ""}`} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <Icon name={open() ? "triangle-down" : "triangle-right"} size={10} class="faint" />
+        <Disclosure />
         <span class="tool-name">{props.item.call.payload.name ?? "tool"}</span>
         <span class="tool-summary">{toolSummary(props.item.call.payload)}</span>
         <Show when={props.item.result} fallback={<Spinner />}>
@@ -88,7 +88,7 @@ function Thought(props: { event: CanonicalEvent; opened: Opened }) {
   return (
     <div class="thought">
       <button class="thought-head" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <Icon name={open() ? "triangle-down" : "triangle-right"} size={10} />
+        <Disclosure />
         <span>思考 · {text().length} 文字</span>
       </button>
       <Show when={open()}>
@@ -122,12 +122,12 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened }) {
       </Match>
       <Match when={props.event.kind === "tool_result"}>
         <div class="system-line">
-          {p().name ?? "tool"} → {String(p().text ?? "").slice(0, 400)}
+          {p().name ?? "tool"} <Icon name="arrow-right" size={14} /> {String(p().text ?? "").slice(0, 400)}
         </div>
       </Match>
       <Match when={props.event.kind === "permission" && p().decision !== "allow"}>
-        {/* A refused call never ran: the reason sits on a red rail. */}
-        <div class="guard-rail">
+        {/* A refused call never ran: the reason sits on a red card. */}
+        <div class="guard-note">
           <span class="who guard">guard</span>
           <span>
             <span class="mono">{p().command ?? p().tool_name}</span> は{p().decision === "reject" ? "拒否" : "取消"}されました

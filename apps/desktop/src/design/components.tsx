@@ -2,10 +2,10 @@ import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Icon } from "./icons";
 
-export type Tone = "plain" | "active" | "warn" | "error" | "ok" | "monitor";
+export type Tone = "plain" | "active" | "warn" | "error" | "ok";
 
-export function Badge(props: { tone?: Tone; small?: boolean; children: JSX.Element }) {
-  return <span class={`badge ${props.tone ?? "plain"}${props.small ? " sm" : ""}`}>{props.children}</span>;
+export function Badge(props: { tone?: Tone; children: JSX.Element }) {
+  return <span class={`badge ${props.tone ?? "plain"}`}>{props.children}</span>;
 }
 
 /** A session's state as the badge the design draws for it. */
@@ -24,20 +24,12 @@ export function StatusBadge(props: { status: string | undefined }) {
   );
 }
 
-export function Dot(props: { tone?: "ok" | "warn" | "error" }) {
+export function Dot(props: { tone?: "ok" | "warn" }) {
   return <span class={`dot ${props.tone ?? ""}`} />;
 }
 
 export function Spinner() {
-  return <Icon name="spin" size={10} />;
-}
-
-export function Chip(props: { on?: boolean; tall?: boolean; onClick: () => void; children: JSX.Element }) {
-  return (
-    <button class={`chip${props.on ? " on" : ""}${props.tall ? " tall" : ""}`} onClick={() => props.onClick()}>
-      {props.children}
-    </button>
-  );
+  return <Icon name="spin" size={14} class="spin" />;
 }
 
 export function Section(props: { label: string; count?: number; warn?: boolean }) {
@@ -53,10 +45,10 @@ export function Section(props: { label: string; count?: number; warn?: boolean }
 
 export type KvRow = { key: string; value: JSX.Element; mono?: boolean };
 
-/** Keys 88 wide in an inspector, 96 on the ops screen. */
-export function Kv(props: { rows: KvRow[]; keyWidth?: number }) {
+/** `formKeys` lines the keys up with those of the form around it. */
+export function Kv(props: { rows: KvRow[]; formKeys?: boolean }) {
   return (
-    <dl class="kv" style={props.keyWidth ? { "--kv-key-width": `${props.keyWidth}px` } : undefined}>
+    <dl class={`kv${props.formKeys ? " form-keys" : ""}`}>
       <For each={props.rows}>
         {(row) => (
           <>
@@ -69,9 +61,9 @@ export function Kv(props: { rows: KvRow[]; keyWidth?: number }) {
   );
 }
 
-export function Quote(props: { source?: string; tint?: string; fill?: string; children: JSX.Element }) {
+export function Quote(props: { source?: string; children: JSX.Element }) {
   return (
-    <div class="quote" style={{ "--quote-tint": props.tint, "--quote-fill": props.fill }}>
+    <div class="quote">
       <div>{props.children}</div>
       <Show when={props.source}>
         <div class="source">{props.source}</div>
@@ -83,13 +75,12 @@ export function Quote(props: { source?: string; tint?: string; fill?: string; ch
 export function SearchField(props: { value: string; placeholder: string; onInput: (value: string) => void }) {
   return (
     <label class="search">
-      <Icon name="search" size={12} />
+      <Icon name="search" />
       <input value={props.value} placeholder={props.placeholder} onInput={(e) => props.onInput(e.currentTarget.value)} />
     </label>
   );
 }
 
-/** Every screen's header is this one, so their titles stand on the same line. */
 export function TitleBar(props: { title: JSX.Element; describe?: JSX.Element; actions?: JSX.Element }) {
   return (
     <header class="title-bar">
@@ -123,9 +114,9 @@ export function TabStrip<T extends string>(props: {
   );
 }
 
-export function Banner(props: { tone: "error" | "warn" | "ok" | "plain"; action?: JSX.Element; children: JSX.Element }) {
+export function Banner(props: { tone: "error"; action?: JSX.Element; children: JSX.Element }) {
   return (
-    <div class={`banner ${props.tone}`} role={props.tone === "error" ? "alert" : "status"}>
+    <div class={`banner ${props.tone}`} role="alert">
       <span class="message">{props.children}</span>
       {props.action}
     </div>
@@ -248,7 +239,7 @@ export function Dialog(props: { title: string; onClose: () => void; children: JS
         <header>
           <span>{props.title}</span>
           <button class="icon-btn" aria-label="閉じる" onClick={() => props.onClose()}>
-            <Icon name="close" size={12} />
+            <Icon name="close" />
           </button>
         </header>
         {props.children}

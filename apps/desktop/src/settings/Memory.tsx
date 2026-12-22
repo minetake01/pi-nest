@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { Badge, Kv, Note, Quote, SearchField, Section, TaskNote } from "../design/components";
-import { Icon } from "../design/icons";
+import { Disclosure } from "../design/icons";
 import { createTask, httpGet, type EventTarget } from "../hub";
 
 type Source = { event_id: string; session_id: string | null; stated_at: string; quote: string };
@@ -44,7 +44,7 @@ function RunRow(props: { run: Run; scopeName: (scope: string) => string }) {
   return (
     <div class="list-item">
       <button class="list-row row-btn" aria-expanded={open() ? "true" : "false"} onClick={toggle}>
-        <Icon name={open() ? "triangle-down" : "triangle-right"} size={10} class="faint" />
+        <Disclosure />
         <span class="list-desc base">{when(props.run.started_at)}</span>
         <span class="dim">発言 {props.run.event_count} 件</span>
         <Badge tone={props.run.status === "failed" ? "error" : "ok"}>{props.run.status === "failed" ? "失敗" : "完了"}</Badge>
@@ -89,7 +89,7 @@ function UnitRow(props: { unit: Unit; onOpenEvent: (target: EventTarget) => void
   return (
     <div class="list-item">
       <button class="list-row row-btn" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <Icon name={open() ? "triangle-down" : "triangle-right"} size={10} class="faint" />
+        <Disclosure />
         <span class="list-desc base">{props.unit.content}</span>
         <Show when={props.unit.superseded_by}>
           <Badge>置き換え済み</Badge>

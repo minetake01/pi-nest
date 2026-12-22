@@ -167,7 +167,7 @@ export default function Composer(props: {
                   aria-label={`${image.name} を外す`}
                   onClick={() => setImages((current) => current.filter((item) => item !== image))}
                 >
-                  <Icon name="close" size={10} />
+                  <Icon name="close" size={12} />
                 </button>
               </span>
             )}
@@ -209,10 +209,10 @@ export default function Composer(props: {
           disabled={props.running || !!props.blocked}
           onClick={() => picker.click()}
         >
-          <Icon name="plus" size={14} />
+          <Icon name="plus" size={18} />
         </button>
         <Select
-          class="model-picker"
+          class="picker"
           label="モデル"
           placeholder={props.models.length > 0 ? "モデルを選択" : "使えるモデルがありません"}
           disabled={props.running || !!props.blocked}
@@ -222,7 +222,7 @@ export default function Composer(props: {
         />
         <Show when={props.config.model}>
           <Select
-            class="model-picker"
+            class="picker"
             label="思考レベル"
             disabled={props.running || !!props.blocked}
             value={props.config.thinking}
@@ -233,11 +233,12 @@ export default function Composer(props: {
         <span class="spacer" />
         <Show when={props.running}>
           <button class="btn danger sm" onClick={() => props.onStop()}>
+            <Icon name="stop" size={14} />
             停止
           </button>
         </Show>
         <button class="send" aria-label={props.running ? "介入として送る" : "送信"} disabled={!sendable()} onClick={() => void send()}>
-          <Icon name="arrow-up" size={14} />
+          <Icon name="arrow-up" size={18} />
         </button>
       </div>
     </div>

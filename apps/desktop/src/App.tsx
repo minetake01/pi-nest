@@ -6,6 +6,7 @@ import Composer, { type Attachment, type RunConfig } from "./Composer";
 import Context from "./Context";
 import Settings from "./settings/Settings";
 import Transcript, { usageLine } from "./Transcript";
+import WindowBar from "./WindowBar";
 import {
   Badge,
   Banner,
@@ -21,7 +22,7 @@ import {
   TitleBar,
   relativeTime,
 } from "./design/components";
-import { Icon } from "./design/icons";
+import { BrandMark, Icon } from "./design/icons";
 import {
   defaultModelRef,
   httpGet,
@@ -136,7 +137,15 @@ export default function App() {
     return online.some((node) => node.node_id === draftNode()) ? draftNode() : (online[0]?.node_id ?? "");
   });
   const targetOnline = createMemo(() => onlineNodes().some((node) => node.node_id === targetNode()));
-  const nodeProjects = () => nodes().find((node) => node.node_id === targetNode())?.projects.filter((p) => p.local_path) ?? [];
+  const localProjects = (node: NodeSummary | undefined) => node?.projects.filter((project) => project.local_path) ?? [];
+  const nodeProjects = () => localProjects(nodes().find((node) => node.node_id === targetNode()));
+  /** Where a new session in this project can run; the node already in view is kept when it can. */
+  const nodeFor = (place: string) => {
+    const able = onlineNodes().filter(
+      (node) => place === NO_PROJECT || localProjects(node).some((project) => project.project_id === place),
+    );
+    return able.find((node) => node.node_id === targetNode()) ?? able[0];
+  };
   const targetFolder = () => {
     if (selected()) return session()?.cwd ?? "";
     if (draftPlace() === OTHER_FOLDER) return draftFolder().trim();
@@ -310,6 +319,14 @@ export default function App() {
     setEvents([]);
     setRenaming(null);
     setEditConnection(false);
+  }
+
+  function newSessionIn(place: string) {
+    const node = nodeFor(place);
+    if (!node) return;
+    newSession();
+    setDraftNode(node.node_id);
+    setDraftPlace(place);
   }
 
   async function send(text: string, images: Attachment[]): Promise<boolean> {
@@ -513,16 +530,13 @@ export default function App() {
 
   return (
     <div class="app">
+      <WindowBar onError={fail} />
       <aside class="sidebar">
-        <div class="brand">
-          <span class="brand-name">PiNest</span>
-          <Show when={selected()}>
-            <button class="btn" disabled={!connected()} onClick={newSession}>
-              ＋ 新規
-            </button>
-          </Show>
-        </div>
-        <div class="sidebar-search">
+        <div class="sidebar-top">
+          <button class="btn" disabled={!connected()} onClick={newSession}>
+            <Icon name="plus" />
+            新規セッション
+          </button>
           <SearchField value={query()} placeholder="名前と本文を検索" onInput={setQuery} />
         </div>
         <div class="inbox">
@@ -534,17 +548,30 @@ export default function App() {
                 </Match>
                 <Match when={projectRow(row())}>
                   {(project) => (
-                    <button
-                      class="project-row row-btn"
-                      aria-expanded={project().collapsed ? "false" : "true"}
-                      onClick={() => toggleProject(project().key)}
-                    >
-                      <Icon name={project().collapsed ? "triangle-right" : "triangle-down"} size={10} />
-                      <span class="project-name">{project().name}</span>
-                      <Show when={project().collapsed}>
-                        <span class="project-count">{project().count}</span>
-                      </Show>
-                    </button>
+                    <div class="project-row">
+                      <button
+                        class="project-toggle row-btn"
+                        aria-expanded={project().collapsed ? "false" : "true"}
+                        onClick={() => toggleProject(project().key)}
+                      >
+                        <Icon name={project().collapsed ? "folder" : "folder-open"} />
+                        <span class="project-name">{project().name}</span>
+                        <Show when={project().collapsed}>
+                          <span class="project-count">{project().count}</span>
+                        </Show>
+                      </button>
+                      <button
+                        class="icon-btn"
+                        aria-label={`${project().name} で新規セッション`}
+                        title={
+                          nodeFor(project().key) ? `${project().name} で新規セッション` : "このプロジェクトのフォルダを持つノードがオンラインではありません"
+                        }
+                        disabled={!connected() || !nodeFor(project().key)}
+                        onClick={() => newSessionIn(project().key)}
+                      >
+                        <Icon name="plus" />
+                      </button>
+                    </div>
                   )}
                 </Match>
                 <Match when={sessionRow(row())}>
@@ -600,13 +627,12 @@ export default function App() {
             <Dot tone={connected() ? "ok" : "warn"} />
             <span class="muted">{connected() ? "接続中" : busy() ? "接続しています" : "未接続"}</span>
           </button>
-          <span class="faint">·</span>
           <span class="foot-nodes">
             <Dot tone={onlineNodes().length > 0 ? "ok" : undefined} />
             <span class="muted">{nodeSummary()}</span>
           </span>
           <button class="icon-btn" aria-label="設定" title="設定" disabled={!connected()} onClick={() => setShowSettings(true)}>
-            <Icon name="gear" size={12} />
+            <Icon name="gear" size={18} />
           </button>
         </footer>
       </aside>
@@ -649,54 +675,56 @@ export default function App() {
             </div>
           }
         >
-          <TitleBar
-            title={
-              <Show when={renaming() !== null} fallback={session() ? titleOf(session()!) : "新規セッション"}>
-                <input
-                  class="input rename"
-                  aria-label="セッション名"
-                  ref={(element) => queueMicrotask(() => element.select())}
-                  value={renaming() ?? ""}
-                  onInput={(e) => setRenaming(e.currentTarget.value)}
-                  onBlur={() => setRenaming(null)}
-                  onKeyDown={(e) => {
-                    if (e.isComposing) return;
-                    if (e.key === "Enter") void rename();
-                    if (e.key === "Escape") setRenaming(null);
+          <Show when={session()}>
+            <TitleBar
+              title={
+                <Show when={renaming() !== null} fallback={titleOf(session()!)}>
+                  <input
+                    class="input rename"
+                    aria-label="セッション名"
+                    ref={(element) => queueMicrotask(() => element.select())}
+                    value={renaming() ?? ""}
+                    onInput={(e) => setRenaming(e.currentTarget.value)}
+                    onBlur={() => setRenaming(null)}
+                    onKeyDown={(e) => {
+                      if (e.isComposing) return;
+                      if (e.key === "Enter") void rename();
+                      if (e.key === "Escape") setRenaming(null);
+                    }}
+                  />
+                </Show>
+              }
+              describe={
+                <>
+                  <Show when={renaming() === null}>
+                    <button
+                      class="icon-btn"
+                      aria-label="名前を変更"
+                      title="名前を変更"
+                      onClick={() => setRenaming(titleOf(session()!))}
+                    >
+                      <Icon name="pencil" />
+                    </button>
+                  </Show>
+                  <StatusBadge status={session()!.status} />
+                  <span class="describe where" title={session()!.cwd ?? ""}>
+                    {[session()!.node_id, session()!.cwd].filter(Boolean).join(" · ")}
+                  </span>
+                </>
+              }
+              actions={
+                <TabStrip
+                  tabs={[
+                    { id: "chat", label: "会話" },
+                    { id: "context", label: "モデルに渡した文脈" },
+                  ]}
+                  selected={tab()}
+                  onSelect={(next) => {
+                    atEnd = true;
+                    setTab(next);
                   }}
                 />
-              </Show>
-            }
-            describe={
-              <Show when={session()}>
-                <Show when={renaming() === null}>
-                  <button
-                    class="icon-btn"
-                    aria-label="名前を変更"
-                    title="名前を変更"
-                    onClick={() => setRenaming(titleOf(session()!))}
-                  >
-                    <Icon name="pencil" size={12} />
-                  </button>
-                </Show>
-                <StatusBadge status={session()!.status} />
-                <span class="describe where" title={session()!.cwd ?? ""}>
-                  {[session()!.node_id, session()!.cwd].filter(Boolean).join(" · ")}
-                </span>
-              </Show>
-            }
-          />
-          <Show when={selected()}>
-            <TabStrip
-              tabs={[
-                { id: "chat", label: "会話" },
-                { id: "context", label: "モデルに渡した文脈" },
-              ]}
-              selected={tab()}
-              onSelect={(next) => {
-                atEnd = true;
-                setTab(next);
-              }}
+              }
             />
           </Show>
           <Show when={error()}>
@@ -712,60 +740,60 @@ export default function App() {
             </Banner>
           </Show>
           <Show when={!selected() || tab() === "chat"} fallback={<div class="scroll"><Context sessionId={selected()!} /></div>}>
-            <div
-              class="scroll"
-              ref={(element) => {
-                scroller = element;
-                requestAnimationFrame(() => {
-                  if (atEnd) element.scrollTop = element.scrollHeight;
-                });
-              }}
-              onScroll={(e) => {
-                const element = e.currentTarget;
-                atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
-              }}
-            >
+            <div class={`stage${selected() ? "" : " drafting"}`}>
               <Show
                 when={selected()}
                 fallback={
-                  <div class="connect-card draft">
-                    <div class="connect-title">どこで作業しますか</div>
-                    <Field label="ノード">
-                      <Select
-                        label="ノード"
-                        placeholder="オンラインのノードがありません"
-                        value={targetNode()}
-                        options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
-                        onChange={(value) => {
-                          setDraftNode(value);
-                          setDraftPlace(NO_PROJECT);
-                        }}
-                      />
-                    </Field>
-                    <Field
-                      label="作業場所"
-                      hint={draftPlace() === NO_PROJECT ? "空の作業フォルダを新しく作ります" : draftPlace() === OTHER_FOLDER ? undefined : targetFolder()}
-                    >
-                      <Select
-                        label="作業場所"
-                        value={draftPlace()}
-                        options={[
-                          { value: NO_PROJECT, label: "プロジェクトなし" },
-                          ...nodeProjects().map((project) => ({
-                            value: project.project_id,
-                            label: projectName(project.project_id),
-                          })),
-                          { value: OTHER_FOLDER, label: "ほかのフォルダ…" },
-                        ]}
-                        onChange={setDraftPlace}
-                      />
-                    </Field>
-                    <Show when={draftPlace() === OTHER_FOLDER}>
-                      <Field label="フォルダ" hint="ノード上の絶対パス">
-                        <div class="inline-fields">
+                  <div class="lane">
+                    <h1 class="draft-title">
+                      <BrandMark size={30} />
+                      どこから始めますか
+                    </h1>
+                    <div class="draft-place">
+                      <span class="place">
+                        <Icon name="computer" />
+                        <Select
+                          class="picker"
+                          label="ノード"
+                          placeholder="オンラインのノードがありません"
+                          value={targetNode()}
+                          options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
+                          onChange={(value) => {
+                            setDraftNode(value);
+                            setDraftPlace(NO_PROJECT);
+                          }}
+                        />
+                      </span>
+                      <span class="place">
+                        <Icon name="folder" />
+                        <Select
+                          class="picker"
+                          label="作業場所"
+                          value={draftPlace()}
+                          options={[
+                            { value: NO_PROJECT, label: "プロジェクトなし" },
+                            ...nodeProjects().map((project) => ({
+                              value: project.project_id,
+                              label: projectName(project.project_id),
+                            })),
+                            { value: OTHER_FOLDER, label: "ほかのフォルダ" },
+                          ]}
+                          onChange={setDraftPlace}
+                        />
+                      </span>
+                      <Show
+                        when={draftPlace() === OTHER_FOLDER}
+                        fallback={
+                          <span class="draft-path dim" title={targetFolder()}>
+                            {targetFolder() || "空の作業フォルダを新しく作ります"}
+                          </span>
+                        }
+                      >
+                        <div class="draft-folder inline-fields">
                           <input
                             class="input"
                             aria-label="フォルダ"
+                            placeholder="ノード上の絶対パス"
                             value={draftFolder()}
                             onInput={(e) => setDraftFolder(e.currentTarget.value)}
                           />
@@ -778,74 +806,88 @@ export default function App() {
                                   .catch(fail)
                               }
                             >
-                              参照…
+                              参照
                             </button>
                           </Show>
                         </div>
-                      </Field>
-                    </Show>
+                      </Show>
+                    </div>
                   </div>
                 }
               >
-                <Show when={hasOlder()}>
-                  <div class="older">
-                    <button class="btn sm" onClick={() => void loadOlder()}>
-                      以前の記録を読み込む
-                    </button>
-                  </div>
-                </Show>
-                <Transcript events={events()} streaming={streaming()} thinking={thinking()} marked={marked()} />
-              </Show>
-            </div>
-            <div class="lane composer-lane">
-              <Show when={permission()}>
-                {(request) => (
-                  <div class="approval">
-                    <div class="approval-head">
-                      <Badge tone="warn">承認待ち</Badge>
-                      <span class="mono">{request().tool_name}</span>
-                    </div>
-                    <Show when={![request().tool_name, request().command].includes(request().title)}>
-                      <div>{request().title}</div>
-                    </Show>
-                    <Show when={request().description}>
-                      <div class="muted">{request().description}</div>
-                    </Show>
-                    <Show when={request().command}>
-                      <pre class="approval-command">{request().command}</pre>
-                    </Show>
-                    <div class="approval-actions">
-                      <button class="btn primary sm" onClick={() => void respond(request(), "allow_once")}>
-                        許可
-                      </button>
-                      <button class="btn danger sm" onClick={() => void respond(request(), "reject_once")}>
-                        拒否
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </Show>
-              <Composer
-                running={running()}
-                blocked={blocked()}
-                nodeId={targetNode()}
-                cwd={targetFolder()}
-                isNew={!selected()}
-                models={models()}
-                config={config()}
-                onConfig={(next) => void changeConfig(next)}
-                onSend={send}
-                onStop={() => void rpc("sessions.cancel", { session_id: selected()! }).catch(fail)}
-                onError={setError}
-              />
-              <Show when={selected()}>
-                <div class="under">
+                <div
+                  class="scroll"
+                  ref={(element) => {
+                    scroller = element;
+                    requestAnimationFrame(() => {
+                      if (atEnd) element.scrollTop = element.scrollHeight;
+                    });
+                  }}
+                  onScroll={(e) => {
+                    const element = e.currentTarget;
+                    atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+                  }}
+                >
                   <Show when={hasOlder()}>
-                    <span>表示中の範囲</span>
+                    <div class="older">
+                      <button class="btn sm" onClick={() => void loadOlder()}>
+                        以前の記録を読み込む
+                      </button>
+                    </div>
                   </Show>
-                  <For each={usageLine(events())}>{(fact) => <span>{fact}</span>}</For>
+                  <Transcript events={events()} streaming={streaming()} thinking={thinking()} marked={marked()} />
                 </div>
               </Show>
+              <div class="lane composer-lane">
+                <Show when={permission()}>
+                  {(request) => (
+                    <div class="approval">
+                      <div class="approval-head">
+                        <Badge tone="warn">承認待ち</Badge>
+                        <span class="mono">{request().tool_name}</span>
+                      </div>
+                      <Show when={![request().tool_name, request().command].includes(request().title)}>
+                        <div>{request().title}</div>
+                      </Show>
+                      <Show when={request().description}>
+                        <div class="muted">{request().description}</div>
+                      </Show>
+                      <Show when={request().command}>
+                        <pre class="approval-command">{request().command}</pre>
+                      </Show>
+                      <div class="approval-actions">
+                        <button class="btn primary sm" onClick={() => void respond(request(), "allow_once")}>
+                          許可
+                        </button>
+                        <button class="btn danger sm" onClick={() => void respond(request(), "reject_once")}>
+                          拒否
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+                <Composer
+                  running={running()}
+                  blocked={blocked()}
+                  nodeId={targetNode()}
+                  cwd={targetFolder()}
+                  isNew={!selected()}
+                  models={models()}
+                  config={config()}
+                  onConfig={(next) => void changeConfig(next)}
+                  onSend={send}
+                  onStop={() => void rpc("sessions.cancel", { session_id: selected()! }).catch(fail)}
+                  onError={setError}
+                />
+                <Show when={selected()}>
+                  <div class="under">
+                    <Show when={hasOlder()}>
+                      <span>表示中の範囲</span>
+                    </Show>
+                    <For each={usageLine(events())}>{(fact) => <span>{fact}</span>}</For>
+                  </div>
+                </Show>
+              </div>
             </div>
           </Show>
         </Show>

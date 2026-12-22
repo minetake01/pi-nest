@@ -2,6 +2,7 @@ import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { invoke } from "@tauri-apps/api/core";
 import { Dot, Field, Kv, Section, TaskNote } from "../design/components";
+import { Disclosure } from "../design/icons";
 import { createTask, modelRef, type ModelInfo } from "../hub";
 import { readModels } from "./node-settings";
 
@@ -39,7 +40,7 @@ function Program(props: {
       <Section label={props.label} />
       <Show when={status()}>
         <Kv
-          keyWidth={128}
+          formKeys
           rows={[
             {
               key: "状態",
@@ -81,7 +82,10 @@ function Program(props: {
         </div>
         <Show when={status()!.log.length > 0}>
           <details>
-            <summary class="dim">ログ</summary>
+            <summary class="log-title">
+              <Disclosure />
+              ログ
+            </summary>
             <pre class="log">{status()!.log.join("\n")}</pre>
           </details>
         </Show>

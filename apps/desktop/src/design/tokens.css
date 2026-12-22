@@ -1,7 +1,6 @@
 /*
- * The design the screens are drawn from: the drawings' palette laid over
- * OpenCode's dark theme, its type scale, and its fixed metrics. A view takes
- * every colour, height and width from here instead of inventing one.
+ * The design the screens are drawn from: palette, type scale, radii, metrics
+ * and motion. A view takes them from here instead of inventing its own.
  */
 
 @font-face {
@@ -35,59 +34,52 @@
 :root {
   color-scheme: dark;
 
-  /* Surfaces */
+  /* Surfaces: the frame holds the page; layers rise from it by getting lighter. */
+  --frame: #1b1b1b;
   --page: #141414;
-  --bg-base: #141414;
-  --bg-deep: #101010;
-  --layer-01: #1b1b1b;
-  --layer-02: #1b1b1b;
-  --layer-03: #232323;
-  --layer-04: #2a2a2a;
-  --hover: #232323;
+  --layer-01: #1e1e1e;
+  --layer-02: #262626;
+  --layer-03: #2a2a2a;
+  --layer-04: #383838;
+  --field: #ffffff0a;
+  --hover: #ffffff0d;
+  --selected: #ffffff17;
   --pressed: #222a38;
   --scrim: #00000099;
-
   /* Rules */
-  --border-muted: #262626;
-  --border-base: #2c2c2c;
-  --border-strong: #3a3a3a;
+  --border-base: #333333;
+  --border-strong: #4a4a4a;
   --border-focus: #4c8dff;
 
   /* Ink */
   --text-base: #e6e6e6;
   --text-muted: #a3a3a3;
-  --text-faint: #6f6f6f;
+  --text-faint: #858585;
   --text-accent: #4c8dff;
   --text-contrast: #ffffff;
   --accent: #4c8dff;
+  --accent-fill: #3b7af0;
 
   /* States: fill, ink, rule */
   --success-bg: #183222;
   --success-fg: #4fbf6a;
-  --success-border: #2b6b3f;
   --warning-bg: #211c12;
   --warning-fg: #e5a03a;
+  --warning-fill: #3a2c12;
   --warning-border: #4d3a17;
-  --danger-bg: #211616;
   --danger-fg: #e5534b;
-  --danger-border: #5a2622;
 
   /* Roles the theme has no word for */
-  --monitor: #a07ee8;
   --monitor-ink: #c3a9f5;
-  --monitor-fill: #2a2140;
   --failure-ink: #ff8a83;
   --failure-fill: #3a1a18;
   --failure-text: #ff9d96;
-  --guard-fill: #1e1414;
   --active-fill: #1c2c4a;
   --active-ink: #9cc0ff;
-  --chip-on-fill: #2a3550;
-  --chip-on-ink: #cfe0ff;
-  --button-neutral: #ffffff0f;
+  --button-neutral: #ffffff14;
+  --button-neutral-hover: #ffffff1f;
 
   /* Elevation */
-  --shadow-button: 0 -0.5px 0 0 #ffffff1a, 0 0 0 0.5px #ffffff33, 0 1px 2px 0 #00000066;
   --shadow-floating: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 4px 8px 0 #0000004d,
     0 8px 16px 0 #0000004d;
   --shadow-overlay: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 8px 16px 0 #0000004d,
@@ -96,64 +88,64 @@
   /* Type: size / line, Inter first and Noto Sans JP for Japanese */
   --font-sans: "Inter", "Noto Sans JP", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", "Noto Sans JP", ui-monospace, monospace;
-  --ui: 440 13px/20px var(--font-sans);
-  --ui-medium: 530 13px/20px var(--font-sans);
-  --small: 440 11px/12px var(--font-sans);
-  --small-medium: 530 11px/12px var(--font-sans);
-  --body: 400 14px/21px var(--font-sans);
-  --text-xsmall: 400 12px/18px var(--font-sans);
-  --mono: 400 12px/18px var(--font-mono);
+  --ui: 440 14px/22px var(--font-sans);
+  --ui-medium: 540 14px/22px var(--font-sans);
+  --small: 440 12.5px/18px var(--font-sans);
+  --small-medium: 540 12.5px/18px var(--font-sans);
+  --body: 400 15px/26px var(--font-sans);
+  --heading: 600 17px/26px var(--font-sans);
+  --display: 640 26px/36px var(--font-sans);
+  --mono: 400 13px/20px var(--font-mono);
   --tracking-ui: -0.04px;
 
   /* Spacing ladder */
-  --s1: 2px;
-  --s2: 4px;
-  --s3: 8px;
-  --s4: 12px;
-  --s5: 16px;
-  --s6: 24px;
+  --s1: 4px;
+  --s2: 6px;
+  --s3: 10px;
+  --s4: 14px;
+  --s5: 20px;
+  --s6: 32px;
 
-  /* Radii */
-  --r1: 3px;
-  --r2: 6px;
-  --r-pill: 10px;
+  /*
+   * Radii follow height: about 0.3 of a control, so a small mark never looks
+   * like a pill nor a card like a box. A row inside a rounded panel takes the
+   * panel's radius less its inset.
+   */
+  --r-mark: 6px;
+  --r-row: 9px;
+  --r-control: 10px;
+  --r-card: 14px;
+  --r-panel: 20px;
+  --r-round: 999px;
 
   /* Heights */
   --hairline: 1px;
-  --dot: 7px;
-  --row: 28px;
-  --th: 24px;
-  --kv-line: 20px;
-  --sub-indent: 28px;
-  --sec: 26px;
-  --brand: 44px;
-  --chip: 20px;
-  --chip-tall: 22px;
-  --foot: 30px;
-  --head: 44px;
-  --tabs: 30px;
-  --health: 34px;
-  --turn: 30px;
-  --event: 26px;
-  --fold: 24px;
-  --badge: 18px;
-  --badge-sm: 16px;
-  --control: 28px;
-  --control-sm: 24px;
+  --dot: 8px;
+  --window-bar: 40px;
+  --row: 36px;
+  --section: 32px;
+  --kv-line: 24px;
+  --head: 56px;
+  --event: 32px;
+  --badge: 24px;
+  --control: 36px;
+  --control-sm: 30px;
 
   /* Measures */
-  --sidebar: 272px;
-  --chat: 760px;
-  --chat-min: 520px;
-  --who: 64px;
-  --kv-key: 88px;
-  --kv-key-ops: 96px;
-  --dialog: 760px;
-  --dialog-body: 560px;
-  --dialog-nav: 180px;
-  --field-key: 128px;
-}
+  --scrollbar: 12px;
+  --sidebar: 296px;
+  --chat: 820px;
+  --kv-key: 104px;
+  --dialog: 920px;
+  --dialog-body: 660px;
+  --dialog-nav: 212px;
+  --field-key: 136px;
 
+  /* Motion: only what answers a press or softens an arrival. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --press: 140ms;
+  --enter: 220ms;
+}
 * {
   box-sizing: border-box;
 }
@@ -162,7 +154,7 @@ html,
 body {
   margin: 0;
   height: 100%;
-  background: var(--page);
+  background: var(--frame);
   color: var(--text-base);
   font: var(--ui);
   letter-spacing: var(--tracking-ui);
@@ -178,14 +170,14 @@ body {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: var(--scrollbar);
+  height: var(--scrollbar);
 }
 
 ::-webkit-scrollbar-thumb {
   background: var(--layer-04);
   border: 3px solid transparent;
-  border-radius: 5px;
+  border-radius: var(--r-round);
   background-clip: padding-box;
 }
 

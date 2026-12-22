@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createSignal, onSettled, untrack } from "solid-js";
 import { Badge, Note, Section, TaskNote } from "./design/components";
-import { Icon } from "./design/icons";
+import { Disclosure, Icon } from "./design/icons";
 import { createTask, httpGet, rpc } from "./hub";
 
 type Snapshot = { time: string; turn: number; kind: "request" | "response"; digest: string };
@@ -25,7 +25,7 @@ function Part(props: { part: any }) {
       </Match>
       <Match when={part().type === "tool_result"}>
         <pre class="tool-detail output">
-          {part().tool_result.name} → {part().tool_result.text}
+          {part().tool_result.name} <Icon name="arrow-right" size={14} /> {part().tool_result.text}
         </pre>
       </Match>
     </Switch>
@@ -52,7 +52,7 @@ function SnapshotRow(props: { snapshot: Snapshot }) {
   return (
     <div class="tool">
       <button class="tool-line" aria-expanded={open() ? "true" : "false"} onClick={toggle}>
-        <Icon name={open() ? "triangle-down" : "triangle-right"} size={10} class="faint" />
+        <Disclosure />
         <span class="tool-name">呼び出し {props.snapshot.turn + 1}</span>
         <span class="tool-summary">{props.snapshot.kind === "request" ? "モデルに渡した内容" : "モデルの応答"}</span>
         <span class="dim">{new Date(props.snapshot.time).toLocaleString()}</span>
@@ -94,7 +94,7 @@ export default function Context(props: { sessionId: string }) {
     });
   });
   return (
-    <div class="lane context">
+    <div class="lane">
       <TaskNote task={task} />
       <For each={snapshots() ?? []} fallback={<Show when={snapshots()}><Note>まだモデルを呼び出していません</Note></Show>}>
         {(snapshot) => <SnapshotRow snapshot={snapshot} />}

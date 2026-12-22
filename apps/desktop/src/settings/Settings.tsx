@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createSignal, untrack } from "solid-js";
 import { Dialog, Field, Note, Select } from "../design/components";
+import { Icon } from "../design/icons";
 import type { EventTarget, NodeSummary } from "../hub";
 import Approval from "./Approval";
 import Definitions from "./Definitions";
@@ -9,22 +10,24 @@ import Models from "./Models";
 import Subscriptions from "./Subscriptions";
 
 const SECTIONS = [
-  { id: "models", label: "モデル", perNode: true, lead: "このノードで使うモデルと API キーです。変更はすぐに反映されます。" },
+  { id: "models", icon: "cube", label: "モデル", perNode: true, lead: "このノードで使うモデルと API キーです。変更はすぐに反映されます。" },
   {
     id: "approval",
+    icon: "shield",
     label: "承認と監視",
     perNode: true,
     lead: "このノードがコマンドや外部ツールを実行する前の確認と、実行中のターンへの記憶の補足です。次のターンから反映されます。",
   },
   {
     id: "subscriptions",
+    icon: "card",
     label: "サブスクリプション",
     perNode: true,
     lead: "ChatGPT や Claude などの契約でモデルを使うための任意の部品（CLIProxyAPI）です。認証情報はノードの外に出ません。",
   },
-  { id: "definitions", label: "スキルと MCP", perNode: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
-  { id: "memory", label: "記憶", perNode: false, lead: "Hub が保持する記憶と、それを整理した実行の記録です。" },
-  { id: "local", label: "この PC", perNode: false, lead: "この PC で動かすプログラムです。PiNest を閉じると止まります。" },
+  { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
+  { id: "memory", icon: "memory", label: "記憶", perNode: false, lead: "Hub が保持する記憶と、それを整理した実行の記録です。" },
+  { id: "local", icon: "computer", label: "この PC", perNode: false, lead: "この PC で動かすプログラムです。PiNest を閉じると止まります。" },
 ] as const;
 
 export default function Settings(props: {
@@ -53,6 +56,7 @@ export default function Settings(props: {
                 aria-selected={sectionId() === item.id ? "true" : "false"}
                 onClick={() => setSectionId(item.id)}
               >
+                <Icon name={item.icon} />
                 {item.label}
               </button>
             )}

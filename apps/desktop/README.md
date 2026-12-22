@@ -39,21 +39,27 @@ running.
 
 ## Design
 
-The screens follow the design the Rune GUI was drawn from, and
-`src/design/` holds it:
+The window has no system frame: `src/WindowBar.tsx` draws the top edge, which
+drags the window and holds minimize, maximize and close. The sidebar and that
+edge are one frame, and the page is a rounded sheet laid on it.
 
-- `tokens.css` — the palette (the drawings' #141414 page, #1b1b1b /
-  #232323 layers, #2c2c2c rules, #e6e6e6 / #a3a3a3 / #6f6f6f ink, #4c8dff
-  accent, the warning / danger / success / monitor roles), OpenCode's type
-  scale (Inter 13/20 for the UI, 11/12 small, IBM Plex Mono 12/18, with
-  Noto Sans JP for Japanese), the 2/4/8/12/16/24 spacing ladder, and the
-  fixed metrics: 28pt rows, 26pt event rows, a 44pt title bar, a 30pt tab
-  strip, a 272pt sidebar, a 760pt reading column and a 760×560 settings
-  dialog with a 180pt section list.
-- `components.tsx` / `components.css` — badges, chips, section labels,
-  key/value grids, quotes, dots, the spinner, buttons, the search field,
-  the title bar, tabs, banners, form rows and the dialog.
-- `icons.tsx` — the design's marks as SVG paths that take the text colour.
+`src/design/` holds the design:
+
+- `tokens.css` — palette, type scale (Inter 14/22 for the UI, 15/26 for the
+  conversation, IBM Plex Mono 13/20, with Noto Sans JP for Japanese), the
+  4/6/10/14/20/32 spacing ladder, metrics, radii and motion. A radius follows
+  the height of what it rounds, about 0.3 of a control, and a row inside a
+  rounded panel takes a smaller one than the panel.
+- `components.tsx` / `components.css` — badges, section labels, key/value
+  grids, quotes, dots, the spinner, buttons, the search field, choices,
+  checkboxes, the title bar, tabs, banners, form rows and the dialog.
+- `icons.tsx` — every icon as an SVG path that takes the text colour. No icon
+  is a character in a label.
+
+Motion follows <https://aiforui.dev/skills>: a press answers, a disclosure
+turns, and the dialog, a banner and an approval request ease in. What is used
+all day (lists, tabs, hovers, choices, the command menu) does not move, and
+the reduced-motion setting leaves only the fades.
 
 The fonts are bundled under `src/assets/fonts/` with their licences
 (Inter and Noto Sans JP: OFL; IBM Plex Mono: OFL). A view takes its

@@ -69,7 +69,7 @@ export default function Subscriptions(props: { nodeId: string }) {
     <>
       <Show when={status()}>
         <Kv
-          keyWidth={128}
+          formKeys
           rows={[
             {
               key: "状態",
@@ -197,7 +197,7 @@ export default function Subscriptions(props: { nodeId: string }) {
               </Field>
             }
           >
-            <Kv keyWidth={128} rows={[{ key: "入力するコード", value: login()!.user_code, mono: true }]} />
+            <Kv formKeys rows={[{ key: "入力するコード", value: login()!.user_code, mono: true }]} />
           </Show>
           <div class="actions">
             <button
