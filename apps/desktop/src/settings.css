@@ -1,4 +1,4 @@
-/* Settings: the sections at the left, the chosen one at the right, 440 tall. */
+/* Settings: the sections at the left, the chosen one at the right. */
 
 .settings-body {
   display: flex;
@@ -141,4 +141,73 @@
 
 .list-empty {
   padding: var(--s3);
+}
+
+/* A row that opens; the rule belongs to the item, not to its header. */
+.list-item + .list-item,
+.list-item + .list-row,
+.list-form + .list-row,
+.list-row + .list-form,
+.list-form + .list-form {
+  border-top: var(--hairline) solid var(--border-muted);
+}
+
+.list-item > .list-row {
+  width: 100%;
+}
+
+.list-form,
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.list-form {
+  padding: var(--s3);
+}
+
+.source-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.source-row > .quote {
+  align-self: stretch;
+}
+
+.inline-fields {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.checks {
+  display: flex;
+  gap: var(--s5);
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--row);
+}
+
+.textarea.short {
+  min-height: 64px;
+}
+
+.log {
+  max-height: 220px;
+  margin: var(--s3) 0 0;
+  padding: var(--s3);
+  overflow: auto;
+  border-radius: var(--r2);
+  background: var(--bg-deep);
+  font: var(--mono);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

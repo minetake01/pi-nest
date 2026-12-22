@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 type SidecarEndpoint struct {
@@ -24,6 +25,7 @@ type FactoryConfig struct {
 // transport. The backend is checked before credentials so a sidecar model can
 // never silently fall back to a direct provider with the same provider id.
 type Factory struct {
+	mu       sync.RWMutex
 	settings *Settings
 	sidecar  *SidecarEndpoint
 	client   *http.Client
@@ -41,22 +43,39 @@ func NewFactory(config FactoryConfig) *Factory {
 // node starts the optional sidecar; a missing endpoint means sidecar models
 // are unavailable rather than routed to a direct provider.
 func (f *Factory) SetSidecar(endpoint *SidecarEndpoint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.sidecar = endpoint
+}
+
+// SetSettings swaps the credentials used by clients created from now on. The
+// caller must not modify the settings afterwards.
+func (f *Factory) SetSettings(settings *Settings) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings = settings
+}
+
+func (f *Factory) current() (*Settings, *SidecarEndpoint) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.settings, f.sidecar
 }
 
 func (f *Factory) Client(ctx context.Context, reference Reference) (Client, error) {
 	if err := reference.Validate(); err != nil {
 		return nil, err
 	}
+	settings, sidecar := f.current()
 	if reference.Backend == BackendSidecar {
-		if f.sidecar == nil || strings.TrimSpace(f.sidecar.BaseURL) == "" {
+		if sidecar == nil || strings.TrimSpace(sidecar.BaseURL) == "" {
 			return nil, fmt.Errorf("model %s requires a subscription sidecar, but no sidecar is configured", reference)
 		}
 		client, err := NewOpenAICompatible(OpenAICompatibleConfig{
-			BaseURL:    f.sidecar.BaseURL,
-			APIKey:     f.sidecar.APIKey,
-			HTTPClient: firstHTTPClient(f.sidecar.HTTPClient, f.client),
-			Headers:    f.sidecar.Headers,
+			BaseURL:    sidecar.BaseURL,
+			APIKey:     sidecar.APIKey,
+			HTTPClient: firstHTTPClient(sidecar.HTTPClient, f.client),
+			Headers:    sidecar.Headers,
 		})
 		if err != nil {
 			return nil, err
@@ -65,8 +84,8 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 	}
 
 	credential := ProviderCredential{}
-	if f.settings != nil {
-		credential = f.settings.Providers[reference.Provider]
+	if settings != nil {
+		credential = settings.Providers[reference.Provider]
 	}
 	httpClient := firstHTTPClient(f.client, nil)
 

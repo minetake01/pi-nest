@@ -54,7 +54,7 @@ func TestRealCLIProxyAPIStarts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("management credentials: %v", err)
 	}
-	t.Logf("credentials: %.200s", string(credentials))
+	t.Logf("credentials: %d", len(credentials))
 	start, err := management.StartOAuth(ctx, "codex")
 	if err != nil {
 		t.Fatalf("StartOAuth: %v", err)

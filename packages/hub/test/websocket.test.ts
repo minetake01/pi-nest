@@ -454,6 +454,7 @@ describe("WebSocket transport", () => {
         jsonRpcRequest(2, PROTOCOL_METHODS.nodeStatus, {
           node_id: "node-a",
           epoch: 3,
+          projects: [{ project_id: "p1", local_path: "/work" }],
           config: {
             approval_mode: "auto_safe",
             guard_allow: [],
@@ -469,11 +470,81 @@ describe("WebSocket transport", () => {
       expect(result.nodes[0]).toMatchObject({
         node_id: "node-a",
         epoch: 3,
+        projects: [{ project_id: "p1", local_path: "/work" }],
         config: expect.objectContaining({ approval_mode: "auto_safe" }),
       });
     } finally {
       await ui.close();
       await node.close();
+    }
+  });
+
+  it("stops waiting for an approval once its turn has ended", async () => {
+    const node = await TestWebSocketClient.connect(testHub.wsUrl);
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      node.send(
+        jsonRpcRequest(1, PROTOCOL_METHODS.nodeRegister, {
+          node_id: "node-a", host_os: "linux", epoch: 1, projects: [],
+        }),
+      );
+      resultOf(await node.next(isResponseWithId(1)));
+      await testHub.hub.registerSession({
+        session_id: "session-1", node_id: "node-a", project_id: null,
+        cwd: "/work", created_at: timestamp(0),
+      });
+      ui.send(
+        jsonRpcRequest(10, PROTOCOL_METHODS.sessionsPrompt, {
+          session_id: "session-1",
+          blocks: [{ type: "text", text: "work" }],
+        }),
+      );
+      const prompt = await node.next(
+        isNodeRequest(PROTOCOL_METHODS.agentSessionPrompt),
+      );
+      if (!("id" in prompt)) throw new Error("expected prompt request");
+      node.send(
+        jsonRpcNotification(PROTOCOL_METHODS.sessionPermissionRequested, {
+          session_id: "session-1", request_id: "perm-1",
+          tool_name: "bash", title: "bash", options: [],
+        }),
+      );
+      await ui.next(isNotification(PROTOCOL_METHODS.sessionPermissionRequested));
+
+      // A client that connected after the request can still answer it.
+      ui.send(jsonRpcRequest(11, PROTOCOL_METHODS.permissionsList, {}));
+      expect(resultOf(await ui.next(isResponseWithId(11)))).toMatchObject({
+        permissions: [{ session_id: "session-1", request_id: "perm-1" }],
+      });
+
+      node.send(jsonRpcResultResponse(prompt.id, { stop_reason: "other" }));
+      await ui.next(isResponseWithId(10));
+      ui.send(jsonRpcRequest(12, PROTOCOL_METHODS.permissionsList, {}));
+      expect(resultOf(await ui.next(isResponseWithId(12)))).toEqual({
+        permissions: [],
+      });
+      expect((await testHub.hub.listSessions())[0]?.status).toBe("idle");
+    } finally {
+      await ui.close();
+      await node.close();
+    }
+  });
+
+  it("lets a UI subscribe to a session again after leaving it", async () => {
+    await testHub.hub.appendEvent(makeEvent({ ts: timestamp(0), text: "one" }));
+    const ui = await TestWebSocketClient.connect(testHub.wsUrl);
+    try {
+      const target = { session_id: "session-1" };
+      ui.send(jsonRpcRequest(1, PROTOCOL_METHODS.sessionsSubscribe, target));
+      resultOf(await ui.next(isResponseWithId(1)));
+      ui.send(jsonRpcRequest(2, PROTOCOL_METHODS.sessionsUnsubscribe, target));
+      resultOf(await ui.next(isResponseWithId(2)));
+      expect(testHub.hub.stream.subscriberCount("session-1")).toBe(0);
+      ui.send(jsonRpcRequest(3, PROTOCOL_METHODS.sessionsSubscribe, target));
+      resultOf(await ui.next(isResponseWithId(3)));
+      expect(testHub.hub.stream.subscriberCount("session-1")).toBe(1);
+    } finally {
+      await ui.close();
     }
   });
 
@@ -572,7 +643,7 @@ describe("WebSocket transport", () => {
       expect(testHub.hub.nodes.isOnline("node-b")).toBe(true);
 
       nodeA.send(jsonRpcRequest(3, PROTOCOL_METHODS.nodeStatus, {
-        node_id: "node-b", epoch: 1, config: { approval_mode: "allow_all", guard_allow: [] },
+        node_id: "node-b", epoch: 1, projects: [], config: { approval_mode: "allow_all", guard_allow: [] },
       }));
       const status = await nodeA.next(isResponseWithId(3));
       expect(status).toMatchObject({ error: { code: -32003 } });

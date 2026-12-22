@@ -1,305 +1,455 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import Settings from "./Settings";
-import Transcript, { type CanonicalEvent, usageLine } from "./Transcript";
-import { Badge, Banner, Dot, Field, Note, SearchField, Section, Spinner, StatusBadge, TitleBar, relativeTime } from "./design/components";
+import { open } from "@tauri-apps/plugin-dialog";
+import Composer, { type Attachment, type RunConfig } from "./Composer";
+import Context from "./Context";
+import Settings from "./settings/Settings";
+import Transcript, { usageLine } from "./Transcript";
+import {
+  Badge,
+  Banner,
+  Dot,
+  Field,
+  Note,
+  SearchField,
+  Section,
+  Select,
+  Spinner,
+  StatusBadge,
+  TabStrip,
+  TitleBar,
+  relativeTime,
+} from "./design/components";
 import { Icon } from "./design/icons";
-
-type NodeSummary = {
-  node_id: string;
-  host_os?: string;
-  online?: boolean;
-  name?: string;
-};
-
-type SessionSummary = {
-  session_id: string;
-  node_id: string;
-  project_id?: string | null;
-  title?: string | null;
-  status?: string;
-  updated_at?: string;
-};
-
-type ProjectSummary = {
-  project_id: string;
-  name: string;
-};
+import {
+  defaultModelRef,
+  httpGet,
+  rpc,
+  type CanonicalEvent,
+  type EventTarget,
+  type ModelInfo,
+  type NodeModels,
+  type NodeSummary,
+  type PermissionRequest,
+  type ProjectSummary,
+  type SessionSummary,
+} from "./hub";
 
 type InboxRow =
   | { kind: "section"; label: string; count?: number; warn?: boolean }
   | { kind: "project"; key: string; name: string; count: number; collapsed: boolean }
   | { kind: "session"; session: SessionSummary; sub: boolean };
 
+/** Rows keep their element across a re-read, so a press never lands on a replaced one. */
+function rowKey(row: InboxRow): string {
+  switch (row.kind) {
+    case "section":
+      return `section:${row.label}`;
+    case "project":
+      return `project:${row.key}`;
+    case "session":
+      return `session:${row.session.session_id}`;
+  }
+}
+const sectionRow = (row: InboxRow) => (row.kind === "section" ? row : null);
+const projectRow = (row: InboxRow) => (row.kind === "project" ? row : null);
+const sessionRow = (row: InboxRow) => (row.kind === "session" ? row : null);
+
+const PAGE = 500;
+const NO_PROJECT = "";
+const OTHER_FOLDER = "folder";
+
+/** The kinds whose recorded text a person would search for. */
+const SEARCHED_KINDS = new Set([
+  "user_message",
+  "assistant_message",
+  "thought",
+  "tool_call",
+  "tool_result",
+  "compaction",
+  "session_monitor_note",
+  "permission",
+]);
+
 const titleOf = (session: SessionSummary) => session.title || session.session_id;
 
-type PermissionRequest = {
-  session_id: string;
-  request_id: string;
-  tool_name: string;
-  title?: string;
-  command?: string;
-};
+function snippet(event: CanonicalEvent, query: string): string {
+  const p = event.payload;
+  const text = String(p.text ?? p.content ?? p.summary ?? p.command ?? JSON.stringify(p.input ?? p.title ?? "")).replace(/\s+/g, " ");
+  const at = text.toLowerCase().indexOf(query.toLowerCase());
+  return at > 20 ? `…${text.slice(at - 12, at + 80)}` : text.slice(0, 90);
+}
 
-type ModelInfo = {
-  provider: string;
-  id: string;
-  name?: string;
-};
+const readPage = (sessionId: string, before: number) =>
+  httpGet<{ events: CanonicalEvent[] }>(
+    `/api/events?session_id=${encodeURIComponent(sessionId)}&before_seq=${before}&limit=${PAGE}`,
+  ).then((result) => result.events);
 
 export default function App() {
   const [hubUrl, setHubUrl] = createSignal(localStorage.getItem("pinest.hubUrl") ?? "http://127.0.0.1:8080");
   const [token, setToken] = createSignal(localStorage.getItem("pinest.token") ?? "");
+  const [hubVersion, setHubVersion] = createSignal("");
   const [connected, setConnected] = createSignal(false);
+  const [editConnection, setEditConnection] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [showSettings, setShowSettings] = createSignal(false);
+
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
   const [projects, setProjects] = createSignal<ProjectSummary[]>([]);
-  const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
-  const [selected, setSelected] = createSignal<string | null>(null);
-  const [events, setEvents] = createSignal<CanonicalEvent[]>([]);
-  const [input, setInput] = createSignal("");
-  const [permission, setPermission] = createSignal<PermissionRequest | null>(null);
-  const [streaming, setStreaming] = createSignal("");
-  const [sending, setSending] = createSignal(false);
-  const [models, setModels] = createSignal<ModelInfo[]>([]);
-  const [currentModel, setCurrentModel] = createSignal("");
-  const [showSettings, setShowSettings] = createSignal(false);
+  const [permissions, setPermissions] = createSignal<PermissionRequest[]>([]);
+  const [localNodeId, setLocalNodeId] = createSignal(localStorage.getItem("pinest.nodeId") ?? "");
 
-  const nodeId = () => nodes()[0]?.node_id ?? "";
-  const running = () => {
-    const session = sessions().find((item) => item.session_id === selected());
-    return session?.status === "active" || session?.status === "awaiting_approval";
+  const [selected, setSelected] = createSignal<string | null>(null);
+  const [tab, setTab] = createSignal<"chat" | "context">("chat");
+  const [events, setEvents] = createSignal<CanonicalEvent[]>([]);
+  const [hasOlder, setHasOlder] = createSignal(false);
+  const [marked, setMarked] = createSignal<string | null>(null);
+  const [streaming, setStreaming] = createSignal("");
+  const [thinking, setThinking] = createSignal("");
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+
+  const [draftNode, setDraftNode] = createSignal("");
+  const [draftPlace, setDraftPlace] = createSignal(NO_PROJECT);
+  const [draftFolder, setDraftFolder] = createSignal("");
+  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [config, setConfig] = createSignal<RunConfig>({ model: "", thinking: "" });
+
+  let scroller: HTMLDivElement | undefined;
+  let atEnd = true;
+  /** The session this connection is subscribed to; the Hub refuses a second one. */
+  let subscribed: string | null = null;
+  /** Which opening is current, so a slow one cannot overwrite a later one. */
+  let opening = 0;
+
+  const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
+  const onlineNodes = createMemo(() => nodes().filter((node) => node.online));
+  const session = createMemo(() => sessions().find((item) => item.session_id === selected()));
+  const running = () => session()?.status === "active" || session()?.status === "awaiting_approval";
+  const permission = () => permissions().find((request) => request.session_id === selected());
+
+  const targetNode = createMemo(() => {
+    if (selected()) return session()?.node_id ?? "";
+    const online = onlineNodes();
+    return online.some((node) => node.node_id === draftNode()) ? draftNode() : (online[0]?.node_id ?? "");
+  });
+  const targetOnline = createMemo(() => onlineNodes().some((node) => node.node_id === targetNode()));
+  const nodeProjects = () => nodes().find((node) => node.node_id === targetNode())?.projects.filter((p) => p.local_path) ?? [];
+  const targetFolder = () => {
+    if (selected()) return session()?.cwd ?? "";
+    if (draftPlace() === OTHER_FOLDER) return draftFolder().trim();
+    return nodeProjects().find((project) => project.project_id === draftPlace())?.local_path ?? "";
+  };
+  const blocked = () => {
+    if (selected()) return targetOnline() ? "" : `このセッションのノード ${targetNode()} がオフラインです`;
+    return targetNode() ? "" : "オンラインのノードがありません";
   };
 
-  async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    return (await invoke("rpc", { method, params })) as T;
-  }
+  const projectName = (projectId: string | null) =>
+    projectId === null
+      ? "プロジェクトなし"
+      : (projects().find((project) => project.project_id === projectId)?.name ?? projectId);
 
   async function refreshLists() {
-    const [nodeResult, sessionResult, projectResult] = await Promise.all([
-      call<{ nodes: NodeSummary[] }>("nodes.list"),
-      call<{ sessions: SessionSummary[] }>("sessions.list"),
-      invoke<{ projects: ProjectSummary[] }>("http_get", { path: "/api/projects" }),
+    const [nodeResult, sessionResult, projectResult, permissionResult] = await Promise.all([
+      rpc<{ nodes: NodeSummary[] }>("nodes.list"),
+      rpc<{ sessions: SessionSummary[] }>("sessions.list", { limit: 1000 }),
+      httpGet<{ projects: ProjectSummary[] }>("/api/projects"),
+      rpc<{ permissions: PermissionRequest[] }>("permissions.list"),
     ]);
-    setNodes(nodeResult.nodes ?? []);
-    setSessions(sessionResult.sessions ?? []);
-    setProjects(projectResult.projects ?? []);
-  }
-
-  async function loadModels(node: string) {
-    if (!node) return;
-    try {
-      const result = await call<any>("nodes.models", { node_id: node });
-      setModels(result.models ?? []);
-      const defaults = result.defaults;
-      if (!currentModel() && defaults?.provider && defaults?.model) {
-        setCurrentModel(`${defaults.provider}/${defaults.model}`);
-      }
-    } catch (cause) {
-      setError(String(cause));
+    setNodes(nodeResult.nodes);
+    setSessions(sessionResult.sessions);
+    setProjects(projectResult.projects);
+    setPermissions(permissionResult.permissions);
+    if (sessionResult.sessions.find((item) => item.session_id === selected())?.status === "idle") {
+      // A cancelled answer never becomes a message that would replace these.
+      setStreaming("");
+      setThinking("");
     }
   }
 
-  async function changeModel(value: string) {
-    setCurrentModel(value);
+  // The Hub announces every change; a burst of them needs one re-read.
+  let refreshQueued = false;
+  function queueRefresh() {
+    if (refreshQueued) return;
+    refreshQueued = true;
+    setTimeout(() => {
+      refreshQueued = false;
+      refreshLists().catch(fail);
+    }, 50);
+  }
+
+  createEffect(
+    () => (connected() && !showSettings() && targetOnline() ? `${targetNode()}\n${selected() ?? ""}` : ""),
+    (key) => {
+      if (!key) return;
+      const [nodeId, sessionId] = key.split("\n");
+      const current = () => targetNode() === nodeId && (selected() ?? "") === sessionId;
+      void (async () => {
+        try {
+          const available = await rpc<NodeModels>("nodes.models", { node_id: nodeId });
+          if (!current()) return;
+          setModels(available.models);
+          if (!sessionId) {
+            setConfig({ model: defaultModelRef(available), thinking: available.defaults.thinking_level });
+            return;
+          }
+          const result = await rpc<{ config_options: { id: string; current_value: string }[] }>("sessions.get_config", {
+            session_id: sessionId,
+          });
+          if (!current()) return;
+          const value = (id: string) => result.config_options.find((option) => option.id === id)?.current_value ?? "";
+          setConfig({ model: value("model"), thinking: value("thought_level") });
+        } catch (cause) {
+          if (current()) fail(cause);
+        }
+      })();
+    },
+  );
+
+  async function changeConfig(next: RunConfig) {
+    const before = config();
     const sessionId = selected();
+    setConfig(next);
     if (!sessionId) return;
     try {
-      await call("sessions.set_config", {
-        session_id: sessionId,
-        config_id: "model",
-        value,
-      });
+      const [id, value] = next.model !== before.model ? ["model", next.model] : ["thought_level", next.thinking];
+      await rpc("sessions.set_config", { session_id: sessionId, config_id: id, value });
     } catch (cause) {
-      setError(String(cause));
+      setConfig(before);
+      fail(cause);
     }
   }
 
-  async function connect(overrideUrl?: string, overrideToken?: string) {
-    const url = overrideUrl ?? hubUrl();
-    const uiToken = overrideToken ?? token();
+  /** Values from the command line belong to that launch, so only the form remembers. */
+  async function connect(url: string, uiToken: string, remember: boolean) {
     setBusy(true);
     setError("");
     try {
-      localStorage.setItem("pinest.hubUrl", url);
-      localStorage.setItem("pinest.token", uiToken);
       await invoke("connect", { hubUrl: url, token: uiToken });
-      await call("hub.hello");
-      setConnected(true);
+      subscribed = null;
+      const hello = await rpc<{ hub_version: string }>("hub.hello");
+      if (remember) {
+        localStorage.setItem("pinest.hubUrl", url);
+        localStorage.setItem("pinest.token", uiToken);
+      }
       await refreshLists();
-      await loadModels(nodeId());
+      setHubVersion(hello.hub_version);
+      setConnected(true);
+      setEditConnection(false);
+      const again = selected();
+      if (again && sessions().some((item) => item.session_id === again)) await openSession(again);
+      else setSelected(null);
     } catch (cause) {
-      setError(String(cause));
       setConnected(false);
+      fail(cause);
     } finally {
       setBusy(false);
     }
   }
 
-  async function selectSession(sessionId: string) {
+  async function openSession(sessionId: string, eventId?: string) {
+    const turn = ++opening;
+    setError("");
     setSelected(sessionId);
-    setPermission(null);
+    setEditConnection(false);
+    setTab("chat");
+    setEvents([]);
+    setHasOlder(false);
+    setMarked(eventId ?? null);
     setStreaming("");
+    setThinking("");
+    setRenaming(null);
+    atEnd = eventId === undefined;
     try {
-      const result = await invoke<{ events: CanonicalEvent[] }>("http_get", {
-        path: `/api/events?session_id=${encodeURIComponent(sessionId)}&limit=500`,
-      });
-      setEvents(result.events ?? []);
-      await call("sessions.subscribe", { session_id: sessionId });
-      const session = sessions().find((item) => item.session_id === sessionId);
-      if (session) await loadModels(session.node_id);
+      let page = await readPage(sessionId, Number.MAX_SAFE_INTEGER);
+      let loaded = page;
+      while (eventId && page.length === PAGE && !loaded.some((event) => event.event_id === eventId)) {
+        page = await readPage(sessionId, page[0].seq!);
+        loaded = [...page, ...loaded];
+      }
+      if (turn !== opening) return;
+      setEvents(loaded);
+      setHasOlder(page.length === PAGE);
+      const previous = subscribed;
+      subscribed = null;
+      if (previous) await rpc("sessions.unsubscribe", { session_id: previous });
+      if (turn !== opening) return;
+      subscribed = sessionId;
+      const last = loaded.at(-1);
+      await rpc("sessions.subscribe", { session_id: sessionId, ...(last ? { after_event_id: last.event_id } : {}) });
     } catch (cause) {
-      setError(String(cause));
+      if (turn === opening) fail(cause);
     }
   }
 
-  async function createSession() {
-    const node = nodes()[0];
-    if (!node) {
-      setError("ノードがありません");
-      return;
-    }
+  async function loadOlder() {
+    const sessionId = selected();
+    const first = events()[0];
+    if (!sessionId || !first) return;
     try {
-      const created = await call<{ session_id: string }>("sessions.create", {
-        node_id: node.node_id,
-        ...(currentModel() ? { model: currentModel() } : {}),
+      const page = await readPage(sessionId, first.seq!);
+      if (selected() !== sessionId || !scroller) return;
+      const fromEnd = scroller.scrollHeight - scroller.scrollTop;
+      atEnd = false;
+      setEvents((current) => [...page, ...current]);
+      setHasOlder(page.length === PAGE);
+      requestAnimationFrame(() => {
+        if (scroller) scroller.scrollTop = scroller.scrollHeight - fromEnd;
       });
-      await refreshLists();
-      await selectSession(created.session_id);
     } catch (cause) {
-      setError(String(cause));
+      fail(cause);
     }
   }
 
-  async function send() {
-    const text = input().trim();
-    if (!text || sending()) return;
-    setSending(true);
+  function newSession() {
+    opening += 1;
+    setSelected(null);
+    setEvents([]);
+    setRenaming(null);
+    setEditConnection(false);
+  }
+
+  async function send(text: string, images: Attachment[]): Promise<boolean> {
     setError("");
     try {
+      const steering = running();
       let sessionId = selected();
+      if (steering && sessionId) {
+        const result = await rpc<{ accepted: boolean }>("sessions.steer", { session_id: sessionId, text });
+        if (!result.accepted) setError("ターンが終わったため、介入は届きませんでした。もう一度送ってください");
+        return result.accepted;
+      }
       if (!sessionId) {
-        const node = nodes()[0];
-        if (!node) throw new Error("ノードがありません");
-        const created = await call<{ session_id: string }>("sessions.create", {
-          node_id: node.node_id,
-          ...(currentModel() ? { model: currentModel() } : {}),
+        if (draftPlace() === OTHER_FOLDER && !targetFolder()) throw new Error("作業フォルダを入力してください");
+        const created = await rpc<{ session_id: string }>("sessions.create", {
+          node_id: targetNode(),
+          ...(draftPlace() === OTHER_FOLDER
+            ? { local_path: targetFolder() }
+            : draftPlace()
+              ? { project_id: draftPlace() }
+              : {}),
+          ...(config().model ? { model: config().model } : {}),
+          ...(config().thinking ? { thinking_level: config().thinking } : {}),
         });
         sessionId = created.session_id;
-        setSelected(sessionId);
         await refreshLists();
+        await openSession(sessionId);
       }
-      setInput("");
-      setStreaming("");
-      if (running()) {
-        await call("sessions.steer", { session_id: sessionId, text });
-        await refreshLists();
-      } else {
-        // The prompt RPC answers when the turn ends, so it must not hold the
-        // composer: the user needs to steer or cancel while it is running.
-        void call("sessions.prompt", {
-          session_id: sessionId,
-          blocks: [{ type: "text", text }],
-        })
-          .catch((cause) => setError(String(cause)))
-          .finally(() => void refreshLists());
-        await refreshLists();
-      }
+      atEnd = true;
+      // The prompt RPC answers when the turn ends, so it must not hold the
+      // composer: the user needs to steer or cancel while it is running.
+      rpc("sessions.prompt", {
+        session_id: sessionId,
+        blocks: [
+          ...(text ? [{ type: "text", text }] : []),
+          ...images.map(({ name, mime_type, data }) => ({ type: "image", name, mime_type, data })),
+        ],
+      }).catch(fail);
+      return true;
     } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setSending(false);
+      fail(cause);
+      return false;
     }
   }
 
-  async function cancelTurn() {
+  async function rename() {
+    const title = renaming()?.trim();
     const sessionId = selected();
-    if (!sessionId) return;
-    try {
-      await call("sessions.cancel", { session_id: sessionId });
-      await refreshLists();
-    } catch (cause) {
-      setError(String(cause));
-    }
+    setRenaming(null);
+    if (!title || !sessionId) return;
+    await rpc("sessions.set_title", { session_id: sessionId, title }).catch(fail);
   }
 
-  async function respond(decision: "allow_once" | "reject_once") {
-    const request = permission();
-    if (!request) return;
-    setPermission(null);
-    try {
-      await call("permissions.respond", {
-        session_id: request.session_id,
-        request_id: request.request_id,
-        decision,
-      });
-    } catch (cause) {
-      setError(String(cause));
-    }
+  async function respond(request: PermissionRequest, decision: "allow_once" | "reject_once") {
+    setPermissions((current) => current.filter((item) => item.request_id !== request.request_id));
+    await rpc("permissions.respond", {
+      session_id: request.session_id,
+      request_id: request.request_id,
+      decision,
+    }).catch(fail);
   }
 
   function applyEvent(event: CanonicalEvent) {
     if (event.session_id !== selected()) return;
-    // The complete message replaces the transient streamed text.
+    // The complete record replaces the transient streamed text.
     if (event.kind === "assistant_message") setStreaming("");
-    setEvents((current) => {
-      if (current.some((item) => item.event_id === event.event_id)) return current;
-      return [...current, event];
-    });
-    if (event.kind === "assistant_message" || event.kind === "turn_usage" || event.kind === "permission") {
-      void refreshLists();
-    }
+    if (event.kind === "thought") setThinking("");
+    setEvents((current) => (current.some((item) => item.event_id === event.event_id) ? current : [...current, event]));
   }
 
   onSettled(() => {
     void (async () => {
-      await listen<any>("hub-event", (payload) => {
-        const message = payload.payload;
-        if (message.method === "hub.event" && message.params?.event) {
-          applyEvent(message.params.event as CanonicalEvent);
-        } else if (message.method === "session.permission_requested") {
-          const request = message.params as PermissionRequest;
-          if (request.session_id === selected()) setPermission(request);
-        } else if (message.method === "session.stream") {
-          const params = message.params;
-          if (params.session_id === selected() && params.kind === "text") {
-            setStreaming((current) => current + (params.text ?? ""));
-          }
+      await listen<any>("hub-event", ({ payload: message }) => {
+        switch (message.method) {
+          case "hub.event":
+            applyEvent(message.params.event);
+            break;
+          case "hub.nodes_changed":
+          case "hub.sessions_changed":
+            queueRefresh();
+            break;
+          case "session.stream":
+            if (message.params.session_id !== selected()) break;
+            if (message.params.kind === "text") setStreaming((current) => current + message.params.text);
+            if (message.params.kind === "thought") setThinking((current) => current + message.params.text);
         }
       });
       await listen("hub-closed", () => {
         setConnected(false);
+        setShowSettings(false);
         setError("Hub との接続が切れました");
       });
-      try {
-        const args = await invoke<{ hubUrl: string; token: string; nodeId: string }>("startup_args");
-        if (args.hubUrl && args.token && !connected()) {
-          setHubUrl(args.hubUrl);
-          setToken(args.token);
-          await connect(args.hubUrl, args.token);
-        }
-      } catch (cause) {
-        setError(String(cause));
+      const args = await invoke<{ hubUrl: string; token: string; nodeId: string }>("startup_args");
+      if (args.nodeId) setLocalNodeId(args.nodeId);
+      if (args.hubUrl && args.token) {
+        setHubUrl(args.hubUrl);
+        setToken(args.token);
       }
-    })();
+      const url = args.hubUrl || hubUrl();
+      const uiToken = args.token || token();
+      if (uiToken) await connect(url, uiToken, false);
+    })().catch(fail);
   });
 
+  createEffect(
+    () => [events(), marked(), streaming(), thinking(), permission()] as const,
+    ([loaded, target]) => {
+      if (!scroller) return;
+      if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+      if (target && loaded.length > 0 && !atEnd) {
+        scroller.querySelector(`[data-events~="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "center" });
+      }
+    },
+  );
+
   const [query, setQuery] = createSignal("");
+  const [hits, setHits] = createSignal<CanonicalEvent[]>([]);
+  createEffect(
+    () => (connected() ? query().trim() : ""),
+    (text) => {
+      setHits([]);
+      if (!text) return;
+      const timer = setTimeout(() => {
+        httpGet<{ events: CanonicalEvent[] }>(`/api/events/search?q=${encodeURIComponent(text)}&limit=100`)
+          .then((result) => {
+            if (query().trim() === text) setHits(result.events.filter((event) => SEARCHED_KINDS.has(event.kind)));
+          })
+          .catch(fail);
+      }, 250);
+      return () => clearTimeout(timer);
+    },
+  );
+
   const [now, setNow] = createSignal(Date.now());
   onSettled(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   });
 
-  const selectedSession = () => sessions().find((item) => item.session_id === selected());
-  const projectName = (projectId: string | null) =>
-    projectId === null
-      ? "プロジェクトなし"
-      : (projects().find((project) => project.project_id === projectId)?.name ?? projectId);
-
+  const [collapsedProjects, setCollapsedProjects] = createSignal<ReadonlySet<string>>(new Set());
   function toggleProject(key: string) {
     setCollapsedProjects((current) => {
       const next = new Set(current);
@@ -316,56 +466,49 @@ export default function App() {
    */
   const inbox = createMemo<InboxRow[]>(() => {
     const needle = query().trim().toLowerCase();
-    const matching = sessions()
-      .filter((session) => !needle || titleOf(session).toLowerCase().includes(needle))
-      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
-    const waiting = matching.filter((session) => session.status === "awaiting_approval");
-    const running = matching.filter((session) => session.status === "active");
-    const recent = matching.filter(
-      (session) => session.status !== "active" && session.status !== "awaiting_approval",
-    );
+    const matching = sessions().filter((item) => !needle || titleOf(item).toLowerCase().includes(needle));
+    const waiting = matching.filter((item) => item.status === "awaiting_approval");
+    const active = matching.filter((item) => item.status === "active");
+    const recent = matching.filter((item) => item.status === "idle");
 
     const rows: InboxRow[] = [];
     if (waiting.length > 0) {
       rows.push({ kind: "section", label: "要対応", warn: true, count: waiting.length });
-      for (const session of waiting) rows.push({ kind: "session", session, sub: false });
+      for (const item of waiting) rows.push({ kind: "session", session: item, sub: false });
     }
-    if (running.length > 0) {
-      rows.push({ kind: "section", label: "実行中", count: running.length });
-      for (const session of running) rows.push({ kind: "session", session, sub: false });
+    if (active.length > 0) {
+      rows.push({ kind: "section", label: "実行中", count: active.length });
+      for (const item of active) rows.push({ kind: "session", session: item, sub: false });
     }
     if (recent.length > 0) {
       rows.push({ kind: "section", label: "最近" });
       // The first encounter is the most recently updated session, so groups
       // stand in the same recency order as the sessions they hold.
       const groups = new Map<string, { key: string; name: string; sessions: SessionSummary[] }>();
-      for (const session of recent) {
-        const key = session.project_id ?? "";
+      for (const item of recent) {
+        const key = item.project_id ?? "";
         let group = groups.get(key);
         if (group === undefined) {
-          group = { key, name: projectName(session.project_id ?? null), sessions: [] };
+          group = { key, name: projectName(item.project_id), sessions: [] };
           groups.set(key, group);
         }
-        group.sessions.push(session);
+        group.sessions.push(item);
       }
       for (const group of groups.values()) {
         const collapsed = collapsedProjects().has(group.key);
         rows.push({ kind: "project", key: group.key, name: group.name, count: group.sessions.length, collapsed });
         if (!collapsed) {
-          for (const session of group.sessions) rows.push({ kind: "session", session, sub: true });
+          for (const item of group.sessions) rows.push({ kind: "session", session: item, sub: true });
         }
       }
     }
     return rows;
   });
 
-  const onlineNodes = () => nodes().filter((node) => node.online !== false);
   const nodeSummary = () => {
-    const up = onlineNodes().length;
-    const all = nodes().length;
-    if (all === 0) return "ノードなし";
-    if (up === all) return onlineNodes().map((node) => node.name ?? node.node_id).join(", ");
-    return `オンライン ${up}/${all}`;
+    if (nodes().length === 0) return "ノードなし";
+    if (onlineNodes().length === nodes().length) return nodes().map((node) => node.node_id).join(", ");
+    return `オンライン ${onlineNodes().length}/${nodes().length}`;
   };
 
   return (
@@ -373,95 +516,132 @@ export default function App() {
       <aside class="sidebar">
         <div class="brand">
           <span class="brand-name">PiNest</span>
-          <button class="btn" disabled={!connected()} onClick={() => void createSession()}>
-            ＋ 新規
-          </button>
+          <Show when={selected()}>
+            <button class="btn" disabled={!connected()} onClick={newSession}>
+              ＋ 新規
+            </button>
+          </Show>
         </div>
         <div class="sidebar-search">
-          <SearchField value={query()} placeholder="セッションを検索" onInput={setQuery} />
+          <SearchField value={query()} placeholder="名前と本文を検索" onInput={setQuery} />
         </div>
         <div class="inbox">
-          <For each={inbox()}>
-            {(row) => {
-              switch (row.kind) {
-                case "section":
-                  return <Section label={row.label} count={row.count} warn={row.warn} />;
-                case "project":
-                  return (
+          <For each={inbox()} keyed={rowKey}>
+            {(row) => (
+              <Switch>
+                <Match when={sectionRow(row())}>
+                  {(section) => <Section label={section().label} count={section().count} warn={section().warn} />}
+                </Match>
+                <Match when={projectRow(row())}>
+                  {(project) => (
                     <button
                       class="project-row row-btn"
-                      aria-expanded={row.collapsed ? "false" : "true"}
-                      onClick={() => toggleProject(row.key)}
+                      aria-expanded={project().collapsed ? "false" : "true"}
+                      onClick={() => toggleProject(project().key)}
                     >
-                      <Icon name={row.collapsed ? "triangle-right" : "triangle-down"} size={10} />
-                      <span class="project-name">{row.name}</span>
-                      <Show when={row.collapsed}>
-                        <span class="project-count">{row.count}</span>
+                      <Icon name={project().collapsed ? "triangle-right" : "triangle-down"} size={10} />
+                      <span class="project-name">{project().name}</span>
+                      <Show when={project().collapsed}>
+                        <span class="project-count">{project().count}</span>
                       </Show>
                     </button>
-                  );
-                case "session":
-                  return (
+                  )}
+                </Match>
+                <Match when={sessionRow(row())}>
+                  {(item) => (
                     <button
-                      class={`session-row row-btn${row.sub ? " sub" : ""}${
-                        selected() === row.session.session_id ? " selected" : ""
+                      class={`session-row row-btn${item().sub ? " sub" : ""}${
+                        selected() === item().session.session_id ? " selected" : ""
                       }`}
-                      onClick={() => void selectSession(row.session.session_id)}
+                      disabled={!connected()}
+                      onClick={() => void openSession(item().session.session_id)}
                     >
-                      <Show when={row.session.status === "awaiting_approval" || row.session.status === "active"}>
+                      <Show when={item().session.status !== "idle"}>
                         <span class="mark">
-                          <Show when={row.session.status === "awaiting_approval"} fallback={<Spinner />}>
+                          <Show when={item().session.status === "awaiting_approval"} fallback={<Spinner />}>
                             <Dot tone="warn" />
                           </Show>
                         </span>
                       </Show>
-                      <span class="session-title">{titleOf(row.session)}</span>
-                      <span class="time">{relativeTime(row.session.updated_at, now())}</span>
+                      <span class="session-title">{titleOf(item().session)}</span>
+                      <span class="time">{relativeTime(item().session.updated_at, now())}</span>
                     </button>
-                  );
-                default:
-                  return null;
-              }
-            }}
+                  )}
+                </Match>
+              </Switch>
+            )}
           </For>
-          <Show when={connected() && sessions().length === 0}>
-            <div class="inbox-empty dim">セッションはまだありません</div>
+          <Show when={hits().length > 0}>
+            <Section label="本文の一致" count={hits().length} />
+            <For each={hits()}>
+              {(event) => (
+                <button class="hit-row row-btn" onClick={() => void openSession(event.session_id, event.event_id)}>
+                  <span class="hit-text">{snippet(event, query().trim())}</span>
+                  <span class="dim">
+                    {relativeTime(event.ts, now())} ·{" "}
+                    {sessions().find((item) => item.session_id === event.session_id)?.title ?? event.session_id}
+                  </span>
+                </button>
+              )}
+            </For>
+          </Show>
+          <Show when={connected() && inbox().length === 0 && hits().length === 0}>
+            <div class="inbox-empty dim">{query().trim() ? "一致するものはありません" : "セッションはまだありません"}</div>
           </Show>
         </div>
         <footer class="sidebar-foot">
-          <Dot tone={connected() ? "ok" : "warn"} />
-          <span class="muted">{connected() ? "接続中" : busy() ? "接続しています" : "未接続"}</span>
+          <button
+            class="foot-status row-btn"
+            title="接続先を変更"
+            aria-label="接続先を変更"
+            disabled={!connected() || editConnection()}
+            onClick={() => setEditConnection(true)}
+          >
+            <Dot tone={connected() ? "ok" : "warn"} />
+            <span class="muted">{connected() ? "接続中" : busy() ? "接続しています" : "未接続"}</span>
+          </button>
           <span class="faint">·</span>
           <span class="foot-nodes">
             <Dot tone={onlineNodes().length > 0 ? "ok" : undefined} />
             <span class="muted">{nodeSummary()}</span>
           </span>
-          <button class="icon-btn" aria-label="一覧を更新" disabled={!connected()} onClick={() => void refreshLists()}>
-            <Icon name="refresh" size={12} />
-          </button>
-          <button class="icon-btn" aria-label="設定" disabled={!connected()} onClick={() => setShowSettings(true)}>
+          <button class="icon-btn" aria-label="設定" title="設定" disabled={!connected()} onClick={() => setShowSettings(true)}>
             <Icon name="gear" size={12} />
           </button>
         </footer>
       </aside>
       <main class="main">
         <Show
-          when={connected()}
+          when={connected() && !editConnection()}
           fallback={
             <div class="connect">
               <div class="connect-card">
                 <div class="connect-title">Hub に接続</div>
+                <Show when={connected()}>
+                  <Note>いまは PiNest Hub {hubVersion()} に接続しています</Note>
+                </Show>
                 <Field label="Hub URL">
-                  <input class="input" value={hubUrl()} onInput={(e) => setHubUrl(e.currentTarget.value)} />
+                  <input class="input" aria-label="Hub URL" value={hubUrl()} onInput={(e) => setHubUrl(e.currentTarget.value)} />
                 </Field>
                 <Field label="UI トークン" hint="hub:ui スコープのトークン">
-                  <input class="input" type="password" value={token()} onInput={(e) => setToken(e.currentTarget.value)} />
+                  <input
+                    class="input"
+                    type="password"
+                    aria-label="UI トークン"
+                    value={token()}
+                    onInput={(e) => setToken(e.currentTarget.value)}
+                  />
                 </Field>
                 <Show when={error()}>
                   <Note tone="error">{error()}</Note>
                 </Show>
                 <div class="connect-actions">
-                  <button class="btn primary" disabled={busy()} onClick={() => void connect()}>
+                  <Show when={connected()}>
+                    <button class="btn ghost muted" onClick={() => setEditConnection(false)}>
+                      キャンセル
+                    </button>
+                  </Show>
+                  <button class="btn primary" disabled={busy()} onClick={() => void connect(hubUrl().trim(), token().trim(), true)}>
                     接続
                   </button>
                 </div>
@@ -470,14 +650,55 @@ export default function App() {
           }
         >
           <TitleBar
-            title={selectedSession() ? titleOf(selectedSession()!) : "新規セッション"}
+            title={
+              <Show when={renaming() !== null} fallback={session() ? titleOf(session()!) : "新規セッション"}>
+                <input
+                  class="input rename"
+                  aria-label="セッション名"
+                  ref={(element) => queueMicrotask(() => element.select())}
+                  value={renaming() ?? ""}
+                  onInput={(e) => setRenaming(e.currentTarget.value)}
+                  onBlur={() => setRenaming(null)}
+                  onKeyDown={(e) => {
+                    if (e.isComposing) return;
+                    if (e.key === "Enter") void rename();
+                    if (e.key === "Escape") setRenaming(null);
+                  }}
+                />
+              </Show>
+            }
             describe={
-              <Show when={selectedSession()}>
-                <StatusBadge status={selectedSession()!.status} />
-                <span class="describe">{selectedSession()!.node_id}</span>
+              <Show when={session()}>
+                <Show when={renaming() === null}>
+                  <button
+                    class="icon-btn"
+                    aria-label="名前を変更"
+                    title="名前を変更"
+                    onClick={() => setRenaming(titleOf(session()!))}
+                  >
+                    <Icon name="pencil" size={12} />
+                  </button>
+                </Show>
+                <StatusBadge status={session()!.status} />
+                <span class="describe where" title={session()!.cwd ?? ""}>
+                  {[session()!.node_id, session()!.cwd].filter(Boolean).join(" · ")}
+                </span>
               </Show>
             }
           />
+          <Show when={selected()}>
+            <TabStrip
+              tabs={[
+                { id: "chat", label: "会話" },
+                { id: "context", label: "モデルに渡した文脈" },
+              ]}
+              selected={tab()}
+              onSelect={(next) => {
+                atEnd = true;
+                setTab(next);
+              }}
+            />
+          </Show>
           <Show when={error()}>
             <Banner
               tone="error"
@@ -490,106 +711,155 @@ export default function App() {
               {error()}
             </Banner>
           </Show>
-          <div class="scroll">
-            <Show
-              when={selected()}
-              fallback={<div class="empty-hint">最初の指示を送ると新しいセッションが始まります</div>}
+          <Show when={!selected() || tab() === "chat"} fallback={<div class="scroll"><Context sessionId={selected()!} /></div>}>
+            <div
+              class="scroll"
+              ref={(element) => {
+                scroller = element;
+                requestAnimationFrame(() => {
+                  if (atEnd) element.scrollTop = element.scrollHeight;
+                });
+              }}
+              onScroll={(e) => {
+                const element = e.currentTarget;
+                atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+              }}
             >
-              <Transcript events={events()} streaming={streaming()} />
-            </Show>
-          </div>
-          <div class="lane composer-lane">
-            <Show when={permission()}>
-              <div class="approval">
-                <div class="approval-head">
-                  <Badge tone="warn">承認待ち</Badge>
-                  <span class="mono">{permission()!.tool_name}</span>
-                </div>
-                <Show when={permission()!.title}>
-                  <div>{permission()!.title}</div>
-                </Show>
-                <Show when={permission()!.command}>
-                  <pre class="approval-command">{permission()!.command}</pre>
-                </Show>
-                <div class="approval-actions">
-                  <button class="btn primary sm" onClick={() => void respond("allow_once")}>
-                    許可
-                  </button>
-                  <button class="btn danger sm" onClick={() => void respond("reject_once")}>
-                    拒否
-                  </button>
-                </div>
-              </div>
-            </Show>
-            <div class="composer">
-              <textarea
-                class="composer-input"
-                rows={2}
-                placeholder={running() ? "実行中です。追加の指示は介入として送られます" : "指示を入力…"}
-                value={input()}
-                onInput={(e) => setInput(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-              />
-              <div class="composer-bar">
-                <Show when={models().length > 0}>
-                  <select
-                    class="model-picker"
-                    disabled={running()}
-                    value={currentModel()}
-                    onChange={(e) => void changeModel(e.currentTarget.value)}
-                  >
-                    <For each={models()}>
-                      {(item) => <option value={`${item.provider}/${item.id}`}>{item.name ?? item.id}</option>}
-                    </For>
-                  </select>
-                </Show>
-                <span class="spacer" />
-                <Show
-                  when={running()}
-                  fallback={
-                    <button
-                      class="send"
-                      aria-label="送信"
-                      disabled={sending() || !input().trim()}
-                      onClick={() => void send()}
+              <Show
+                when={selected()}
+                fallback={
+                  <div class="connect-card draft">
+                    <div class="connect-title">どこで作業しますか</div>
+                    <Field label="ノード">
+                      <Select
+                        label="ノード"
+                        placeholder="オンラインのノードがありません"
+                        value={targetNode()}
+                        options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
+                        onChange={(value) => {
+                          setDraftNode(value);
+                          setDraftPlace(NO_PROJECT);
+                        }}
+                      />
+                    </Field>
+                    <Field
+                      label="作業場所"
+                      hint={draftPlace() === NO_PROJECT ? "空の作業フォルダを新しく作ります" : draftPlace() === OTHER_FOLDER ? undefined : targetFolder()}
                     >
-                      <Icon name="arrow-up" size={14} />
+                      <Select
+                        label="作業場所"
+                        value={draftPlace()}
+                        options={[
+                          { value: NO_PROJECT, label: "プロジェクトなし" },
+                          ...nodeProjects().map((project) => ({
+                            value: project.project_id,
+                            label: projectName(project.project_id),
+                          })),
+                          { value: OTHER_FOLDER, label: "ほかのフォルダ…" },
+                        ]}
+                        onChange={setDraftPlace}
+                      />
+                    </Field>
+                    <Show when={draftPlace() === OTHER_FOLDER}>
+                      <Field label="フォルダ" hint="ノード上の絶対パス">
+                        <div class="inline-fields">
+                          <input
+                            class="input"
+                            aria-label="フォルダ"
+                            value={draftFolder()}
+                            onInput={(e) => setDraftFolder(e.currentTarget.value)}
+                          />
+                          <Show when={targetNode() === localNodeId()}>
+                            <button
+                              class="btn"
+                              onClick={() =>
+                                void open({ directory: true })
+                                  .then((path) => path && setDraftFolder(path))
+                                  .catch(fail)
+                              }
+                            >
+                              参照…
+                            </button>
+                          </Show>
+                        </div>
+                      </Field>
+                    </Show>
+                  </div>
+                }
+              >
+                <Show when={hasOlder()}>
+                  <div class="older">
+                    <button class="btn sm" onClick={() => void loadOlder()}>
+                      以前の記録を読み込む
                     </button>
-                  }
-                >
-                  <button class="btn danger sm" onClick={() => void cancelTurn()}>
-                    停止
-                  </button>
-                  <button class="send" aria-label="介入として送る" disabled={sending() || !input().trim()} onClick={() => void send()}>
-                    <Icon name="arrow-up" size={14} />
-                  </button>
+                  </div>
                 </Show>
-              </div>
+                <Transcript events={events()} streaming={streaming()} thinking={thinking()} marked={marked()} />
+              </Show>
             </div>
-            <Show when={selected()}>
-              <div class="under">
-                <For each={usageLine(events())}>{(fact) => <span>{fact}</span>}</For>
-              </div>
-            </Show>
-          </div>
+            <div class="lane composer-lane">
+              <Show when={permission()}>
+                {(request) => (
+                  <div class="approval">
+                    <div class="approval-head">
+                      <Badge tone="warn">承認待ち</Badge>
+                      <span class="mono">{request().tool_name}</span>
+                    </div>
+                    <Show when={![request().tool_name, request().command].includes(request().title)}>
+                      <div>{request().title}</div>
+                    </Show>
+                    <Show when={request().description}>
+                      <div class="muted">{request().description}</div>
+                    </Show>
+                    <Show when={request().command}>
+                      <pre class="approval-command">{request().command}</pre>
+                    </Show>
+                    <div class="approval-actions">
+                      <button class="btn primary sm" onClick={() => void respond(request(), "allow_once")}>
+                        許可
+                      </button>
+                      <button class="btn danger sm" onClick={() => void respond(request(), "reject_once")}>
+                        拒否
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </Show>
+              <Composer
+                running={running()}
+                blocked={blocked()}
+                nodeId={targetNode()}
+                cwd={targetFolder()}
+                isNew={!selected()}
+                models={models()}
+                config={config()}
+                onConfig={(next) => void changeConfig(next)}
+                onSend={send}
+                onStop={() => void rpc("sessions.cancel", { session_id: selected()! }).catch(fail)}
+                onError={setError}
+              />
+              <Show when={selected()}>
+                <div class="under">
+                  <Show when={hasOlder()}>
+                    <span>表示中の範囲</span>
+                  </Show>
+                  <For each={usageLine(events())}>{(fact) => <span>{fact}</span>}</For>
+                </div>
+              </Show>
+            </div>
+          </Show>
         </Show>
       </main>
       <Show when={showSettings()}>
         <Settings
-          nodeId={nodeId()}
-          hubUrl={hubUrl()}
-          token={token()}
-          onConnect={(url, value) => {
-            setHubUrl(url);
-            setToken(value);
+          nodes={onlineNodes()}
+          initialNode={targetNode()}
+          projectName={projectName}
+          onOpenEvent={(target: EventTarget) => {
             setShowSettings(false);
-            void connect(url, value);
+            void openSession(target.sessionId, target.eventId);
           }}
+          onLocalNode={setLocalNodeId}
           onClose={() => setShowSettings(false)}
         />
       </Show>

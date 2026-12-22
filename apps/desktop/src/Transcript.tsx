@@ -1,15 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { Badge, Spinner } from "./design/components";
 import { Icon } from "./design/icons";
-
-export type CanonicalEvent = {
-  event_id: string;
-  session_id: string;
-  ts: string;
-  actor: string;
-  kind: string;
-  payload: Record<string, any>;
-};
+import type { CanonicalEvent } from "./hub";
 
 /** A tool call and the result that answers it, read as one line. */
 type ToolItem = { kind: "tool"; id: string; call: CanonicalEvent; result?: CanonicalEvent };
@@ -17,6 +9,8 @@ type ToolItem = { kind: "tool"; id: string; call: CanonicalEvent; result?: Canon
 type Opened = { has: (id: string) => boolean; set: (id: string, open: boolean) => void };
 
 type Item = { kind: "event"; id: string; event: CanonicalEvent } | ToolItem;
+
+const toolItem = (item: Item) => (item.kind === "tool" ? item : null);
 
 function items(events: CanonicalEvent[]): Item[] {
   const out: Item[] = [];
@@ -45,7 +39,7 @@ function callDuration(from: string, to: string): string {
 
 /** What a call was about, in the words its input already has. */
 function toolSummary(payload: Record<string, any>): string {
-  if (payload.title) return String(payload.title);
+  if (payload.title && payload.title !== payload.name) return String(payload.title);
   const input = payload.input;
   if (input && typeof input === "object") {
     for (const key of ["command", "path", "file_path", "pattern", "query", "url"]) {
@@ -110,7 +104,14 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened }) {
     <Switch fallback={<div class="system-line">{String(p().text ?? props.event.kind)}</div>}>
       <Match when={props.event.kind === "user_message"}>
         <div class="user-row">
-          <div class="user-bubble">{p().text}</div>
+          <div class="user-bubble">
+            {p().text}
+            <Show when={(p().attachments ?? []).length > 0}>
+              <div class="attachments">
+                <For each={p().attachments}>{(file: any) => <Badge>{file.name}</Badge>}</For>
+              </div>
+            </Show>
+          </div>
         </div>
       </Match>
       <Match when={props.event.kind === "assistant_message"}>
@@ -198,7 +199,13 @@ export function usageLine(events: CanonicalEvent[]): string[] {
   return facts;
 }
 
-export default function Transcript(props: { events: CanonicalEvent[]; streaming: string }) {
+export default function Transcript(props: {
+  events: CanonicalEvent[];
+  streaming: string;
+  thinking: string;
+  /** The event a search hit or a memory source points at. */
+  marked: string | null;
+}) {
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const opened: Opened = {
     has: (id) => open().has(id),
@@ -211,11 +218,24 @@ export default function Transcript(props: { events: CanonicalEvent[]; streaming:
       }),
   };
   const rows = createMemo(() => items(props.events));
+  const ids = (item: Item) => (item.kind === "tool" ? [item.id, item.result?.event_id ?? ""] : [item.id]);
   return (
     <div class="lane">
-      <For each={rows()}>
-        {(item) => (item.kind === "tool" ? <ToolLine item={item} opened={opened} /> : <EventRow event={item.event} opened={opened} />)}
+      <For each={rows()} keyed={(item) => item.id}>
+        {(item) => (
+          <div
+            data-events={ids(item()).join(" ")}
+            class={props.marked !== null && ids(item()).includes(props.marked) ? "marked" : undefined}
+          >
+            <Show when={toolItem(item())} fallback={<EventRow event={(item() as { event: CanonicalEvent }).event} opened={opened} />}>
+              {(tool) => <ToolLine item={tool()} opened={opened} />}
+            </Show>
+          </div>
+        )}
       </For>
+      <Show when={props.thinking}>
+        <div class="thought-body live">{props.thinking}</div>
+      </Show>
       <Show when={props.streaming}>
         <div class="assistant streaming">{props.streaming}</div>
       </Show>

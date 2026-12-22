@@ -36,7 +36,17 @@ type BlobDigest struct {
 }
 
 type UserMessagePayload struct {
-	Text string `json:"text"`
+	Text        string             `json:"text"`
+	Attachments []PromptAttachment `json:"attachments,omitempty"`
+}
+
+// PromptAttachment says what was attached; the bytes stay in the context
+// snapshot of the request that carried them.
+type PromptAttachment struct {
+	Name     string `json:"name"`
+	MIMEType string `json:"mime_type"`
+	Kind     string `json:"kind"`
+	Size     int    `json:"size"`
 }
 
 type ThoughtPayload struct {

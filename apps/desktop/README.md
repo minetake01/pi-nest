@@ -2,7 +2,7 @@
 
 The Tauri shell hosts the Hub client and the window; the UI is SolidJS 2.
 The Rust side only owns the WebSocket, the pending JSON-RPC requests, and
-authenticated Hub HTTP reads.
+authenticated Hub HTTP requests, and the programs it runs on this PC.
 
 ## Run
 
@@ -15,23 +15,23 @@ cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 or `pnpm --dir apps/desktop tauri dev` from the repository root after
 `pnpm install`.
 
-The window asks for the Hub URL and a `hub:ui` token, connects, and lists
-nodes and sessions. Opening a session reads its canonical events over the
-Hub HTTP API and subscribes to live updates. The composer sends prompts,
-and a permission request from the node is shown with allow / reject
-buttons.
+The window asks for the Hub URL and a `hub:ui` token and remembers them. The
+repository README lists what each screen does. A function has one place: the
+title bar names a session, the composer sets what it runs with, and the
+settings dialog holds what outlives a session.
 
-The settings panel has four sections: connection (change the Hub URL or
-UI token and reconnect), local node (start and stop the Go node binary on
-this PC with a node token, node id, state directory and approval mode),
-sidecar (status, install, update and Codex OAuth), and Hub-managed skills
-and MCP servers (list, delete, add from JSON, upload a skill folder).
+- `src/hub.ts` — the Hub calls and the types the screens share.
+- `src/App.tsx` — the sidebar, a session, and the start of a new one.
+- `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — the parts of a
+  session.
+- `src/settings/` — one file per settings page.
 
-The local node is looked up at `packages/node/bin/pi-nest-node(.exe)`
-from the executable's ancestors, or at `PI_NEST_NODE_BIN`. It is started
-as a child with the node token in its environment and killed on quit.
-The node id, state directory and approval mode are remembered in the
-webview storage; the node token is asked for each time.
+The local node and the Memory Runner are looked up in `packages/node/bin/`
+from the executable's ancestors, or at `PI_NEST_NODE_BIN` and
+`PI_NEST_MEMORY_BIN`. They run as children with their token in the environment
+and are killed on quit. Their other fields are remembered in the webview
+storage; the tokens are asked for each time. The Memory Runner reads the local
+node's model settings.
 
 Stopping the local node also stops the sidecar it started: on Windows the
 app ends the process tree, because a plain kill would leave the sidecar
@@ -48,7 +48,7 @@ The screens follow the design the Rune GUI was drawn from, and
   scale (Inter 13/20 for the UI, 11/12 small, IBM Plex Mono 12/18, with
   Noto Sans JP for Japanese), the 2/4/8/12/16/24 spacing ladder, and the
   fixed metrics: 28pt rows, 26pt event rows, a 44pt title bar, a 30pt tab
-  strip, a 272pt sidebar, a 760pt reading column and a 760×440 settings
+  strip, a 272pt sidebar, a 760pt reading column and a 760×560 settings
   dialog with a 180pt section list.
 - `components.tsx` / `components.css` — badges, chips, section labels,
   key/value grids, quotes, dots, the spinner, buttons, the search field,
@@ -63,6 +63,9 @@ colours and sizes from the tokens rather than writing its own.
 
 - The token never enters a URL query; the Rust side attaches it to the
   WebSocket and to Hub HTTP requests.
-- The frontend only calls three commands: `connect`, `rpc`, `http_get`.
+- The frontend reaches the Hub only through `connect`, `rpc`, `http_get` and
+  `http_json`.
+- An API key typed in the settings passes through the Hub to the node, which
+  stores it. The Hub does not keep it, and no screen can read it back.
 - Model references (`backend:provider/model`) are displayed as the Hub
   sends them; the GUI never calls a provider directly.

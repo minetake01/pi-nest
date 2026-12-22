@@ -24,7 +24,8 @@ import {
   parseNodesModelsParams,
   parseNodesSetDefaultsParams,
   parsePermissionsRespondParams,
-  parseSessionsCancelParams,
+  parseNodeAddressedParams,
+  parseSessionTarget,
   parseSessionsCreateParams,
   parseSessionsListParams,
   parseSessionsPromptParams,
@@ -95,9 +96,45 @@ export interface WebSocketRelayOptions {
 }
 
 const DEFAULT_NODE_REQUEST_TIMEOUT_MS = 30_000;
+/** Downloading and starting a sidecar release takes minutes on a slow line. */
+const SIDECAR_INSTALL_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000;
+
+/** UI requests the Hub hands to the addressed node without interpreting them. */
+const NODE_RELAY = new Map<string, { method: string; timeoutMs?: number }>([
+  [PROTOCOL_METHODS.nodesSettings, { method: PROTOCOL_METHODS.agentNodeSettings }],
+  [PROTOCOL_METHODS.nodesUpdateSettings, { method: PROTOCOL_METHODS.agentNodeUpdateSettings }],
+  [PROTOCOL_METHODS.nodesSetProvider, { method: PROTOCOL_METHODS.agentNodeSetProvider }],
+  [PROTOCOL_METHODS.nodesRemoveProvider, { method: PROTOCOL_METHODS.agentNodeRemoveProvider }],
+  [PROTOCOL_METHODS.nodesSetManualModel, { method: PROTOCOL_METHODS.agentNodeSetManualModel }],
+  [PROTOCOL_METHODS.nodesRemoveManualModel, { method: PROTOCOL_METHODS.agentNodeRemoveManualModel }],
+  [PROTOCOL_METHODS.nodesCommands, { method: PROTOCOL_METHODS.agentNodeCommands }],
+  [PROTOCOL_METHODS.nodesSidecarStatus, { method: PROTOCOL_METHODS.agentSidecarStatus }],
+  [
+    PROTOCOL_METHODS.nodesSidecarInstall,
+    { method: PROTOCOL_METHODS.agentSidecarInstall, timeoutMs: SIDECAR_INSTALL_TIMEOUT_MS },
+  ],
+  [
+    PROTOCOL_METHODS.nodesSidecarUpdate,
+    { method: PROTOCOL_METHODS.agentSidecarUpdate, timeoutMs: SIDECAR_INSTALL_TIMEOUT_MS },
+  ],
+  [PROTOCOL_METHODS.nodesSidecarStart, { method: PROTOCOL_METHODS.agentSidecarStart, timeoutMs: 60_000 }],
+  [PROTOCOL_METHODS.nodesSidecarCredentials, { method: PROTOCOL_METHODS.agentSidecarCredentials }],
+  [PROTOCOL_METHODS.nodesSidecarDeleteCredential, { method: PROTOCOL_METHODS.agentSidecarDeleteCredential }],
+  [PROTOCOL_METHODS.nodesSidecarOAuthStart, { method: PROTOCOL_METHODS.agentSidecarOAuthStart }],
+  [PROTOCOL_METHODS.nodesSidecarOAuthStatus, { method: PROTOCOL_METHODS.agentSidecarOAuthStatus }],
+  [PROTOCOL_METHODS.nodesSidecarOAuthCallback, { method: PROTOCOL_METHODS.agentSidecarOAuthCallback }],
+  [PROTOCOL_METHODS.nodesSidecarOAuthCancel, { method: PROTOCOL_METHODS.agentSidecarOAuthCancel }],
+]);
+
+/** Requests about one session that its owning node answers as they are. */
+const SESSION_RELAY = new Map<string, string>([
+  [PROTOCOL_METHODS.sessionsCancel, PROTOCOL_METHODS.agentSessionCancel],
+  [PROTOCOL_METHODS.sessionsGetConfig, PROTOCOL_METHODS.agentSessionGetConfig],
+  [PROTOCOL_METHODS.sessionsSnapshots, PROTOCOL_METHODS.agentSessionSnapshots],
+]);
 
 function rawDataToString(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
@@ -304,6 +341,11 @@ export class WebSocketRelay {
     });
   }
 
+  /** A listing's contents or a session's status changed; UIs re-read the list. */
+  private broadcastSessionsChanged(): void {
+    this.broadcastToUis(PROTOCOL_METHODS.hubSessionsChanged, {});
+  }
+
   /**
    * Tell every connected node that Hub-owned skill and MCP definitions changed
    * so it can sync without waiting for the next restart.
@@ -417,12 +459,8 @@ export class WebSocketRelay {
     ) {
       const req = params as unknown as PermissionRequestedNotification;
       this.hub.notePendingPermission(req);
-      this.broadcastToSession(
-        sessionId,
-        PROTOCOL_METHODS.sessionPermissionRequested,
-        params,
-      );
       this.broadcastToUis(PROTOCOL_METHODS.sessionPermissionRequested, params);
+      this.broadcastSessionsChanged();
       return;
     }
 
@@ -502,6 +540,31 @@ export class WebSocketRelay {
     client: ClientState,
     request: AnyRequest,
   ): Promise<void> {
+    const nodeRelay = NODE_RELAY.get(request.method);
+    if (nodeRelay !== undefined) {
+      requireAnyScope(client.principal, ["hub:ui"]);
+      this.requireRole(client, "ui");
+      const { node_id: nodeId, params } = parseNodeAddressedParams(request.params);
+      const result = await this.callNode(
+        nodeId,
+        nodeRelay.method,
+        params,
+        nodeRelay.timeoutMs,
+      );
+      this.send(client, jsonRpcResultResponse(request.id, result));
+      return;
+    }
+    const sessionRelay = SESSION_RELAY.get(request.method);
+    if (sessionRelay !== undefined) {
+      requireAnyScope(client.principal, ["hub:ui"]);
+      this.requireRole(client, "ui");
+      const target = parseSessionTarget(request.params);
+      const nodeId = await this.ownerNodeForSession(target.session_id);
+      const result = await this.callNode(nodeId, sessionRelay, { ...target });
+      this.send(client, jsonRpcResultResponse(request.id, result));
+      return;
+    }
+
     switch (request.method) {
       case PROTOCOL_METHODS.nodeRegister: {
         requireAnyScope(client.principal, ["hub:node"]);
@@ -568,6 +631,7 @@ export class WebSocketRelay {
         this.requireNodeBinding(client, params.node_id);
         this.hub.nodes.updateStatus(params.node_id, params.epoch, {
           config: params.config,
+          projects: params.projects,
         });
         this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
         this.broadcastNodesChanged();
@@ -628,73 +692,6 @@ export class WebSocketRelay {
         return;
       }
 
-      case PROTOCOL_METHODS.nodesSidecarStatus:
-      case PROTOCOL_METHODS.nodesSidecarInstall:
-      case PROTOCOL_METHODS.nodesSidecarUpdate: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = isRecord(request.params) ? request.params : {};
-        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
-        const agentMethod =
-          request.method === PROTOCOL_METHODS.nodesSidecarInstall
-            ? PROTOCOL_METHODS.agentSidecarInstall
-            : request.method === PROTOCOL_METHODS.nodesSidecarUpdate
-              ? PROTOCOL_METHODS.agentSidecarUpdate
-              : PROTOCOL_METHODS.agentSidecarStatus;
-        const result = await this.callNode(nodeId, agentMethod, {});
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
-      case PROTOCOL_METHODS.nodesSidecarOAuthStart: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = isRecord(request.params) ? request.params : {};
-        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
-        const provider = typeof params["provider"] === "string" ? params["provider"] : "";
-        const result = await this.callNode(
-          nodeId,
-          PROTOCOL_METHODS.agentSidecarOAuthStart,
-          { provider },
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
-      case PROTOCOL_METHODS.nodesSidecarOAuthStatus:
-      case PROTOCOL_METHODS.nodesSidecarOAuthCancel: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = isRecord(request.params) ? request.params : {};
-        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
-        const state = typeof params["state"] === "string" ? params["state"] : "";
-        const result = await this.callNode(
-          nodeId,
-          request.method === PROTOCOL_METHODS.nodesSidecarOAuthStatus
-            ? PROTOCOL_METHODS.agentSidecarOAuthStatus
-            : PROTOCOL_METHODS.agentSidecarOAuthCancel,
-          { state },
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
-      case PROTOCOL_METHODS.nodesSidecarOAuthCallback: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = isRecord(request.params) ? request.params : {};
-        const nodeId = typeof params["node_id"] === "string" ? params["node_id"] : "";
-        const redirectUrl =
-          typeof params["redirect_url"] === "string" ? params["redirect_url"] : "";
-        const result = await this.callNode(
-          nodeId,
-          PROTOCOL_METHODS.agentSidecarOAuthCallback,
-          { redirect_url: redirectUrl },
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
       case PROTOCOL_METHODS.sessionsList: {
         requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
         this.requireRole(client, "ui");
@@ -726,6 +723,9 @@ export class WebSocketRelay {
               ? {}
               : { project_id: params.project_id }),
             ...(params.model === undefined ? {} : { model: params.model }),
+            ...(params.thinking_level === undefined
+              ? {}
+              : { thinking_level: params.thinking_level }),
           },
           60_000,
         )) as {
@@ -757,6 +757,7 @@ export class WebSocketRelay {
               : { available_commands: created.available_commands }),
           }),
         );
+        this.broadcastSessionsChanged();
         return;
       }
 
@@ -809,12 +810,26 @@ export class WebSocketRelay {
         return;
       }
 
+      case PROTOCOL_METHODS.sessionsUnsubscribe: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
+        this.requireRole(client, "ui");
+        const { session_id: sessionId } = parseSessionTarget(request.params);
+        client.subscriptions.get(sessionId)?.();
+        client.subscriptions.delete(sessionId);
+        const subs = this.sessionSubscribers.get(sessionId);
+        subs?.delete(client);
+        if (subs?.size === 0) this.sessionSubscribers.delete(sessionId);
+        this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
+        return;
+      }
+
       case PROTOCOL_METHODS.sessionsPrompt: {
         requireAnyScope(client.principal, ["hub:ui"]);
         this.requireRole(client, "ui");
         const params = parseSessionsPromptParams(request.params);
         const nodeId = await this.ownerNodeForSession(params.session_id);
         const lease = this.hub.locks.acquire(params.session_id, client.id);
+        this.broadcastSessionsChanged();
         try {
           const result = await this.callNode(
             nodeId,
@@ -825,6 +840,8 @@ export class WebSocketRelay {
           this.send(client, jsonRpcResultResponse(request.id, result));
         } finally {
           this.hub.locks.release(params.session_id, lease.token);
+          this.hub.clearPendingPermissions(params.session_id);
+          this.broadcastSessionsChanged();
         }
         return;
       }
@@ -838,20 +855,6 @@ export class WebSocketRelay {
           nodeId,
           PROTOCOL_METHODS.agentSessionSteer,
           { session_id: params.session_id, text: params.text },
-        );
-        this.send(client, jsonRpcResultResponse(request.id, result));
-        return;
-      }
-
-      case PROTOCOL_METHODS.sessionsCancel: {
-        requireAnyScope(client.principal, ["hub:ui"]);
-        this.requireRole(client, "ui");
-        const params = parseSessionsCancelParams(request.params);
-        const nodeId = await this.ownerNodeForSession(params.session_id);
-        const result = await this.callNode(
-          nodeId,
-          PROTOCOL_METHODS.agentSessionCancel,
-          { session_id: params.session_id },
         );
         this.send(client, jsonRpcResultResponse(request.id, result));
         return;
@@ -881,6 +884,19 @@ export class WebSocketRelay {
         const params = parseSessionsSetTitleParams(request.params);
         await this.hub.setSessionTitle(params.session_id, params.title);
         this.send(client, jsonRpcResultResponse(request.id, { ok: true }));
+        this.broadcastSessionsChanged();
+        return;
+      }
+
+      case PROTOCOL_METHODS.permissionsList: {
+        requireAnyScope(client.principal, ["hub:ui", "hub:read"]);
+        this.requireRole(client, "ui");
+        this.send(
+          client,
+          jsonRpcResultResponse(request.id, {
+            permissions: this.hub.listPendingPermissions(),
+          }),
+        );
         return;
       }
 
@@ -890,6 +906,7 @@ export class WebSocketRelay {
         const params = parsePermissionsRespondParams(request.params);
         const nodeId = await this.ownerNodeForSession(params.session_id);
         this.hub.clearPendingPermission(params.session_id, params.request_id);
+        this.broadcastSessionsChanged();
         const result = await this.callNode(
           nodeId,
           PROTOCOL_METHODS.agentPermissionRespond,

@@ -59,9 +59,9 @@ pnpm memory      # ビルド済み Memory Runner を起動
 pnpm dev
 ```
 
-- Hub は `http://127.0.0.1:8090`（データは `data/dev/hub/`）、Node は `dev-node`（状態は `data/dev/node/`）。トークンは起動ごとに生成され、`data/dev/env.json` に書かれる。`data/` 以下は git に入らない。
+- Hub は `http://127.0.0.1:8090`（データは `data/dev/hub/`）、Node は `dev-node`（状態は `data/dev/node/`）。トークン（UI・ノード・Memory Runner）は起動ごとに生成され、`data/dev/env.json` に書かれる。`data/` 以下は git に入らない。
 - ビルドしてから起動するので、変更を反映したいときはそのまま `pnpm dev` でよい。`--no-build` でビルドを省略、`--port 8091` でポートを変更できる。
-- GUI は Tauri + SolidJS 版（`apps/desktop`）を Vite と一緒に起動し、起動引数の Hub URL とトークンで自動接続する。GUI の設定は `data/dev/appdata/` に隔離される。Node はスクリプトが管理し、GUI からは起動しない。
+- GUI は Tauri + SolidJS 版（`apps/desktop`）を Vite と一緒に起動し、起動引数の Hub URL とトークンで自動接続する。GUI の設定は `data/dev/webview/` に隔離される。Node はスクリプトが管理し、GUI からは起動しない。
 - GUI のウィンドウを閉じるか Ctrl+C で Hub・Node・Vite も止まる。
 - GUI なしで Hub と Node だけ起動するには `pnpm dev --no-gui`。接続情報は `data/dev/env.json` にある。
 - dev の GUI もローカルノードとして `dev-node` を見る（`--node-id dev-node`）。通常の `~/.pi-nest/runtime-env.json` にあるノード ID は使わない。
@@ -96,11 +96,24 @@ pnpm --dir apps/desktop dev
 cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-現時点でできること: Hub URL と UI トークンでの接続（設定から変更・再接続）、ノードとセッションの一覧、セッション履歴の表示、ライブ更新、プロンプト送信と実行中のターンへの差し込み・停止、モデル選択、承認要求の許可・拒否、ローカル Go ノードの起動・停止、サイドカーの更新確認・インストール・更新適用・Codex ログイン、Hub 管理のスキルと MCP の一覧・削除・JSON 登録・フォルダアップロード、記憶と Memory Runner 実行記録の閲覧。
+画面と機能の対応は次のとおりです。同じ操作は 1 か所にだけ置きます。
+
+| 場所 | できること |
+|---|---|
+| サイドバー | セッションの一覧（要対応・実行中・最近）、名前と本文の検索、接続先の変更 |
+| 新規セッション | ノードと作業場所（プロジェクトなし・既知のプロジェクト・フォルダ）の選択 |
+| 会話 | 送信・介入・停止、モデルと思考レベル、画像の添付、`/` コマンド、承認の許可・拒否、改名、過去の記録の読み込み |
+| モデルに渡した文脈 | モデル呼び出しごとの入力と応答のスナップショット |
+| 設定 → モデル | 既定のモデルと思考レベル、プロバイダの API キー・接続先・ヘッダー、カタログにないモデル |
+| 設定 → 承認と監視 | 承認モード、判断モデル、Session Monitor |
+| 設定 → サブスクリプション | サイドカーの導入・起動・更新、各サービスへのログインとログアウト |
+| 設定 → スキルと MCP | Hub で管理するスキルと MCP サーバーの追加・変更・削除 |
+| 設定 → 記憶 | 記憶と出典、廃止した記憶、Memory Runner の実行記録と変更内容 |
+| 設定 → この PC | 実行ノードと Memory Runner の起動・停止・ログ |
 
 ### 未確認のこと
 
-実アカウントでの Codex OAuth の同意は、利用者の認証操作が必要なためこの環境では確認していません。それ以外のサイドカー操作（起動、状態、更新、旧版の保持）は実際のバイナリで確認済みです。
+実アカウントでの OAuth の同意は、利用者の認証操作が必要なためこの環境では確認していません。それ以外のサイドカー操作（起動、状態、更新、旧版の保持）は実際のバイナリで確認済みです。
 
 ```sh
 go -C packages/node test ./...
@@ -108,7 +121,7 @@ go -C packages/node build -o bin/pi-nest-node.exe ./cmd/pi-nest-node
 ```
 
 - モデル参照は `backend:provider/model`（例: `direct:openai/gpt-5`、`sidecar:codex/gpt-5`）。API キー系はノードから公式 SDK で直接呼び、サブスク系は CLIProxyAPI サイドカー経由です。
-- モデルの認証情報と手動モデル定義は `PI_NEST_MODEL_SETTINGS`（既定はノード状態ディレクトリの `models.json`）に置きます。判断モデルは同じファイルの `judge_model` で指定します。
+- モデルの認証情報と手動モデル定義は `PI_NEST_MODEL_SETTINGS`（既定はノード状態ディレクトリの `models.json`）に置きます。GUI の設定と `pi-nest-node auth` が同じファイルを編集し、GUI からの変更は再起動なしで反映されます。保存済みのキーとヘッダーの値は GUI に返しません。
 - サイドカーはオプトインです。`pi-nest-node sidecar status|install|update` で導入・状態確認を行い、ノード起動時に接続します。初回インストール時はリリースのチェックサムを検証します。
 - コンテキストのスナップショットはノード状態ディレクトリの `snapshots/` と Hub の write-once ストア（`/api/snapshots/<sha256>`）に SHA-256 の内容アドレスで保存し、読み出し時に検証します。Hub では同じ内容の再送だけを許し、上書きと削除はできません。
 - スキルは Hub 管理のものとプロジェクトの `.agents/skills` を読みます。外部 MCP サーバーの定義は Hub が配布し、ノードは `mcp-servers.json` として反映します。
@@ -126,7 +139,7 @@ Memory Runner も Go 製で、ノードと同じモデル層とエージェン�
 
 Session Monitor はノード内で動き、実行中のターンにプロジェクトメモリからの補足を届けるかどうかを判断します。
 
-- `PI_NEST_SESSION_MONITOR_TYPE` を `llm` または `decision` にすると有効になります。無効時は何もしません。`PI_NEST_SESSION_MONITOR_MODEL` にモデル参照（`backend:provider/model`）を指定し、間隔は `PI_NEST_SESSION_MONITOR_INTERVAL_MS`（1000 以上、既定 30000）で変えられます。
+- GUI の「承認と監視」で設定します。GUI で保存するまでは環境変数の値を使います。`PI_NEST_SESSION_MONITOR_TYPE` を `llm` または `decision` にすると有効になります。無効時は何もしません。`PI_NEST_SESSION_MONITOR_MODEL` にモデル参照（`backend:provider/model`）を指定し、間隔は `PI_NEST_SESSION_MONITOR_INTERVAL_MS`（1000 以上、既定 30000）で変えられます。
 - モデルはノードと同じ統一モデル層を通ります。`llm` はチャット補完で候補からの抜粋を JSON で選び、`decision` は同じ認証情報で OpenAI 互換の `/v1/decisions` を呼びます。
 - 判断材料はそのターンのユーザー要求、思考、最近のツール呼び出し、プロジェクトメモリの候補だけです。モデルが選んだ引用が候補の本文と完全一致しない場合や、選択肢にない記憶を指した場合は破棄します。
 - 届ける文は固定の見出しと検証済みの記憶本文だけで、モデルが書いた文は含めません。ターンが終わると監視も止まり、次のターンの候補は引き継ぎません。
@@ -159,12 +172,19 @@ export type EventKind =
 | `node.register` / `node.heartbeat` / `node.status` | Node → Hub | ノード登録・生存確認・設定報告 |
 | `nodes.list` | UI → Hub | オンラインノード一覧 |
 | `nodes.models` / `nodes.set_defaults` | UI → Hub → Node | ノードのモデル一覧・既定モデルの保存 |
-| `sessions.list` / `sessions.create` / `sessions.subscribe` | UI → Hub | セッション一覧・作成・購読 |
+| `nodes.settings` / `nodes.update_settings` | UI → Hub → Node | 承認モード・判断モデル・Session Monitor の読み取りと変更 |
+| `nodes.set_provider` / `nodes.remove_provider` | UI → Hub → Node | プロバイダの認証情報の保存・削除 |
+| `nodes.set_manual_model` / `nodes.remove_manual_model` | UI → Hub → Node | カタログにないモデルの登録・削除 |
+| `nodes.commands` | UI → Hub → Node | 作業フォルダで使えるスラッシュコマンド |
+| `nodes.sidecar_*` | UI → Hub → Node | サイドカーの導入・起動・更新・ログイン・資格情報 |
+| `sessions.list` / `sessions.create` / `sessions.subscribe` / `sessions.unsubscribe` | UI → Hub | セッション一覧・作成・購読・購読解除 |
 | `sessions.prompt` / `sessions.steer` / `sessions.cancel` | UI → Hub → Node | プロンプト送信・ステアリング・キャンセル |
-| `sessions.set_config` | UI → Hub → Node | モデル・思考レベルの変更 |
+| `sessions.get_config` / `sessions.set_config` | UI → Hub → Node | モデル・思考レベルの取得・変更 |
+| `sessions.snapshots` | UI → Hub → Node | モデル呼び出しごとのスナップショットの一覧 |
 | `sessions.set_title` | UI → Hub | セッション名の設定 |
+| `permissions.list` | UI → Hub | 承認待ちの一覧 |
 | `permissions.respond` | UI → Hub → Node | 承認待ちコマンドへの許可/拒否応答 |
-| `hub.event` / `hub.nodes_changed` | Hub → UI | 正規化イベント配信・ノード状態更新通知 |
+| `hub.event` / `hub.nodes_changed` / `hub.sessions_changed` | Hub → UI | 正規化イベント配信・ノードとセッションの更新通知 |
 | `session.stream` / `session.permission_requested` | Node → Hub → UI | ライブ差分・承認要求 |
 
 ## HTTP API & MCP
@@ -208,7 +228,7 @@ export type EventKind =
 | `PI_NEST_HUB_TOKEN` | 必須 | `hub:node` トークン |
 | `PI_NEST_NODE_ID` | 必須 | 永続ノード ID |
 | `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | epoch・プロジェクトマップ・セッション・スナップショット・設定保存先 |
-| `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | `auto_safe` / `supervised` / `allow_all` |
+| `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | `auto_safe` / `supervised` / `allow_all`。GUI で保存した値が優先 |
 | `PI_NEST_MODEL_SETTINGS` | `<STATE_DIR>/models.json` | プロバイダの認証情報・手動モデル・判断モデルの保存先 |
 | `PI_NEST_MODELS_DEV_URL` | `https://models.dev/api.json` | モデル能力カタログの取得先 |
 | `PI_NEST_SESSION_MONITOR_TYPE` | 未設定（無効） | `llm`（チャット補完で抜粋を選択）または `decision`（`/v1/decisions` で候補を選択） |

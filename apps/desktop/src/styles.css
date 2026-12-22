@@ -166,8 +166,52 @@
   white-space: nowrap;
 }
 
-.sidebar-foot .icon-btn {
-  margin-left: calc(-1 * var(--s2));
+.foot-status {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--s3);
+  height: 24px;
+  padding: 0;
+  font: inherit;
+}
+
+.foot-status:hover:not(:disabled) .muted {
+  color: var(--text-base);
+}
+
+.hit-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  width: 100%;
+  padding: var(--s2) var(--s4);
+}
+
+.hit-row:hover {
+  background: var(--hover);
+}
+
+.hit-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-text {
+  font: var(--ui);
+}
+
+.title-bar .where {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rename {
+  width: 320px;
 }
 
 /* Main pane: title bar, the scrolled transcript, the composer at the foot. */
@@ -192,11 +236,45 @@
   margin: 0 auto;
 }
 
-.empty-hint {
-  margin-top: 30vh;
-  text-align: center;
-  font: var(--body);
-  color: var(--text-muted);
+/* A new session: where it will work, above the composer that starts it. */
+.connect-card.draft {
+  margin: 18vh auto 0;
+}
+
+.older {
+  display: flex;
+  justify-content: center;
+  padding-bottom: var(--s4);
+}
+
+/* The record a search hit or a memory source points at. */
+.marked {
+  border-radius: var(--r2);
+  outline: 1px solid var(--border-focus);
+  outline-offset: 4px;
+}
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.thought-body.live {
+  padding: 0 0 var(--s3) var(--s4);
+}
+
+.context {
+  padding-bottom: var(--s6);
+}
+
+.context-message {
+  padding: var(--s2) 0 var(--s3) var(--s4);
+}
+
+.context-image {
+  max-width: 320px;
+  max-height: 240px;
 }
 
 /* Transcript rows */
@@ -430,7 +508,36 @@
   overflow-wrap: anywhere;
 }
 
+/* Slash commands stand over the box, so typing never moves it. */
+.command-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--s2));
+  left: 0;
+  z-index: 5;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: var(--r2);
+  background: var(--layer-03);
+  box-shadow: var(--shadow-floating);
+}
+
+.command-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  width: 100%;
+  min-height: var(--row);
+  padding: 0 var(--s4);
+}
+
+.command-row:hover,
+.command-row.on {
+  background: var(--pressed);
+}
+
 .composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--s2);
@@ -562,5 +669,6 @@
 
 .connect-actions {
   display: flex;
+  gap: var(--s2);
   justify-content: flex-end;
 }

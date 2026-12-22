@@ -43,7 +43,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf("[node] %s connected to %s (approval=%s)\n", cfg.NodeID, cfg.HubURL, cfg.ApprovalMode)
+	fmt.Printf("[node] %s connected to %s\n", cfg.NodeID, cfg.HubURL)
 
 	<-ctx.Done()
 	node.Stop()

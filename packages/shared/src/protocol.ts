@@ -40,34 +40,60 @@ export const PROTOCOL_METHODS = {
   nodesList: "nodes.list",
   nodesModels: "nodes.models",
   nodesSetDefaults: "nodes.set_defaults",
+  nodesSettings: "nodes.settings",
+  nodesUpdateSettings: "nodes.update_settings",
+  nodesSetProvider: "nodes.set_provider",
+  nodesRemoveProvider: "nodes.remove_provider",
+  nodesSetManualModel: "nodes.set_manual_model",
+  nodesRemoveManualModel: "nodes.remove_manual_model",
+  nodesCommands: "nodes.commands",
   sessionsList: "sessions.list",
   sessionsCreate: "sessions.create",
   sessionsSubscribe: "sessions.subscribe",
+  sessionsUnsubscribe: "sessions.unsubscribe",
   sessionsPrompt: "sessions.prompt",
   sessionsSteer: "sessions.steer",
   sessionsCancel: "sessions.cancel",
+  sessionsGetConfig: "sessions.get_config",
   sessionsSetConfig: "sessions.set_config",
+  sessionsSnapshots: "sessions.snapshots",
   sessionsSetTitle: "sessions.set_title",
+  permissionsList: "permissions.list",
   permissionsRespond: "permissions.respond",
   // Hub -> Node forwarded RPCs
   agentSessionCreate: "agent.session_create",
   agentSessionPrompt: "agent.session_prompt",
   agentSessionSteer: "agent.session_steer",
   agentSessionCancel: "agent.session_cancel",
+  agentSessionGetConfig: "agent.session_get_config",
   agentSessionSetConfig: "agent.session_set_config",
+  agentSessionSnapshots: "agent.session_snapshots",
   agentPermissionRespond: "agent.permission_respond",
   agentNodeModels: "agent.node_models",
   agentNodeSetDefaults: "agent.node_set_defaults",
+  agentNodeSettings: "agent.node_settings",
+  agentNodeUpdateSettings: "agent.node_update_settings",
+  agentNodeSetProvider: "agent.node_set_provider",
+  agentNodeRemoveProvider: "agent.node_remove_provider",
+  agentNodeSetManualModel: "agent.node_set_manual_model",
+  agentNodeRemoveManualModel: "agent.node_remove_manual_model",
+  agentNodeCommands: "agent.node_commands",
   nodesSidecarStatus: "nodes.sidecar_status",
   nodesSidecarInstall: "nodes.sidecar_install",
+  nodesSidecarStart: "nodes.sidecar_start",
   nodesSidecarUpdate: "nodes.sidecar_update",
+  nodesSidecarCredentials: "nodes.sidecar_credentials",
+  nodesSidecarDeleteCredential: "nodes.sidecar_delete_credential",
   nodesSidecarOAuthStart: "nodes.sidecar_oauth_start",
   nodesSidecarOAuthStatus: "nodes.sidecar_oauth_status",
   nodesSidecarOAuthCallback: "nodes.sidecar_oauth_callback",
   nodesSidecarOAuthCancel: "nodes.sidecar_oauth_cancel",
   agentSidecarStatus: "agent.sidecar_status",
   agentSidecarInstall: "agent.sidecar_install",
+  agentSidecarStart: "agent.sidecar_start",
   agentSidecarUpdate: "agent.sidecar_update",
+  agentSidecarCredentials: "agent.sidecar_credentials",
+  agentSidecarDeleteCredential: "agent.sidecar_delete_credential",
   agentSidecarOAuthStart: "agent.sidecar_oauth_start",
   agentSidecarOAuthStatus: "agent.sidecar_oauth_status",
   agentSidecarOAuthCallback: "agent.sidecar_oauth_callback",
@@ -75,6 +101,7 @@ export const PROTOCOL_METHODS = {
   // Server -> Client notifications
   hubEvent: "hub.event",
   hubNodesChanged: "hub.nodes_changed",
+  hubSessionsChanged: "hub.sessions_changed",
   sessionStream: "session.stream",
   sessionPermissionRequested: "session.permission_requested",
   definitionsChanged: "definitions.changed",
@@ -122,6 +149,7 @@ export interface NodeRegisterResult {
 export interface NodeStatusParams {
   node_id: string;
   epoch: number;
+  projects: NodeProject[];
   config: NodeRuntimeConfig | null;
 }
 
@@ -171,6 +199,7 @@ export interface SessionsCreateParams {
   local_path?: string;
   project_id?: string;
   model?: string;
+  thinking_level?: ThinkingLevel;
 }
 
 export interface SessionsCreateResult {
@@ -194,6 +223,8 @@ export interface SessionsSubscribeResult {
 
 export interface PromptBlock {
   type: "text" | "image";
+  /** The attached file's name; images only. */
+  name?: string;
   text?: string;
   data?: string;
   mime_type?: string;
@@ -216,10 +247,6 @@ export interface SessionsSteerParams {
 export interface SessionsSteerResult {
   accepted: boolean;
   delivered: "steer" | "unsupported";
-}
-
-export interface SessionsCancelParams {
-  session_id: string;
 }
 
 export interface SessionsSetConfigParams {
@@ -391,14 +418,18 @@ export function parseRuntimeConfig(
   };
 }
 
+function parseNodeProjects(value: unknown, path: string): NodeProject[] {
+  return expectArray(value, path).map((project, idx) =>
+    parseNodeProject(project, `${path}[${idx}]`),
+  );
+}
+
 export function parseNodeRegisterParams(
   value: unknown,
   path = "params",
 ): NodeRegisterParams {
   const record = expectRecord(value, path);
-  const projects = expectArray(record["projects"], `${path}.projects`).map(
-    (project, idx) => parseNodeProject(project, `${path}.projects[${idx}]`),
-  );
+  const projects = parseNodeProjects(record["projects"], `${path}.projects`);
   const epoch = expectOptionalInteger(record["epoch"], `${path}.epoch`, {
     min: 0,
   });
@@ -435,6 +466,7 @@ export function parseNodeStatusParams(
   return {
     node_id: expectString(record["node_id"], `${path}.node_id`),
     epoch: expectInteger(record["epoch"], `${path}.epoch`, { min: 0 }),
+    projects: parseNodeProjects(record["projects"], `${path}.projects`),
     config: parseRuntimeConfig(record["config"], `${path}.config`),
   };
 }
@@ -483,6 +515,7 @@ export function parseSessionsCreateParams(
     );
   }
   const model = expectOptionalString(record["model"], `${path}.model`);
+  const thinkingLevel = record["thinking_level"];
   return {
     node_id: nodeId,
     ...(localPath === undefined
@@ -492,6 +525,15 @@ export function parseSessionsCreateParams(
       ? {}
       : { project_id: expectString(projectId, `${path}.project_id`) }),
     ...(model === undefined ? {} : { model }),
+    ...(thinkingLevel === undefined
+      ? {}
+      : {
+          thinking_level: expectEnum(
+            thinkingLevel,
+            `${path}.thinking_level`,
+            THINKING_LEVELS,
+          ),
+        }),
   };
 }
 
@@ -508,6 +550,29 @@ export function parseSessionsSubscribeParams(
     session_id: expectString(record["session_id"], `${path}.session_id`),
     ...(afterEventId === undefined ? {} : { after_event_id: afterEventId }),
   };
+}
+
+/** For requests that carry nothing but the session they are about. */
+export function parseSessionTarget(
+  value: unknown,
+  path = "params",
+): { session_id: string } {
+  const record = expectRecord(value, path);
+  return {
+    session_id: expectString(record["session_id"], `${path}.session_id`),
+  };
+}
+
+/**
+ * Splits off the node a request is addressed to. The rest belongs to the node,
+ * which is the only side that knows what is valid for it.
+ */
+export function parseNodeAddressedParams(
+  value: unknown,
+  path = "params",
+): { node_id: string; params: Record<string, unknown> } {
+  const { node_id: nodeId, ...params } = expectRecord(value, path);
+  return { node_id: expectString(nodeId, `${path}.node_id`), params };
 }
 
 export function parseSessionsPromptParams(
@@ -532,8 +597,13 @@ export function parseSessionsPromptParams(
           }),
         };
       }
+      const name = expectOptionalString(
+        b["name"],
+        `${path}.blocks[${idx}].name`,
+      );
       return {
         type: "image",
+        ...(name === undefined ? {} : { name }),
         data: expectString(b["data"], `${path}.blocks[${idx}].data`),
         mime_type: expectString(
           b["mime_type"],
@@ -559,16 +629,6 @@ export function parseSessionsSteerParams(
   return {
     session_id: expectString(record["session_id"], `${path}.session_id`),
     text: expectNonBlankText(record["text"], `${path}.text`),
-  };
-}
-
-export function parseSessionsCancelParams(
-  value: unknown,
-  path = "params",
-): SessionsCancelParams {
-  const record = expectRecord(value, path);
-  return {
-    session_id: expectString(record["session_id"], `${path}.session_id`),
   };
 }
 

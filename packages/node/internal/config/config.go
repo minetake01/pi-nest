@@ -20,6 +20,18 @@ const (
 	ApprovalAllowAll   ApprovalMode = "allow_all"
 )
 
+// ParseApprovalMode accepts exactly the modes the gate implements.
+func ParseApprovalMode(value string) (ApprovalMode, error) {
+	switch mode := ApprovalMode(value); mode {
+	case ApprovalSupervised, ApprovalAutoSafe, ApprovalAllowAll:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("approval mode must be supervised, auto_safe, or allow_all, got %q", value)
+	}
+}
+
+// ApprovalMode and the SessionMonitor fields are what a node uses until the
+// GUI saves its own values in the node settings.
 type Config struct {
 	HubURL            string
 	HubToken          string
@@ -75,11 +87,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if rawApproval == "" {
 		rawApproval = string(ApprovalAutoSafe)
 	}
-	approvalMode := ApprovalMode(rawApproval)
-	switch approvalMode {
-	case ApprovalSupervised, ApprovalAutoSafe, ApprovalAllowAll:
-	default:
-		return Config{}, fmt.Errorf("PI_NEST_NODE_APPROVAL_MODE must be supervised, auto_safe, or allow_all, got %q", rawApproval)
+	approvalMode, err := ParseApprovalMode(rawApproval)
+	if err != nil {
+		return Config{}, fmt.Errorf("PI_NEST_NODE_APPROVAL_MODE: %w", err)
 	}
 
 	modelSettingsPath := strings.TrimSpace(getenv("PI_NEST_MODEL_SETTINGS"))

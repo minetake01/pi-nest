@@ -27,6 +27,7 @@ const (
 type Event struct {
 	Kind       EventKind
 	Text       string
+	Images     []model.Image
 	ToolCallID string
 	ToolName   string
 	ToolInput  json.RawMessage
@@ -63,6 +64,9 @@ type Options struct {
 	Sink         Sink
 	SystemPrompt func(*Session) (string, error)
 	Steer        func(session *Session) []model.Message
+	// SteerPending reports whether the person said something the final answer
+	// has not seen; the turn then takes another step instead of ending.
+	SteerPending func() bool
 	MaxSteps     int
 }
 
@@ -105,10 +109,7 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 	session.Status = "active"
 	session.UpdatedAt = time.Now().UTC()
 	session.Messages = append(session.Messages, input)
-	if err := a.record(ctx, session, Event{
-		Kind: EventUserMessage,
-		Text: joinText(input.Content),
-	}); err != nil {
+	if err := a.record(ctx, session, userMessageEvent(input)); err != nil {
 		a.finishSession(session)
 		return "", err
 	}
@@ -123,6 +124,9 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 		err = saveErr
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return model.StopCancelled, nil
+		}
 		return "", err
 	}
 	return stopReason, nil
@@ -142,7 +146,7 @@ func (a *Agent) AppendUserMessage(ctx context.Context, session *Session, input m
 		return fmt.Errorf("turn input must be a user message, got %q", input.Role)
 	}
 	session.Messages = append(session.Messages, input)
-	if err := a.record(ctx, session, Event{Kind: EventUserMessage, Text: joinText(input.Content)}); err != nil {
+	if err := a.record(ctx, session, userMessageEvent(input)); err != nil {
 		return err
 	}
 	return a.options.Sessions.Save(session)
@@ -161,10 +165,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 					steered.Role = model.RoleUser
 				}
 				session.Messages = append(session.Messages, steered)
-				if err := a.record(ctx, session, Event{
-					Kind: EventUserMessage,
-					Text: joinText(steered.Content),
-				}); err != nil {
+				if err := a.record(ctx, session, userMessageEvent(steered)); err != nil {
 					return "", err
 				}
 			}
@@ -217,6 +218,9 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 
 		calls := toolCalls(response.Message)
 		if len(calls) == 0 {
+			if a.options.SteerPending != nil && a.options.SteerPending() {
+				continue
+			}
 			return response.StopReason, nil
 		}
 		for _, call := range calls {
@@ -232,8 +236,8 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 				return "", err
 			}
 			result := tools.Result{}
-			allowed := true
-			if tool, ok := a.options.Tools.Get(call.Name); ok {
+			allowed := ctx.Err() == nil
+			if tool, ok := a.options.Tools.Get(call.Name); ok && allowed {
 				if candidate, ok := tool.(tools.ApprovalCandidate); ok {
 					request, needsApproval := candidate.ApprovalRequest(call)
 					if needsApproval {
@@ -264,7 +268,14 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			}
 			session.Reads = environment.ReadState.Records()
 			status := "completed"
-			if result.IsError {
+			if ctx.Err() != nil {
+				// Providers refuse a history whose tool calls have no result, so
+				// a stopped turn still answers every call it made.
+				status = "cancelled"
+				if result.Text == "" {
+					result = tools.Result{Text: "Cancelled by the user", IsError: true}
+				}
+			} else if result.IsError {
 				status = "failed"
 			}
 			session.Messages = append(session.Messages, model.Message{
@@ -416,11 +427,12 @@ func (a *Agent) recordSnapshot(session *Session, kind string, value any) error {
 	})
 }
 
+// record outlives a cancelled turn: what already happened stays in the log.
 func (a *Agent) record(ctx context.Context, session *Session, event Event) error {
 	if a.options.Sink == nil {
 		return nil
 	}
-	return a.options.Sink.Record(ctx, session, event)
+	return a.options.Sink.Record(context.WithoutCancel(ctx), session, event)
 }
 
 func (a *Agent) stream(ctx context.Context, session *Session, notification StreamNotification) error {
@@ -447,6 +459,16 @@ func toolCalls(message model.Message) []model.ToolCall {
 		}
 	}
 	return calls
+}
+
+func userMessageEvent(message model.Message) Event {
+	event := Event{Kind: EventUserMessage, Text: joinText(message.Content)}
+	for _, part := range message.Content {
+		if part.Type == model.ContentImage && part.Image != nil {
+			event.Images = append(event.Images, *part.Image)
+		}
+	}
+	return event
 }
 
 func joinText(content []model.Content) string {

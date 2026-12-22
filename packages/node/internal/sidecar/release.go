@@ -168,14 +168,14 @@ func (m *Manager) Install(ctx context.Context, release Release) error {
 		return fmt.Errorf("CLIProxyAPI %s checksum mismatch", release.Version)
 	}
 
-	stage, err := os.MkdirTemp(filepath.Join(m.Root), "install-*")
+	if err := os.MkdirAll(m.Root, 0o700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(m.Root, "install-*")
 	if err != nil {
 		return fmt.Errorf("create install staging directory: %w", err)
 	}
 	defer os.RemoveAll(stage)
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		return err
-	}
 	archivePath := filepath.Join(stage, assetName)
 	if err := os.WriteFile(archivePath, data, 0o600); err != nil {
 		return err

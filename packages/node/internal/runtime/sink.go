@@ -17,7 +17,13 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 	recorder := s.live.recorder
 	switch event.Kind {
 	case agent.EventUserMessage:
-		_, err := recorder.Append(ctx, hub.ActorUser, "user_message", hub.UserMessagePayload{Text: event.Text})
+		payload := hub.UserMessagePayload{Text: event.Text}
+		for _, image := range event.Images {
+			payload.Attachments = append(payload.Attachments, hub.PromptAttachment{
+				Name: image.Name, MIMEType: image.MIMEType, Kind: "image", Size: len(image.Data),
+			})
+		}
+		_, err := recorder.Append(ctx, hub.ActorUser, "user_message", payload)
 		return err
 	case agent.EventThought:
 		_, err := recorder.Append(ctx, hub.ActorAgent, "thought", hub.ThoughtPayload{Text: event.Text})

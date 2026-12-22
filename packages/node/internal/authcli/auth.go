@@ -2,7 +2,6 @@ package authcli
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -83,7 +82,7 @@ func Run(args []string, getenv func(string) string, stdin io.Reader, stdout, std
 		credential := settings.Providers[name]
 		credential.APIKey = strings.TrimSpace(key)
 		settings.Providers[name] = credential
-		if err := saveSettings(settingsPath, settings); err != nil {
+		if err := settings.Save(settingsPath); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -109,7 +108,7 @@ func Run(args []string, getenv func(string) string, stdin io.Reader, stdout, std
 				settings.Providers[name] = credential
 			}
 		}
-		if err := saveSettings(settingsPath, settings); err != nil {
+		if err := settings.Save(settingsPath); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -152,34 +151,6 @@ func loadForWrite(path string) (*model.Settings, error) {
 		settings.Providers = map[string]model.ProviderCredential{}
 	}
 	return settings, nil
-}
-
-func saveSettings(path string, settings *model.Settings) error {
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), "models-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, path)
 }
 
 func readKey(stdin io.Reader) (string, error) {

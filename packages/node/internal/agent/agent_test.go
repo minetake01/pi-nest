@@ -354,3 +354,77 @@ func streamKinds(values []StreamNotification) string {
 	}
 	return strings.Join(parts, ",")
 }
+
+func textResponse(reference model.Reference, text string) model.Response {
+	return model.Response{Model: reference, StopReason: model.StopEndTurn, Message: model.Message{
+		Role: model.RoleAssistant, Content: []model.Content{model.TextContent(text)},
+	}}
+}
+
+type cancellingAuthorizer struct{ cancel context.CancelFunc }
+
+func (a cancellingAuthorizer) Authorize(context.Context, approval.Request) (approval.Result, error) {
+	a.cancel()
+	return approval.Result{Decision: approval.DecisionCancelled, DecidedBy: "user"}, nil
+}
+
+func TestStoppingATurnIsNotAnErrorAndAnswersEveryToolCall(t *testing.T) {
+	shell, err := tools.NewShellTool(tools.ShellNameForOS(runtime.GOOS))
+	if err != nil {
+		t.Skip(err)
+	}
+	reference := model.Reference{Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test"}
+	call := func(id string) model.Content {
+		return model.ToolCallContent(model.ToolCall{ID: id, Name: shell.Name(), Arguments: json.RawMessage(`{"command":"exit 0"}`)})
+	}
+	client := &scriptedClient{responses: []model.Response{{
+		Model: reference, StopReason: model.StopToolUse,
+		Message: model.Message{Role: model.RoleAssistant, Content: []model.Content{call("call-1"), call("call-2")}},
+	}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	sink := &recordingSink{}
+	agent, _, _ := newTestAgentWith(t, client, sink, tools.NewRegistry(shell), cancellingAuthorizer{cancel})
+	session := NewSession("session-1", "node-1", t.TempDir(), nil, reference)
+	stop, err := agent.RunTurn(ctx, session, model.Message{Content: []model.Content{model.TextContent("go")}})
+	if err != nil || stop != model.StopCancelled {
+		t.Fatalf("stop = %q, err = %v", stop, err)
+	}
+	answered := map[string]string{}
+	for _, event := range sink.events {
+		if event.Kind == EventToolResult {
+			answered[event.ToolCallID] = event.ToolStatus
+		}
+	}
+	if answered["call-1"] != "cancelled" || answered["call-2"] != "cancelled" {
+		t.Fatalf("tool results = %v", answered)
+	}
+}
+
+func TestAMessageSentDuringTheFinalAnswerIsStillAnswered(t *testing.T) {
+	reference := model.Reference{Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test"}
+	client := &scriptedClient{responses: []model.Response{textResponse(reference, "first"), textResponse(reference, "second")}}
+	agent, _, _ := newTestAgent(t, client, &recordingSink{})
+	waiting := []string{}
+	agent.options.Steer = func(*Session) []model.Message {
+		messages := []model.Message{}
+		for _, text := range waiting {
+			messages = append(messages, model.Message{Content: []model.Content{model.TextContent(text)}})
+		}
+		waiting = nil
+		return messages
+	}
+	asked := 0
+	agent.options.SteerPending = func() bool {
+		if asked++; asked == 1 {
+			waiting = []string{"wait"}
+		}
+		return len(waiting) > 0
+	}
+	session := NewSession("session-1", "node-1", t.TempDir(), nil, reference)
+	if _, err := agent.RunTurn(context.Background(), session, model.Message{Content: []model.Content{model.TextContent("go")}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.requests) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(client.requests))
+	}
+}

@@ -73,6 +73,9 @@ func (m *Management) call(ctx context.Context, method, path string, body any) (m
 type OAuthStart struct {
 	URL   string
 	State string
+	// UserCode is set by device-code providers: the person types it on the
+	// page instead of being redirected.
+	UserCode string
 }
 
 // StartOAuth asks CLIProxyAPI to begin the provider's normal OAuth flow. The
@@ -83,7 +86,7 @@ func (m *Management) StartOAuth(ctx context.Context, provider string) (OAuthStar
 	if err != nil {
 		return OAuthStart{}, err
 	}
-	start := OAuthStart{URL: firstString(result, "url", "auth_url", "authorization_url"), State: firstString(result, "state")}
+	start := OAuthStart{URL: firstString(result, "url", "auth_url", "authorization_url"), State: firstString(result, "state"), UserCode: firstString(result, "user_code")}
 	if start.URL == "" {
 		return OAuthStart{}, fmt.Errorf("sidecar did not return an authorization URL")
 	}
@@ -112,16 +115,40 @@ func (m *Management) CancelOAuth(ctx context.Context, state string) error {
 	return err
 }
 
-func (m *Management) Credentials(ctx context.Context) (json.RawMessage, error) {
+// Credential is what the GUI may know about a stored login. The sidecar's own
+// record also carries paths and token metadata, which must stay on the node.
+type Credential struct {
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	Email         string `json:"email"`
+	Status        string `json:"status"`
+	StatusMessage string `json:"status_message"`
+	Disabled      bool   `json:"disabled"`
+	RuntimeOnly   bool   `json:"runtime_only"`
+}
+
+func (m *Management) Credentials(ctx context.Context) ([]Credential, error) {
 	result, err := m.call(ctx, http.MethodGet, "/credentials", nil)
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(result)
+	data, err := json.Marshal(result["files"])
 	if err != nil {
 		return nil, err
 	}
-	return data, nil
+	credentials := []Credential{}
+	if err := json.Unmarshal(data, &credentials); err != nil {
+		return nil, fmt.Errorf("parse sidecar credentials: %w", err)
+	}
+	if credentials == nil {
+		credentials = []Credential{}
+	}
+	return credentials, nil
+}
+
+func (m *Management) DeleteCredential(ctx context.Context, name string) error {
+	_, err := m.call(ctx, http.MethodDelete, "/credentials?name="+url.QueryEscape(name), nil)
+	return err
 }
 
 func firstString(values map[string]any, keys ...string) string {

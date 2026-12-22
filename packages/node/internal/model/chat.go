@@ -26,6 +26,7 @@ const (
 )
 
 type Image struct {
+	Name     string `json:"name,omitempty"`
 	MIMEType string `json:"mime_type"`
 	Data     []byte `json:"data,omitempty"`
 	URL      string `json:"url,omitempty"`
@@ -87,6 +88,8 @@ const (
 	StopMaxTokens     StopReason = "max_tokens"
 	StopContentFilter StopReason = "content_filter"
 	StopOther         StopReason = "other"
+	// StopCancelled means the person stopped the turn, not the model.
+	StopCancelled StopReason = "cancelled"
 )
 
 type Request struct {

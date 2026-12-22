@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Icon } from "./icons";
 
@@ -145,6 +145,87 @@ export function Field(props: { label: string; hint?: string; children: JSX.Eleme
         </Show>
       </div>
     </div>
+  );
+}
+
+export type Option = { value: string; label: string; group?: string };
+
+/** A value outside the options is still shown, so nothing looks chosen that is not. */
+export function Select(props: {
+  label: string;
+  value: string;
+  options: Option[];
+  placeholder?: string;
+  class?: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const missing = () => !props.options.some((option) => option.value === props.value);
+  const groups = () => {
+    const byGroup = new Map<string, Option[]>();
+    for (const option of props.options) {
+      const key = option.group ?? "";
+      byGroup.set(key, [...(byGroup.get(key) ?? []), option]);
+    }
+    return [...byGroup].map(([label, options]) => ({ label, options }));
+  };
+  const items = (options: Option[]) => (
+    <For each={options}>
+      {(option) => (
+        <option value={option.value} selected={option.value === props.value}>
+          {option.label}
+        </option>
+      )}
+    </For>
+  );
+  return (
+    <select
+      class={props.class ?? "select"}
+      aria-label={props.label}
+      title={props.label}
+      disabled={props.disabled}
+      onChange={(e) => props.onChange(e.currentTarget.value)}
+    >
+      <Show when={missing()}>
+        <option value={props.value} selected>
+          {props.value || (props.placeholder ?? "選択してください")}
+        </option>
+      </Show>
+      <For each={groups()}>
+        {(group) => (group.label ? <optgroup label={group.label}>{items(group.options)}</optgroup> : items(group.options))}
+      </For>
+    </select>
+  );
+}
+
+/** Asks in place: the first press arms the button, the second does it. */
+export function ConfirmButton(props: { label: string; confirm: string; disabled?: boolean; onConfirm: () => void }) {
+  const [armed, setArmed] = createSignal(false);
+  return (
+    <button
+      class={`btn sm danger${armed() ? "" : " ghost"}`}
+      disabled={props.disabled}
+      onBlur={() => setArmed(false)}
+      onClick={() => {
+        if (armed()) props.onConfirm();
+        setArmed(!armed());
+      }}
+    >
+      {armed() ? props.confirm : props.label}
+    </button>
+  );
+}
+
+export function TaskNote(props: { task: { error: () => string; notice: () => string } }) {
+  return (
+    <>
+      <Show when={props.task.error()}>
+        <Note tone="error">{props.task.error()}</Note>
+      </Show>
+      <Show when={props.task.notice()}>
+        <Note tone="ok">{props.task.notice()}</Note>
+      </Show>
+    </>
   );
 }
 

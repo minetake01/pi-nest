@@ -25,20 +25,21 @@ func (f *Factory) DecisionClient(ctx context.Context, reference Reference) (*Dec
 	if err := reference.Validate(); err != nil {
 		return nil, err
 	}
+	settings, sidecar := f.current()
 	if reference.Backend == BackendSidecar {
-		if f.sidecar == nil || strings.TrimSpace(f.sidecar.BaseURL) == "" {
+		if sidecar == nil || strings.TrimSpace(sidecar.BaseURL) == "" {
 			return nil, fmt.Errorf("model %s requires a subscription sidecar, but no sidecar is configured", reference)
 		}
 		return &DecisionClient{
-			BaseURL: strings.TrimRight(f.sidecar.BaseURL, "/"),
-			APIKey:  f.sidecar.APIKey,
-			HTTP:    firstHTTPClient(f.sidecar.HTTPClient, f.client),
-			Headers: f.sidecar.Headers,
+			BaseURL: strings.TrimRight(sidecar.BaseURL, "/"),
+			APIKey:  sidecar.APIKey,
+			HTTP:    firstHTTPClient(sidecar.HTTPClient, f.client),
+			Headers: sidecar.Headers,
 		}, nil
 	}
 	credential := ProviderCredential{}
-	if f.settings != nil {
-		credential = f.settings.Providers[reference.Provider]
+	if settings != nil {
+		credential = settings.Providers[reference.Provider]
 	}
 	switch reference.Provider {
 	case ProviderOpenAI, ProviderOpenRouter, ProviderOpenCodeGo, ProviderFireworks, ProviderOpenAICompatible:

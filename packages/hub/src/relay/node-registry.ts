@@ -96,7 +96,7 @@ export class NodeRegistry {
   updateStatus(
     nodeId: string,
     epoch: number,
-    status: { config: NodeRuntimeConfig | null },
+    status: { config: NodeRuntimeConfig | null; projects: NodeProject[] },
   ): void {
     const state = this.nodes.get(nodeId);
     if (state === undefined) {
@@ -106,6 +106,7 @@ export class NodeRegistry {
       throw new NodeEpochConflictError(nodeId, epoch);
     }
     state.config = status.config;
+    state.projects = status.projects.map((project) => ({ ...project }));
     state.last_seen_at = nowRfc3339();
   }
 

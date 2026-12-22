@@ -1,0 +1,116 @@
+import { createSignal } from "solid-js";
+import { invoke } from "@tauri-apps/api/core";
+
+export type NodeSummary = {
+  node_id: string;
+  host_os: string;
+  online: boolean;
+  projects: { project_id: string; local_path: string | null }[];
+};
+
+export type SessionSummary = {
+  session_id: string;
+  node_id: string;
+  project_id: string | null;
+  title: string | null;
+  status: "idle" | "active" | "awaiting_approval";
+  updated_at: string;
+  cwd: string | null;
+};
+
+export type ProjectSummary = { project_id: string; name: string };
+
+export type CanonicalEvent = {
+  event_id: string;
+  session_id: string;
+  seq?: number;
+  ts: string;
+  actor: string;
+  kind: string;
+  payload: Record<string, any>;
+};
+
+export type PermissionRequest = {
+  session_id: string;
+  request_id: string;
+  tool_name: string;
+  title: string;
+  description?: string;
+  command?: string;
+};
+
+export type ModelInfo = { provider: string; id: string; name: string; thinking_levels: string[] };
+
+export type NodeModels = {
+  models: ModelInfo[];
+  defaults: { provider: string | null; model: string | null; thinking_level: string };
+};
+
+export type SlashCommand = { name: string; description: string; source?: string };
+
+/** Where a jump from a search hit or a memory source should land. */
+export type EventTarget = { sessionId: string; eventId: string };
+
+export async function rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return (await invoke("rpc", { method, params })) as T;
+}
+
+export async function httpGet<T>(path: string): Promise<T> {
+  return (await invoke("http_get", { path })) as T;
+}
+
+export async function httpWrite(method: "PUT" | "DELETE", path: string, body: unknown = null): Promise<void> {
+  await invoke("http_json", { method, path, body });
+}
+
+export const modelRef = (model: ModelInfo) => `${model.provider}/${model.id}`;
+
+export const defaultModelRef = (models: NodeModels) =>
+  models.defaults.provider && models.defaults.model ? `${models.defaults.provider}/${models.defaults.model}` : "";
+
+export const modelOptions = (models: ModelInfo[]) =>
+  models.map((model) => ({ value: modelRef(model), label: model.name || model.id, group: model.provider }));
+
+const THINKING_LABELS: Record<string, string> = {
+  off: "思考なし",
+  minimal: "思考 最小",
+  low: "思考 低",
+  medium: "思考 中",
+  high: "思考 高",
+  xhigh: "思考 特高",
+  max: "思考 最大",
+};
+
+export function thinkingOptions(models: ModelInfo[], ref: string, current: string) {
+  const levels = models.find((model) => modelRef(model) === ref)?.thinking_levels ?? [];
+  // A session keeps its level when it moves to a model that lists fewer.
+  const shown = levels.includes(current) || !current ? levels : [current, ...levels];
+  return shown.map((level) => ({ value: level, label: THINKING_LABELS[level] ?? level }));
+}
+
+export type Task = ReturnType<typeof createTask>;
+
+/** One place on a page where work reports that it runs, failed, or finished. */
+export function createTask() {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [notice, setNotice] = createSignal("");
+  return {
+    busy,
+    error,
+    notice,
+    async run(work: () => Promise<unknown>, done = "") {
+      setBusy(true);
+      setError("");
+      setNotice("");
+      try {
+        await work();
+        setNotice(done);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setBusy(false);
+      }
+    },
+  };
+}

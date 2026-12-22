@@ -77,6 +77,17 @@ export class Hub {
     }
   }
 
+  /** A turn that ended is no longer waiting for anyone. */
+  clearPendingPermissions(sessionId: string): void {
+    this.pendingPermissions.delete(sessionId);
+  }
+
+  listPendingPermissions(): PermissionRequestedNotification[] {
+    return [...this.pendingPermissions.values()].flatMap((requests) => [
+      ...requests.values(),
+    ]);
+  }
+
   hasPendingPermission(sessionId: string): boolean {
     const map = this.pendingPermissions.get(sessionId);
     return map !== undefined && map.size > 0;

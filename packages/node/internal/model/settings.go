@@ -5,12 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 type ProviderCredential struct {
 	APIKey  string            `json:"api_key,omitempty"`
 	BaseURL string            `json:"base_url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// Configured reports whether the node can call the provider with this
+// credential. Only a custom endpoint may run without a key.
+func (c ProviderCredential) Configured(provider string) bool {
+	return c.APIKey != "" || (provider == ProviderOpenAICompatible && c.BaseURL != "")
 }
 
 type ManualModel struct {
@@ -44,6 +51,35 @@ func LoadSettings(path string) (*Settings, error) {
 		settings.Providers = map[string]ProviderCredential{}
 	}
 	return &settings, nil
+}
+
+// Save replaces the settings file atomically with owner-only permissions.
+func (s *Settings) Save(path string) error {
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), "models-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
 }
 
 func (s *Settings) BuildRegistry(catalog *Catalog) (*Registry, error) {

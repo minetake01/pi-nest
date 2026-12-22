@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/minetake01/pi-nest/node/internal/agent"
 	"github.com/minetake01/pi-nest/node/internal/hub"
@@ -11,13 +12,35 @@ import (
 	"github.com/minetake01/pi-nest/node/internal/sessionmonitor"
 )
 
-func (r *Runtime) newMonitor(live *liveSession, reference model.Reference) *sessionmonitor.Monitor {
-	return sessionmonitor.New(sessionmonitor.Options{
-		Config: sessionmonitor.Config{
-			Type:     r.config.SessionMonitorType,
+// startMonitor begins watching one turn. It returns nil while the monitor is off.
+func (r *Runtime) startMonitor(live *liveSession, prompt string) (*sessionmonitor.Monitor, error) {
+	settings := r.monitorConfig()
+	var monitor *sessionmonitor.Monitor
+	if settings.Type != "" {
+		reference, err := model.ParseReference(settings.Model)
+		if err != nil {
+			return nil, fmt.Errorf("parse session monitor model: %w", err)
+		}
+		monitor = r.newMonitor(live, sessionmonitor.Config{
+			Type:     settings.Type,
 			Model:    reference,
-			Interval: r.config.SessionMonitorInterval,
-		},
+			Interval: time.Duration(settings.IntervalMS) * time.Millisecond,
+		})
+	}
+	live.mu.Lock()
+	live.monitor = monitor
+	live.monitorThought = ""
+	live.monitorTools = nil
+	live.mu.Unlock()
+	if monitor != nil {
+		monitor.StartTurn(prompt)
+	}
+	return monitor, nil
+}
+
+func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Config) *sessionmonitor.Monitor {
+	return sessionmonitor.New(sessionmonitor.Options{
+		Config:    monitorConfig,
 		ClientFor: r.factory.Client,
 		ReadProjectID: func() *string {
 			return live.session.ProjectID
@@ -54,7 +77,7 @@ func (r *Runtime) newMonitor(live *liveSession, reference model.Reference) *sess
 				r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
 				return false
 			}
-			live.steer = append(live.steer, delivery.Content)
+			live.supplements = append(live.supplements, delivery.Content)
 			return true
 		},
 		Logger: r.logger,
@@ -91,11 +114,11 @@ func (r *Runtime) queryMonitorMemory(ctx context.Context, projectID, query strin
 // observeMonitor keeps the monitor's evidence limited to the current turn's
 // thinking and recent tool calls. It does not feed tool results to the model.
 func (live *liveSession) observeMonitor(event agent.Event) {
+	live.mu.Lock()
+	defer live.mu.Unlock()
 	if live.monitor == nil {
 		return
 	}
-	live.mu.Lock()
-	defer live.mu.Unlock()
 	switch event.Kind {
 	case agent.EventThought:
 		live.monitorThought += event.Text
@@ -104,11 +127,4 @@ func (live *liveSession) observeMonitor(event agent.Event) {
 			Name: event.ToolName, Title: event.ToolName, Input: string(event.ToolInput),
 		})
 	}
-}
-
-func (live *liveSession) resetMonitorTurn() {
-	live.mu.Lock()
-	live.monitorThought = ""
-	live.monitorTools = nil
-	live.mu.Unlock()
 }

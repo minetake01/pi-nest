@@ -1,3 +1,4 @@
+import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 /*
@@ -59,11 +60,14 @@ const PATHS = {
   close: () => (
     <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
   ),
-  refresh: () => (
-    <>
-      <path d="M12.8 8A4.8 4.8 0 1 1 11.4 4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-      <path d="M11.8 2.4V4.9H9.3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-    </>
+  pencil: () => (
+    <path
+      d="M3.4 12.6L4 9.8L10.6 3.2L12.8 5.4L6.2 12L3.4 12.6Z"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.25"
+      stroke-linejoin="round"
+    />
   ),
 } satisfies Record<string, () => JSX.Element>;
 
@@ -71,16 +75,19 @@ export type IconName = keyof typeof PATHS | "spin";
 
 export function Icon(props: { name: IconName; size?: number; class?: string }) {
   const size = () => props.size ?? 12;
-  if (props.name === "spin") {
-    return (
-      <svg class={`icon spin ${props.class ?? ""}`} width={size()} height={size()} viewBox="0 0 10 10" aria-hidden="true">
-        <path d="M7.83 2.17A4 4 0 1 0 7.83 7.83" fill="none" stroke="currentColor" stroke-width="2" />
-      </svg>
-    );
-  }
+  const path = () => (props.name === "spin" ? null : PATHS[props.name]);
   return (
-    <svg class={`icon ${props.class ?? ""}`} width={size()} height={size()} viewBox="0 0 16 16" aria-hidden="true">
-      {PATHS[props.name]()}
-    </svg>
+    <Show
+      when={path()}
+      fallback={
+        <svg class={`icon spin ${props.class ?? ""}`} width={size()} height={size()} viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M7.83 2.17A4 4 0 1 0 7.83 7.83" fill="none" stroke="currentColor" stroke-width="2" />
+        </svg>
+      }
+    >
+      <svg class={`icon ${props.class ?? ""}`} width={size()} height={size()} viewBox="0 0 16 16" aria-hidden="true">
+        {path()!()}
+      </svg>
+    </Show>
   );
 }

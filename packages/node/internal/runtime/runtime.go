@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,11 +29,6 @@ import (
 	"github.com/minetake01/pi-nest/node/internal/transport"
 )
 
-type nodeSettings struct {
-	DefaultModel  string `json:"default_model"`
-	ThinkingLevel string `json:"thinking_level"`
-}
-
 type liveSession struct {
 	session  *agent.Session
 	recorder *hub.Recorder
@@ -40,7 +36,12 @@ type liveSession struct {
 	running  bool
 	cancel   context.CancelFunc
 	steer    []string
+	// supplements are the monitor's notes. They ride along with the next step
+	// but never cause one.
+	supplements []string
+	steerable   bool
 
+	// The monitor lives for one turn, so a changed setting applies to the next.
 	monitor        *sessionmonitor.Monitor
 	monitorThought string
 	monitorTools   []sessionmonitor.ToolUse
@@ -56,6 +57,7 @@ type Runtime struct {
 	snapshots *snapshot.Store
 	settings  *model.Settings
 	registry  *model.Registry
+	catalog   *model.Catalog
 	factory   *model.Factory
 	toolbox   *tools.Registry
 	projects  *project.Resolver
@@ -70,6 +72,7 @@ type Runtime struct {
 	mcpToolNames   []string
 	mcpMu          sync.Mutex
 	sidecarMu      sync.Mutex
+	settingsMu     sync.Mutex
 }
 
 func New(cfg config.Config, logger func(string)) *Runtime {
@@ -107,6 +110,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.logger(fmt.Sprintf("[node] models.dev catalog unavailable: %v", catalogErr))
 		catalog = nil
 	}
+	r.catalog = catalog
 	r.registry, err = r.settings.BuildRegistry(catalog)
 	if err != nil {
 		return err
@@ -144,7 +148,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		},
 		GetProjects: r.knownProjects,
 		GetConfig: func() transport.RuntimeConfig {
-			return transport.RuntimeConfig{ApprovalMode: string(r.config.ApprovalMode), GuardAllow: []string{}}
+			return transport.RuntimeConfig{ApprovalMode: string(r.approvalMode()), GuardAllow: []string{}}
 		},
 		OnRequest:      r.handleRequest,
 		OnNotification: r.handleNotification,
@@ -314,54 +318,6 @@ func (r *Runtime) knownProjects(context.Context) ([]transport.Project, error) {
 	return result, nil
 }
 
-func (r *Runtime) settingsPath() string {
-	return filepath.Join(r.config.StateDir, "node-settings.json")
-}
-
-func (r *Runtime) loadNodeSettings() error {
-	raw, err := os.ReadFile(r.settingsPath())
-	if err != nil {
-		if os.IsNotExist(err) {
-			r.nodeCfg = nodeSettings{ThinkingLevel: "medium"}
-			return nil
-		}
-		return fmt.Errorf("read node settings: %w", err)
-	}
-	var settings nodeSettings
-	if err := json.Unmarshal(raw, &settings); err != nil {
-		return fmt.Errorf("parse node settings: %w", err)
-	}
-	if settings.ThinkingLevel == "" {
-		settings.ThinkingLevel = "medium"
-	}
-	r.nodeCfg = settings
-	return nil
-}
-
-func (r *Runtime) saveNodeSettings() error {
-	data, err := json.MarshalIndent(r.nodeCfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(r.settingsPath()), 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(r.settingsPath()), "node-settings-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, r.settingsPath())
-}
-
 func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 	r.mu.Lock()
 	live := r.live[sessionID]
@@ -383,13 +339,6 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 		GitHead:   git.Head,
 	}
 	live = &liveSession{session: session, recorder: recorder}
-	if r.config.SessionMonitorType != "" {
-		reference, err := model.ParseReference(r.config.SessionMonitorModel)
-		if err != nil {
-			return nil, fmt.Errorf("parse session monitor model: %w", err)
-		}
-		live.monitor = r.newMonitor(live, reference)
-	}
 	r.mu.Lock()
 	if existing := r.live[sessionID]; existing != nil {
 		r.mu.Unlock()
@@ -401,14 +350,15 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 }
 
 func (r *Runtime) judge() approval.Judge {
-	if r.settings.JudgeModel == nil {
+	settings := r.modelSettings()
+	if settings.JudgeModel == nil {
 		return nil
 	}
-	return &approval.ModelJudge{Reference: *r.settings.JudgeModel, ClientFor: r.factory.Client}
+	return &approval.ModelJudge{Reference: *settings.JudgeModel, ClientFor: r.factory.Client}
 }
 
 func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
-	gate, err := approval.NewGate(approval.Mode(r.config.ApprovalMode), r.judge(), r)
+	gate, err := approval.NewGate(approval.Mode(r.approvalMode()), r.judge(), r)
 	if err != nil {
 		return nil, err
 	}
@@ -423,20 +373,33 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Steer: func(*agent.Session) []model.Message {
 			live.mu.Lock()
 			defer live.mu.Unlock()
-			texts := live.steer
-			live.steer = nil
+			texts := append(live.supplements, live.steer...)
+			live.supplements, live.steer = nil, nil
 			messages := make([]model.Message, 0, len(texts))
 			for _, text := range texts {
 				messages = append(messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}})
 			}
 			return messages
 		},
+		SteerPending: func() bool {
+			live.mu.Lock()
+			defer live.mu.Unlock()
+			// Nothing waiting means the turn is ending: refuse later messages
+			// rather than accept one nobody will read.
+			live.steerable = len(live.steer) > 0
+			return live.steerable
+		},
 	})
 }
 
+// projectSkills lists only the Hub's skills for an empty cwd: a session without
+// a folder has no project layer.
 func (r *Runtime) projectSkills(cwd string) []skills.Skill {
-	projectSkills := skills.LoadDir(filepath.Join(cwd, ".agents", "skills"), "project")
 	hubSkills := skills.LoadDir(filepath.Join(r.config.StateDir, "skills"), "hub")
+	if cwd == "" {
+		return hubSkills
+	}
+	projectSkills := skills.LoadDir(filepath.Join(cwd, ".agents", "skills"), "project")
 	return skills.Merge(hubSkills, projectSkills)
 }
 
@@ -483,27 +446,6 @@ func findAgentFiles(cwd string) []string {
 	return found
 }
 
-func (r *Runtime) setNodeConfig(modelRef string, thinkingLevel string) error {
-	reference, err := model.ParseReference(modelRef)
-	if err != nil {
-		return err
-	}
-	if _, err := r.registry.Resolve(reference); err != nil {
-		return err
-	}
-	if _, err := r.factory.Client(context.Background(), reference); err != nil {
-		return err
-	}
-	if thinkingLevel != "" {
-		if !validThinkingLevel(thinkingLevel) {
-			return fmt.Errorf("unsupported thinking level %q", thinkingLevel)
-		}
-		r.nodeCfg.ThinkingLevel = thinkingLevel
-	}
-	r.nodeCfg.DefaultModel = reference.ProtocolString()
-	return r.saveNodeSettings()
-}
-
 func validThinkingLevel(value string) bool {
 	switch value {
 	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
@@ -513,70 +455,76 @@ func validThinkingLevel(value string) bool {
 	}
 }
 
-func (r *Runtime) nodeModels() (map[string]any, error) {
-	models := make([]map[string]any, 0)
-	providers := make([]map[string]any, 0)
-	seenProviders := map[string]bool{}
-	addProvider := func(provider string, configured bool, name string) {
-		if seenProviders[provider] {
-			return
-		}
-		seenProviders[provider] = true
-		providers = append(providers, map[string]any{
-			"id":            provider,
-			"name":          name,
-			"auth":          map[string]any{"configured": configured, "source": nil},
-			"login_methods": []string{"api_key"},
-		})
-	}
-	directProviders := []string{model.ProviderOpenAI, model.ProviderAnthropic, model.ProviderGoogle, model.ProviderOpenRouter, model.ProviderOpenAICompatible, model.ProviderOpenCodeGo, model.ProviderFireworks}
-	displayNames := map[string]string{
-		model.ProviderOpenAI: "OpenAI", model.ProviderAnthropic: "Anthropic", model.ProviderGoogle: "Google Gemini",
-		model.ProviderOpenRouter: "OpenRouter", model.ProviderOpenAICompatible: "OpenAI-compatible", model.ProviderOpenCodeGo: "OpenCode Go", model.ProviderFireworks: "Fireworks",
-	}
-	for _, provider := range directProviders {
-		credential := r.settings.Providers[provider]
-		configured := credential.APIKey != "" || (provider == model.ProviderOpenAICompatible && credential.BaseURL != "")
-		addProvider("direct:"+provider, configured, displayNames[provider])
-		if !configured {
-			continue
-		}
-		models = append(models, r.catalogModels(provider)...)
-	}
-	for _, manual := range r.settings.ManualModels {
-		if manual.Backend != model.BackendDirect {
-			continue
-		}
-		models = append(models, r.modelEntry(model.Reference{Backend: manual.Backend, Provider: manual.Provider, Model: manual.Model}, model.ModelInfo{
-			ID: manual.Model, Name: manual.Name, Capabilities: manual.Capabilities,
-		}, true))
-	}
-	sidecarModels := r.sidecarModelEntries()
-	if len(sidecarModels) > 0 {
-		addProvider("sidecar:cliproxyapi", true, "CLIProxyAPI")
-		models = append(models, sidecarModels...)
-	}
-
-	defaults := map[string]any{"provider": nil, "model": nil, "thinking_level": r.nodeCfg.ThinkingLevel}
-	if r.nodeCfg.DefaultModel != "" {
-		if reference, err := model.ParseReference(r.nodeCfg.DefaultModel); err == nil {
+func (r *Runtime) nodeModels() map[string]any {
+	nodeCfg := r.nodeConfig()
+	defaults := map[string]any{"provider": nil, "model": nil, "thinking_level": nodeCfg.ThinkingLevel}
+	if nodeCfg.DefaultModel != "" {
+		if reference, err := model.ParseReference(nodeCfg.DefaultModel); err == nil {
 			defaults["provider"] = string(reference.Backend) + ":" + reference.Provider
 			defaults["model"] = reference.Model
 		}
 	}
-	return map[string]any{"models": models, "providers": providers, "defaults": defaults}, nil
+	settings := r.modelSettings()
+	providers := make([]map[string]any, 0, len(directProviders)+1)
+	for _, provider := range directProviders {
+		providers = append(providers, map[string]any{
+			"id":            "direct:" + provider.id,
+			"name":          provider.name,
+			"auth":          map[string]any{"configured": settings.Providers[provider.id].Configured(provider.id), "source": nil},
+			"login_methods": []string{"api_key"},
+		})
+	}
+	models := r.availableModels()
+	if slices.ContainsFunc(models, func(entry map[string]any) bool {
+		return strings.HasPrefix(entry["provider"].(string), string(model.BackendSidecar)+":")
+	}) {
+		providers = append(providers, map[string]any{
+			"id":            "sidecar:cliproxyapi",
+			"name":          "CLIProxyAPI",
+			"auth":          map[string]any{"configured": true, "source": nil},
+			"login_methods": []string{"oauth"},
+		})
+	}
+	return map[string]any{"models": models, "providers": providers, "defaults": defaults}
+}
+
+// availableModels lists what the node can run now. A manual definition stands
+// in for the catalog entry with the same reference, as it does when resolving.
+func (r *Runtime) availableModels() []map[string]any {
+	settings := r.modelSettings()
+	models := make([]map[string]any, 0)
+	manual := map[string]bool{}
+	for _, item := range settings.ManualModels {
+		if item.Backend != model.BackendDirect {
+			continue
+		}
+		reference := model.Reference{Backend: item.Backend, Provider: item.Provider, Model: item.Model}
+		manual[reference.String()] = true
+		models = append(models, r.modelEntry(reference, model.ModelInfo{
+			ID: item.Model, Name: item.Name, Capabilities: item.Capabilities,
+		}, true))
+	}
+	for _, provider := range directProviders {
+		if !settings.Providers[provider.id].Configured(provider.id) {
+			continue
+		}
+		for _, entry := range r.catalogModels(provider.id) {
+			reference := model.Reference{Backend: model.BackendDirect, Provider: provider.id, Model: entry["id"].(string)}
+			if !manual[reference.String()] {
+				models = append(models, entry)
+			}
+		}
+	}
+	return append(models, r.sidecarModelEntries()...)
 }
 
 func (r *Runtime) catalogModels(provider string) []map[string]any {
-	if r.registry == nil {
-		return nil
-	}
 	catalogProviderID, ok := model.CatalogProviderID(provider)
 	if !ok {
 		return nil
 	}
 	result := make([]map[string]any, 0)
-	for _, info := range r.registry.ModelsFor(catalogProviderID) {
+	for _, info := range r.modelRegistry().ModelsFor(catalogProviderID) {
 		result = append(result, r.modelEntry(model.Reference{Backend: model.BackendDirect, Provider: provider, Model: info.ID}, info, true))
 	}
 	return result
@@ -598,36 +546,13 @@ func (r *Runtime) modelEntry(reference model.Reference, info model.ModelInfo, co
 }
 
 func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
-	modelOptions := make([]map[string]any, 0)
-	for _, provider := range []string{model.ProviderOpenAI, model.ProviderAnthropic, model.ProviderGoogle, model.ProviderOpenRouter, model.ProviderOpenAICompatible, model.ProviderOpenCodeGo, model.ProviderFireworks} {
-		credential := r.settings.Providers[provider]
-		if credential.APIKey == "" && !(provider == model.ProviderOpenAICompatible && credential.BaseURL != "") {
-			continue
-		}
-		for _, entry := range r.catalogModels(provider) {
-			modelOptions = append(modelOptions, map[string]any{
-				"value": fmt.Sprintf("direct:%s/%v", provider, entry["id"]),
-				"name":  entry["name"],
-				"group": provider,
-			})
-		}
-	}
-	for _, manual := range r.settings.ManualModels {
-		if manual.Backend != model.BackendDirect {
-			continue
-		}
+	models := r.availableModels()
+	modelOptions := make([]map[string]any, 0, len(models))
+	for _, entry := range models {
 		modelOptions = append(modelOptions, map[string]any{
-			"value": fmt.Sprintf("direct:%s/%s", manual.Provider, manual.Model),
-			"name":  manual.Name,
-			"group": manual.Provider,
-		})
-	}
-	for _, entry := range r.sidecarModelEntries() {
-		provider, _ := entry["provider"].(string)
-		modelOptions = append(modelOptions, map[string]any{
-			"value": fmt.Sprintf("%s/%v", provider, entry["id"]),
+			"value": fmt.Sprintf("%v/%v", entry["provider"], entry["id"]),
 			"name":  entry["name"],
-			"group": provider,
+			"group": entry["provider"],
 		})
 	}
 	thinkingOptions := []map[string]any{
@@ -636,16 +561,12 @@ func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
 	}
 	thinking := session.ThinkingLevel
 	if thinking == "" {
-		thinking = r.nodeCfg.ThinkingLevel
+		thinking = r.nodeConfig().ThinkingLevel
 	}
 	return []map[string]any{
 		{"id": "model", "category": "model", "name": "Model", "current_value": session.Model.ProtocolString(), "options": modelOptions},
 		{"id": "thought_level", "category": "thought_level", "name": "Thinking", "current_value": thinking, "options": thinkingOptions},
 	}
-}
-
-func (r *Runtime) commands(session *agent.Session) []skills.Command {
-	return skills.Commands(r.projectSkills(session.Cwd))
 }
 
 // sidecarModelEntries lists models the running CLIProxyAPI exposes. They are
@@ -669,10 +590,11 @@ func (r *Runtime) sidecarModelEntries() []map[string]any {
 			provider = "cliproxyapi"
 		}
 		reference := model.Reference{Backend: model.BackendSidecar, Provider: provider, Model: item.ID}
-		result = append(result, r.modelEntry(reference, model.ModelInfo{
-			ID: item.ID, Name: item.ID,
-			Capabilities: model.Capabilities{Tools: true},
-		}, true))
+		info := model.ModelInfo{ID: item.ID, Name: item.ID, Capabilities: model.Capabilities{Tools: true}}
+		if known, err := r.modelRegistry().Resolve(reference); err == nil {
+			info = known.Info
+		}
+		result = append(result, r.modelEntry(reference, info, true))
 	}
 	return result
 }

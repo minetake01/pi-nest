@@ -175,7 +175,7 @@ const token = () => randomBytes(24).toString("hex");
 async function main() {
   if (!noBuild) {
     run("pnpm build");
-    run(`go build -C packages/node -o bin/${nodeBinName} ./cmd/pi-nest-node`);
+    run("pnpm build:node");
     if (withGui) {
       run("cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml");
     }
@@ -186,6 +186,7 @@ async function main() {
 
   const uiToken = token();
   const nodeToken = token();
+  const memoryToken = token();
   const nodeId = "dev-node";
   const hubUrl = `http://127.0.0.1:${port}`;
   const envFile = join(dataDir, "env.json");
@@ -196,7 +197,7 @@ async function main() {
         hubUrl,
         port,
         nodeId,
-        tokens: { ui: uiToken, node: nodeToken },
+        tokens: { ui: uiToken, node: nodeToken, memory: memoryToken },
       },
       null,
       2,
@@ -217,6 +218,7 @@ async function main() {
     PI_NEST_HUB_BEARER_TOKENS: JSON.stringify([
       { token: uiToken, subject: "dev-ui", scopes: ["hub:ui"] },
       { token: nodeToken, subject: nodeId, scopes: ["hub:node"], node_id: nodeId },
+      { token: memoryToken, subject: "dev-memory", scopes: ["hub:memory", "hub:read"] },
     ]),
   });
   hub.on("exit", (code, signal) => {
@@ -257,13 +259,12 @@ async function main() {
     return;
   }
 
-  // The GUI's own settings (last session, connection URL) belong to
-  // production. Point APPDATA at the dev tree so the dev run cannot rewrite
-  // them. The token is passed on the command line and is not stored.
+  // The GUI remembers its connection and local node in the webview's storage.
+  // Keep that in the dev tree so a dev run cannot rewrite the usual ones.
   const guiEnv = without("PI_NEST_HUB_URL");
   delete guiEnv.PI_NEST_UI_TOKEN;
   delete guiEnv.PI_NEST_NODE_TOKEN;
-  guiEnv.APPDATA = join(dataDir, "appdata");
+  guiEnv.WEBVIEW2_USER_DATA_FOLDER = join(dataDir, "webview");
   start("Vite", process.execPath, [viteBin, "apps/desktop"], { ...process.env });
   if (!(await waitForVite(30_000))) {
     console.error("[dev] Vite が http://localhost:1420 で応答しません");

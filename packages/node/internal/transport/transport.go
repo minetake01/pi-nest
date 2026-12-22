@@ -169,6 +169,22 @@ func (t *Transport) Request(ctx context.Context, method string, params any) (jso
 	}
 }
 
+// PublishStatus tells the Hub the node's config or known projects changed
+// after it registered.
+func (t *Transport) PublishStatus(ctx context.Context) error {
+	projects, err := t.opts.GetProjects(ctx)
+	if err != nil {
+		return fmt.Errorf("load node projects: %w", err)
+	}
+	_, err = t.Request(ctx, "node.status", map[string]any{
+		"node_id":  t.opts.NodeID,
+		"epoch":    t.Epoch(),
+		"projects": projects,
+		"config":   t.opts.GetConfig(),
+	})
+	return err
+}
+
 func (t *Transport) removePending(key string) {
 	t.mu.Lock()
 	delete(t.pending, key)
