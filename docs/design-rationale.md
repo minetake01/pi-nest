@@ -45,7 +45,8 @@
 - サブスクリプション系は CLIProxyAPI のサイドカー経由で扱う。
 - セッション、Session Monitor、Memory Runner は、すべて同じ統一モデル層を使う。
 - モデルカタログは models.dev を使う。models.dev にないモデルも、ID と必要な能力を設定すれば使えるようにする。
-- API キー系の対象は、OpenAI、Anthropic、Google Gemini、OpenRouter、任意の OpenAI 互換エンドポイント、OpenCode Go、Fireworks とする。
+- API キー系の対象は、OpenAI、Anthropic、Google Gemini、OpenRouter、OpenCode Go、Fireworks と、任意の OpenAI 互換・Anthropic 互換エンドポイントとする。
+- 接続先とヘッダーを設定できるのは互換エンドポイントだけとし、ほかのプロバイダは API キーだけを受け取る。
 
 ### Why
 

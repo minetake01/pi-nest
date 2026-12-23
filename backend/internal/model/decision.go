@@ -37,23 +37,16 @@ func (f *Factory) DecisionClient(ctx context.Context, reference Reference) (*Dec
 			Headers: sidecar.Headers,
 		}, nil
 	}
-	credential := ProviderCredential{}
-	if settings != nil {
-		credential = settings.Providers[reference.Provider]
-	}
 	switch reference.Provider {
 	case ProviderOpenAI, ProviderOpenRouter, ProviderOpenCodeGo, ProviderFireworks, ProviderOpenAICompatible:
-		baseURL := credential.BaseURL
-		if baseURL == "" {
-			baseURL = defaultOpenAIBaseURL(reference.Provider)
-		}
-		if baseURL == "" {
-			return nil, fmt.Errorf("provider %q needs a base URL", reference.Provider)
+		credential, err := connection(settings, reference.Provider)
+		if err != nil {
+			return nil, err
 		}
 		return &DecisionClient{
-			BaseURL: strings.TrimRight(baseURL, "/"),
+			BaseURL: strings.TrimRight(credential.BaseURL, "/"),
 			APIKey:  credential.APIKey,
-			HTTP:    firstHTTPClient(f.client, nil),
+			HTTP:    f.client,
 			Headers: credential.Headers,
 		}, nil
 	default:

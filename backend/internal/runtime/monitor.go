@@ -41,6 +41,7 @@ func (r *Runtime) startMonitor(live *liveSession, prompt string) (*sessionmonito
 func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Config) *sessionmonitor.Monitor {
 	return sessionmonitor.New(sessionmonitor.Options{
 		Config:    monitorConfig,
+		SessionID: live.session.SessionID,
 		ClientFor: r.models.Client,
 		ReadProjectID: func() *string {
 			return live.session.ProjectID

@@ -21,6 +21,7 @@ type Config struct {
 
 type Options struct {
 	Config        Config
+	SessionID     string
 	ClientFor     func(context.Context, model.Reference) (model.Client, error)
 	ReadProjectID func() *string
 	ReadTurn      func() (thought string, tools []ToolUse)
@@ -290,8 +291,9 @@ func (m *Monitor) requestPlan(ctx context.Context, contextValue ModelContext) (P
 		return Plan{}, err
 	}
 	request := model.Request{
-		Model:  m.options.Config.Model,
-		System: llmSystemPrompt,
+		Model:     m.options.Config.Model,
+		SessionID: m.options.SessionID,
+		System:    llmSystemPrompt,
 		Messages: []model.Message{{
 			Role: model.RoleUser, Content: []model.Content{model.TextContent(string(user))},
 		}},

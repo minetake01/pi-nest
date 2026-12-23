@@ -54,6 +54,7 @@ var providers = []struct{ id, name string }{
 	{model.ProviderOpenCodeGo, "OpenCode Go"},
 	{model.ProviderFireworks, "Fireworks"},
 	{model.ProviderOpenAICompatible, "OpenAI-compatible"},
+	{model.ProviderAnthropicCompatible, "Anthropic-compatible"},
 }
 
 // Open loads the settings and starts an installed sidecar. A missing catalog
@@ -188,6 +189,9 @@ func entry(reference model.Reference, name string, capabilities model.Capabiliti
 	levels := []string{"off"}
 	if capabilities.Thinking {
 		levels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+		if !model.CanStopThinking(reference) {
+			levels = levels[1:]
+		}
 	}
 	return Entry{
 		Provider: string(reference.Backend) + ":" + reference.Provider,
@@ -255,12 +259,14 @@ func (h *Host) sidecarModels(registry *model.Registry) []Entry {
 }
 
 type ProviderView struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Configured  bool     `json:"configured"`
-	HasAPIKey   bool     `json:"has_api_key"`
-	BaseURL     string   `json:"base_url"`
-	HeaderNames []string `json:"header_names"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Configured bool   `json:"configured"`
+	HasAPIKey  bool   `json:"has_api_key"`
+	// CustomEndpoint says that the provider also takes a base URL and headers.
+	CustomEndpoint bool     `json:"custom_endpoint"`
+	BaseURL        string   `json:"base_url"`
+	HeaderNames    []string `json:"header_names"`
 }
 
 // View never carries a credential: it says that a key or a header is stored,
@@ -282,7 +288,8 @@ func (h *Host) View() View {
 		sort.Strings(headers)
 		view.Providers = append(view.Providers, ProviderView{
 			ID: provider.id, Name: provider.name, Configured: credential.Configured(provider.id),
-			HasAPIKey: credential.APIKey != "", BaseURL: credential.BaseURL, HeaderNames: headers,
+			HasAPIKey: credential.APIKey != "", CustomEndpoint: model.CustomEndpoint(provider.id),
+			BaseURL: credential.BaseURL, HeaderNames: headers,
 		})
 	}
 	return view
@@ -342,7 +349,11 @@ func (h *Host) setProvider(raw json.RawMessage) (any, error) {
 	if !isProvider(params.Provider) {
 		return nil, fmt.Errorf("provider %q is not a direct model provider", params.Provider)
 	}
+	custom := model.CustomEndpoint(params.Provider)
 	baseURL := strings.TrimSpace(params.BaseURL)
+	if !custom && (baseURL != "" || params.Headers != nil) {
+		return nil, fmt.Errorf("provider %q takes only an API key", params.Provider)
+	}
 	if baseURL != "" {
 		parsed, err := url.Parse(baseURL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
@@ -355,11 +366,13 @@ func (h *Host) setProvider(raw json.RawMessage) (any, error) {
 		if params.APIKey != nil {
 			credential.APIKey = strings.TrimSpace(*params.APIKey)
 		}
-		if params.Headers != nil {
+		if !custom {
+			credential.Headers = nil
+		} else if params.Headers != nil {
 			credential.Headers = *params.Headers
 		}
 		if !credential.Configured(params.Provider) {
-			if params.Provider == model.ProviderOpenAICompatible {
+			if custom {
 				return fmt.Errorf("provider %q needs a base URL", params.Provider)
 			}
 			return fmt.Errorf("provider %q needs an API key", params.Provider)

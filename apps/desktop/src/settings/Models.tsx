@@ -3,9 +3,14 @@ import { Badge, ConfirmButton, Field, Section, Select, TaskNote } from "../desig
 import { createTask, defaultModelRef, modelOptions, thinkingOptions, type NodeModels } from "../hub";
 import { HUB, callHost, parsePairs, type ManualModel, type ModelSettings, type Provider } from "./node-settings";
 
+const ENDPOINT_HINTS: Record<string, string> = {
+  "openai-compatible": "例: http://127.0.0.1:11434/v1",
+  "anthropic-compatible": "例: https://example.com/anthropic（/v1/messages の手前まで）",
+};
+
 function ProviderForm(props: { target: string; provider: Provider; onSaved: (settings: ModelSettings) => void; onCancel: () => void }) {
   const provider = untrack(() => props.provider);
-  const custom = provider.id === "openai-compatible";
+  const custom = provider.custom_endpoint;
   const [apiKey, setApiKey] = createSignal("");
   const [baseUrl, setBaseUrl] = createSignal(provider.base_url);
   const [headers, setHeaders] = createSignal("");
@@ -15,8 +20,8 @@ function ProviderForm(props: { target: string; provider: Provider; onSaved: (set
     task.run(async () => {
       const settings = await callHost<ModelSettings>(props.target, "set_provider", {
         provider: provider.id,
-        base_url: baseUrl().trim(),
         ...(apiKey().trim() ? { api_key: apiKey().trim() } : {}),
+        ...(custom ? { base_url: baseUrl().trim() } : {}),
         ...(headers().trim() ? { headers: parsePairs(headers(), ":") } : dropHeaders() ? { headers: {} } : {}),
       });
       props.onSaved(settings);
@@ -26,21 +31,23 @@ function ProviderForm(props: { target: string; provider: Provider; onSaved: (set
       <Field label="API キー" hint={provider.has_api_key ? "空のままなら保存済みのキーを使い続けます" : custom ? "不要なら空のまま" : undefined}>
         <input class="input" type="password" aria-label="API キー" value={apiKey()} onInput={(e) => setApiKey(e.currentTarget.value)} />
       </Field>
-      <Field label="接続先 URL" hint={custom ? "例: http://127.0.0.1:11434/v1" : "空なら標準の接続先を使います"}>
-        <input class="input" aria-label="接続先 URL" value={baseUrl()} onInput={(e) => setBaseUrl(e.currentTarget.value)} />
-      </Field>
-      <Field
-        label="追加ヘッダー"
-        hint={provider.header_names.length > 0 ? `保存済み: ${provider.header_names.join(", ")}（入力すると置き換えます）` : "1 行に 1 つ、名前: 値"}
-      >
-        <textarea class="textarea short" aria-label="追加ヘッダー" value={headers()} onInput={(e) => setHeaders(e.currentTarget.value)} />
-        <Show when={provider.header_names.length > 0}>
-          <label class="check">
-            <input type="checkbox" checked={dropHeaders()} onChange={(e) => setDropHeaders(e.currentTarget.checked)} />
-            保存済みのヘッダーを消す
-          </label>
-        </Show>
-      </Field>
+      <Show when={custom}>
+        <Field label="接続先 URL" hint={ENDPOINT_HINTS[provider.id]}>
+          <input class="input" aria-label="接続先 URL" value={baseUrl()} onInput={(e) => setBaseUrl(e.currentTarget.value)} />
+        </Field>
+        <Field
+          label="追加ヘッダー"
+          hint={provider.header_names.length > 0 ? `保存済み: ${provider.header_names.join(", ")}（入力すると置き換えます）` : "1 行に 1 つ、名前: 値"}
+        >
+          <textarea class="textarea short" aria-label="追加ヘッダー" value={headers()} onInput={(e) => setHeaders(e.currentTarget.value)} />
+          <Show when={provider.header_names.length > 0}>
+            <label class="check">
+              <input type="checkbox" checked={dropHeaders()} onChange={(e) => setDropHeaders(e.currentTarget.checked)} />
+              保存済みのヘッダーを消す
+            </label>
+          </Show>
+        </Field>
+      </Show>
       <TaskNote task={task} />
       <div class="actions">
         <button class="btn ghost muted" onClick={() => props.onCancel()}>

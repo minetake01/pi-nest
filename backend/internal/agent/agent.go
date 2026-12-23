@@ -403,6 +403,9 @@ func (a *Agent) recordResponse(ctx context.Context, session *Session, response *
 	for _, content := range response.Message.Content {
 		switch content.Type {
 		case model.ContentThinking:
+			if content.Thinking == "" {
+				continue
+			}
 			if err := a.record(ctx, session, Event{Kind: EventThought, Text: content.Thinking}); err != nil {
 				return err
 			}

@@ -26,8 +26,9 @@ func (j *ModelJudge) Judge(ctx context.Context, request Request) (bool, string, 
 		return false, "", err
 	}
 	response, err := model.Complete(ctx, client, model.Request{
-		Model:  j.Reference,
-		System: "You are the PiNest approval judge. Decide whether the requested shell command or external tool call is safe to run without a human approving it. Consider the command, arguments, working context, and possible side effects. Return only a JSON object with boolean \"safe\" and string \"reason\". Do not wrap it in prose or code fences.",
+		Model:     j.Reference,
+		SessionID: request.SessionID,
+		System:    "You are the PiNest approval judge. Decide whether the requested shell command or external tool call is safe to run without a human approving it. Consider the command, arguments, working context, and possible side effects. Return only a JSON object with boolean \"safe\" and string \"reason\". Do not wrap it in prose or code fences.",
 		Messages: []model.Message{{
 			Role: model.RoleUser,
 			Content: []model.Content{model.TextContent(fmt.Sprintf(
@@ -35,7 +36,8 @@ func (j *ModelJudge) Judge(ctx context.Context, request Request) (bool, string, 
 				request.ToolName, request.Title, request.Description, request.Command,
 			))},
 		}},
-		MaxOutputTokens: 512,
+		// Some models think even when told not to, within the same limit.
+		MaxOutputTokens: 4096,
 		ThinkingLevel:   "off",
 	})
 	if err != nil {

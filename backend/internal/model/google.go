@@ -14,7 +14,6 @@ type GoogleConfig struct {
 	APIKey     string
 	BaseURL    string
 	HTTPClient *http.Client
-	Headers    http.Header
 }
 
 type Google struct {
@@ -32,9 +31,6 @@ func NewGoogle(ctx context.Context, config GoogleConfig) (*Google, error) {
 	}
 	if config.BaseURL != "" {
 		clientConfig.HTTPOptions.BaseURL = config.BaseURL
-	}
-	if config.Headers != nil {
-		clientConfig.HTTPOptions.Headers = config.Headers
 	}
 	client, err := genai.NewClient(ctx, clientConfig)
 	if err != nil {
@@ -181,6 +177,9 @@ func googleContent(message Message) (*genai.Content, error) {
 					parts = append(parts, &genai.Part{Text: content.Text})
 				}
 			case ContentThinking:
+				if content.Thinking == "" && len(content.ThoughtSignature) == 0 {
+					continue
+				}
 				parts = append(parts, &genai.Part{
 					Text:             content.Thinking,
 					Thought:          true,

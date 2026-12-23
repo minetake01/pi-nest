@@ -77,6 +77,7 @@ func (s *Session) contextTokens(request model.Request) int {
 func (a *Agent) request(session *Session) (model.Request, *model.Capabilities, error) {
 	request := model.Request{
 		Model:         session.Model,
+		SessionID:     session.SessionID,
 		Messages:      contextMessages(session),
 		Tools:         a.options.Tools.Definitions(),
 		ThinkingLevel: session.ThinkingLevel,

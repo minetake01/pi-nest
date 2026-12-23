@@ -93,10 +93,10 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	}
 	rt.models = openModels(t, stateDir, &model.Settings{
 		Providers: map[string]model.ProviderCredential{
-			"openai": {APIKey: "sk-test", BaseURL: modelServer.URL + "/v1"},
+			"openai-compatible": {APIKey: "sk-test", BaseURL: modelServer.URL + "/v1"},
 		},
 		ManualModels: []model.ManualModel{{
-			Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test", Name: "GPT Test",
+			Backend: model.BackendDirect, Provider: model.ProviderOpenAICompatible, Model: "gpt-test", Name: "GPT Test",
 			Capabilities: model.Capabilities{Tools: true, Thinking: true, ContextWindow: 128000},
 		}},
 	})
@@ -108,12 +108,12 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	rt.projects = project.NewResolver(rt.client, filepath.Join(stateDir, "projects.json"))
 	rt.nodeCfg = nodeSettings{ThinkingLevel: "medium"}
 
-	defaults, err := rt.handleRequest(context.Background(), "agent.node_set_defaults", json.RawMessage(`{"model":"direct:openai/gpt-test","thinking_level":"high"}`))
+	defaults, err := rt.handleRequest(context.Background(), "agent.node_set_defaults", json.RawMessage(`{"model":"direct:openai-compatible/gpt-test","thinking_level":"high"}`))
 	if err != nil {
 		t.Fatalf("set defaults: %v", err)
 	}
 	defaultsMap, _ := defaults.(map[string]any)
-	if defaultsMap["provider"] != "direct:openai" || defaultsMap["model"] != "gpt-test" || defaultsMap["thinking_level"] != "high" {
+	if defaultsMap["provider"] != "direct:openai-compatible" || defaultsMap["model"] != "gpt-test" || defaultsMap["thinking_level"] != "high" {
 		t.Fatalf("defaults = %+v", defaultsMap)
 	}
 

@@ -1,0 +1,81 @@
+package model
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+type refusingTransport struct{ seen *http.Request }
+
+func (r *refusingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	r.seen = request
+	return &http.Response{
+		StatusCode: http.StatusBadRequest, Request: request,
+		Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body:   io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"Refused","message":"the exact reason"}}`)),
+	}, nil
+}
+
+func callWith(t *testing.T, provider string, credential ProviderCredential, sessionID string) (*http.Request, error) {
+	t.Helper()
+	transport := &refusingTransport{}
+	factory := NewFactory(FactoryConfig{
+		Settings:   &Settings{Providers: map[string]ProviderCredential{provider: credential}},
+		HTTPClient: &http.Client{Transport: transport},
+	})
+	reference := Reference{Backend: BackendDirect, Provider: provider, Model: "m"}
+	client, err := factory.Client(context.Background(), reference)
+	if err != nil {
+		return nil, err
+	}
+	_, err = Complete(context.Background(), client, Request{
+		Model: reference, SessionID: sessionID,
+		Messages: []Message{{Role: RoleUser, Content: []Content{TextContent("hi")}}},
+	})
+	return transport.seen, err
+}
+
+func TestOpenCodeGoIsToldTheSessionOfEveryCall(t *testing.T) {
+	seen, _ := callWith(t, ProviderOpenCodeGo, ProviderCredential{APIKey: "k"}, "session-1")
+	if seen == nil || seen.Header.Get("x-opencode-session") != "session-1" || seen.Header.Get("User-Agent") != "pi-nest" {
+		t.Fatalf("request = %+v", seen)
+	}
+	if seen, err := callWith(t, ProviderOpenCodeGo, ProviderCredential{APIKey: "k"}, ""); err == nil || seen != nil {
+		t.Fatalf("a call without a session was sent: %v", err)
+	}
+	if seen, _ := callWith(t, ProviderOpenAI, ProviderCredential{APIKey: "k"}, "session-1"); seen.Header.Get("x-opencode-session") != "" {
+		t.Fatal("the session was sent to another provider")
+	}
+}
+
+func TestARefusedCallSaysWhy(t *testing.T) {
+	for _, provider := range []string{ProviderOpenAI, ProviderAnthropic} {
+		if _, err := callWith(t, provider, ProviderCredential{APIKey: "k"}, "s"); err == nil || !strings.Contains(err.Error(), "the exact reason") {
+			t.Fatalf("%s error = %v", provider, err)
+		}
+	}
+}
+
+func TestAnthropicCompatibleCallsTheGivenEndpointWithOnlyItsOwnCredential(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "key-of-this-machine")
+	seen, _ := callWith(t, ProviderAnthropicCompatible, ProviderCredential{BaseURL: "http://example.test/anthropic", Headers: map[string]string{"X-Team": "a"}}, "s")
+	if seen == nil || seen.URL.String() != "http://example.test/anthropic/v1/messages" || seen.Header.Get("X-Team") != "a" {
+		t.Fatalf("request = %+v", seen)
+	}
+	if seen.Header.Get("Authorization") != "" || seen.Header.Get("X-Api-Key") != "" {
+		t.Fatal("a credential of the environment was sent")
+	}
+	seen, _ = callWith(t, ProviderAnthropicCompatible, ProviderCredential{APIKey: "own", BaseURL: "http://example.test"}, "s")
+	if seen.Header.Get("Authorization") != "Bearer own" {
+		t.Fatalf("authorization = %q", seen.Header.Get("Authorization"))
+	}
+}
+
+func TestAKeyStoredForAnotherAddressIsNotSentToTheProvider(t *testing.T) {
+	if seen, err := callWith(t, ProviderOpenAI, ProviderCredential{APIKey: "k", BaseURL: "https://proxy.example.test"}, "s"); err == nil || seen != nil {
+		t.Fatalf("the call was sent: %v", err)
+	}
+}

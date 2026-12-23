@@ -51,11 +51,13 @@ type ToolResult struct {
 // and tool results in the same vocabulary lets the node snapshot exactly what
 // the model saw without depending on a provider's wire format.
 type Content struct {
-	Type             ContentType `json:"type"`
-	Text             string      `json:"text,omitempty"`
-	Image            *Image      `json:"image,omitempty"`
-	Thinking         string      `json:"thinking,omitempty"`
-	Signature        string      `json:"signature,omitempty"`
+	Type      ContentType `json:"type"`
+	Text      string      `json:"text,omitempty"`
+	Image     *Image      `json:"image,omitempty"`
+	Thinking  string      `json:"thinking,omitempty"`
+	Signature string      `json:"signature,omitempty"`
+	// Redacted is thinking that only the provider can read.
+	Redacted         string      `json:"redacted,omitempty"`
 	ThoughtSignature []byte      `json:"thought_signature,omitempty"`
 	ToolCall         *ToolCall   `json:"tool_call,omitempty"`
 	ToolResult       *ToolResult `json:"tool_result,omitempty"`
@@ -95,7 +97,9 @@ const (
 )
 
 type Request struct {
-	Model           Reference
+	Model Reference
+	// SessionID is the conversation the call belongs to.
+	SessionID       string
 	System          string
 	Messages        []Message
 	Tools           []ToolDefinition

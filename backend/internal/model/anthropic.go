@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -26,16 +27,18 @@ type Anthropic struct {
 }
 
 func NewAnthropic(config AnthropicConfig) (*Anthropic, error) {
-	if strings.TrimSpace(config.APIKey) == "" {
-		return nil, fmt.Errorf("Anthropic API key is required")
-	}
 	baseURL := strings.TrimSpace(config.BaseURL)
 	if baseURL == "" {
-		baseURL = "https://api.anthropic.com"
+		return nil, fmt.Errorf("Anthropic base URL is required")
 	}
 	options := []option.RequestOption{
-		option.WithAPIKey(config.APIKey),
+		// Without this, a call without a key would send whatever Anthropic
+		// credential this machine has to somebody else's endpoint.
+		option.WithoutEnvironmentDefaults(),
 		option.WithBaseURL(strings.TrimRight(baseURL, "/")),
+	}
+	if config.APIKey != "" {
+		options = append(options, option.WithAPIKey(config.APIKey))
 	}
 	if config.HTTPClient != nil {
 		options = append(options, option.WithHTTPClient(config.HTTPClient))
@@ -55,6 +58,14 @@ func (c *Anthropic) Stream(ctx context.Context, request Request) (<-chan StreamE
 		return nil, err
 	}
 	stream := c.client.Messages.NewStreaming(ctx, params)
+	if params.Thinking.OfAdaptive != nil && boundToAnotherConversation(stream.Err()) {
+		// Asked for only after a refusal: other models and compatible endpoints
+		// do not know the setting.
+		stream = c.client.Messages.NewStreaming(ctx, params,
+			option.WithHeaderAdd("anthropic-beta", "thinking-binding-controls-2026-08-01"),
+			option.WithJSONSet("thinking.block_binding.prefix_mismatch_behavior", "drop_block"),
+		)
+	}
 	events := make(chan StreamEvent, 32)
 	go func() {
 		defer close(events)
@@ -62,6 +73,15 @@ func (c *Anthropic) Stream(ctx context.Context, request Request) (<-chan StreamE
 		collectAnthropicStream(stream, request.Model, events)
 	}()
 	return events, nil
+}
+
+// boundToAnotherConversation recognizes the refusal of earlier thinking. The
+// newer models tie it to the system prompt and the tools it was made under, and
+// here both follow the instruction files and skills as they are now.
+func boundToAnotherConversation(err error) bool {
+	var refused *anthropic.Error
+	return errors.As(err, &refused) && refused.StatusCode == http.StatusBadRequest &&
+		strings.Contains(refused.Error(), "bound to a different conversation")
 }
 
 func anthropicParams(request Request) (anthropic.MessageNewParams, error) {
@@ -108,21 +128,7 @@ func anthropicParams(request Request) (anthropic.MessageNewParams, error) {
 		System:    system,
 		Tools:     tools,
 	}
-	if request.ThinkingLevel != "" && request.ThinkingLevel != "off" {
-		budget := anthropicThinkingBudget(request.ThinkingLevel)
-		if request.MaxOutputTokens > 0 {
-			// The limit was asked for, so thinking has to fit into half of it.
-			budget = min(budget, maxTokens/2)
-		} else if maxTokens <= budget {
-			params.MaxTokens = budget + 1024
-		}
-		// Anthropic accepts no thinking budget below 1024 tokens.
-		if budget >= 1024 {
-			params.Thinking = anthropic.ThinkingConfigParamUnion{
-				OfEnabled: &anthropic.ThinkingConfigEnabledParam{BudgetTokens: budget},
-			}
-		}
-	}
+	applyAnthropicThinking(&params, request)
 	return params, nil
 }
 
@@ -228,6 +234,10 @@ func anthropicAssistantBlocks(content []Content) ([]anthropic.ContentBlockParamU
 				})
 			}
 		case ContentThinking:
+			if part.Redacted != "" {
+				blocks = append(blocks, anthropic.NewRedactedThinkingBlock(part.Redacted))
+				continue
+			}
 			if part.Signature == "" {
 				continue
 			}
@@ -346,25 +356,6 @@ func anthropicTool(tool ToolDefinition) (anthropic.ToolUnionParam, error) {
 	return anthropic.ToolUnionParam{OfTool: param}, nil
 }
 
-func anthropicThinkingBudget(level string) int64 {
-	switch level {
-	case "minimal":
-		return 1024
-	case "low":
-		return 2048
-	case "medium":
-		return 4096
-	case "high":
-		return 8192
-	case "xhigh":
-		return 16384
-	case "max":
-		return 32768
-	default:
-		return 4096
-	}
-}
-
 type anthropicBlock struct {
 	index     int
 	kind      string
@@ -373,6 +364,7 @@ type anthropicBlock struct {
 	text      strings.Builder
 	thinking  strings.Builder
 	signature strings.Builder
+	redacted  string
 	arguments strings.Builder
 }
 
@@ -405,6 +397,8 @@ func collectAnthropicStream(
 				kind:  event.ContentBlock.Type,
 				id:    event.ContentBlock.ID,
 				name:  event.ContentBlock.Name,
+
+				redacted: event.ContentBlock.Data,
 			}
 			if event.ContentBlock.Thinking != "" {
 				block.thinking.WriteString(event.ContentBlock.Thinking)
@@ -499,13 +493,16 @@ func collectAnthropicStream(
 				message.Content = append(message.Content, Content{Type: ContentText, Text: block.text.String()})
 			}
 		case "thinking":
-			if block.thinking.Len() > 0 {
+			// A block without text still holds the reasoning in its signature.
+			if block.thinking.Len() > 0 || block.signature.Len() > 0 {
 				message.Content = append(message.Content, Content{
 					Type:      ContentThinking,
 					Thinking:  block.thinking.String(),
 					Signature: block.signature.String(),
 				})
 			}
+		case "redacted_thinking":
+			message.Content = append(message.Content, Content{Type: ContentThinking, Redacted: block.redacted})
 		case "tool_use":
 			arguments := json.RawMessage(block.arguments.String())
 			if len(arguments) == 0 {

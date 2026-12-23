@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -19,6 +20,9 @@ type OpenAICompatibleConfig struct {
 	APIKey     string
 	HTTPClient *http.Client
 	Headers    map[string]string
+	// SessionHeader names the header in which the provider demands the
+	// conversation of every call. Empty means that it demands none.
+	SessionHeader string
 }
 
 // OpenAICompatible is the single adapter for providers that expose the OpenAI
@@ -26,7 +30,8 @@ type OpenAICompatibleConfig struct {
 // endpoints, and the subscription sidecar; the backend in the model reference
 // decides which credentials and base URL were selected.
 type OpenAICompatible struct {
-	client openai.Client
+	client        openai.Client
+	sessionHeader string
 }
 
 func NewOpenAICompatible(config OpenAICompatibleConfig) (*OpenAICompatible, error) {
@@ -47,7 +52,7 @@ func NewOpenAICompatible(config OpenAICompatibleConfig) (*OpenAICompatible, erro
 	for key, value := range config.Headers {
 		options = append(options, option.WithHeader(key, value))
 	}
-	return &OpenAICompatible{client: openai.NewClient(options...)}, nil
+	return &OpenAICompatible{client: openai.NewClient(options...), sessionHeader: config.SessionHeader}, nil
 }
 
 func (c *OpenAICompatible) Stream(ctx context.Context, request Request) (<-chan StreamEvent, error) {
@@ -59,7 +64,15 @@ func (c *OpenAICompatible) Stream(ctx context.Context, request Request) (<-chan 
 		return nil, err
 	}
 
-	stream := c.client.Chat.Completions.NewStreaming(ctx, params)
+	options := []option.RequestOption{}
+	if c.sessionHeader != "" {
+		if request.SessionID == "" {
+			return nil, fmt.Errorf("model %s needs the session id of the call", request.Model)
+		}
+		options = append(options, option.WithHeader(c.sessionHeader, request.SessionID))
+	}
+
+	stream := c.client.Chat.Completions.NewStreaming(ctx, params, options...)
 	events := make(chan StreamEvent, 32)
 	go func() {
 		defer close(events)
@@ -359,7 +372,7 @@ func collectOpenAIStream(
 		}
 	}
 	if err := stream.Err(); err != nil {
-		events <- StreamEvent{Type: EventError, Err: err}
+		events <- StreamEvent{Type: EventError, Err: withProviderReason(err)}
 		return
 	}
 
@@ -390,6 +403,16 @@ func collectOpenAIStream(
 		StopReason: stopReasonFromOpenAI(finishReason),
 	}
 	events <- StreamEvent{Type: EventDone, Response: &response}
+}
+
+// withProviderReason adds what the provider answered: the SDK prints only the
+// HTTP status.
+func withProviderReason(err error) error {
+	var refused *openai.Error
+	if errors.As(err, &refused) && refused.Message != "" {
+		return fmt.Errorf("%w: %s", err, refused.Message)
+	}
+	return err
 }
 
 func usageFromOpenAI(usage openai.CompletionUsage) Usage {

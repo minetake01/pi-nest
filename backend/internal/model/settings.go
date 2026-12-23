@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 )
 
+// ProviderCredential has a base URL and headers only for a custom endpoint.
 type ProviderCredential struct {
 	APIKey  string            `json:"api_key,omitempty"`
 	BaseURL string            `json:"base_url,omitempty"`
@@ -15,9 +16,12 @@ type ProviderCredential struct {
 }
 
 // Configured reports whether the node can call the provider with this
-// credential. Only a custom endpoint may run without a key.
+// credential. A custom endpoint needs its address and may run without a key.
 func (c ProviderCredential) Configured(provider string) bool {
-	return c.APIKey != "" || (provider == ProviderOpenAICompatible && c.BaseURL != "")
+	if CustomEndpoint(provider) {
+		return c.BaseURL != ""
+	}
+	return c.APIKey != ""
 }
 
 type ManualModel struct {

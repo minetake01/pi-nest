@@ -18,13 +18,13 @@ func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 		}
 		return ""
 	}
-	initial := `{"providers":{"openai":{"base_url":"https://example.test/v1"}},"manual_models":[{"backend":"direct","provider":"openai","model":"m","name":"M","capabilities":{"tools":true}}]}`
+	initial := `{"providers":{"openai-compatible":{"base_url":"https://example.test/v1"}},"manual_models":[{"backend":"direct","provider":"openai-compatible","model":"m","name":"M","capabilities":{"tools":true}}]}`
 	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := Run([]string{"set", "direct:openai"}, env, strings.NewReader("sk-secret\n"), &stdout, &stderr)
+	code := Run([]string{"set", "direct:openai-compatible"}, env, strings.NewReader("sk-secret\n"), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("set code=%d stderr=%s", code, stderr.String())
 	}
@@ -32,11 +32,11 @@ func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.Providers["openai"].APIKey != "sk-secret" {
+	if settings.Providers["openai-compatible"].APIKey != "sk-secret" {
 		t.Fatalf("providers = %+v", settings.Providers)
 	}
-	if settings.Providers["openai"].BaseURL != "https://example.test/v1" {
-		t.Fatalf("base_url was lost: %+v", settings.Providers["openai"])
+	if settings.Providers["openai-compatible"].BaseURL != "https://example.test/v1" {
+		t.Fatalf("base_url was lost: %+v", settings.Providers["openai-compatible"])
 	}
 	if len(settings.ManualModels) != 1 {
 		t.Fatalf("manual models were lost: %+v", settings.ManualModels)
@@ -46,19 +46,19 @@ func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 	if code := Run([]string{"list"}, env, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("list code=%d stderr=%s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "openai") || !strings.Contains(stdout.String(), "configured") {
+	if !strings.Contains(stdout.String(), "openai-compatible") || !strings.Contains(stdout.String(), "configured") {
 		t.Fatalf("list output = %q", stdout.String())
 	}
 
 	stdout.Reset()
-	if code := Run([]string{"remove", "openai"}, env, nil, &stdout, &stderr); code != 0 {
+	if code := Run([]string{"remove", "openai-compatible"}, env, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("remove code=%d stderr=%s", code, stderr.String())
 	}
 	settings, _ = model.LoadSettings(path)
-	if settings.Providers["openai"].APIKey != "" {
+	if settings.Providers["openai-compatible"].APIKey != "" {
 		t.Fatalf("credential was not removed: %+v", settings.Providers)
 	}
-	if _, exists := settings.Providers["openai"]; !exists {
+	if _, exists := settings.Providers["openai-compatible"]; !exists {
 		t.Fatal("provider entry with base_url should remain after removing the key")
 	}
 }

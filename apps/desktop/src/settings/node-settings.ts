@@ -6,6 +6,8 @@ export type Provider = {
   name: string;
   configured: boolean;
   has_api_key: boolean;
+  /** The provider also takes a base URL and headers; every other one takes only a key. */
+  custom_endpoint: boolean;
   base_url: string;
   header_names: string[];
 };

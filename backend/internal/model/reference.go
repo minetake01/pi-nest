@@ -20,7 +20,15 @@ const (
 	ProviderOpenAICompatible = "openai-compatible"
 	ProviderOpenCodeGo       = "opencode-go"
 	ProviderFireworks        = "fireworks"
+
+	ProviderAnthropicCompatible = "anthropic-compatible"
 )
+
+// CustomEndpoint reports whether a person says where the provider is. Every
+// other provider has one known address and takes only an API key.
+func CustomEndpoint(provider string) bool {
+	return provider == ProviderOpenAICompatible || provider == ProviderAnthropicCompatible
+}
 
 // Reference is the node's provider-independent model identity:
 // backend + provider + model. The backend decides whether the node talks to

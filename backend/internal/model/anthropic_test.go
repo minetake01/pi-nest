@@ -33,7 +33,7 @@ func TestAnthropicSerializesRequestAndStreamsResponse(t *testing.T) {
 			serverErrors <- err
 			return
 		}
-		if payload["model"] != "claude-test" {
+		if payload["model"] != "claude-haiku-4-5" {
 			serverErrors <- fmt.Errorf("model = %v", payload["model"])
 		}
 		if payload["max_tokens"] != float64(8192) {
@@ -93,7 +93,7 @@ func TestAnthropicSerializesRequestAndStreamsResponse(t *testing.T) {
 			name string
 			body string
 		}{
-			{"message_start", `{"type":"message_start","message":{"id":"msg-test","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1,"cache_creation_input_tokens":2,"cache_read_input_tokens":3}}}`},
+			{"message_start", `{"type":"message_start","message":{"id":"msg-test","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1,"cache_creation_input_tokens":2,"cache_read_input_tokens":3}}}`},
 			{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`},
 			{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"think"}}`},
 			{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`},
@@ -126,7 +126,7 @@ func TestAnthropicSerializesRequestAndStreamsResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAnthropic: %v", err)
 	}
-	reference := Reference{Backend: BackendDirect, Provider: ProviderAnthropic, Model: "claude-test"}
+	reference := Reference{Backend: BackendDirect, Provider: ProviderAnthropic, Model: "claude-haiku-4-5"}
 	response, err := Complete(context.Background(), client, Request{
 		Model:         reference,
 		System:        "system prompt",

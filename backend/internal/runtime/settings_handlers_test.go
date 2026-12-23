@@ -45,9 +45,9 @@ func mustRequest(t *testing.T, rt *Runtime, method, params string) string {
 func TestStoredCredentialsAreNeverReturnedAndSurviveAnEditThatOmitsThem(t *testing.T) {
 	rt := settingsRuntime(t, t.TempDir())
 	view := mustRequest(t, rt, "agent.node_set_provider",
-		`{"provider":"openai","api_key":"sk-secret","headers":{"X-Team":"team-secret"}}`)
+		`{"provider":"openai-compatible","api_key":"sk-secret","base_url":"https://old.example.test/v1","headers":{"X-Team":"team-secret"}}`)
 	view += mustRequest(t, rt, "agent.node_set_provider",
-		`{"provider":"openai","base_url":"https://proxy.example.test/v1"}`)
+		`{"provider":"openai-compatible","base_url":"https://proxy.example.test/v1"}`)
 	view += mustRequest(t, rt, "agent.node_settings", `{}`)
 	if strings.Contains(view, "secret") {
 		t.Fatalf("settings leak a credential: %s", view)
@@ -56,11 +56,26 @@ func TestStoredCredentialsAreNeverReturnedAndSurviveAnEditThatOmitsThem(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	credential := saved.Providers["openai"]
+	credential := saved.Providers["openai-compatible"]
 	if credential.APIKey != "sk-secret" || credential.Headers["X-Team"] != "team-secret" ||
 		credential.BaseURL != "https://proxy.example.test/v1" {
 		t.Fatalf("credential = %+v", credential)
 	}
+}
+
+func TestOnlyACustomEndpointTakesMoreThanAnAPIKey(t *testing.T) {
+	rt := settingsRuntime(t, t.TempDir())
+	for _, params := range []string{
+		`{"provider":"opencode-go","api_key":"k","base_url":"https://proxy.example.test/v1"}`,
+		`{"provider":"anthropic","api_key":"k","headers":{"X-Team":"a"}}`,
+		`{"provider":"anthropic-compatible","api_key":"k"}`,
+	} {
+		if _, err := request(t, rt, "agent.node_set_provider", params); err == nil {
+			t.Fatalf("accepted %s", params)
+		}
+	}
+	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"opencode-go","api_key":"k"}`)
+	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"anthropic-compatible","base_url":"http://127.0.0.1:1"}`)
 }
 
 func TestAChangedProviderAppliesWithoutARestart(t *testing.T) {

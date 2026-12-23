@@ -77,9 +77,9 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.models = openModels(t, stateDir, &model.Settings{
-		Providers: map[string]model.ProviderCredential{"openai": {APIKey: "sk-test", BaseURL: modelServer.URL + "/v1"}},
+		Providers: map[string]model.ProviderCredential{"openai-compatible": {APIKey: "sk-test", BaseURL: modelServer.URL + "/v1"}},
 		ManualModels: []model.ManualModel{{
-			Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test", Name: "GPT Test",
+			Backend: model.BackendDirect, Provider: model.ProviderOpenAICompatible, Model: "gpt-test", Name: "GPT Test",
 			Capabilities: model.Capabilities{Tools: true},
 		}},
 	})
@@ -87,7 +87,7 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 	rt.projects = project.NewResolver(rt.client, filepath.Join(stateDir, "projects.json"))
 	rt.nodeCfg = nodeSettings{ThinkingLevel: "medium"}
 
-	created, err := rt.handleRequest(context.Background(), "agent.session_create", json.RawMessage(`{"model":"direct:openai/gpt-test"}`))
+	created, err := rt.handleRequest(context.Background(), "agent.session_create", json.RawMessage(`{"model":"direct:openai-compatible/gpt-test"}`))
 	if err != nil {
 		t.Fatalf("session_create: %v", err)
 	}
