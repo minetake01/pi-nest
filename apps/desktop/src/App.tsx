@@ -191,13 +191,19 @@ export default function App() {
       ? "プロジェクトなし"
       : (projects().find((project) => project.project_id === projectId)?.name ?? projectId);
 
+  /** Reads overlap, and an older answer that comes late must not undo a newer one. */
+  let lastRead = 0;
+  let shownRead = 0;
   async function refreshLists() {
+    const read = ++lastRead;
     const [nodeResult, sessionResult, projectResult, permissionResult] = await Promise.all([
       rpc<{ nodes: NodeSummary[] }>("nodes.list"),
       rpc<{ sessions: SessionSummary[] }>("sessions.list", { limit: 1000 }),
       httpGet<{ projects: ProjectSummary[] }>("/api/projects"),
       rpc<{ permissions: PermissionRequest[] }>("permissions.list"),
     ]);
+    if (read < shownRead) return;
+    shownRead = read;
     setNodes(nodeResult.nodes);
     setSessions(sessionResult.sessions);
     setProjects(projectResult.projects);
