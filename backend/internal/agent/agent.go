@@ -111,8 +111,7 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 	}
 	session.Status = "active"
 	session.UpdatedAt = time.Now().UTC()
-	session.Messages = append(session.Messages, input)
-	if err := a.record(ctx, session, userMessageEvent(input)); err != nil {
+	if err := a.addUserMessage(ctx, session, input); err != nil {
 		a.finishSession(session)
 		return "", err
 	}
@@ -148,8 +147,7 @@ func (a *Agent) AppendUserMessage(ctx context.Context, session *Session, input m
 	if input.Role != model.RoleUser {
 		return fmt.Errorf("turn input must be a user message, got %q", input.Role)
 	}
-	session.Messages = append(session.Messages, input)
-	if err := a.record(ctx, session, userMessageEvent(input)); err != nil {
+	if err := a.addUserMessage(ctx, session, input); err != nil {
 		return err
 	}
 	return a.options.Sessions.Save(session)
@@ -167,8 +165,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 				if steered.Role == "" {
 					steered.Role = model.RoleUser
 				}
-				session.Messages = append(session.Messages, steered)
-				if err := a.record(ctx, session, userMessageEvent(steered)); err != nil {
+				if err := a.addUserMessage(ctx, session, steered); err != nil {
 					return "", err
 				}
 			}
@@ -273,12 +270,18 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 					}),
 				},
 			})
+			for index := range result.Images {
+				if err := a.storeImage(&result.Images[index]); err != nil {
+					return "", err
+				}
+			}
 			if err := a.record(ctx, session, Event{
 				Kind:       EventToolResult,
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
 				ToolStatus: status,
 				Text:       result.Text,
+				Images:     result.Images,
 			}); err != nil {
 				return "", err
 			}
@@ -300,7 +303,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 // call makes one model call and records what it was given and answered. A
 // summary is not streamed: it is not part of the answer.
 func (a *Agent) call(ctx context.Context, session *Session, request model.Request, live bool) (*model.Response, error) {
-	if err := a.recordSnapshot(session, "request", request); err != nil {
+	if err := a.recordSnapshot(session, "request", withStoredImages(request)); err != nil {
 		return nil, err
 	}
 	client, err := a.options.ClientFor(ctx, session.Model)
@@ -416,7 +419,14 @@ func (a *Agent) recordResponse(ctx context.Context, session *Session, response *
 		}
 	}
 	if len(textParts) > 0 {
-		if err := a.record(ctx, session, Event{Kind: EventAssistantMessage, Text: joinTextContent(textParts)}); err != nil {
+		text := joinTextContent(textParts)
+		images := shownImages(text, session.Cwd)
+		for index := range images {
+			if err := a.storeImage(&images[index]); err != nil {
+				return err
+			}
+		}
+		if err := a.record(ctx, session, Event{Kind: EventAssistantMessage, Text: text, Images: images}); err != nil {
 			return err
 		}
 	}
@@ -480,14 +490,18 @@ func toolCalls(message model.Message) []model.ToolCall {
 	return calls
 }
 
-func userMessageEvent(message model.Message) Event {
+func (a *Agent) addUserMessage(ctx context.Context, session *Session, message model.Message) error {
 	event := Event{Kind: EventUserMessage, Text: joinText(message.Content)}
 	for _, part := range message.Content {
 		if part.Type == model.ContentImage && part.Image != nil {
+			if err := a.storeImage(part.Image); err != nil {
+				return err
+			}
 			event.Images = append(event.Images, *part.Image)
 		}
 	}
-	return event
+	session.Messages = append(session.Messages, message)
+	return a.record(ctx, session, event)
 }
 
 func joinText(content []model.Content) string {

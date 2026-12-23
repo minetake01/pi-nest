@@ -20,7 +20,7 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 		payload := hubclient.UserMessagePayload{Text: event.Text}
 		for _, image := range event.Images {
 			payload.Attachments = append(payload.Attachments, hubclient.PromptAttachment{
-				Name: image.Name, MIMEType: image.MIMEType, Kind: "image", Size: len(image.Data),
+				Name: image.Name, MIMEType: image.MIMEType, Kind: "image", Size: len(image.Data), SHA256: image.SHA256,
 			})
 		}
 		_, err := recorder.Append(ctx, hubclient.ActorUser, "user_message", payload)
@@ -29,7 +29,7 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 		_, err := recorder.Append(ctx, hubclient.ActorAgent, "thought", hubclient.ThoughtPayload{Text: event.Text})
 		return err
 	case agent.EventAssistantMessage:
-		_, err := recorder.Append(ctx, hubclient.ActorAgent, "assistant_message", hubclient.AssistantMessagePayload{Text: event.Text})
+		_, err := recorder.Append(ctx, hubclient.ActorAgent, "assistant_message", hubclient.AssistantMessagePayload{Text: event.Text, Images: imagesOf(event)})
 		return err
 	case agent.EventToolCall:
 		_, err := recorder.Append(ctx, hubclient.ActorAgent, "tool_call", hubclient.ToolCallPayload{
@@ -46,6 +46,7 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 			Name:       event.ToolName,
 			Status:     event.ToolStatus,
 			Text:       event.Text,
+			Images:     imagesOf(event),
 		})
 		return err
 	case agent.EventPermission:
@@ -85,6 +86,14 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 		return err
 	}
 	return nil
+}
+
+func imagesOf(event agent.Event) []hubclient.Image {
+	images := make([]hubclient.Image, 0, len(event.Images))
+	for _, image := range event.Images {
+		images = append(images, hubclient.Image{Name: image.Name, MIMEType: image.MIMEType, Size: len(image.Data), SHA256: image.SHA256})
+	}
+	return images
 }
 
 func (s *hubSink) Stream(_ context.Context, session *agent.Session, notification agent.StreamNotification) error {

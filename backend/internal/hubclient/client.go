@@ -86,10 +86,10 @@ func (c *Client) PutBlob(ctx context.Context, key string, data []byte, contentTy
 	}, nil
 }
 
-// PutSnapshot uploads a content-addressed context snapshot. The Hub creates a
+// PutSnapshot uploads a content-addressed part of a session's history. The Hub creates a
 // digest only once and accepts a repeated upload of the same bytes.
 func (c *Client) PutSnapshot(ctx context.Context, digest string, data []byte) error {
-	response, err := c.send(ctx, http.MethodPut, "/api/snapshots/"+url.PathEscape(digest), data, "application/json")
+	response, err := c.send(ctx, http.MethodPut, "/api/snapshots/"+url.PathEscape(digest), data, "application/octet-stream")
 	if err != nil {
 		return err
 	}

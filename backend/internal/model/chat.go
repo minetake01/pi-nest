@@ -30,6 +30,8 @@ type Image struct {
 	MIMEType string `json:"mime_type"`
 	Data     []byte `json:"data,omitempty"`
 	URL      string `json:"url,omitempty"`
+	// SHA256 names the bytes in the write-once store.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type ToolCall struct {

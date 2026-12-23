@@ -40,13 +40,22 @@ type UserMessagePayload struct {
 	Attachments []PromptAttachment `json:"attachments,omitempty"`
 }
 
-// PromptAttachment says what was attached; the bytes stay in the context
-// snapshot of the request that carried them.
+// PromptAttachment says what was attached; the bytes are in the snapshot store.
 type PromptAttachment struct {
 	Name     string `json:"name"`
 	MIMEType string `json:"mime_type"`
 	Kind     string `json:"kind"`
 	Size     int    `json:"size"`
+	SHA256   string `json:"sha256"`
+}
+
+// Image is a picture a tool returned or an answer shows; the bytes are in the
+// snapshot store. In an answer, Name is the address its Markdown gives.
+type Image struct {
+	Name     string `json:"name,omitempty"`
+	MIMEType string `json:"mime_type"`
+	Size     int    `json:"size"`
+	SHA256   string `json:"sha256"`
 }
 
 type ThoughtPayload struct {
@@ -54,8 +63,9 @@ type ThoughtPayload struct {
 }
 
 type AssistantMessagePayload struct {
-	Text string      `json:"text"`
-	Blob *BlobDigest `json:"blob,omitempty"`
+	Text   string      `json:"text"`
+	Images []Image     `json:"images,omitempty"`
+	Blob   *BlobDigest `json:"blob,omitempty"`
 }
 
 type ToolCallPayload struct {
@@ -72,6 +82,7 @@ type ToolResultPayload struct {
 	Name       string      `json:"name,omitempty"`
 	Status     string      `json:"status"`
 	Text       string      `json:"text"`
+	Images     []Image     `json:"images,omitempty"`
 	Blob       *BlobDigest `json:"blob,omitempty"`
 }
 

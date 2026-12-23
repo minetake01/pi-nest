@@ -30,6 +30,10 @@ settings dialog holds what outlives a session.
   use the system's own picker.
 - `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — the parts of a
   session.
+- `src/Markdown.tsx` — an agent's answer. It shows no HTML; web links open in the
+  system browser. An image is shown only from the session's history, never from
+  the web.
+- `src/Thumbnail.tsx` — an image that was attached or that a tool returned.
 - `src/settings/` — one file per settings page.
 
 The local node is the one installed beside the app, or, in a development build,

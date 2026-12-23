@@ -24,7 +24,7 @@ func (ReadTool) Name() string { return "read" }
 func (ReadTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "read",
-		Description: "Read a file from the current working directory or an absolute path.",
+		Description: "Read a text file or look at an image (PNG, JPEG, GIF, WebP) from the current working directory or an absolute path.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -63,6 +63,18 @@ func (ReadTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return Result{Text: fmt.Sprintf("Could not read file: %s. %v", args.Path, err), IsError: true}, nil
+	}
+	if mimeType := imageType(content); mimeType != "" {
+		image, note, err := imageForModel(content, mimeType)
+		if err != nil {
+			return Result{Text: fmt.Sprintf("Could not read image: %s. %v", args.Path, err), IsError: true}, nil
+		}
+		image.Name = args.Path
+		if env.ReadState == nil {
+			env.ReadState = NewReadState()
+		}
+		env.ReadState.MarkRead(path, content)
+		return Result{Text: note, Images: []model.Image{image}}, nil
 	}
 	if bytes.IndexByte(content, 0) >= 0 {
 		return Result{Text: fmt.Sprintf("Could not read file: %s appears to be binary", args.Path), IsError: true}, nil

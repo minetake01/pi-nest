@@ -2,6 +2,7 @@ import { For, Match, Show, Switch, createEffect, createSignal, untrack } from "s
 import { Badge, Note, Section, TaskNote } from "./design/components";
 import { Disclosure, Icon } from "./design/icons";
 import { createTask, httpGet, rpc } from "./hub";
+import Thumbnail from "./Thumbnail";
 
 type Snapshot = { time: string; turn: number; kind: "request" | "response"; digest: string };
 
@@ -16,7 +17,7 @@ function Part(props: { part: any }) {
         <pre class="tool-detail">{part().thinking}</pre>
       </Match>
       <Match when={part().type === "image"}>
-        <img class="context-image" alt={part().image.name ?? "添付画像"} src={`data:${part().image.mime_type};base64,${part().image.data}`} />
+        <Thumbnail image={part().image} />
       </Match>
       <Match when={part().type === "tool_call"}>
         <pre class="tool-detail">
@@ -28,7 +29,7 @@ function Part(props: { part: any }) {
           {part().tool_result.name} <Icon name="arrow-right" size={14} /> {part().tool_result.text}
         </pre>
         <For each={part().tool_result.images ?? []}>
-          {(image: any) => <img class="context-image" alt="ツールが返した画像" src={`data:${image.mime_type};base64,${image.data}`} />}
+          {(image: any) => <Thumbnail image={image} />}
         </For>
       </Match>
     </Switch>

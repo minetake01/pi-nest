@@ -454,10 +454,18 @@
   padding: var(--s3) 0 var(--s3) 24px;
 }
 
-.context-image {
+.thumbnail {
   max-width: 320px;
   max-height: 240px;
   border-radius: var(--r-control);
+}
+
+.user-bubble > .attachments:not(:first-child) {
+  margin-top: var(--s2);
+}
+
+.tool-images {
+  margin: 0 0 var(--s3) 24px;
 }
 
 /* Transcript rows */
@@ -480,13 +488,134 @@
 .assistant {
   padding: var(--s2) 0 var(--s4);
   font: var(--body);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
 
 .assistant.streaming {
   color: var(--text-muted);
+}
+
+/* An answer's Markdown, on the conversation's own type and spacing. */
+.markdown > * {
+  margin: 0 0 var(--s4);
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font: var(--body);
+  font-weight: 600;
+}
+
+.markdown > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: var(--s5);
+}
+
+.markdown h1 {
+  font-size: 20px;
+  line-height: 30px;
+}
+
+.markdown h2 {
+  font: var(--heading);
+}
+
+.markdown :is(ul, ol) {
+  padding-left: 24px;
+}
+
+.markdown li > :is(p, ul, ol, pre, blockquote, .table-scroll) {
+  margin: var(--s1) 0;
+}
+
+.markdown li::marker {
+  color: var(--text-muted);
+}
+
+.markdown a {
+  color: var(--text-accent);
+  text-underline-offset: 3px;
+}
+
+.markdown a:not(:hover) {
+  text-decoration: none;
+}
+
+.markdown code {
+  padding: 2px 5px;
+  border-radius: var(--r-mark);
+  background: var(--layer-03);
+  font: var(--mono);
+}
+
+.markdown pre {
+  padding: var(--s3) var(--s4);
+  overflow-x: auto;
+  border-radius: var(--r-control);
+  background: var(--layer-01);
+  font: var(--mono);
+  overflow-wrap: normal;
+}
+
+.markdown pre > code {
+  padding: 0;
+  background: none;
+}
+
+.markdown blockquote {
+  padding-left: var(--s4);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.markdown blockquote > * {
+  margin: 0 0 var(--s3);
+}
+
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown hr {
+  margin: var(--s5) 0;
+  border: none;
+  border-top: var(--hairline) solid var(--border-base);
+}
+
+.markdown img {
+  max-width: 100%;
+  max-height: 480px;
+  border-radius: var(--r-control);
+  vertical-align: top;
+}
+
+/* An image that is not there, or not there yet. */
+.markdown .image-name {
+  color: var(--text-muted);
+}
+
+/* A wide table scrolls by itself; its words keep whole. */
+.table-scroll {
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.markdown table {
+  border-collapse: collapse;
+}
+
+.markdown :is(th, td) {
+  padding: var(--s2) var(--s4) var(--s2) 0;
+  border-bottom: var(--hairline) solid var(--border-base);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  font-weight: 600;
 }
 
 /* The hover fill reaches past the text, so the text keeps the column's edge. */

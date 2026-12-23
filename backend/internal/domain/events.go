@@ -111,6 +111,7 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.verbatim("text")
 	case "assistant_message":
 		p.blob()
+		p.images()
 		p.verbatim("text")
 	case "tool_call":
 		p.optional("title")
@@ -124,6 +125,7 @@ func parsePayload(c *Check, kind string, value any) Object {
 	case "tool_result":
 		p.optional("name")
 		p.blob()
+		p.images()
 		p.string("tool_call_id")
 		p.enum("status", "completed", []string{"completed", "failed", "cancelled"})
 		p.verbatim("text")
@@ -232,15 +234,42 @@ func (p payloadReader) blob() {
 	}
 	path := payloadPath + ".blob"
 	record := p.Object(value, path)
-	digest := p.String(Field(record, "sha256"), path+".sha256")
-	if !sha256Hex.MatchString(digest) {
-		p.Fail(path+".sha256", "expected 64 lowercase hex chars")
-	}
 	p.out["blob"] = Object{
 		"key":    p.String(Field(record, "key"), path+".key"),
-		"sha256": digest,
+		"sha256": digestOf(p.Check, record, path),
 		"size":   p.Count(Field(record, "size"), path+".size"),
 	}
+}
+
+func digestOf(c *Check, record Object, path string) string {
+	digest := c.String(Field(record, "sha256"), path+".sha256")
+	if !sha256Hex.MatchString(digest) {
+		c.Fail(path+".sha256", "expected 64 lowercase hex chars")
+	}
+	return digest
+}
+
+func (p payloadReader) images() {
+	value := Field(p.in, "images")
+	if IsMissing(value) {
+		return
+	}
+	items := p.Array(value, payloadPath+".images")
+	images := make([]any, 0, len(items))
+	for index, item := range items {
+		path := fmt.Sprintf("%s.images[%d]", payloadPath, index)
+		record := p.Object(item, path)
+		image := Object{
+			"mime_type": p.String(Field(record, "mime_type"), path+".mime_type"),
+			"size":      p.Count(Field(record, "size"), path+".size"),
+			"sha256":    digestOf(p.Check, record, path),
+		}
+		if name := Field(record, "name"); !IsMissing(name) {
+			image["name"] = p.Verbatim(name, path+".name")
+		}
+		images = append(images, image)
+	}
+	p.out["images"] = images
 }
 
 func parseAttachments(c *Check, value any) []any {
@@ -254,6 +283,7 @@ func parseAttachments(c *Check, value any) []any {
 			"mime_type": c.String(Field(record, "mime_type"), path+".mime_type"),
 			"kind":      c.Enum(Field(record, "kind"), path+".kind", []string{"text", "image"}),
 			"size":      c.Count(Field(record, "size"), path+".size"),
+			"sha256":    digestOf(c, record, path),
 		})
 	}
 	return result

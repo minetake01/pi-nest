@@ -115,6 +115,7 @@ type params struct {
 	ID     string          `json:"id"`
 	Value  json.RawMessage `json:"value"`
 	Renew  bool            `json:"renew"`
+	SHA256 string          `json:"sha256"`
 }
 
 func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -155,6 +156,9 @@ func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (
 		var result json.RawMessage
 		err := s.client.JSON(ctx, http.MethodGet, p.Path, nil, &result)
 		return result, err
+	case "image":
+		// Bytes become base64 in the JSON answer.
+		return s.client.Snapshot(ctx, p.SHA256)
 	case "prepare_node":
 		return l.prepareNode(ctx, s, p.Renew)
 	case "devices":

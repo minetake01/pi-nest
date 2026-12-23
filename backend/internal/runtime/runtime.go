@@ -377,6 +377,7 @@ func (r *Runtime) systemPrompt(session *agent.Session) func(*agent.Session) (str
 		parts := []string{
 			"You are PiNest's coding agent. Work in the current workspace and use the available tools to complete the user's request.",
 			"Tools: read files with read before writing or editing existing files; use write only for new files or complete rewrites; use edit for targeted exact replacements. Use the shell tool for listing, searching, and running commands.",
+			"To show the user an image file (PNG, JPEG, GIF, WebP, SVG), write it in your answer as Markdown: ![description](path). The path is absolute or relative to the working directory, uses forward slashes, and stands in <angle brackets> if it contains spaces. The file must exist when you answer. Images on the web appear only as links.",
 			"Treat tool errors as guidance: read the message and correct your action instead of assuming success.",
 		}
 		for _, agentFile := range findAgentFiles(session.Cwd) {

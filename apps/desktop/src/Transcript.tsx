@@ -1,7 +1,9 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { Badge, Spinner } from "./design/components";
 import { Disclosure, Icon } from "./design/icons";
-import type { CanonicalEvent } from "./hub";
+import type { CanonicalEvent, StoredImage } from "./hub";
+import Markdown from "./Markdown";
+import Thumbnail from "./Thumbnail";
 
 /** A tool call and the result that answers it, read as one line. */
 type ToolItem = { kind: "tool"; id: string; call: CanonicalEvent; result?: CanonicalEvent };
@@ -76,6 +78,11 @@ function ToolLine(props: { item: ToolItem; opened: Opened }) {
         <Show when={props.item.result?.payload.text}>
           <pre class={`tool-detail output${failed() ? " failed" : ""}`}>{props.item.result!.payload.text}</pre>
         </Show>
+        <Show when={(props.item.result?.payload.images ?? []).length > 0}>
+          <div class="attachments tool-images">
+            <For each={props.item.result!.payload.images}>{(image: StoredImage) => <Thumbnail image={image} />}</For>
+          </div>
+        </Show>
       </Show>
     </div>
   );
@@ -98,7 +105,7 @@ function Thought(props: { event: CanonicalEvent; opened: Opened }) {
   );
 }
 
-function EventRow(props: { event: CanonicalEvent; opened: Opened }) {
+function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (url: string) => void }) {
   const p = () => props.event.payload;
   return (
     <Switch fallback={<div class="system-line">{String(p().text ?? props.event.kind)}</div>}>
@@ -108,14 +115,16 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened }) {
             {p().text}
             <Show when={(p().attachments ?? []).length > 0}>
               <div class="attachments">
-                <For each={p().attachments}>{(file: any) => <Badge>{file.name}</Badge>}</For>
+                <For each={p().attachments}>{(image: StoredImage) => <Thumbnail image={image} />}</For>
               </div>
             </Show>
           </div>
         </div>
       </Match>
       <Match when={props.event.kind === "assistant_message"}>
-        <div class="assistant">{p().text}</div>
+        <div class="assistant">
+          <Markdown text={p().text} images={p().images ?? []} onOpenUrl={props.onOpenUrl} />
+        </div>
       </Match>
       <Match when={props.event.kind === "thought"}>
         <Thought event={props.event} opened={props.opened} />
@@ -205,6 +214,7 @@ export default function Transcript(props: {
   thinking: string;
   /** The event a search hit or a memory source points at. */
   marked: string | null;
+  onOpenUrl: (url: string) => void;
 }) {
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const opened: Opened = {
@@ -227,7 +237,10 @@ export default function Transcript(props: {
             data-events={ids(item()).join(" ")}
             class={props.marked !== null && ids(item()).includes(props.marked) ? "marked" : undefined}
           >
-            <Show when={toolItem(item())} fallback={<EventRow event={(item() as { event: CanonicalEvent }).event} opened={opened} />}>
+            <Show
+              when={toolItem(item())}
+              fallback={<EventRow event={(item() as { event: CanonicalEvent }).event} opened={opened} onOpenUrl={props.onOpenUrl} />}
+            >
               {(tool) => <ToolLine item={tool()} opened={opened} />}
             </Show>
           </div>
@@ -237,7 +250,9 @@ export default function Transcript(props: {
         <div class="thought-body live">{props.thinking}</div>
       </Show>
       <Show when={props.streaming}>
-        <div class="assistant streaming">{props.streaming}</div>
+        <div class="assistant streaming">
+          <Markdown text={props.streaming} images={[]} onOpenUrl={props.onOpenUrl} />
+        </div>
       </Show>
     </div>
   );

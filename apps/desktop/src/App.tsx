@@ -932,6 +932,14 @@ export default function App() {
                   class="scroll"
                   ref={(element) => {
                     scroller = element;
+                    // An image grows the page when it arrives. Its load event does not bubble.
+                    element.addEventListener(
+                      "load",
+                      () => {
+                        if (atEnd) element.scrollTop = element.scrollHeight;
+                      },
+                      true,
+                    );
                     requestAnimationFrame(() => {
                       if (atEnd) element.scrollTop = element.scrollHeight;
                     });
@@ -948,7 +956,13 @@ export default function App() {
                       </button>
                     </div>
                   </Show>
-                  <Transcript events={events()} streaming={streaming()} thinking={thinking()} marked={marked()} />
+                  <Transcript
+                    events={events()}
+                    streaming={streaming()}
+                    thinking={thinking()}
+                    marked={marked()}
+                    onOpenUrl={(url) => void invoke("open_url", { url }).catch(fail)}
+                  />
                 </div>
               </Show>
               <div class="lane composer-lane">

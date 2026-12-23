@@ -456,11 +456,15 @@ func (h *Hub) getSnapshot(c *call) error {
 	if !matches(object.Data, digest) {
 		return domain.HTTPError(500, "snapshot_corrupt", "Snapshot does not match its digest")
 	}
-	c.w.Header().Set("Content-Type", "application/json")
+	c.w.Header().Set("Content-Type", snapshotType)
 	c.w.Header().Set("Content-Length", strconv.Itoa(len(object.Data)))
 	_, _ = c.w.Write(object.Data)
 	return nil
 }
+
+// snapshotType claims nothing about the bytes: a snapshot is the JSON of a model
+// call or an image, and whatever refers to it says which.
+const snapshotType = "application/octet-stream"
 
 // putSnapshot creates a digest once. The blob store itself can replace an
 // object, so what is stored is checked before a repeated upload is accepted.
@@ -490,7 +494,7 @@ func (h *Hub) putSnapshot(c *call) error {
 		}
 		return c.send(200, map[string]any{"digest": digest, "existed": true})
 	}
-	if _, err := h.Blobs.Put(c.Context(), key, data, "application/json"); err != nil {
+	if _, err := h.Blobs.Put(c.Context(), key, data, snapshotType); err != nil {
 		return err
 	}
 	return c.send(201, map[string]any{"digest": digest, "existed": false})

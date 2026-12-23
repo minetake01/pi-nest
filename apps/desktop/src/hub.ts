@@ -73,6 +73,18 @@ export const rpc = <T>(method: string, params: Record<string, unknown> = {}) => 
 
 export const httpGet = <T>(path: string) => link<T>("http_get", { path });
 
+/** An image of a session's history; the Hub keeps its bytes under the digest. */
+export type StoredImage = { name?: string; mime_type: string; sha256: string };
+
+/** Fills an <img>. Its alternative text stands there until then, and says why when it fails. */
+export async function loadImage(element: HTMLImageElement, image: StoredImage) {
+  try {
+    element.src = `data:${image.mime_type};base64,${await link<string>("image", { sha256: image.sha256 })}`;
+  } catch (cause) {
+    element.alt = `${element.alt}（画像を読み込めません: ${cause instanceof Error ? cause.message : String(cause)}）`;
+  }
+}
+
 export const modelRef = (model: ModelInfo) => `${model.provider}/${model.id}`;
 
 export const defaultModelRef = (models: NodeModels) =>

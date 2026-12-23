@@ -5,7 +5,9 @@ package hubconn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,29 +111,47 @@ func (c *Client) JSON(ctx context.Context, method, path string, body, result any
 		}
 		reader = bytes.NewReader(data)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, reader)
-	if err != nil {
+	data, err := c.do(ctx, method, path, reader)
+	if err != nil || result == nil {
 		return err
+	}
+	return json.Unmarshal(data, result)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body io.Reader) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, body)
+	if err != nil {
+		return nil, err
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return readError(response)
+		return nil, readError(response)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > maxResponseBytes {
-		return fmt.Errorf("the Hub's answer is too large")
+		return nil, fmt.Errorf("the Hub's answer is too large")
 	}
-	if result == nil {
-		return nil
+	return data, nil
+}
+
+// Snapshot reads one object of the write-once store and checks that it is the
+// one asked for.
+func (c *Client) Snapshot(ctx context.Context, digest string) ([]byte, error) {
+	data, err := c.do(ctx, http.MethodGet, "/api/snapshots/"+url.PathEscape(digest), nil)
+	if err != nil {
+		return nil, err
 	}
-	return json.Unmarshal(data, result)
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != digest {
+		return nil, fmt.Errorf("snapshot %s does not match its digest", digest)
+	}
+	return data, nil
 }
 
 type logAnswer struct {

@@ -1,9 +1,13 @@
 package guilink_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -435,5 +439,89 @@ func TestAPersonApprovesWhatTheNodeAsked(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the approved command did not run: %+v", events.Events)
+	}
+}
+
+// TestAnotherPCSeesTheImagesOfASession lets the agent read an image and show it,
+// and removes the file before the other GUI looks.
+func TestAnotherPCSeesTheImagesOfASession(t *testing.T) {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "chart.png")
+	if err := os.WriteFile(file, picture.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	address := filepath.ToSlash(file)
+
+	var mu sync.Mutex
+	var requests []string
+	model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, string(body))
+		first := len(requests) == 1
+		mu.Unlock()
+		answer, _ := json.Marshal(map[string]any{"role": "assistant", "content": "![chart](<" + address + ">)"})
+		delta, finish := string(answer), "stop"
+		if first {
+			args, _ := json.Marshal(map[string]any{"path": address})
+			delta = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"read","arguments":%q}}]}`, args)
+			finish = "tool_calls"
+		}
+		rw.Header().Set("Content-Type", "text/event-stream")
+		chunk := `data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":%s,"finish_reason":%s}]}` + "\n\n"
+		fmt.Fprintf(rw, chunk, delta, "null")
+		fmt.Fprintf(rw, chunk, "{}", `"`+finish+`"`)
+		fmt.Fprint(rw, "data: [DONE]\n\n")
+	}))
+	defer model.Close()
+
+	w := newWorld(t)
+	g, codes := w.founder()
+	g.node()
+	g.rpcOK("nodes.set_provider", map[string]any{"node_id": "PC-1", "provider": "openai-compatible", "base_url": model.URL + "/v1"})
+	g.rpcOK("nodes.set_manual_model", map[string]any{"node_id": "PC-1", "provider": "openai-compatible", "model": "m", "capabilities": map[string]any{"tools": true, "images": true}})
+	g.rpcOK("nodes.set_defaults", map[string]any{"node_id": "PC-1", "model": "direct:openai-compatible/m"})
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := g.rpc("sessions.create", map[string]any{"node_id": "PC-1"}, &created); err != nil {
+		t.Fatal(err)
+	}
+	g.rpcOK("sessions.prompt", map[string]any{"session_id": created.SessionID, "blocks": []any{map[string]any{"type": "text", "text": "go"}}})
+	if len(requests) != 2 || !strings.Contains(requests[1], "data:image/png;base64,") {
+		t.Fatalf("the model did not see the image: %d requests", len(requests))
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+
+	other := w.gui("PC-2")
+	other.do("recover", map[string]any{"url": w.url, "code": codes[0]}, nil)
+	other.connect(w)
+	var events struct {
+		Events []struct {
+			Kind    string
+			Payload struct {
+				Images []struct{ Name, SHA256 string }
+			}
+		}
+	}
+	other.do("http_get", map[string]any{"path": "/api/events?session_id=" + created.SessionID}, &events)
+	shown := map[string]string{}
+	for _, event := range events.Events {
+		for _, image := range event.Payload.Images {
+			var data []byte
+			other.do("image", map[string]any{"sha256": image.SHA256}, &data)
+			if !bytes.Equal(data, picture.Bytes()) {
+				t.Errorf("%s has other bytes", event.Kind)
+			}
+			shown[event.Kind] = image.Name
+		}
+	}
+	if len(shown) != 2 || shown["tool_result"] != address || shown["assistant_message"] != address {
+		t.Fatalf("images = %v", shown)
 	}
 }
