@@ -110,12 +110,12 @@ export function createTask() {
     error,
     notice,
     clear,
-    async run(work: () => Promise<unknown>, done = "") {
+    async run<T>(work: () => Promise<T>, done: string | ((result: T) => string) = "") {
       setBusy(true);
       clear();
       try {
-        await work();
-        setNotice(done);
+        const result = await work();
+        setNotice(typeof done === "string" ? done : done(result));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {

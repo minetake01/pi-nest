@@ -26,6 +26,7 @@ type McpServer = {
   version: number;
 };
 
+const SAVED = "保存しました。ノードに配布されます";
 const skillPath = (id: string) => `/api/definitions/skills/${encodeURIComponent(id)}`;
 const mcpPath = (id: string) => `/api/definitions/mcp-servers/${encodeURIComponent(id)}`;
 
@@ -215,7 +216,7 @@ export default function Definitions() {
     setEditing(null);
   }
   onSettled(() => void task.run(load));
-  const saved = () => void task.run(load, "保存しました。ノードに配布されます");
+  const saved = () => void task.run(load, SAVED);
   const remove = (path: string) =>
     void task.run(async () => {
       await httpWrite("DELETE", path);
@@ -226,7 +227,7 @@ export default function Definitions() {
   const uploadSkill = (existing?: string) =>
     void task.run(async () => {
       const picked = await pickFolder("スキルのフォルダを選択");
-      if (!picked) return;
+      if (!picked) return false;
       const id = existing ?? picked.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-._]+/, "");
       if (!id) throw new Error("フォルダ名を ID に使えません");
       await httpWrite("PUT", skillPath(id), {
@@ -236,7 +237,8 @@ export default function Definitions() {
         files: picked.files,
       });
       await load();
-    });
+      return true;
+    }, (saved) => (saved ? SAVED : ""));
 
   return (
     <>

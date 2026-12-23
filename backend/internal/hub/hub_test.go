@@ -259,6 +259,21 @@ func TestASubscriberGetsEveryEventOnceAndInOrder(t *testing.T) {
 	<-done
 }
 
+func TestTheFirstMessageAnnouncesTheNameItGivesTheSession(t *testing.T) {
+	h := startHub(t)
+	h.session("s", "node-a")
+	ui := h.connect("ui")
+	ui.call("hub.hello", map[string]any{})
+	if status, body := h.request("node-a", "POST", "/api/events", event("e1", "s", "node-a", "Fix the login")); status != 201 {
+		t.Fatalf("status = %d: %s", status, body)
+	}
+	ui.method("hub.sessions_changed")
+	listed := ui.call("sessions.list", map[string]any{})["result"].(map[string]any)["sessions"].([]any)
+	if title := listed[0].(map[string]any)["title"]; title != "Fix the login" {
+		t.Fatalf("title = %v", title)
+	}
+}
+
 func TestASessionHasOneTurnAtATimeAndItMayOutlastTheTimeout(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")

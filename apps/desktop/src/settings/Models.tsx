@@ -247,6 +247,7 @@ export default function Models(props: { target: string }) {
                         onConfirm={() =>
                           void task.run(async () =>
                             applied(await callHost<ModelSettings>(target, "remove_provider", { provider: provider.id })),
+                            "削除しました",
                           )
                         }
                       />
@@ -256,7 +257,7 @@ export default function Models(props: { target: string }) {
               >
                 <div class="list-form">
                   <span class="list-name">{provider.name}</span>
-                  <ProviderForm target={target} provider={provider} onSaved={(next) => void task.run(() => applied(next))} onCancel={() => setEditing(null)} />
+                  <ProviderForm target={target} provider={provider} onSaved={(next) => void task.run(() => applied(next), "保存しました")} onCancel={() => setEditing(null)} />
                 </div>
               </Show>
             )}
@@ -291,6 +292,7 @@ export default function Models(props: { target: string }) {
                               model: model.model,
                             }),
                           ),
+                          "削除しました",
                         )
                       }
                     />
@@ -303,7 +305,7 @@ export default function Models(props: { target: string }) {
                     target={target}
                     providers={settings()!.providers}
                     model={model}
-                    onSaved={(next) => void task.run(() => applied(next))}
+                    onSaved={(next) => void task.run(() => applied(next), "保存しました")}
                     onCancel={() => setEditing(null)}
                   />
                 </div>
@@ -325,7 +327,7 @@ export default function Models(props: { target: string }) {
             target={target}
             providers={settings()!.providers}
             model={null}
-            onSaved={(next) => void task.run(() => applied(next))}
+            onSaved={(next) => void task.run(() => applied(next), "保存しました")}
             onCancel={() => setEditing(null)}
           />
         </Show>

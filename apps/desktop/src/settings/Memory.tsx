@@ -160,13 +160,13 @@ export default function Memory(props: {
       <Show when={loaded()}>
         <Section label="いまの記憶" />
         <SearchField value={query()} placeholder="記憶を絞り込む" onInput={setQuery} />
-        <For each={shown()} fallback={<Note>{query().trim() ? "一致する記憶はありません" : "記憶はまだありません"}</Note>}>
+        <For each={shown()} keyed={(scope) => scope.scope} fallback={<Note>{query().trim() ? "一致する記憶はありません" : "記憶はまだありません"}</Note>}>
           {(scope) => (
             <>
-              <Section label={scopeName(scope.scope)} count={scope.units.length} />
+              <Section label={scopeName(scope().scope)} count={scope().units.length} />
               <div class="list">
-                <For each={scope.units}>{(unit) => <UnitRow unit={unit} onOpenEvent={props.onOpenEvent} />}</For>
-                <For each={scope.tombstones}>
+                <For each={scope().units} keyed={(unit) => unit.id}>{(unit) => <UnitRow unit={unit()} onOpenEvent={props.onOpenEvent} />}</For>
+                <For each={scope().tombstones}>
                   {(tombstone) => (
                     <div class="list-row">
                       <span class="list-desc">
@@ -182,8 +182,8 @@ export default function Memory(props: {
         </For>
         <Section label="整理の記録" count={runs().length} />
         <div class="list">
-          <For each={runs()} fallback={<div class="list-empty dim">ありません</div>}>
-            {(run) => <RunRow run={run} scopeName={scopeName} />}
+          <For each={runs()} keyed={(run) => run.run_id} fallback={<div class="list-empty dim">ありません</div>}>
+            {(run) => <RunRow run={run()} scopeName={scopeName} />}
           </For>
         </div>
       </Show>

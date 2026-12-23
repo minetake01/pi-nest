@@ -801,7 +801,7 @@ export default function App() {
               {error()}
             </Banner>
           </Show>
-          <Show when={!selected() || tab() === "chat"} fallback={<div class="scroll"><Context sessionId={selected()!} /></div>}>
+          <Show when={!selected() || tab() === "chat"} fallback={<div class="scroll"><Context sessionId={selected()!} progress={`${events().length} ${session()?.status}`} /></div>}>
             <div class={`stage${selected() ? "" : " drafting"}`}>
               <Show
                 when={selected()}

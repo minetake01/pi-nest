@@ -184,7 +184,14 @@ func (h *Hub) appendEvent(ctx context.Context, value any, boundNode string, epoc
 	if session.NodeID != node {
 		return event, domain.SessionBindingConflict(event.SessionID, session.NodeID, node)
 	}
-	return event, h.stream.append(ctx, event)
+	if err := h.stream.append(ctx, event); err != nil {
+		return event, err
+	}
+	if event.Kind == "user_message" {
+		// The first one names an untitled session.
+		h.relay.sessionsChanged()
+	}
+	return event, nil
 }
 
 type sessionQuery struct {

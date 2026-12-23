@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createSignal, onSettled, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createSignal, untrack } from "solid-js";
 import { Badge, Note, Section, TaskNote } from "./design/components";
 import { Disclosure, Icon } from "./design/icons";
 import { createTask, httpGet, rpc } from "./hub";
@@ -86,21 +86,30 @@ function SnapshotRow(props: { snapshot: Snapshot }) {
 }
 
 /** What each model call was given and answered, from the write-once store. */
-export default function Context(props: { sessionId: string }) {
+export default function Context(props: {
+  sessionId: string;
+  /** Changes whenever the session may have called the model again. */
+  progress: string;
+}) {
   const [snapshots, setSnapshots] = createSignal<Snapshot[] | null>(null);
   const task = createTask();
   const sessionId = untrack(() => props.sessionId);
-  onSettled(() => {
-    void task.run(async () => {
-      const result = await rpc<{ snapshots: Snapshot[] }>("sessions.snapshots", { session_id: sessionId });
-      setSnapshots(result.snapshots.toReversed());
-    });
-  });
+  let latest = 0;
+  createEffect(
+    () => props.progress,
+    () => {
+      const reading = ++latest;
+      void task.run(async () => {
+        const result = await rpc<{ snapshots: Snapshot[] }>("sessions.snapshots", { session_id: sessionId });
+        if (reading === latest) setSnapshots(result.snapshots.toReversed());
+      });
+    },
+  );
   return (
     <div class="lane">
       <TaskNote task={task} />
-      <For each={snapshots() ?? []} fallback={<Show when={snapshots()}><Note>まだモデルを呼び出していません</Note></Show>}>
-        {(snapshot) => <SnapshotRow snapshot={snapshot} />}
+      <For each={snapshots() ?? []} keyed={(snapshot) => `${snapshot.time} ${snapshot.kind}`} fallback={<Show when={snapshots()}><Note>まだモデルを呼び出していません</Note></Show>}>
+        {(snapshot) => <SnapshotRow snapshot={snapshot()} />}
       </For>
     </div>
   );

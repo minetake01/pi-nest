@@ -14,7 +14,9 @@ type Credential = {
   disabled: boolean;
   runtime_only: boolean;
 };
-type Login = { url: string; state: string; user_code: string };
+type Started = { url: string; state: string; user_code: string };
+/** `known` are the accounts from before it; `sent` once the redirect URL is handed over. */
+type Login = Started & { known: string[]; sent: boolean };
 
 const PROVIDERS = [
   { value: "codex", label: "ChatGPT（Codex）" },
@@ -26,6 +28,8 @@ const PROVIDERS = [
   { value: "meta", label: "Meta" },
 ];
 
+const accountName = (credential: Credential) => credential.email || credential.name;
+
 export default function Subscriptions(props: { target: string }) {
   const target = untrack(() => props.target);
   const [status, setStatus] = createSignal<Status | null>(null);
@@ -34,17 +38,18 @@ export default function Subscriptions(props: { target: string }) {
   const [login, setLogin] = createSignal<Login | null>(null);
   const [redirect, setRedirect] = createSignal("");
   const task = createTask();
+  const signIn = createTask();
 
-  async function loadCredentials() {
-    const result = await callHost<{ credentials: Credential[] }>(target, "sidecar_credentials");
-    setCredentials(result.credentials);
+  async function show(next: Status) {
+    const list = next.running ? (await callHost<{ credentials: Credential[] }>(target, "sidecar_credentials")).credentials : [];
+    setStatus(next);
+    setCredentials(list);
+    // The program that was waiting for the login is gone, and the login with it.
+    if (!next.running) setLogin(null);
+    return list;
   }
-  const applyStatus = (method: string, done = "") =>
-    task.run(async () => {
-      const next = await callHost<Status>(target, method);
-      setStatus(next);
-      if (next.running) await loadCredentials();
-    }, done);
+  const refresh = async () => show(await callHost<Status>(target, "sidecar_status"));
+  const applyStatus = (method: string, done = "") => task.run(async () => show(await callHost<Status>(target, method)), done);
 
   async function checkLogin() {
     const pending = login();
@@ -53,18 +58,32 @@ export default function Subscriptions(props: { target: string }) {
     if (login()?.state !== pending.state || result.status === "wait") return;
     setLogin(null);
     setRedirect("");
-    if (result.status !== "ok") throw new Error(result.error || "ログインに失敗しました");
-    await loadCredentials();
+    await signIn.run(
+      async () => {
+        if (result.status !== "ok") throw new Error(result.error || "ログインに失敗しました");
+        return refresh();
+      },
+      (list) => {
+        const added = list.filter((credential) => !pending.known.includes(credential.name));
+        return added.length > 0 ? `${added.map(accountName).join("、")} を追加しました` : "ログインしました";
+      },
+    );
   }
 
   onSettled(() => {
     void applyStatus("sidecar_status");
-    // Neither a finished login nor a program that exited is announced.
-    const timer = setInterval(() => {
-      if (status() && !task.busy()) callHost<Status>(target, "sidecar_status").then(setStatus, () => undefined);
-      if (login() && !task.busy()) checkLogin().catch((cause) => void task.run(() => Promise.reject(cause)));
+    // Nothing announces a finished login, a program that exited, or what was
+    // changed from another window.
+    const watchStatus = setInterval(() => {
+      if (status() && !task.busy() && !signIn.busy()) refresh().catch(() => undefined);
     }, 3000);
-    return () => clearInterval(timer);
+    const watchLogin = setInterval(() => {
+      if (login() && !signIn.busy()) checkLogin().catch((cause) => void signIn.run(() => Promise.reject(cause)));
+    }, 1000);
+    return () => {
+      clearInterval(watchStatus);
+      clearInterval(watchLogin);
+    };
   });
 
   return (
@@ -109,7 +128,7 @@ export default function Subscriptions(props: { target: string }) {
             </button>
           </Show>
           <Show when={status()!.installed && !status()!.update_available}>
-            <button class="btn ghost muted" disabled={task.busy()} onClick={() => void applyStatus("sidecar_check_update")}>
+            <button class="btn ghost muted" disabled={task.busy()} onClick={() => void applyStatus("sidecar_check_update", "更新を確認しました")}>
               更新を確認
             </button>
           </Show>
@@ -122,24 +141,25 @@ export default function Subscriptions(props: { target: string }) {
       <Show when={status()?.running}>
         <Section label="ログイン済みのアカウント" count={credentials().length} />
         <div class="list">
-          <For each={credentials()} fallback={<div class="list-empty dim">ありません</div>}>
+          <For each={credentials()} keyed={(credential) => credential.name} fallback={<div class="list-empty dim">ありません</div>}>
             {(credential) => (
               <div class="list-row">
                 <div class="list-main">
-                  <span class="list-name">{credential.email || credential.name}</span>
-                  <span class="list-desc">{[credential.provider, credential.status_message].filter(Boolean).join(" · ")}</span>
+                  <span class="list-name">{accountName(credential())}</span>
+                  <span class="list-desc">{[credential().provider, credential().status_message].filter(Boolean).join(" · ")}</span>
                 </div>
-                <Badge tone={credential.disabled || credential.status === "error" ? "error" : "ok"}>
-                  {credential.disabled ? "無効" : credential.status}
+                <Badge tone={credential().disabled || credential().status === "error" ? "error" : "ok"}>
+                  {credential().disabled ? "無効" : credential().status}
                 </Badge>
-                <Show when={!credential.runtime_only}>
+                <Show when={!credential().runtime_only}>
                   <ConfirmButton
                     label="ログアウト"
                     confirm="認証情報を削除する"
                     disabled={task.busy()}
                     onConfirm={() =>
                       void task.run(async () => {
-                        const result = await callHost<{ credentials: Credential[] }>(target, "sidecar_delete_credential", { name: credential.name,
+                        const result = await callHost<{ credentials: Credential[] }>(target, "sidecar_delete_credential", {
+                          name: credential().name,
                         });
                         setCredentials(result.credentials);
                       }, "ログアウトしました")
@@ -159,11 +179,12 @@ export default function Subscriptions(props: { target: string }) {
                 <Select label="サービス" value={provider()} options={PROVIDERS} onChange={setProvider} />
                 <button
                   class="btn"
-                  disabled={task.busy()}
+                  disabled={signIn.busy()}
                   onClick={() =>
-                    void task.run(async () => {
-                      const started = await callHost<Login>(target, "sidecar_oauth_start", { provider: provider() });
-                      setLogin(started);
+                    void signIn.run(async () => {
+                      const known = credentials().map((credential) => credential.name);
+                      const started = await callHost<Started>(target, "sidecar_oauth_start", { provider: provider() });
+                      setLogin({ ...started, known, sent: false });
                       await invoke("open_url", { url: started.url });
                     })
                   }
@@ -174,36 +195,40 @@ export default function Subscriptions(props: { target: string }) {
             </Field>
           }
         >
-          <Note>ブラウザで認証を完了してください。完了すると自動で反映されます。</Note>
-          <Show
-            when={login()!.user_code}
-            fallback={
-              <Field label="遷移先の URL" hint="別の PC のノードでは、認証後に表示されたページの URL をここに貼り付けます">
-                <div class="inline-fields">
-                  <input class="input" aria-label="遷移先の URL" value={redirect()} onInput={(e) => setRedirect(e.currentTarget.value)} />
-                  <button
-                    class="btn"
-                    disabled={task.busy() || !redirect().trim()}
-                    onClick={() =>
-                      void task.run(async () => {
-                        await callHost(target, "sidecar_oauth_callback", { redirect_url: redirect().trim() });
-                        await checkLogin();
-                      })
-                    }
-                  >
-                    送る
-                  </button>
-                </div>
-              </Field>
-            }
-          >
+          <Note>
+            {login()!.sent
+              ? "ログインを確認しています…"
+              : login()!.user_code
+                ? "ブラウザでコードを入力して認証してください。完了すると自動で反映されます。"
+                : "ブラウザで認証したあと、最後に開いたページの URL を貼り付けて送ってください。"}
+          </Note>
+          <Show when={!login()!.sent && !login()!.user_code}>
+            <Field label="遷移先の URL" hint="ページを開けないと表示されても、アドレス欄の URL をそのまま使えます">
+              <div class="inline-fields">
+                <input class="input" aria-label="遷移先の URL" value={redirect()} onInput={(e) => setRedirect(e.currentTarget.value)} />
+                <button
+                  class="btn"
+                  disabled={signIn.busy() || !redirect().trim()}
+                  onClick={() =>
+                    void signIn.run(async () => {
+                      await callHost(target, "sidecar_oauth_callback", { redirect_url: redirect().trim() });
+                      setLogin((current) => current && { ...current, sent: true });
+                    })
+                  }
+                >
+                  送る
+                </button>
+              </div>
+            </Field>
+          </Show>
+          <Show when={login()!.user_code}>
             <Kv formKeys rows={[{ key: "入力するコード", value: login()!.user_code, mono: true }]} />
           </Show>
           <div class="actions">
             <button
               class="btn ghost muted"
               onClick={() =>
-                void task.run(async () => {
+                void signIn.run(async () => {
                   const { state } = login()!;
                   setLogin(null);
                   setRedirect("");
@@ -213,11 +238,14 @@ export default function Subscriptions(props: { target: string }) {
             >
               やめる
             </button>
-            <button class="btn" onClick={() => void task.run(() => invoke("open_url", { url: login()!.url }))}>
-              ブラウザで開き直す
-            </button>
+            <Show when={!login()!.sent}>
+              <button class="btn" onClick={() => void signIn.run(() => invoke("open_url", { url: login()!.url }))}>
+                ブラウザで開き直す
+              </button>
+            </Show>
           </div>
         </Show>
+        <TaskNote task={signIn} />
       </Show>
     </>
   );
