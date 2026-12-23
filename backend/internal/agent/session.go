@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/packed"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
@@ -86,9 +87,12 @@ func (s *SessionStore) Save(session *Session) error {
 	if session.Reads == nil {
 		session.Reads = map[string]tools.ReadRecord{}
 	}
-	data, err := json.MarshalIndent(session, "", "  ")
+	data, err := json.Marshal(session)
 	if err != nil {
 		return fmt.Errorf("encode session: %w", err)
+	}
+	if data, err = packed.PackFast(data); err != nil {
+		return fmt.Errorf("compress session: %w", err)
 	}
 	path := s.sessionPath(session.SessionID)
 	temp, err := os.CreateTemp(s.root, "session-*.tmp")
@@ -121,6 +125,9 @@ func (s *SessionStore) Load(sessionID string) (*Session, error) {
 	data, err := os.ReadFile(s.sessionPath(sessionID))
 	if err != nil {
 		return nil, err
+	}
+	if data, err = packed.Unpack(data); err != nil {
+		return nil, fmt.Errorf("decompress session %s: %w", sessionID, err)
 	}
 	var session Session
 	if err := json.Unmarshal(data, &session); err != nil {
@@ -182,7 +189,7 @@ func (s *SessionStore) ReadSnapshots(sessionID string) ([]SnapshotRecord, error)
 }
 
 func (s *SessionStore) sessionPath(sessionID string) string {
-	return filepath.Join(s.root, sessionID+".json")
+	return filepath.Join(s.root, sessionID+".json.gz")
 }
 
 func (s *SessionStore) snapshotLogPath(sessionID string) string {

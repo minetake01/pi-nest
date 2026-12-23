@@ -291,7 +291,10 @@ func TestASnapshotIsWrittenOnce(t *testing.T) {
 			t.Errorf("%s = %d, want %d", test.method, got, test.want)
 		}
 	}
-	if got, _ := h.request("node-a", "PUT", "/api/blobs/snapshots%2Fv1%2Fx", data); got != 403 {
+	if _, got := h.request("ui", "GET", path, nil); got != string(data) {
+		t.Errorf("read back %q", got)
+	}
+	if got, _ := h.request("node-a", "PUT", "/api/blobs/snapshots%2Fv2%2Fx", data); got != 403 {
 		t.Errorf("a snapshot was reachable as a blob: %d", got)
 	}
 }

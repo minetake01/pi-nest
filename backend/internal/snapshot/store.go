@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/packed"
 )
 
 // Digest is the lowercase SHA-256 of a snapshot's bytes.
@@ -18,7 +20,7 @@ type Digest string
 func (d Digest) String() string { return string(d) }
 
 // Store is a content-addressed, write-once snapshot store. A snapshot's key is
-// its content hash, so the same bytes are written once and a different value
+// the hash of its content before compression, so the same bytes are written once and a different value
 // can never replace an existing snapshot.
 type Store struct {
 	root     string
@@ -44,7 +46,7 @@ func (s *Store) Put(data []byte) (Digest, error) {
 	}
 
 	if _, err := os.Stat(path); err == nil {
-		if err := s.verify(path, digest); err != nil {
+		if _, err := read(path, digest); err != nil {
 			return "", err
 		}
 		return s.finish(digest, data)
@@ -52,6 +54,10 @@ func (s *Store) Put(data []byte) (Digest, error) {
 		return "", fmt.Errorf("stat snapshot: %w", err)
 	}
 
+	stored, err := packed.Pack(data)
+	if err != nil {
+		return "", fmt.Errorf("compress snapshot: %w", err)
+	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".snapshot-*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("create snapshot temporary file: %w", err)
@@ -62,7 +68,7 @@ func (s *Store) Put(data []byte) (Digest, error) {
 		_ = temp.Close()
 		return "", fmt.Errorf("set snapshot permissions: %w", err)
 	}
-	if _, err := temp.Write(data); err != nil {
+	if _, err := temp.Write(stored); err != nil {
 		_ = temp.Close()
 		return "", fmt.Errorf("write snapshot: %w", err)
 	}
@@ -74,7 +80,7 @@ func (s *Store) Put(data []byte) (Digest, error) {
 	// not exist. Unlike rename, it cannot replace an existing snapshot.
 	if err := os.Link(tempPath, path); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			if verifyErr := s.verify(path, digest); verifyErr != nil {
+			if _, verifyErr := read(path, digest); verifyErr != nil {
 				return "", verifyErr
 			}
 			return s.finish(digest, data)
@@ -106,10 +112,17 @@ func (s *Store) Get(digest Digest) ([]byte, error) {
 	if !validDigest(digest) {
 		return nil, fmt.Errorf("invalid snapshot digest %q", digest)
 	}
-	path := s.path(digest)
-	data, err := os.ReadFile(path)
+	return read(s.path(digest), digest)
+}
+
+func read(path string, digest Digest) ([]byte, error) {
+	stored, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read snapshot %s: %w", digest, err)
+	}
+	data, err := packed.Unpack(stored)
+	if err != nil {
+		return nil, fmt.Errorf("decompress snapshot %s: %w", digest, err)
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != string(digest) {
@@ -126,21 +139,9 @@ func (s *Store) Has(digest Digest) bool {
 	return err == nil
 }
 
-func (s *Store) verify(path string, digest Digest) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read existing snapshot %s: %w", digest, err)
-	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != string(digest) {
-		return fmt.Errorf("existing snapshot %s is corrupt", digest)
-	}
-	return nil
-}
-
 func (s *Store) path(digest Digest) string {
 	value := string(digest)
-	return filepath.Join(s.root, value[:2], value)
+	return filepath.Join(s.root, value[:2], value+".gz")
 }
 
 func validDigest(digest Digest) bool {

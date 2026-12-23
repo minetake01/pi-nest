@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
+	"github.com/minetake01/pi-nest/backend/internal/packed"
 )
 
 const (
@@ -436,7 +438,7 @@ func (c *call) digest() (digest, key string, err error) {
 	if !digestPattern.MatchString(digest) {
 		return "", "", domain.HTTPError(404, "not_found", "Route not found")
 	}
-	return digest, "snapshots/v1/" + digest, nil
+	return digest, "snapshots/v2/" + digest, nil
 }
 
 func matches(data []byte, digest string) bool {
@@ -444,27 +446,35 @@ func matches(data []byte, digest string) bool {
 	return hex.EncodeToString(sum[:]) == digest
 }
 
+// snapshot reads the stored object, which is compressed, and checks its content.
+func (h *Hub) snapshot(ctx context.Context, digest, key string) ([]byte, error) {
+	object, err := h.Blobs.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	data, err := packed.Unpack(object.Data)
+	if err != nil || !matches(data, digest) {
+		return nil, domain.HTTPError(500, "snapshot_corrupt", "Snapshot does not match its digest")
+	}
+	return data, nil
+}
+
 func (h *Hub) getSnapshot(c *call) error {
 	digest, key, err := c.digest()
 	if err != nil {
 		return err
 	}
-	object, err := h.Blobs.Get(c.Context(), key)
+	data, err := h.snapshot(c.Context(), digest, key)
 	if err != nil {
 		return err
 	}
-	if !matches(object.Data, digest) {
-		return domain.HTTPError(500, "snapshot_corrupt", "Snapshot does not match its digest")
-	}
-	c.w.Header().Set("Content-Type", snapshotType)
-	c.w.Header().Set("Content-Length", strconv.Itoa(len(object.Data)))
-	_, _ = c.w.Write(object.Data)
+	// It claims nothing about the bytes: a snapshot is the JSON of a model call or
+	// an image, and whatever refers to it says which.
+	c.w.Header().Set("Content-Type", "application/octet-stream")
+	c.w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = c.w.Write(data)
 	return nil
 }
-
-// snapshotType claims nothing about the bytes: a snapshot is the JSON of a model
-// call or an image, and whatever refers to it says which.
-const snapshotType = "application/octet-stream"
 
 // putSnapshot creates a digest once. The blob store itself can replace an
 // object, so what is stored is checked before a repeated upload is accepted.
@@ -485,16 +495,16 @@ func (h *Hub) putSnapshot(c *call) error {
 		return err
 	}
 	if existing != nil {
-		stored, err := h.Blobs.Get(c.Context(), key)
-		if err != nil {
+		if _, err := h.snapshot(c.Context(), digest, key); err != nil {
 			return err
-		}
-		if !matches(stored.Data, digest) {
-			return domain.HTTPError(409, "snapshot_conflict", "A different snapshot already uses this digest")
 		}
 		return c.send(200, map[string]any{"digest": digest, "existed": true})
 	}
-	if _, err := h.Blobs.Put(c.Context(), key, data, snapshotType); err != nil {
+	stored, err := packed.Pack(data)
+	if err != nil {
+		return err
+	}
+	if _, err := h.Blobs.Put(c.Context(), key, stored, "application/gzip"); err != nil {
 		return err
 	}
 	return c.send(201, map[string]any{"digest": digest, "existed": false})
