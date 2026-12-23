@@ -27,6 +27,9 @@ function Part(props: { part: any }) {
         <pre class="tool-detail output">
           {part().tool_result.name} <Icon name="arrow-right" size={14} /> {part().tool_result.text}
         </pre>
+        <For each={part().tool_result.images ?? []}>
+          {(image: any) => <img class="context-image" alt="ツールが返した画像" src={`data:${image.mime_type};base64,${image.data}`} />}
+        </For>
       </Match>
     </Switch>
   );

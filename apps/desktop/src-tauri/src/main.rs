@@ -27,31 +27,8 @@ struct HubState {
     token: Mutex<String>,
 }
 
-/// The programs this app can run on this PC.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LocalProgram {
-    Node,
-    MemoryRunner,
-}
-
-impl LocalProgram {
-    fn binary_name(self) -> &'static str {
-        match (self, cfg!(windows)) {
-            (Self::Node, true) => "pi-nest-node.exe",
-            (Self::Node, false) => "pi-nest-node",
-            (Self::MemoryRunner, true) => "pi-nest-memory.exe",
-            (Self::MemoryRunner, false) => "pi-nest-memory",
-        }
-    }
-
-    fn binary_env(self) -> &'static str {
-        match self {
-            Self::Node => "PI_NEST_NODE_BIN",
-            Self::MemoryRunner => "PI_NEST_MEMORY_BIN",
-        }
-    }
-}
+/// What this app runs on this PC.
+const NODE_BINARY: &str = if cfg!(windows) { "pi-nest-node.exe" } else { "pi-nest-node" };
 
 const LOG_LINES: usize = 300;
 
@@ -65,16 +42,12 @@ struct LocalProcess {
 }
 
 #[derive(Default)]
-struct LocalProcesses(Mutex<HashMap<LocalProgram, LocalProcess>>);
+struct LocalNode(Mutex<LocalProcess>);
 
-impl Drop for LocalProcesses {
-    fn drop(&mut self) {
-        if let Ok(processes) = self.0.get_mut() {
-            for process in processes.values_mut() {
-                if let Some(mut child) = process.child.take() {
-                    kill_tree(&mut child);
-                }
-            }
+impl LocalNode {
+    fn kill(&self) {
+        if let Some(mut child) = self.0.lock().unwrap().child.take() {
+            kill_tree(&mut child);
         }
     }
 }
@@ -103,30 +76,23 @@ struct LocalProcessStatus {
     log: Vec<String>,
 }
 
-fn find_binary(program: LocalProgram) -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var(program.binary_env()) {
+/// An installed app has the node beside it; a development build finds the one
+/// built in the repository.
+fn find_node() -> Result<PathBuf, String> {
+    if let Ok(value) = std::env::var("PI_NEST_NODE_BIN") {
         let path = PathBuf::from(&value);
         if !path.is_file() {
-            return Err(format!("{} のファイルがありません: {value}", program.binary_env()));
+            return Err(format!("PI_NEST_NODE_BIN のファイルがありません: {value}"));
         }
         return Ok(path);
     }
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    exe.ancestors()
-        .map(|ancestor| {
-            ancestor
-                .join("packages")
-                .join("node")
-                .join("bin")
-                .join(program.binary_name())
-        })
+    exe.parent()
+        .map(|folder| folder.join(NODE_BINARY))
+        .into_iter()
+        .chain(exe.ancestors().map(|folder| folder.join("backend").join("bin").join(NODE_BINARY)))
         .find(|candidate| candidate.is_file())
-        .ok_or_else(|| {
-            format!(
-                "{} が見つかりません（pnpm build:node が必要です）",
-                program.binary_name()
-            )
-        })
+        .ok_or_else(|| format!("{NODE_BINARY} が見つかりません。インストールし直してください"))
 }
 
 impl LocalProcess {
@@ -163,23 +129,37 @@ fn collect_log(stream: impl Read + Send + 'static, log: ProcessLog) {
     });
 }
 
-fn start_program(
-    processes: &LocalProcesses,
-    program: LocalProgram,
-    env: &[(&str, String)],
+#[tauri::command]
+fn start_local_node(
+    hub: State<'_, HubState>,
+    node: State<'_, LocalNode>,
+    node_token: String,
+    node_id: String,
+    state_dir: String,
 ) -> Result<LocalProcessStatus, String> {
-    let binary = find_binary(program)?;
-    let mut processes = processes.0.lock().unwrap();
-    let process = processes.entry(program).or_default();
+    if node_token.trim().is_empty() {
+        return Err("ノードトークンを入力してください".to_owned());
+    }
+    if node_id.trim().is_empty() {
+        return Err("ノード ID を入力してください".to_owned());
+    }
+    let hub_url = hub.connected_url()?;
+    let binary = find_node()?;
+    let mut process = node.0.lock().unwrap();
     if process.status()?.running {
         return Err("すでに稼働しています".to_owned());
     }
-    let mut command = std::process::Command::new(&binary);
+    let mut command = std::process::Command::new(binary);
     command
-        .envs(env.iter().map(|(key, value)| (key, value)))
+        .env("PI_NEST_HUB_URL", hub_url)
+        .env("PI_NEST_HUB_TOKEN", node_token)
+        .env("PI_NEST_NODE_ID", node_id)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if !state_dir.trim().is_empty() {
+        command.env("PI_NEST_NODE_STATE_DIR", state_dir);
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -188,7 +168,7 @@ fn start_program(
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("{} を起動できません: {error}", program.binary_name()))?;
+        .map_err(|error| format!("{NODE_BINARY} を起動できません: {error}"))?;
     let log = ProcessLog::default();
     if let Some(stdout) = child.stdout.take() {
         collect_log(stdout, Arc::clone(&log));
@@ -205,95 +185,16 @@ fn start_program(
 }
 
 #[tauri::command]
-fn local_process_status(
-    processes: State<'_, LocalProcesses>,
-    program: LocalProgram,
-) -> Result<LocalProcessStatus, String> {
-    processes.0.lock().unwrap().entry(program).or_default().status()
+fn local_node_status(node: State<'_, LocalNode>) -> Result<LocalProcessStatus, String> {
+    node.0.lock().unwrap().status()
 }
 
 #[tauri::command]
-fn stop_local_process(
-    processes: State<'_, LocalProcesses>,
-    program: LocalProgram,
-) -> Result<LocalProcessStatus, String> {
-    let mut processes = processes.0.lock().unwrap();
-    let process = processes.entry(program).or_default();
-    if let Some(mut child) = process.child.take() {
-        kill_tree(&mut child);
-        process.exit = None;
-    }
+fn stop_local_node(node: State<'_, LocalNode>) -> Result<LocalProcessStatus, String> {
+    node.kill();
+    let mut process = node.0.lock().unwrap();
+    process.exit = None;
     process.status()
-}
-
-#[tauri::command]
-fn start_local_node(
-    hub: State<'_, HubState>,
-    processes: State<'_, LocalProcesses>,
-    node_token: String,
-    node_id: String,
-    state_dir: String,
-) -> Result<LocalProcessStatus, String> {
-    if node_token.trim().is_empty() {
-        return Err("ノードトークンを入力してください".to_owned());
-    }
-    if node_id.trim().is_empty() {
-        return Err("ノード ID を入力してください".to_owned());
-    }
-    let mut env = vec![
-        ("PI_NEST_HUB_URL", hub.connected_url()?),
-        ("PI_NEST_HUB_TOKEN", node_token),
-        ("PI_NEST_NODE_ID", node_id),
-    ];
-    if !state_dir.trim().is_empty() {
-        env.push(("PI_NEST_NODE_STATE_DIR", state_dir));
-    }
-    start_program(&processes, LocalProgram::Node, &env)
-}
-
-/// The runner reads the local node's model settings, so an API key is stored
-/// once for this PC.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-fn start_memory_runner(
-    app: tauri::AppHandle,
-    hub: State<'_, HubState>,
-    processes: State<'_, LocalProcesses>,
-    token: String,
-    model: String,
-    interval_ms: u64,
-    only_when_idle: bool,
-    node_state_dir: String,
-) -> Result<LocalProcessStatus, String> {
-    if token.trim().is_empty() {
-        return Err("Memory Runner のトークンを入力してください".to_owned());
-    }
-    if model.is_empty() {
-        return Err("モデルを選んでください".to_owned());
-    }
-    if interval_ms < 1000 {
-        return Err("実行間隔は 1 秒以上にしてください".to_owned());
-    }
-    let state_dir = if node_state_dir.trim().is_empty() {
-        let home = app.path().home_dir().map_err(|error| error.to_string())?;
-        home.join(".pi-nest").join("node")
-    } else {
-        PathBuf::from(node_state_dir)
-    };
-    let mut env = vec![
-        ("PI_NEST_HUB_URL", hub.connected_url()?),
-        ("PI_NEST_MEMORY_TOKEN", token),
-        ("PI_NEST_MEMORY_MODEL", model),
-        ("PI_NEST_MEMORY_INTERVAL_MS", interval_ms.to_string()),
-        ("PI_NEST_MEMORY_ONLY_WHEN_IDLE", only_when_idle.to_string()),
-    ];
-    if std::env::var_os("PI_NEST_MODEL_SETTINGS").is_none() {
-        env.push((
-            "PI_NEST_MODEL_SETTINGS",
-            state_dir.join("models.json").to_string_lossy().into_owned(),
-        ));
-    }
-    start_program(&processes, LocalProgram::MemoryRunner, &env)
 }
 
 impl HubState {
@@ -614,7 +515,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(HubState::new())
-        .manage(LocalProcesses::default())
+        .manage(LocalNode::default())
         .invoke_handler(tauri::generate_handler![
             connect,
             rpc,
@@ -623,11 +524,17 @@ fn main() {
             open_url,
             read_folder,
             startup_args,
-            local_process_status,
-            stop_local_process,
-            start_local_node,
-            start_memory_runner
+            local_node_status,
+            stop_local_node,
+            start_local_node
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running PiNest desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building PiNest desktop")
+        .run(|app, event| {
+            // The process exits without dropping its state, so the node is
+            // stopped here.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<LocalNode>().kill();
+            }
+        });
 }

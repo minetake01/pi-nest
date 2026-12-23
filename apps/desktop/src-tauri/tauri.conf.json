@@ -26,6 +26,11 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": false,
+    "icon": ["icons/icon.ico"],
+    "publisher": "PiNest",
+    "windows": {
+      "nsis": { "languages": ["Japanese", "English"] }
+    }
   }
 }

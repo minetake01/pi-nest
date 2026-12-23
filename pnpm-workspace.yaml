@@ -1,11 +1,9 @@
 packages:
-  - "packages/*"
-  - "packages/plugins/*"
   - "apps/desktop"
 
 allowBuilds:
   esbuild: true
-  protobufjs: true
+  protobufjs: set this to true or false
 
 minimumReleaseAgeExclude:
   - '@solidjs/signals@2.0.6'

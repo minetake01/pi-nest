@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { Badge, Kv, Note, Quote, SearchField, Section, TaskNote } from "../design/components";
 import { Disclosure } from "../design/icons";
 import { createTask, httpGet, type EventTarget } from "../hub";
+import MemoryRunner from "./MemoryRunner";
 
 type Source = { event_id: string; session_id: string | null; stated_at: string; quote: string };
 type Unit = { id: string; content: string; sources: Source[]; superseded_by: string | null; unit_time: string };
@@ -122,14 +123,15 @@ function UnitRow(props: { unit: Unit; onOpenEvent: (target: EventTarget) => void
 export default function Memory(props: {
   projectName: (projectId: string | null) => string;
   onOpenEvent: (target: EventTarget) => void;
+  onOpenHub: (section: "models" | "subscriptions") => void;
 }) {
   const [scopes, setScopes] = createSignal<Scope[]>([]);
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [loaded, setLoaded] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const task = createTask();
-  onSettled(() => {
-    void task.run(async () => {
+  const load = () =>
+    task.run(async () => {
       const [memory, runResult] = await Promise.all([
         httpGet<{ scopes: Scope[] }>("/api/memory"),
         httpGet<{ runs: Run[] }>("/api/memory-runs?limit=100"),
@@ -138,7 +140,7 @@ export default function Memory(props: {
       setRuns(runResult.runs);
       setLoaded(true);
     });
-  });
+  onSettled(() => void load());
   const scopeName = (scope: string) => (scope === "global" ? "全体" : props.projectName(scope.replace(/^project:/, "")));
   const shown = createMemo(() => {
     const needle = query().trim().toLowerCase();
@@ -153,8 +155,10 @@ export default function Memory(props: {
 
   return (
     <>
+      <MemoryRunner onFinished={() => void load()} onOpenHub={props.onOpenHub} />
       <TaskNote task={task} />
       <Show when={loaded()}>
+        <Section label="いまの記憶" />
         <SearchField value={query()} placeholder="記憶を絞り込む" onInput={setQuery} />
         <For each={shown()} fallback={<Note>{query().trim() ? "一致する記憶はありません" : "記憶はまだありません"}</Note>}>
           {(scope) => (

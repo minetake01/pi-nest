@@ -1,7 +1,8 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { Badge, ConfirmButton, Field, Kv, Note, Section, Select, TaskNote } from "../design/components";
-import { createTask, rpc } from "../hub";
+import { createTask } from "../hub";
+import { callHost } from "./node-settings";
 
 type Status = { installed: boolean; version: string; running: boolean; latest: string; update_available: boolean };
 type Credential = {
@@ -25,8 +26,8 @@ const PROVIDERS = [
   { value: "meta", label: "Meta" },
 ];
 
-export default function Subscriptions(props: { nodeId: string }) {
-  const node = { node_id: untrack(() => props.nodeId) };
+export default function Subscriptions(props: { target: string }) {
+  const target = untrack(() => props.target);
   const [status, setStatus] = createSignal<Status | null>(null);
   const [credentials, setCredentials] = createSignal<Credential[]>([]);
   const [provider, setProvider] = createSignal("codex");
@@ -35,12 +36,12 @@ export default function Subscriptions(props: { nodeId: string }) {
   const task = createTask();
 
   async function loadCredentials() {
-    const result = await rpc<{ credentials: Credential[] }>("nodes.sidecar_credentials", node);
+    const result = await callHost<{ credentials: Credential[] }>(target, "sidecar_credentials");
     setCredentials(result.credentials);
   }
   const applyStatus = (method: string, done = "") =>
     task.run(async () => {
-      const next = await rpc<Status>(method, node);
+      const next = await callHost<Status>(target, method);
       setStatus(next);
       if (next.running) await loadCredentials();
     }, done);
@@ -48,7 +49,7 @@ export default function Subscriptions(props: { nodeId: string }) {
   async function checkLogin() {
     const pending = login();
     if (!pending) return;
-    const result = await rpc<{ status: string; error?: string }>("nodes.sidecar_oauth_status", { ...node, state: pending.state });
+    const result = await callHost<{ status: string; error?: string }>(target, "sidecar_oauth_status", { state: pending.state });
     if (login()?.state !== pending.state || result.status === "wait") return;
     setLogin(null);
     setRedirect("");
@@ -57,9 +58,10 @@ export default function Subscriptions(props: { nodeId: string }) {
   }
 
   onSettled(() => {
-    void applyStatus("nodes.sidecar_status");
-    // The provider's page finishes the login elsewhere; nothing pushes it here.
+    void applyStatus("sidecar_status");
+    // Neither a finished login nor a program that exited is announced.
     const timer = setInterval(() => {
+      if (status() && !task.busy()) callHost<Status>(target, "sidecar_status").then(setStatus, () => undefined);
       if (login() && !task.busy()) checkLogin().catch((cause) => void task.run(() => Promise.reject(cause)));
     }, 3000);
     return () => clearInterval(timer);
@@ -84,7 +86,7 @@ export default function Subscriptions(props: { nodeId: string }) {
                   { key: "バージョン", value: status()!.version },
                   {
                     key: "更新",
-                    value: status()!.update_available ? `${status()!.latest} があります` : status()!.latest ? "最新です" : "確認できませんでした",
+                    value: status()!.update_available ? `${status()!.latest} があります` : status()!.latest ? "最新です" : "未確認",
                   },
                 ]
               : []),
@@ -92,22 +94,22 @@ export default function Subscriptions(props: { nodeId: string }) {
         />
         <div class="actions start">
           <Show when={!status()!.installed}>
-            <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("nodes.sidecar_install", "インストールしました")}>
+            <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install", "インストールしました")}>
               インストール
             </button>
           </Show>
           <Show when={status()!.installed && !status()!.running}>
-            <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("nodes.sidecar_start", "起動しました")}>
+            <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_start", "起動しました")}>
               起動
             </button>
           </Show>
           <Show when={status()!.running && status()!.update_available}>
-            <button class="btn" disabled={task.busy()} onClick={() => void applyStatus("nodes.sidecar_update", "更新しました")}>
+            <button class="btn" disabled={task.busy()} onClick={() => void applyStatus("sidecar_update", "更新しました")}>
               更新を適用
             </button>
           </Show>
           <Show when={status()!.installed && !status()!.update_available}>
-            <button class="btn ghost muted" disabled={task.busy()} onClick={() => void applyStatus("nodes.sidecar_status")}>
+            <button class="btn ghost muted" disabled={task.busy()} onClick={() => void applyStatus("sidecar_check_update")}>
               更新を確認
             </button>
           </Show>
@@ -137,9 +139,7 @@ export default function Subscriptions(props: { nodeId: string }) {
                     disabled={task.busy()}
                     onConfirm={() =>
                       void task.run(async () => {
-                        const result = await rpc<{ credentials: Credential[] }>("nodes.sidecar_delete_credential", {
-                          ...node,
-                          name: credential.name,
+                        const result = await callHost<{ credentials: Credential[] }>(target, "sidecar_delete_credential", { name: credential.name,
                         });
                         setCredentials(result.credentials);
                       }, "ログアウトしました")
@@ -162,7 +162,7 @@ export default function Subscriptions(props: { nodeId: string }) {
                   disabled={task.busy()}
                   onClick={() =>
                     void task.run(async () => {
-                      const started = await rpc<Login>("nodes.sidecar_oauth_start", { ...node, provider: provider() });
+                      const started = await callHost<Login>(target, "sidecar_oauth_start", { provider: provider() });
                       setLogin(started);
                       await invoke("open_url", { url: started.url });
                     })
@@ -186,7 +186,7 @@ export default function Subscriptions(props: { nodeId: string }) {
                     disabled={task.busy() || !redirect().trim()}
                     onClick={() =>
                       void task.run(async () => {
-                        await rpc("nodes.sidecar_oauth_callback", { ...node, redirect_url: redirect().trim() });
+                        await callHost(target, "sidecar_oauth_callback", { redirect_url: redirect().trim() });
                         await checkLogin();
                       })
                     }
@@ -207,7 +207,7 @@ export default function Subscriptions(props: { nodeId: string }) {
                   const { state } = login()!;
                   setLogin(null);
                   setRedirect("");
-                  await rpc("nodes.sidecar_oauth_cancel", { ...node, state });
+                  await callHost(target, "sidecar_oauth_cancel", { state });
                 }, "ログインをやめました")
               }
             >

@@ -1,6 +1,6 @@
 {
   "name": "pi-nest",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -9,24 +9,11 @@
     "node": ">=26.0.0"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.typecheck.json --pretty false",
-    "build": "tsc -b --pretty false",
-    "clean": "tsc -b --clean",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "hub": "node packages/hub/dist/main.js",
-    "node": "go -C packages/node run ./cmd/pi-nest-node",
-    "build:node": "node tools/build-node.mjs",
-    "memory": "go -C packages/node run ./cmd/pi-nest-memory",
-    "check": "pnpm typecheck && pnpm build && pnpm test",
-    "desktop": "pnpm --dir apps/desktop tauri dev",
-    "build:desktop": "pnpm --dir apps/desktop build",
-    "dev": "node tools/dev.mjs"
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.11",
-    "@types/ws": "^8.18.2",
-    "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "dev": "node tools/dev.mjs",
+    "build": "node tools/build.mjs",
+    "test": "go -C backend test ./...",
+    "check": "go -C backend vet ./... && pnpm test && pnpm --dir apps/desktop typecheck && pnpm --dir apps/desktop build",
+    "installer": "node tools/installer.mjs",
+    "package": "node tools/package.mjs"
   }
 }

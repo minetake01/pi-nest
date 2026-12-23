@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+// Builds the Hub and the node into backend/bin, for this machine or for the
+// target named by GOOS and GOARCH.
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const repo = fileURLToPath(new URL("..", import.meta.url));
+export const version = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).version;
+
+export function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { cwd: repo, stdio: "inherit", ...options });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+/** Returns the path of the built program. */
+export function build(program, { os = process.platform === "win32" ? "windows" : process.platform, arch, out = join(repo, "backend", "bin") } = {}) {
+  const path = join(out, os === "windows" ? `${program}.exe` : program);
+  run("go", [
+    "build", "-C", join(repo, "backend"), "-trimpath",
+    "-ldflags", `-s -w -X github.com/minetake01/pi-nest/backend/internal/hub.Version=${version}`,
+    "-o", path, `./cmd/${program}`,
+  ], { env: { ...process.env, CGO_ENABLED: "0", GOOS: os, ...(arch ? { GOARCH: arch } : {}) } });
+  return path;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  for (const program of ["pi-nest-hub", "pi-nest-node"]) build(program);
+}

@@ -4,18 +4,20 @@ import { Icon } from "../design/icons";
 import type { EventTarget, NodeSummary } from "../hub";
 import Approval from "./Approval";
 import Definitions from "./Definitions";
-import LocalPrograms from "./LocalPrograms";
+import LocalNode from "./LocalNode";
 import Memory from "./Memory";
 import Models from "./Models";
 import Subscriptions from "./Subscriptions";
+import { HUB } from "./node-settings";
 
 const SECTIONS = [
-  { id: "models", icon: "cube", label: "モデル", perNode: true, lead: "このノードで使うモデルと API キーです。変更はすぐに反映されます。" },
+  { id: "models", icon: "cube", label: "モデル", perNode: true, hub: true, lead: "モデルと API キーです。ノードはセッションに、Hub は記憶の整理に使い、それぞれ別に設定します。変更はすぐに反映されます。" },
   {
     id: "approval",
     icon: "shield",
     label: "承認と監視",
     perNode: true,
+    hub: false,
     lead: "このノードがコマンドや外部ツールを実行する前の確認と、実行中のターンへの記憶の補足です。次のターンから反映されます。",
   },
   {
@@ -23,11 +25,12 @@ const SECTIONS = [
     icon: "card",
     label: "サブスクリプション",
     perNode: true,
-    lead: "ChatGPT や Claude などの契約でモデルを使うための任意の部品（CLIProxyAPI）です。認証情報はノードの外に出ません。",
+    hub: true,
+    lead: "ChatGPT や Claude などの契約でモデルを使うための任意の部品（CLIProxyAPI）です。認証情報はログインした先の外に出ません。",
   },
-  { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
-  { id: "memory", icon: "memory", label: "記憶", perNode: false, lead: "Hub が保持する記憶と、それを整理した実行の記録です。" },
-  { id: "local", icon: "computer", label: "この PC", perNode: false, lead: "この PC で動かすプログラムです。PiNest を閉じると止まります。" },
+  { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, hub: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
+  { id: "memory", icon: "memory", label: "記憶", perNode: false, hub: false, lead: "Hub が保持する記憶と、それを整理する仕組みです。" },
+  { id: "local", icon: "computer", label: "この PC", perNode: false, hub: false, lead: "この PC で動かす実行ノードです。PiNest を閉じると止まります。" },
 ] as const;
 
 export default function Settings(props: {
@@ -41,8 +44,21 @@ export default function Settings(props: {
   const [sectionId, setSectionId] = createSignal<(typeof SECTIONS)[number]["id"]>("models");
   const [chosenNode, setChosenNode] = createSignal(untrack(() => props.initialNode));
   const section = () => SECTIONS.find((item) => item.id === sectionId())!;
-  const nodeId = () =>
-    props.nodes.some((node) => node.node_id === chosenNode()) ? chosenNode() : (props.nodes[0]?.node_id ?? "");
+  const [onHub, setOnHub] = createSignal(false);
+  /** A node, the Hub, or null while there is nothing to choose. */
+  const target = () => {
+    if (section().hub && onHub()) return HUB;
+    if (props.nodes.some((node) => node.node_id === chosenNode())) return chosenNode();
+    return props.nodes[0]?.node_id ?? (section().hub ? HUB : null);
+  };
+  const chooseTarget = (next: string) => {
+    setOnHub(next === HUB);
+    if (next !== HUB) setChosenNode(next);
+  };
+  const openHub = (id: "models" | "subscriptions") => {
+    setOnHub(true);
+    setSectionId(id);
+  };
 
   return (
     <Dialog title="設定" onClose={() => props.onClose()}>
@@ -67,40 +83,44 @@ export default function Settings(props: {
             <div class="settings-title">{section().label}</div>
             <p class="lead">{section().lead}</p>
             <Show when={section().perNode}>
-              <Field label="対象のノード">
+              <Field label="対象">
                 <Select
-                  label="対象のノード"
+                  label="対象"
                   placeholder="オンラインのノードがありません"
-                  value={nodeId()}
-                  options={props.nodes.map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
-                  onChange={setChosenNode}
+                  value={target() ?? ""}
+                  options={[
+                    ...props.nodes.map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` })),
+                    ...(section().hub ? [{ value: HUB, label: "Hub（記憶の整理）" }] : []),
+                  ]}
+                  onChange={chooseTarget}
                 />
               </Field>
-              <Show when={nodeId()} keyed fallback={<Note>「この PC」でノードを起動すると設定できます</Note>}>
-                {(id: string) => (
+              {/* Wrapped, because the Hub's own value is an empty string. */}
+              <For each={target() === null ? [] : [target()!]} fallback={<Note>「この PC」でノードを起動すると設定できます</Note>}>
+                {(id) => (
                   <Switch>
                     <Match when={sectionId() === "models"}>
-                      <Models nodeId={id} />
+                      <Models target={id} />
                     </Match>
                     <Match when={sectionId() === "approval"}>
                       <Approval nodeId={id} />
                     </Match>
                     <Match when={sectionId() === "subscriptions"}>
-                      <Subscriptions nodeId={id} />
+                      <Subscriptions target={id} />
                     </Match>
                   </Switch>
                 )}
-              </Show>
+              </For>
             </Show>
             <Switch>
               <Match when={sectionId() === "definitions"}>
                 <Definitions />
               </Match>
               <Match when={sectionId() === "memory"}>
-                <Memory projectName={props.projectName} onOpenEvent={props.onOpenEvent} />
+                <Memory projectName={props.projectName} onOpenEvent={props.onOpenEvent} onOpenHub={openHub} />
               </Match>
               <Match when={sectionId() === "local"}>
-                <LocalPrograms onLocalNode={props.onLocalNode} />
+                <LocalNode onLocalNode={props.onLocalNode} />
               </Match>
             </Switch>
           </div>

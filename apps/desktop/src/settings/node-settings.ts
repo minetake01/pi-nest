@@ -17,13 +17,21 @@ export type ManualModel = {
   capabilities: { tools: boolean; images: boolean; thinking: boolean; context_window: number; max_output_tokens: number };
 };
 
-export type NodeSettings = {
+/** What a program that calls models itself has stored: a node, or the Hub. */
+export type ModelSettings = { providers: Provider[]; manual_models: ManualModel[] };
+
+export type NodeSettings = ModelSettings & {
   approval_mode: string;
   judge_model: string;
   session_monitor: { type: string; model: string; interval_ms: number };
-  providers: Provider[];
-  manual_models: ManualModel[];
 };
+
+/** Stands for the Hub where a node could be chosen; no node id is empty. */
+export const HUB = "";
+
+/** The same model operations exist on every node and on the Hub. */
+export const callHost = <T>(target: string, operation: string, params: Record<string, unknown> = {}) =>
+  target === HUB ? rpc<T>(`hub.${operation}`, params) : rpc<T>(`nodes.${operation}`, { node_id: target, ...params });
 
 export const readSettings = (nodeId: string) => rpc<NodeSettings>("nodes.settings", { node_id: nodeId });
 export const readModels = (nodeId: string) => rpc<NodeModels>("nodes.models", { node_id: nodeId });

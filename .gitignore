@@ -12,5 +12,7 @@ data/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 
-# Go node build output
-packages/node/bin/
+apps/desktop/src-tauri/binaries/
+
+# Go build output
+backend/bin/

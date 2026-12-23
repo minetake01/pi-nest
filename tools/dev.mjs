@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 // A throwaway local PiNest stack for manual testing: Hub + Node + GUI on
-// 127.0.0.1, with its own data under data/dev. The machine's usual Hub
-// (~/.pi-nest/runtime-env.json) and GUI settings (~/AppData/.../PiNest) are
-// not read or written for the connection, so development never lands in the
-// real session history.
+// 127.0.0.1, with its own data under data/dev, so development never lands in
+// the real session history.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -23,10 +21,7 @@ if (argv.includes("-h") || argv.includes("--help")) {
 
   --port <n>   Hub のポート（既定 8090。環境変数 PI_NEST_DEV_PORT でも指定可）
   --no-gui     Hub と Node だけを起動し、接続情報を表示して待つ
-  --no-build   pnpm build / cargo build を省略する
-
-  GUI は単一インスタンスです。別の PiNest GUI が開いているときは
-  そちらが前面に出るだけなので、閉じてから起動してください。`);
+  --no-build   Hub・Node・GUI のビルドを省略する`);
   process.exit(0);
 }
 
@@ -51,20 +46,10 @@ const noBuild = argv.includes("--no-build");
 
 const dataDir = join(repo, "data", "dev");
 const hubDir = join(dataDir, "hub");
-const hubMain = join(repo, "packages", "hub", "dist", "main.js");
-const nodeBinName = process.platform === "win32" ? "pi-nest-node.exe" : "pi-nest-node";
-const nodeBin = join(repo, "packages", "node", "bin", nodeBinName);
-const guiBin =
-  process.env.PI_NEST_GUI_BIN ??
-  join(
-    repo,
-    "apps",
-    "desktop",
-    "src-tauri",
-    "target",
-    "debug",
-    process.platform === "win32" ? "pinest-desktop.exe" : "pinest-desktop",
-  );
+const suffix = process.platform === "win32" ? ".exe" : "";
+const hubBin = join(repo, "backend", "bin", `pi-nest-hub${suffix}`);
+const nodeBin = join(repo, "backend", "bin", `pi-nest-node${suffix}`);
+const guiBin = join(repo, "apps", "desktop", "src-tauri", "target", "debug", `pinest-desktop${suffix}`);
 const viteBin = join(repo, "apps", "desktop", "node_modules", "vite", "bin", "vite.js");
 
 mkdirSync(hubDir, { recursive: true });
@@ -91,7 +76,7 @@ function requireFile(label, path) {
   if (existsSync(path)) return;
   console.error(
     `${label} のビルド成果物がありません: ${path}\n` +
-      "pnpm build と pnpm build:gui を先に実行するか、--no-build を外してください。",
+      "--no-build を外して起動してください。",
   );
   process.exit(1);
 }
@@ -175,18 +160,16 @@ const token = () => randomBytes(24).toString("hex");
 async function main() {
   if (!noBuild) {
     run("pnpm build");
-    run("pnpm build:node");
     if (withGui) {
       run("cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml");
     }
   }
-  requireFile("Hub", hubMain);
+  requireFile("Hub", hubBin);
   requireFile("Node", nodeBin);
   if (withGui) requireFile("GUI", guiBin);
 
   const uiToken = token();
   const nodeToken = token();
-  const memoryToken = token();
   const nodeId = "dev-node";
   const hubUrl = `http://127.0.0.1:${port}`;
   const envFile = join(dataDir, "env.json");
@@ -197,7 +180,7 @@ async function main() {
         hubUrl,
         port,
         nodeId,
-        tokens: { ui: uiToken, node: nodeToken, memory: memoryToken },
+        tokens: { ui: uiToken, node: nodeToken },
       },
       null,
       2,
@@ -209,7 +192,7 @@ async function main() {
   console.log(`[dev] Hub データ: ${hubDir}`);
   console.log(`[dev] 接続情報  : ${envFile}\n`);
 
-  const hub = start("Hub", process.execPath, [hubMain], {
+  const hub = start("Hub", hubBin, [], {
     ...without("PI_NEST_HUB_"),
     PI_NEST_HUB_HOST: "127.0.0.1",
     PI_NEST_HUB_PORT: String(port),
@@ -218,7 +201,6 @@ async function main() {
     PI_NEST_HUB_BEARER_TOKENS: JSON.stringify([
       { token: uiToken, subject: "dev-ui", scopes: ["hub:ui"] },
       { token: nodeToken, subject: nodeId, scopes: ["hub:node"], node_id: nodeId },
-      { token: memoryToken, subject: "dev-memory", scopes: ["hub:memory", "hub:read"] },
     ]),
   });
   hub.on("exit", (code, signal) => {
@@ -253,18 +235,14 @@ async function main() {
   if (!withGui) {
     console.log(
       `[dev] Hub と Node を起動しました。Ctrl+C で両方止めます。\n` +
-        `[dev] GUI を後から繋ぐ例:\n` +
-        `      pnpm gui -- --hub-url ${hubUrl} --token <env.json の tokens.ui> --node-id ${nodeId} --no-local-node\n`,
+        `[dev] GUI から繋ぐときは、接続画面に Hub の URL と env.json の tokens.ui を入力します。\n`,
     );
     return;
   }
 
   // The GUI remembers its connection and local node in the webview's storage.
   // Keep that in the dev tree so a dev run cannot rewrite the usual ones.
-  const guiEnv = without("PI_NEST_HUB_URL");
-  delete guiEnv.PI_NEST_UI_TOKEN;
-  delete guiEnv.PI_NEST_NODE_TOKEN;
-  guiEnv.WEBVIEW2_USER_DATA_FOLDER = join(dataDir, "webview");
+  const guiEnv = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(dataDir, "webview") };
   start("Vite", process.execPath, [viteBin, "apps/desktop"], { ...process.env });
   if (!(await waitForVite(30_000))) {
     console.error("[dev] Vite が http://localhost:1420 で応答しません");
@@ -277,22 +255,14 @@ async function main() {
     ["--hub-url", hubUrl, "--token", uiToken, "--node-id", nodeId],
     guiEnv,
   );
-  const launchedAt = Date.now();
   gui.on("exit", (code, signal) => {
     if (!stopping) {
-      if (Date.now() - launchedAt < 3000) {
-        console.error(
-          "\n[dev] GUI がすぐに終了しました。別の PiNest GUI が起動していないか確認してください" +
-            "（単一インスタンスのため、2 つ目は前面に出るだけで終了します）。",
-        );
-      } else {
-        console.log(`\n[dev] GUI が終了しました (code=${code}, signal=${signal})`);
-      }
+      console.log(`\n[dev] GUI が終了しました (code=${code}, signal=${signal})`);
       stop(code ?? 0);
     }
   });
   console.log(
-    `[dev] GUI を起動しました。GUI を閉じる（トレイから完全終了）か Ctrl+C で Hub と Node も止まります。\n`,
+    `[dev] GUI を起動しました。GUI を閉じるか Ctrl+C で Hub と Node も止まります。\n`,
   );
 }
 

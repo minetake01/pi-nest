@@ -12,27 +12,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: verify
+  standalone:
+    name: hub and node
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm build
-      - run: pnpm test
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Check that the tag names the version
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: go -C backend vet ./...
+      - run: go -C backend test ./...
+      - run: node tools/package.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: standalone
+          path: dist/*
+          if-no-files-found: error
 
-  desktop:
-    name: desktop / windows-x64
-    needs: verify
+  installer:
+    name: installer / windows-x64
+    needs: standalone
     runs-on: windows-latest
-    env:
-      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -40,29 +46,40 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri -> target
           key: release
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --dir apps/desktop tauri build
-      - name: Package
-        shell: pwsh
-        run: |
-          $name = "pinest-desktop-${{ github.ref_name }}-windows-x64"
-          Compress-Archive -Path apps/desktop/src-tauri/target/release/pinest-desktop.exe -DestinationPath "$name.zip"
-          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip`n" | Set-Content -Encoding ascii -NoNewline SHA256SUMS.txt
+      - run: pnpm --dir apps/desktop typecheck
+      - run: pnpm run installer
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [standalone, installer]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: assets
+          merge-multiple: true
+      - run: sha256sum * > SHA256SUMS.txt
+        working-directory: assets
       - name: Publish release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $name = "pinest-desktop-$tag-windows-x64"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "$name.zip" SHA256SUMS.txt --clobber
-          } else {
-            gh release create $tag --title $tag --generate-notes "$name.zip" SHA256SUMS.txt
-          }
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes assets/*
+          fi

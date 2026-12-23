@@ -1,0 +1,125 @@
+package hubdb
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/minetake01/pi-nest/backend/internal/domain"
+)
+
+func open(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "with space #1", "hub.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func add(t *testing.T, db *DB, id, session, project, text string) {
+	t.Helper()
+	event := domain.Event{EventID: id, SessionID: session, Ts: "2026-01-01T00:00:00Z", Actor: "user", Kind: "user_message",
+		Payload: domain.Object{"text": text}, Meta: domain.EventMeta{NodeID: "n", HostOS: "linux"}}
+	if project != "" {
+		event.Meta.ProjectID = &project
+	}
+	if err := db.AppendEvent(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ids(events []domain.Event, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	result := []string{}
+	for _, event := range events {
+		result = append(result, event.EventID)
+	}
+	return strings.Join(result, " ")
+}
+
+func TestStoredEventsCannotBeChanged(t *testing.T) {
+	db := open(t)
+	add(t, db, "e", "s", "", "hi")
+	for _, statement := range []string{
+		"UPDATE canonical_events SET actor = 'system'", "DELETE FROM canonical_events",
+		"INSERT OR REPLACE INTO canonical_events SELECT NULL, event_id, session_id, NULL, ts, actor, kind, '{}', node_id, host_os, NULL, NULL FROM canonical_events",
+	} {
+		if _, err := db.sql.Exec(statement); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Errorf("%s: %v", statement, err)
+		}
+	}
+}
+
+func TestAProjectOwnsWhatWasSaidBeforeItsSessionJoined(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	add(t, db, "early", "s1", "", "note")
+	add(t, db, "joined", "s1", "p1", "note")
+	add(t, db, "foreign", "s2", "p2", "note")
+	add(t, db, "alone", "s3", "", "note")
+	p1 := "p1"
+	if got := ids(db.ReadEvents(ctx, EventQuery{ProjectID: &p1})); got != "early joined" {
+		t.Errorf("read = %q", got)
+	}
+	if got := ids(db.SearchEvents(ctx, SearchQuery{Query: "note", ProjectID: &p1})); got != "joined early" {
+		t.Errorf("search = %q", got)
+	}
+}
+
+func TestReadingBackwardsReturnsTheClosestEventsInOrder(t *testing.T) {
+	db := open(t)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		add(t, db, id, "s", "", "x")
+	}
+	before := int64(4)
+	if got := ids(db.ReadEvents(context.Background(), EventQuery{BeforeSeq: &before, Limit: 2})); got != "b c" {
+		t.Fatalf("read = %q", got)
+	}
+}
+
+func TestACursorMovesOnlyForwardAndOnlyFromWhereItWas(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	add(t, db, "a", "s", "", "x")
+	add(t, db, "b", "s", "", "x")
+	a, b := "a", "b"
+	for _, test := range []struct {
+		to       string
+		expected *string
+		want     string
+	}{
+		{"a", &b, "cursor_conflict"}, {"a", nil, ""}, {"b", nil, "cursor_conflict"}, {"b", &a, ""},
+		{"a", &b, "cursor_regression"}, {"none", &b, "cursor_event_not_found"},
+	} {
+		_, err := db.SetCursor(ctx, "c", test.to, test.expected)
+		got := ""
+		if failure, ok := err.(*domain.Error); ok {
+			got = failure.Code
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != test.want {
+			t.Errorf("to %s = %q, want %q", test.to, got, test.want)
+		}
+	}
+}
+
+func TestAnOlderDatabaseIsRefusedInsteadOfBeingMisread(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := Open(context.Background(), path); err == nil || !strings.Contains(err.Error(), "schema version 1") {
+		t.Fatalf("err = %v", err)
+	}
+}

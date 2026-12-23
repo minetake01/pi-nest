@@ -1,9 +1,9 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { Badge, ConfirmButton, Field, Section, Select, TaskNote } from "../design/components";
-import { createTask, defaultModelRef, modelOptions, rpc, thinkingOptions, type NodeModels } from "../hub";
-import { parsePairs, readModels, readSettings, type ManualModel, type NodeSettings, type Provider } from "./node-settings";
+import { createTask, defaultModelRef, modelOptions, thinkingOptions, type NodeModels } from "../hub";
+import { HUB, callHost, parsePairs, type ManualModel, type ModelSettings, type Provider } from "./node-settings";
 
-function ProviderForm(props: { nodeId: string; provider: Provider; onSaved: (settings: NodeSettings) => void; onCancel: () => void }) {
+function ProviderForm(props: { target: string; provider: Provider; onSaved: (settings: ModelSettings) => void; onCancel: () => void }) {
   const provider = untrack(() => props.provider);
   const custom = provider.id === "openai-compatible";
   const [apiKey, setApiKey] = createSignal("");
@@ -13,8 +13,7 @@ function ProviderForm(props: { nodeId: string; provider: Provider; onSaved: (set
   const task = createTask();
   const save = () =>
     task.run(async () => {
-      const settings = await rpc<NodeSettings>("nodes.set_provider", {
-        node_id: props.nodeId,
+      const settings = await callHost<ModelSettings>(props.target, "set_provider", {
         provider: provider.id,
         base_url: baseUrl().trim(),
         ...(apiKey().trim() ? { api_key: apiKey().trim() } : {}),
@@ -63,10 +62,10 @@ const NEW_MODEL: ManualModel = {
 };
 
 function ManualModelForm(props: {
-  nodeId: string;
+  target: string;
   providers: Provider[];
   model: ManualModel | null;
-  onSaved: (settings: NodeSettings) => void;
+  onSaved: (settings: ModelSettings) => void;
   onCancel: () => void;
 }) {
   const existing = untrack(() => props.model);
@@ -128,7 +127,7 @@ function ManualModelForm(props: {
           </label>
         </div>
       </Field>
-      <Field label="文脈の長さ" hint="トークン数。0 は不明">
+      <Field label="文脈の長さ" hint="トークン数。8 割に達すると自動で要約します。0 は不明で、自動では要約しません">
         <input
           class="input"
           type="number"
@@ -138,7 +137,7 @@ function ManualModelForm(props: {
           onInput={(e) => capability({ context_window: Math.max(0, Math.trunc(Number(e.currentTarget.value))) })}
         />
       </Field>
-      <Field label="最大出力" hint="トークン数。0 は不明">
+      <Field label="最大出力" hint="1 回の応答の上限のトークン数。0 なら指定しません">
         <input
           class="input"
           type="number"
@@ -158,7 +157,7 @@ function ManualModelForm(props: {
           disabled={task.busy() || !draft().model.trim()}
           onClick={() =>
             void task.run(async () =>
-              props.onSaved(await rpc<NodeSettings>("nodes.set_manual_model", { node_id: props.nodeId, ...draft() })),
+              props.onSaved(await callHost<ModelSettings>(props.target, "set_manual_model", { ...draft() })),
             )
           }
         >
@@ -169,26 +168,27 @@ function ManualModelForm(props: {
   );
 }
 
-export default function Models(props: { nodeId: string }) {
-  const nodeId = untrack(() => props.nodeId);
-  const [settings, setSettings] = createSignal<NodeSettings | null>(null);
+export default function Models(props: { target: string }) {
+  const target = untrack(() => props.target);
+  const [settings, setSettings] = createSignal<ModelSettings | null>(null);
+  /** A node's models with its defaults; the Hub starts no sessions and has none. */
   const [models, setModels] = createSignal<NodeModels | null>(null);
   /** The one form that is open: a provider id, a manual model, or a new one. */
   const [editing, setEditing] = createSignal<string | null>(null);
   const task = createTask();
 
-  async function applied(next: NodeSettings) {
+  async function applied(next: ModelSettings) {
     setSettings(next);
     setEditing(null);
-    setModels(await readModels(nodeId));
+    if (target !== HUB) setModels(await callHost<NodeModels>(target, "models"));
   }
   onSettled(() => {
-    void task.run(async () => applied(await readSettings(nodeId)));
+    void task.run(async () => applied(await callHost<ModelSettings>(target, "settings")));
   });
   const saveDefaults = (model: string, thinking: string) =>
     task.run(async () => {
-      await rpc("nodes.set_defaults", { node_id: nodeId, model, thinking_level: thinking });
-      setModels(await readModels(nodeId));
+      await callHost(target, "set_defaults", { model, thinking_level: thinking });
+      setModels(await callHost<NodeModels>(target, "models"));
     }, "既定のモデルを保存しました");
   const modelKey = (model: ManualModel) => `model:${model.provider}/${model.model}`;
   const providerName = (id: string) => settings()?.providers.find((provider) => provider.id === id)?.name ?? id;
@@ -246,7 +246,7 @@ export default function Models(props: { nodeId: string }) {
                         disabled={task.busy()}
                         onConfirm={() =>
                           void task.run(async () =>
-                            applied(await rpc<NodeSettings>("nodes.remove_provider", { node_id: nodeId, provider: provider.id })),
+                            applied(await callHost<ModelSettings>(target, "remove_provider", { provider: provider.id })),
                           )
                         }
                       />
@@ -256,7 +256,7 @@ export default function Models(props: { nodeId: string }) {
               >
                 <div class="list-form">
                   <span class="list-name">{provider.name}</span>
-                  <ProviderForm nodeId={nodeId} provider={provider} onSaved={(next) => void task.run(() => applied(next))} onCancel={() => setEditing(null)} />
+                  <ProviderForm target={target} provider={provider} onSaved={(next) => void task.run(() => applied(next))} onCancel={() => setEditing(null)} />
                 </div>
               </Show>
             )}
@@ -286,8 +286,7 @@ export default function Models(props: { nodeId: string }) {
                       onConfirm={() =>
                         void task.run(async () =>
                           applied(
-                            await rpc<NodeSettings>("nodes.remove_manual_model", {
-                              node_id: nodeId,
+                            await callHost<ModelSettings>(target, "remove_manual_model", {
                               provider: model.provider,
                               model: model.model,
                             }),
@@ -301,7 +300,7 @@ export default function Models(props: { nodeId: string }) {
                 <div class="list-form">
                   <span class="list-name">{model.model}</span>
                   <ManualModelForm
-                    nodeId={nodeId}
+                    target={target}
                     providers={settings()!.providers}
                     model={model}
                     onSaved={(next) => void task.run(() => applied(next))}
@@ -323,7 +322,7 @@ export default function Models(props: { nodeId: string }) {
           }
         >
           <ManualModelForm
-            nodeId={nodeId}
+            target={target}
             providers={settings()!.providers}
             model={null}
             onSaved={(next) => void task.run(() => applied(next))}

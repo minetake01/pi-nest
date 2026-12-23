@@ -45,7 +45,7 @@ export type PermissionRequest = {
   command?: string;
 };
 
-export type ModelInfo = { provider: string; id: string; name: string; thinking_levels: string[] };
+export type ModelInfo = { provider: string; id: string; name: string; images: boolean; thinking_levels: string[] };
 
 export type NodeModels = {
   models: ModelInfo[];

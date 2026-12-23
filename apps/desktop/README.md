@@ -2,7 +2,7 @@
 
 The Tauri shell hosts the Hub client and the window; the UI is SolidJS 2.
 The Rust side only owns the WebSocket, the pending JSON-RPC requests, and
-authenticated Hub HTTP requests, and the programs it runs on this PC.
+authenticated Hub HTTP requests, and the node it runs on this PC.
 
 ## Run
 
@@ -29,12 +29,14 @@ settings dialog holds what outlives a session.
   session.
 - `src/settings/` — one file per settings page.
 
-The local node and the Memory Runner are looked up in `packages/node/bin/`
-from the executable's ancestors, or at `PI_NEST_NODE_BIN` and
-`PI_NEST_MEMORY_BIN`. They run as children with their token in the environment
-and are killed on quit. Their other fields are remembered in the webview
-storage; the tokens are asked for each time. The Memory Runner reads the local
-node's model settings.
+The local node is the one installed beside the app, or, in a development build,
+the one in `backend/bin/`; `PI_NEST_NODE_BIN` names another. It runs as a child
+with its token in the environment and is stopped when the app closes. Its other
+settings are remembered in the webview storage; the token is asked for each
+time.
+
+The model, subscription and memory pages also manage the Hub's own model
+access, which only the Memory Runner uses.
 
 Stopping the local node also stops the sidecar it started: on Windows the
 app ends the process tree, because a plain kill would leave the sidecar
@@ -74,7 +76,7 @@ colours and sizes from the tokens rather than writing its own.
   WebSocket and to Hub HTTP requests.
 - The frontend reaches the Hub only through `connect`, `rpc`, `http_get` and
   `http_json`.
-- An API key typed in the settings passes through the Hub to the node, which
-  stores it. The Hub does not keep it, and no screen can read it back.
+- An API key typed for a node passes through the Hub to that node, which stores
+  it; the Hub keeps only the keys typed for itself. No screen can read one back.
 - Model references (`backend:provider/model`) are displayed as the Hub
   sends them; the GUI never calls a provider directly.
