@@ -187,7 +187,7 @@ func (a *Agent) Compact(ctx context.Context, session *Session) error {
 }
 
 // compact appends the summary as a new message and moves the start of the
-// context to it. Earlier messages and snapshots stay as they are.
+// context to it. Earlier messages and the context log stay as they are.
 func (a *Agent) compact(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities, kept []model.Message) error {
 	summarized := request.Messages[:len(request.Messages)-len(kept)]
 	if limits != nil && limits.ContextWindow > 0 && float64(session.contextTokens(request)) > 0.95*float64(limits.ContextWindow) {

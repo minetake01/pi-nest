@@ -468,8 +468,8 @@ func (h *Hub) getSnapshot(c *call) error {
 	if err != nil {
 		return err
 	}
-	// It claims nothing about the bytes: a snapshot is the JSON of a model call or
-	// an image, and whatever refers to it says which.
+	// It claims nothing about the bytes: a snapshot is the JSON of a part of a
+	// model's context or an image, and whatever refers to it says which.
 	c.w.Header().Set("Content-Type", "application/octet-stream")
 	c.w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	_, _ = c.w.Write(data)

@@ -303,7 +303,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 // call makes one model call and records what it was given and answered. A
 // summary is not streamed: it is not part of the answer.
 func (a *Agent) call(ctx context.Context, session *Session, request model.Request, live bool) (*model.Response, error) {
-	if err := a.recordSnapshot(session, "request", withStoredImages(request)); err != nil {
+	if err := a.recordCall(session, request); err != nil {
 		return nil, err
 	}
 	client, err := a.options.ClientFor(ctx, session.Model)
@@ -326,7 +326,7 @@ func (a *Agent) call(ctx context.Context, session *Session, request model.Reques
 		}
 		response = &complete
 	}
-	if err := a.recordSnapshot(session, "response", response); err != nil {
+	if err := a.recordAnswer(session, response); err != nil {
 		return nil, err
 	}
 	session.Turn++
@@ -435,24 +435,6 @@ func (a *Agent) recordResponse(ctx context.Context, session *Session, response *
 		Kind:  EventTurnUsage,
 		Model: response.Model.String(),
 		Usage: &usage,
-	})
-}
-
-func (a *Agent) recordSnapshot(session *Session, kind string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode %s snapshot: %w", kind, err)
-	}
-	digest, err := a.options.Snapshots.Put(data)
-	if err != nil {
-		return err
-	}
-	return a.options.Sessions.AppendSnapshot(SnapshotRecord{
-		Time:      time.Now().UTC(),
-		SessionID: session.SessionID,
-		Turn:      session.Turn,
-		Kind:      kind,
-		Digest:    digest,
 	})
 }
 

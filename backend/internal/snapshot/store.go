@@ -19,6 +19,11 @@ type Digest string
 
 func (d Digest) String() string { return string(d) }
 
+func DigestOf(data []byte) Digest {
+	sum := sha256.Sum256(data)
+	return Digest(hex.EncodeToString(sum[:]))
+}
+
 // Store is a content-addressed, write-once snapshot store. A snapshot's key is
 // the hash of its content before compression, so the same bytes are written once and a different value
 // can never replace an existing snapshot.
@@ -38,8 +43,7 @@ func Open(root string) (*Store, error) {
 }
 
 func (s *Store) Put(data []byte) (Digest, error) {
-	sum := sha256.Sum256(data)
-	digest := Digest(hex.EncodeToString(sum[:]))
+	digest := DigestOf(data)
 	path := s.path(digest)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", fmt.Errorf("create snapshot directory: %w", err)
@@ -124,8 +128,7 @@ func read(path string, digest Digest) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decompress snapshot %s: %w", digest, err)
 	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != string(digest) {
+	if DigestOf(data) != digest {
 		return nil, fmt.Errorf("snapshot %s failed hash verification", digest)
 	}
 	return data, nil

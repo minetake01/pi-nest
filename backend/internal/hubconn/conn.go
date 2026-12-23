@@ -28,6 +28,9 @@ const (
 	// maxResponseBytes is the Hub's own limit for a context snapshot.
 	maxResponseBytes = 64 << 20
 	pairingPoll      = time.Second
+	// maxConnections lets a screen ask for all parts of a long context at once
+	// without a TLS connection for each.
+	maxConnections = 8
 )
 
 // Error is a refusal of the Hub.
@@ -76,6 +79,7 @@ func Dial(key *trust.Key, address, hub string) (*Client, error) {
 func transport(config *tls.Config) *http.Transport {
 	return &http.Transport{
 		TLSClientConfig: config, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
+		MaxConnsPerHost: maxConnections, MaxIdleConnsPerHost: maxConnections,
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
 	}
 }

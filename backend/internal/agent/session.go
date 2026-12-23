@@ -13,7 +13,6 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/packed"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -50,14 +49,6 @@ func NewSession(sessionID, nodeID, cwd string, projectID *string, reference mode
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-}
-
-type SnapshotRecord struct {
-	Time      time.Time       `json:"time"`
-	SessionID string          `json:"session_id"`
-	Turn      int             `json:"turn"`
-	Kind      string          `json:"kind"`
-	Digest    snapshot.Digest `json:"digest"`
 }
 
 type SessionStore struct {
@@ -139,46 +130,49 @@ func (s *SessionStore) Load(sessionID string) (*Session, error) {
 	return &session, nil
 }
 
-func (s *SessionStore) AppendSnapshot(record SnapshotRecord) error {
-	if err := validateSessionID(record.SessionID); err != nil {
+func (s *SessionStore) AppendContext(sessionID string, records ...ContextRecord) error {
+	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return fmt.Errorf("encode snapshot record: %w", err)
+	var lines []byte
+	for _, record := range records {
+		data, err := json.Marshal(record)
+		if err != nil {
+			return fmt.Errorf("encode context record: %w", err)
+		}
+		lines = append(append(lines, data...), '\n')
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	file, err := os.OpenFile(s.snapshotLogPath(record.SessionID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(s.contextLogPath(sessionID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("open snapshot log: %w", err)
+		return fmt.Errorf("open context log: %w", err)
 	}
 	defer file.Close()
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("append snapshot record: %w", err)
+	if _, err := file.Write(lines); err != nil {
+		return fmt.Errorf("append context records: %w", err)
 	}
 	return nil
 }
 
-func (s *SessionStore) ReadSnapshots(sessionID string) ([]SnapshotRecord, error) {
+func (s *SessionStore) ReadContext(sessionID string) ([]ContextRecord, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	file, err := os.Open(s.snapshotLogPath(sessionID))
+	records := make([]ContextRecord, 0)
+	file, err := os.Open(s.contextLogPath(sessionID))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return records, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	records := make([]SnapshotRecord, 0)
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		var record SnapshotRecord
+		var record ContextRecord
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-			return nil, fmt.Errorf("parse snapshot log: %w", err)
+			return nil, fmt.Errorf("parse context log: %w", err)
 		}
 		records = append(records, record)
 	}
@@ -192,8 +186,8 @@ func (s *SessionStore) sessionPath(sessionID string) string {
 	return filepath.Join(s.root, sessionID+".json.gz")
 }
 
-func (s *SessionStore) snapshotLogPath(sessionID string) string {
-	return filepath.Join(s.root, sessionID+".snapshots.jsonl")
+func (s *SessionStore) contextLogPath(sessionID string) string {
+	return filepath.Join(s.root, sessionID+".context.jsonl")
 }
 
 func validateSessionID(sessionID string) error {

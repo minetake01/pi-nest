@@ -13,8 +13,8 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
-// storeImage keeps the bytes once, when the image enters the session. The log
-// and the context snapshots only refer to them.
+// storeImage keeps the bytes once, when the image enters the session. The event
+// log and the context log only refer to them.
 func (a *Agent) storeImage(image *model.Image) error {
 	digest, err := a.options.Snapshots.Put(image.Data)
 	if err != nil {
@@ -24,35 +24,31 @@ func (a *Agent) storeImage(image *model.Image) error {
 	return nil
 }
 
-// withStoredImages is the request as it is recorded: a stored image is named by
-// its digest instead of being repeated with every model call.
-func withStoredImages(request model.Request) model.Request {
+// withStoredImages is the message as it is recorded: a stored image is named by
+// its digest.
+func withStoredImages(message model.Message) model.Message {
 	refer := func(image model.Image) model.Image {
 		if image.SHA256 != "" {
 			image.Data = nil
 		}
 		return image
 	}
-	request.Messages = slices.Clone(request.Messages)
-	for index, message := range request.Messages {
-		content := slices.Clone(message.Content)
-		for at, part := range content {
-			if part.Image != nil {
-				image := refer(*part.Image)
-				content[at].Image = &image
-			}
-			if part.ToolResult != nil && len(part.ToolResult.Images) > 0 {
-				result := *part.ToolResult
-				result.Images = slices.Clone(result.Images)
-				for position, image := range result.Images {
-					result.Images[position] = refer(image)
-				}
-				content[at].ToolResult = &result
-			}
+	message.Content = slices.Clone(message.Content)
+	for at, part := range message.Content {
+		if part.Image != nil {
+			image := refer(*part.Image)
+			message.Content[at].Image = &image
 		}
-		request.Messages[index].Content = content
+		if part.ToolResult != nil && len(part.ToolResult.Images) > 0 {
+			result := *part.ToolResult
+			result.Images = slices.Clone(result.Images)
+			for position, image := range result.Images {
+				result.Images[position] = refer(image)
+			}
+			message.Content[at].ToolResult = &result
+		}
 	}
-	return request
+	return message
 }
 
 // answerParser reads Markdown the way the GUI shows it: HTML is plain text.

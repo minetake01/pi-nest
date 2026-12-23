@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,19 +42,8 @@ func TestAnImageIsStoredOnceAndReferredToEverywhere(t *testing.T) {
 		t.Fatalf("images in the log = %v", seen)
 	}
 
-	records, err := sessions.ReadSnapshots("s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := snapshots.Get(records[2].Digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var request model.Request
-	if err := json.Unmarshal(data, &request); err != nil {
-		t.Fatal(err)
-	}
-	for _, image := range []model.Image{*request.Messages[0].Content[0].Image, request.Messages[2].Content[0].ToolResult.Images[0]} {
+	messages := recordedCalls(t, sessions, snapshots, "s")[1].Messages
+	for _, image := range []model.Image{*messages[0].Content[0].Image, messages[2].Content[0].ToolResult.Images[0]} {
 		if image.SHA256 == "" || len(image.Data) != 0 {
 			t.Errorf("image in the recorded model call = %+v", image)
 		}

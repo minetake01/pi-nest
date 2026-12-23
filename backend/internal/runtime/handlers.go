@@ -44,8 +44,8 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSessionSetConfig(raw)
 	case "agent.session_get_config":
 		return r.handleSessionGetConfig(raw)
-	case "agent.session_snapshots":
-		return r.handleSessionSnapshots(raw)
+	case "agent.session_context":
+		return r.handleSessionContext(raw)
 	case "agent.permission_respond":
 		return r.handlePermissionRespond(raw)
 	default:
@@ -440,23 +440,20 @@ func (r *Runtime) handleSessionGetConfig(raw json.RawMessage) (any, error) {
 	return map[string]any{"config_options": r.configOptions(live.session)}, nil
 }
 
-// handleSessionSnapshots lists the recorded model calls. Their contents are
+// handleSessionContext returns the context log. The contents it refers to are
 // read from the Hub's write-once store by digest.
-func (r *Runtime) handleSessionSnapshots(raw json.RawMessage) (any, error) {
+func (r *Runtime) handleSessionContext(raw json.RawMessage) (any, error) {
 	var params struct {
 		SessionID string `json:"session_id"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	records, err := r.sessions.ReadSnapshots(params.SessionID)
+	records, err := r.sessions.ReadContext(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	if records == nil {
-		records = []agent.SnapshotRecord{}
-	}
-	return map[string]any{"snapshots": records}, nil
+	return map[string]any{"records": records}, nil
 }
 
 func (r *Runtime) handleCommands(raw json.RawMessage) (any, error) {

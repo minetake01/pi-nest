@@ -120,7 +120,7 @@ func (a *fakeAuthorizer) Authorize(_ context.Context, request approval.Request) 
 	return a.result, nil
 }
 
-func TestAgentRunsTextTurnAndSnapshotsContext(t *testing.T) {
+func TestAgentRunsATextTurn(t *testing.T) {
 	reference := model.Reference{Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test"}
 	client := &scriptedClient{responses: []model.Response{{
 		Model: reference,
@@ -132,7 +132,7 @@ func TestAgentRunsTextTurnAndSnapshotsContext(t *testing.T) {
 		StopReason: model.StopEndTurn,
 	}}}
 	sink := &recordingSink{}
-	agent, sessions, snapshots := newTestAgent(t, client, sink)
+	agent, sessions, _ := newTestAgent(t, client, sink)
 	session := NewSession("session-1", "node-1", t.TempDir(), nil, reference)
 	stop, err := agent.RunTurn(context.Background(), session, model.Message{
 		Role:    model.RoleUser,
@@ -158,18 +158,6 @@ func TestAgentRunsTextTurnAndSnapshotsContext(t *testing.T) {
 	}
 	if sink.events[0].Kind != EventUserMessage || sink.events[1].Kind != EventThought || sink.events[2].Kind != EventAssistantMessage || sink.events[3].Kind != EventTurnUsage {
 		t.Fatalf("event kinds = %+v", sink.events)
-	}
-	records, err := sessions.ReadSnapshots("session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != 2 || records[0].Kind != "request" || records[1].Kind != "response" {
-		t.Fatalf("snapshot records = %+v", records)
-	}
-	for _, record := range records {
-		if _, err := snapshots.Get(record.Digest); err != nil {
-			t.Fatalf("snapshot %s: %v", record.Digest, err)
-		}
 	}
 	loaded, err := sessions.Load("session-1")
 	if err != nil {

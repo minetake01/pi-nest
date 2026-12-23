@@ -40,7 +40,7 @@ var instructions = map[string]time.Duration{
 	"agent.session_cancel":            0,
 	"agent.session_set_config":        0,
 	"agent.session_get_config":        0,
-	"agent.session_snapshots":         0,
+	"agent.session_context":           0,
 	"agent.permission_respond":        0,
 }
 
