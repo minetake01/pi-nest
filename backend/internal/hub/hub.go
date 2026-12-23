@@ -18,15 +18,22 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 // Version is set by the release build.
 var Version = "dev"
 
 type Options struct {
-	DB     *hubdb.DB
-	Blobs  blob.Store
-	Tokens []Token
+	DB    *hubdb.DB
+	Blobs blob.Store
+	// Dir holds the access tokens.
+	Dir string
+	Key *trust.Key
+	// Devices is the Hub's copy of the device log. SetupCode admits the first
+	// GUI while it is empty.
+	Devices   *trust.Store
+	SetupCode string
 	// Models and Runner are the Hub's own model access and the Memory Runner
 	// that uses it.
 	Models             *modelhost.Host
@@ -40,7 +47,9 @@ type Options struct {
 
 type Hub struct {
 	Options
-	verifier    *verifier
+	tokens      *tokenStore
+	pairings    *pairings
+	enrolling   sync.Mutex
 	definitions *definitionStore
 	nodes       *nodeRegistry
 	stream      *eventStream
@@ -134,12 +143,12 @@ func (t *Turns) waiting() []domain.Object {
 }
 
 func New(options Options, turns *Turns) (*Hub, error) {
-	verifier, err := newVerifier(options.Tokens)
+	tokens, err := openTokens(options.Dir)
 	if err != nil {
 		return nil, err
 	}
 	hub := &Hub{
-		Options: options, verifier: verifier, turns: turns,
+		Options: options, tokens: tokens, pairings: &pairings{waiting: map[string]*pairing{}}, turns: turns,
 		definitions: &definitionStore{blobs: options.Blobs},
 		nodes:       &nodeRegistry{}, stream: newEventStream(options.DB),
 		startedAt: domain.Now(),

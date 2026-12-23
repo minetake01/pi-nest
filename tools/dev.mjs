@@ -5,7 +5,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,12 +15,12 @@ const argv = process.argv.slice(2);
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(`使い方: pnpm dev [--port 8090] [--no-gui] [--no-build]
 
-  Hub と Node（と GUI）を、通常の Hub や設定とは別のデータで
-  127.0.0.1 に起動します。Hub のデータは data/dev/ に置き、
-  トークンは起動ごとに生成して data/dev/env.json に書きます。
+  Hub と GUI（と、GUI が起動する Node）を、通常の Hub や設定とは
+  別のデータで 127.0.0.1 に起動します。データと機器の鍵は data/dev/
+  に置きます。最初の起動では、入力済みの登録コードでセットアップします。
 
-  --port <n>   Hub のポート（既定 8090。環境変数 PI_NEST_DEV_PORT でも指定可）
-  --no-gui     Hub と Node だけを起動し、接続情報を表示して待つ
+  --port <n>   Hub のポート。外部ツール用には次の番号を使う（既定 8090。環境変数 PI_NEST_DEV_PORT でも指定可）
+  --no-gui     Hub だけを起動し、接続情報を表示して待つ
   --no-build   Hub・Node・GUI のビルドを省略する`);
   process.exit(0);
 }
@@ -37,8 +37,8 @@ function option(name, fallback) {
 }
 
 const port = Number(option("--port", process.env.PI_NEST_DEV_PORT ?? "8090"));
-if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
-  console.error(`ポートは 1..65535 の整数で指定してください: ${port}`);
+if (!Number.isSafeInteger(port) || port < 1 || port > 65534) {
+  console.error(`ポートは 1..65534 の整数で指定してください: ${port}`);
   process.exit(2);
 }
 const withGui = !argv.includes("--no-gui");
@@ -99,7 +99,7 @@ process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
 /// The shell's PiNest variables must not steer the throwaway stack: a
-/// PI_NEST_HUB_BEARER_TOKENS or PI_NEST_HUB_URL left in the terminal would
+/// PI_NEST_HUB_DATA_DIR or PI_NEST_GUI_STATE_DIR left in the terminal would
 /// otherwise point the dev Hub or GUI at real data.
 function without(prefix) {
   const env = { ...process.env };
@@ -127,7 +127,7 @@ async function waitForHub(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && !stopping) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
+      const response = await fetch(`http://127.0.0.1:${port + 1}/healthz`, {
         signal: AbortSignal.timeout(1000),
       });
       if (response.ok) return true;
@@ -155,7 +155,12 @@ async function waitForVite(timeoutMs) {
   return false;
 }
 
-const token = () => randomBytes(24).toString("hex");
+/** The Hub prints a code of its own unless it is given one. */
+function setupCode() {
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  const text = [...randomBytes(16)].map((value) => alphabet[value % 32]).join("");
+  return text.match(/.{4}/g).join("-");
+}
 
 async function main() {
   if (!noBuild) {
@@ -165,47 +170,29 @@ async function main() {
     }
   }
   requireFile("Hub", hubBin);
-  requireFile("Node", nodeBin);
-  if (withGui) requireFile("GUI", guiBin);
+  if (withGui) {
+    requireFile("Node", nodeBin);
+    requireFile("GUI", guiBin);
+  }
 
-  const uiToken = token();
-  const nodeToken = token();
-  const nodeId = "dev-node";
-  const hubUrl = `http://127.0.0.1:${port}`;
-  const envFile = join(dataDir, "env.json");
-  writeFileSync(
-    envFile,
-    JSON.stringify(
-      {
-        hubUrl,
-        port,
-        nodeId,
-        tokens: { ui: uiToken, node: nodeToken },
-      },
-      null,
-      2,
-    ) + "\n",
-  );
+  const code = setupCode();
+  const hubUrl = `https://127.0.0.1:${port}`;
 
-  console.log(`\n[dev] Hub      : ${hubUrl}`);
-  console.log(`[dev] Node     : ${nodeId} (状態: ${join(dataDir, "node")})`);
-  console.log(`[dev] Hub データ: ${hubDir}`);
-  console.log(`[dev] 接続情報  : ${envFile}\n`);
+  console.log(`\n[dev] Hub       : ${hubUrl}`);
+  console.log(`[dev] 外部ツール: http://127.0.0.1:${port + 1}`);
+  console.log(`[dev] データ    : ${dataDir}\n`);
 
   const hub = start("Hub", hubBin, [], {
-    ...without("PI_NEST_HUB_"),
+    ...without("PI_NEST_"),
     PI_NEST_HUB_HOST: "127.0.0.1",
     PI_NEST_HUB_PORT: String(port),
+    PI_NEST_HUB_TOOLS_PORT: String(port + 1),
     PI_NEST_HUB_DATA_DIR: hubDir,
-    PI_NEST_HUB_DB_PATH: join(hubDir, "hub.sqlite"),
-    PI_NEST_HUB_BEARER_TOKENS: JSON.stringify([
-      { token: uiToken, subject: "dev-ui", scopes: ["hub:ui"] },
-      { token: nodeToken, subject: nodeId, scopes: ["hub:node"], node_id: nodeId },
-    ]),
+    PI_NEST_HUB_SETUP_CODE: code,
   });
-  hub.on("exit", (code, signal) => {
+  hub.on("exit", (exitCode, signal) => {
     if (!stopping) {
-      console.error(`\n[dev] Hub が終了しました (code=${code}, signal=${signal})`);
+      console.error(`\n[dev] Hub が終了しました (code=${exitCode}, signal=${signal})`);
       stop(1);
     }
   });
@@ -218,51 +205,36 @@ async function main() {
     return;
   }
 
-  const node = start("Node", nodeBin, [], {
-    ...process.env,
-    PI_NEST_HUB_URL: hubUrl,
-    PI_NEST_HUB_TOKEN: nodeToken,
-    PI_NEST_NODE_ID: nodeId,
-    PI_NEST_NODE_STATE_DIR: join(dataDir, "node"),
-  });
-  node.on("exit", (code, signal) => {
-    if (!stopping) {
-      console.error(`\n[dev] Node が終了しました (code=${code}, signal=${signal})`);
-      stop(1);
-    }
-  });
-
   if (!withGui) {
-    console.log(
-      `[dev] Hub と Node を起動しました。Ctrl+C で両方止めます。\n` +
-        `[dev] GUI から繋ぐときは、接続画面に Hub の URL と env.json の tokens.ui を入力します。\n`,
-    );
+    console.log(`[dev] Hub を起動しました。Ctrl+C で止めます。\n`);
     return;
   }
 
-  // The GUI remembers its connection and local node in the webview's storage.
-  // Keep that in the dev tree so a dev run cannot rewrite the usual ones.
-  const guiEnv = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(dataDir, "webview") };
+  // The GUI starts the node itself. Everything it remembers stays in the dev
+  // tree, so a dev run cannot rewrite the usual registration.
+  const guiEnv = {
+    ...without("PI_NEST_"),
+    PI_NEST_NODE_ID: "dev-node",
+    PI_NEST_NODE_STATE_DIR: join(dataDir, "node"),
+    PI_NEST_NODE_BIN: nodeBin,
+    PI_NEST_GUI_STATE_DIR: join(dataDir, "gui"),
+    WEBVIEW2_USER_DATA_FOLDER: join(dataDir, "webview"),
+  };
   start("Vite", process.execPath, [viteBin, "apps/desktop"], { ...process.env });
   if (!(await waitForVite(30_000))) {
     console.error("[dev] Vite が http://localhost:1420 で応答しません");
     stop(1);
     return;
   }
-  const gui = start(
-    "GUI",
-    guiBin,
-    ["--hub-url", hubUrl, "--token", uiToken, "--node-id", nodeId],
-    guiEnv,
-  );
-  gui.on("exit", (code, signal) => {
+  const gui = start("GUI", guiBin, ["--hub-url", hubUrl, "--setup-code", code], guiEnv);
+  gui.on("exit", (exitCode, signal) => {
     if (!stopping) {
-      console.log(`\n[dev] GUI が終了しました (code=${code}, signal=${signal})`);
-      stop(code ?? 0);
+      console.log(`\n[dev] GUI が終了しました (code=${exitCode}, signal=${signal})`);
+      stop(exitCode ?? 0);
     }
   });
   console.log(
-    `[dev] GUI を起動しました。GUI を閉じるか Ctrl+C で Hub と Node も止まります。\n`,
+    `[dev] GUI を起動しました。タスクトレイの「終了」か Ctrl+C で Hub と Node も止まります。\n`,
   );
 }
 

@@ -14,7 +14,7 @@ import (
 func TestHarnessToolsCallHubEndpointWithProject(t *testing.T) {
 	var received map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/harness-tools" || r.Header.Get("Authorization") != "Bearer token" {
+		if r.URL.Path != "/api/harness-tools" {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -27,7 +27,7 @@ func TestHarnessToolsCallHubEndpointWithProject(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := hubclient.NewClient(server.URL, "token", server.Client())
+	client := hubclient.NewClient(server.URL, server.Client())
 	native := NewTools(client)
 	if len(native) != 7 {
 		t.Fatalf("tools = %d", len(native))

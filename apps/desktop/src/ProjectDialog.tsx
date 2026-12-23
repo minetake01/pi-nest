@@ -6,6 +6,7 @@ import { createTask, projectFolder, rpc, type NodeSummary, type ProjectSummary }
 export default function ProjectDialog(props: {
   project: ProjectSummary;
   nodes: NodeSummary[];
+  hasOtherNodes: boolean;
   pickFolder: (nodeId: string) => Promise<string | null>;
   onClose: () => void;
 }) {
@@ -45,19 +46,21 @@ export default function ProjectDialog(props: {
           </div>
         </Field>
         <Show when={props.project.aliases.length > 0}>
-          <Field label="Git の URL" hint="この URL の clone は、どのノードでもこのプロジェクトになります">
+          <Field label="Git の URL" hint="この URL の clone は、どの PC でもこのプロジェクトになります">
             <For each={props.project.aliases}>{(alias) => <span class="project-alias mono">{alias}</span>}</For>
           </Field>
         </Show>
         <TaskNote task={naming} />
-        <Section label="ノードごとのフォルダ" />
+        <Section label={props.hasOtherNodes ? "PC ごとのフォルダ" : "フォルダ"} />
         <Note>新しいセッションを始める場所です。変更しても、いまあるセッションは元のフォルダのまま続きます。</Note>
         <div class="list">
-          <For each={props.nodes} keyed={(node) => node.node_id} fallback={<div class="list-empty dim">ノードがありません</div>}>
+          <For each={props.nodes} keyed={(node) => node.node_id} fallback={<div class="list-empty dim">PC がありません</div>}>
             {(node) => (
               <div class="list-row">
                 <div class="list-main">
-                  <span class="list-name">{node().node_id}</span>
+                  <Show when={props.hasOtherNodes}>
+                    <span class="list-name">{node().node_id}</span>
+                  </Show>
                   <Show when={projectFolder(node(), projectId)} fallback={<span class="list-desc">未設定</span>}>
                     {(path) => <span class="list-desc mono">{path()}</span>}
                   </Show>

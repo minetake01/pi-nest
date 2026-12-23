@@ -202,31 +202,3 @@
 .textarea.short {
   min-height: 72px;
 }
-
-.log-title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  height: var(--control-sm);
-  padding: 0 var(--s3) 0 var(--s2);
-  border-radius: var(--r-row);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.log-title:hover {
-  background: var(--hover);
-}
-
-.log {
-  max-height: 240px;
-  margin: var(--s2) 0 0;
-  padding: var(--s4);
-  overflow: auto;
-  border-radius: var(--r-control);
-  background: var(--field);
-  font: var(--mono);
-  color: var(--text-muted);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}

@@ -1,14 +1,14 @@
 package config
 
 import (
+	"os"
 	"testing"
 	"time"
 )
 
-func TestLoadFromUsesExistingNodeEnvironmentContract(t *testing.T) {
+func TestLoadFromReadsTheEnvironment(t *testing.T) {
 	env := map[string]string{
-		"PI_NEST_HUB_URL":            "https://hub.example.test/base/",
-		"PI_NEST_HUB_TOKEN":          "token",
+
 		"PI_NEST_NODE_ID":            "node-1",
 		"PI_NEST_NODE_STATE_DIR":     "state",
 		"PI_NEST_NODE_APPROVAL_MODE": "supervised",
@@ -16,9 +16,6 @@ func TestLoadFromUsesExistingNodeEnvironmentContract(t *testing.T) {
 	cfg, err := LoadFrom(func(key string) string { return env[key] })
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
-	}
-	if cfg.HubURL != "https://hub.example.test/base" {
-		t.Fatalf("HubURL = %q", cfg.HubURL)
 	}
 	if cfg.ApprovalMode != ApprovalSupervised {
 		t.Fatalf("ApprovalMode = %q", cfg.ApprovalMode)
@@ -29,16 +26,10 @@ func TestLoadFromUsesExistingNodeEnvironmentContract(t *testing.T) {
 }
 
 func TestLoadFromDefaults(t *testing.T) {
-	env := map[string]string{
-		"PI_NEST_HUB_TOKEN": "token",
-		"PI_NEST_NODE_ID":   "node-1",
-	}
+	env := map[string]string{}
 	cfg, err := LoadFrom(func(key string) string { return env[key] })
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
-	}
-	if cfg.HubURL != "http://127.0.0.1:8080" {
-		t.Fatalf("HubURL = %q", cfg.HubURL)
 	}
 	if cfg.ApprovalMode != ApprovalAutoSafe {
 		t.Fatalf("ApprovalMode = %q", cfg.ApprovalMode)
@@ -46,24 +37,20 @@ func TestLoadFromDefaults(t *testing.T) {
 	if cfg.StateDir == "" {
 		t.Fatal("StateDir is empty")
 	}
+	if hostname, err := os.Hostname(); err != nil || cfg.NodeID != hostname {
+		t.Fatalf("NodeID = %q, want the computer name %q (%v)", cfg.NodeID, hostname, err)
+	}
 }
 
-func TestLoadFromRejectsMissingRequiredValues(t *testing.T) {
+func TestLoadFromRejectsAnUnknownApprovalMode(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
 	}{
-		{name: "token", env: map[string]string{"PI_NEST_NODE_ID": "node-1"}},
-		{name: "node id", env: map[string]string{"PI_NEST_HUB_TOKEN": "token"}},
 		{name: "approval mode", env: map[string]string{
-			"PI_NEST_HUB_TOKEN":          "token",
+
 			"PI_NEST_NODE_ID":            "node-1",
 			"PI_NEST_NODE_APPROVAL_MODE": "sometimes",
-		}},
-		{name: "hub scheme", env: map[string]string{
-			"PI_NEST_HUB_URL":   "ftp://hub.example.test",
-			"PI_NEST_HUB_TOKEN": "token",
-			"PI_NEST_NODE_ID":   "node-1",
 		}},
 	}
 	for _, test := range tests {
@@ -75,27 +62,8 @@ func TestLoadFromRejectsMissingRequiredValues(t *testing.T) {
 	}
 }
 
-func TestDeriveWebSocketURL(t *testing.T) {
-	tests := []struct {
-		hub  string
-		want string
-	}{
-		{hub: "http://127.0.0.1:8080", want: "ws://127.0.0.1:8080/ws"},
-		{hub: "https://hub.example.test/base/", want: "wss://hub.example.test/base/ws"},
-	}
-	for _, test := range tests {
-		got, err := DeriveWebSocketURL(test.hub)
-		if err != nil {
-			t.Fatalf("DeriveWebSocketURL(%q): %v", test.hub, err)
-		}
-		if got != test.want {
-			t.Fatalf("DeriveWebSocketURL(%q) = %q, want %q", test.hub, got, test.want)
-		}
-	}
-}
-
 func TestSessionMonitorConfiguration(t *testing.T) {
-	base := map[string]string{"PI_NEST_HUB_TOKEN": "token", "PI_NEST_NODE_ID": "node-1"}
+	base := map[string]string{"PI_NEST_NODE_ID": "node-1"}
 	disabled, err := LoadFrom(func(key string) string { return base[key] })
 	if err != nil {
 		t.Fatalf("disabled monitor: %v", err)
@@ -104,7 +72,6 @@ func TestSessionMonitorConfiguration(t *testing.T) {
 		t.Fatalf("monitor should be disabled by default: %+v", disabled)
 	}
 	enabled := map[string]string{
-		"PI_NEST_HUB_TOKEN": "token", "PI_NEST_NODE_ID": "node-1",
 		"PI_NEST_SESSION_MONITOR_TYPE":        "llm",
 		"PI_NEST_SESSION_MONITOR_MODEL":       "direct:openai/gpt-test",
 		"PI_NEST_SESSION_MONITOR_INTERVAL_MS": "5000",
@@ -117,14 +84,12 @@ func TestSessionMonitorConfiguration(t *testing.T) {
 		t.Fatalf("monitor config = %+v", cfg)
 	}
 	missingModel := map[string]string{
-		"PI_NEST_HUB_TOKEN": "token", "PI_NEST_NODE_ID": "node-1",
 		"PI_NEST_SESSION_MONITOR_TYPE": "llm",
 	}
 	if _, err := LoadFrom(func(key string) string { return missingModel[key] }); err == nil {
 		t.Fatal("accepted an enabled monitor without a model")
 	}
 	badType := map[string]string{
-		"PI_NEST_HUB_TOKEN": "token", "PI_NEST_NODE_ID": "node-1",
 		"PI_NEST_SESSION_MONITOR_TYPE": "magic", "PI_NEST_SESSION_MONITOR_MODEL": "direct:openai/gpt-test",
 	}
 	if _, err := LoadFrom(func(key string) string { return badType[key] }); err == nil {

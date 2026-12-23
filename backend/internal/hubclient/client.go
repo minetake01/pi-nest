@@ -36,17 +36,15 @@ type Project struct {
 
 type Client struct {
 	baseURL string
-	token   string
 	http    *http.Client
 }
 
-func NewClient(baseURL, token string, httpClient *http.Client) *Client {
+func NewClient(baseURL string, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   token,
 		http:    httpClient,
 	}
 }
@@ -190,23 +188,6 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 	return body.Projects, nil
 }
 
-// Definitions returns the Hub-owned skill and MCP definitions manifest.
-func (c *Client) Definitions(ctx context.Context) ([]byte, error) {
-	response, err := c.send(ctx, http.MethodGet, "/api/definitions", nil, "")
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, readAPIError(response)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read Hub definitions: %w", err)
-	}
-	return data, nil
-}
-
 // HarnessTool calls one read-only Hub harness tool natively for the node.
 func (c *Client) HarnessTool(ctx context.Context, name string, args map[string]any, projectID *string) (json.RawMessage, error) {
 	body := map[string]any{"name": name, "args": args}
@@ -253,7 +234,6 @@ func (c *Client) send(ctx context.Context, method, path string, body any, conten
 	if err != nil {
 		return nil, fmt.Errorf("build Hub request: %w", err)
 	}
-	request.Header.Set("Authorization", "Bearer "+c.token)
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}

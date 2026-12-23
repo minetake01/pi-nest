@@ -14,54 +14,17 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 const (
-	protocolVersion   = 3
+	protocolVersion   = 4
 	maxMessageBytes   = 16 << 20
 	socketWriteLimit  = 30 * time.Second
 	sidecarInstall    = 10 * time.Minute
 	sidecarStart      = time.Minute
 	sessionCreateTime = time.Minute
 )
-
-type nodeRoute struct {
-	method  string
-	timeout time.Duration
-}
-
-// nodeRoutes are GUI requests handed to the addressed node as they are; only
-// the node knows what is valid for it.
-var nodeRoutes = map[string]nodeRoute{
-	"nodes.models":                    {method: "agent.node_models"},
-	"nodes.set_defaults":              {method: "agent.node_set_defaults"},
-	"nodes.settings":                  {method: "agent.node_settings"},
-	"nodes.update_settings":           {method: "agent.node_update_settings"},
-	"nodes.set_provider":              {method: "agent.node_set_provider"},
-	"nodes.remove_provider":           {method: "agent.node_remove_provider"},
-	"nodes.set_manual_model":          {method: "agent.node_set_manual_model"},
-	"nodes.remove_manual_model":       {method: "agent.node_remove_manual_model"},
-	"nodes.commands":                  {method: "agent.node_commands"},
-	"nodes.list_folders":              {method: "agent.node_list_folders"},
-	"nodes.set_project_folder":        {method: "agent.node_set_project_folder"},
-	"nodes.sidecar_status":            {method: "agent.sidecar_status"},
-	"nodes.sidecar_check_update":      {method: "agent.sidecar_check_update"},
-	"nodes.sidecar_install":           {method: "agent.sidecar_install", timeout: sidecarInstall},
-	"nodes.sidecar_update":            {method: "agent.sidecar_update", timeout: sidecarInstall},
-	"nodes.sidecar_start":             {method: "agent.sidecar_start", timeout: sidecarStart},
-	"nodes.sidecar_credentials":       {method: "agent.sidecar_credentials"},
-	"nodes.sidecar_delete_credential": {method: "agent.sidecar_delete_credential"},
-	"nodes.sidecar_oauth_start":       {method: "agent.sidecar_oauth_start"},
-	"nodes.sidecar_oauth_status":      {method: "agent.sidecar_oauth_status"},
-	"nodes.sidecar_oauth_callback":    {method: "agent.sidecar_oauth_callback"},
-	"nodes.sidecar_oauth_cancel":      {method: "agent.sidecar_oauth_cancel"},
-}
-
-var sessionRoutes = map[string]string{
-	"sessions.cancel":     "agent.session_cancel",
-	"sessions.get_config": "agent.session_get_config",
-	"sessions.snapshots":  "agent.session_snapshots",
-}
 
 // client is one socket. Messages are queued and written by one goroutine, so
 // a slow reader never holds up the event log.
@@ -71,7 +34,6 @@ type client struct {
 	who principal
 
 	mu       sync.Mutex
-	role     string
 	nodeID   string
 	epoch    int64
 	lastSeen time.Time
@@ -106,7 +68,7 @@ func newRelay(hub *Hub) *relay {
 	r := &relay{
 		hub: hub, life: life, stop: stop,
 		clients: map[*client]bool{}, nodes: map[string]*client{}, pending: map[int64]pendingCall{},
-		// The bearer token authenticates the socket, and no browser page has it.
+		// The device key authenticates the socket, and no browser page has it.
 		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 	}
 	go r.sweep()
@@ -128,10 +90,7 @@ func (r *relay) close() {
 }
 
 func (r *relay) upgrade(w http.ResponseWriter, request *http.Request) {
-	who, err := r.hub.verifier.authenticate(request.Header.Get("Authorization"))
-	if err == nil {
-		err = who.require(anyone)
-	}
+	who, err := r.hub.device(request)
 	if err != nil {
 		r.hub.sendError(w, err)
 		return
@@ -150,6 +109,12 @@ func (r *relay) upgrade(w http.ResponseWriter, request *http.Request) {
 	r.mu.Lock()
 	r.clients[c] = true
 	r.mu.Unlock()
+	if _, ok := r.hub.Devices.Registry().Active(who.key); !ok {
+		// Revoked while it connected.
+		r.drop(c)
+		_ = ws.Close()
+		return
+	}
 	go c.write()
 	r.read(c)
 	r.drop(c)
@@ -273,7 +238,7 @@ func (r *relay) notify(targets func(*client) bool, method string, params any) {
 	}
 }
 
-func isUI(c *client) bool { return c.role == "ui" }
+func isUI(c *client) bool { return c.who.role == trust.RoleGUI }
 
 func (r *relay) nodesChanged() {
 	r.notify(isUI, "hub.nodes_changed", map[string]any{"nodes": r.hub.nodes.list()})
@@ -283,8 +248,38 @@ func (r *relay) nodesChanged() {
 // reads the list again.
 func (r *relay) sessionsChanged() { r.notify(isUI, "hub.sessions_changed", map[string]any{}) }
 
+func (r *relay) pairingsChanged() { r.notify(isUI, "hub.pairings_changed", map[string]any{}) }
+
+// devicesChanged tells everyone who belongs now and cuts off who no longer does.
+func (r *relay) devicesChanged() {
+	registry := r.hub.Devices.Registry()
+	r.hub.pairings.mu.Lock()
+	for key := range r.hub.pairings.waiting {
+		if _, ok := registry.Active(key); ok {
+			delete(r.hub.pairings.waiting, key)
+		}
+	}
+	r.hub.pairings.mu.Unlock()
+	r.notify(func(*client) bool { return true }, "devices.changed", map[string]any{"log": registry.Log()})
+	r.pairingsChanged()
+	r.mu.Lock()
+	revoked := []*client{}
+	for c := range r.clients {
+		if _, ok := registry.Active(c.who.key); !ok {
+			revoked = append(revoked, c)
+		}
+	}
+	r.mu.Unlock()
+	for _, c := range revoked {
+		c.shut(4003, "Device revoked")
+		r.drop(c)
+	}
+	r.hub.nodes.keep(func(id string) bool { _, ok := registry.Node(id); return ok })
+	r.nodesChanged()
+}
+
 func (r *relay) definitionsChanged() {
-	r.notify(func(c *client) bool { return c.role == "node" && c.nodeID != "" }, "definitions.changed", map[string]any{})
+	r.notify(func(c *client) bool { return c.nodeID != "" }, "definitions.changed", map[string]any{})
 }
 
 func (r *relay) read(c *client) {
@@ -465,21 +460,6 @@ func (r *relay) nodeNotification(c *client, message *protocol.Message) error {
 	return nil
 }
 
-func (c *client) bind(role string, scopes []string) error {
-	if err := c.who.require(scopes); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.role == "" {
-		c.role = role
-	}
-	if c.role != role {
-		return domain.Invalid("role", "Connection already bound to role "+c.role)
-	}
-	return nil
-}
-
 func (r *relay) handle(c *client, message *protocol.Message) (any, error) {
 	params := domain.Object{}
 	if len(message.Params) > 0 {
@@ -495,28 +475,15 @@ func (r *relay) handle(c *client, message *protocol.Message) (any, error) {
 	}
 	method := message.Method
 	if strings.HasPrefix(method, "node.") {
-		if err := c.bind("node", nodeOnly); err != nil {
+		if err := c.who.require(nodeOnly); err != nil {
 			return nil, err
 		}
 		return r.handleNode(c, method, params)
 	}
-	scopes := uiOnly
-	switch method {
-	case "hub.hello", "nodes.list", "sessions.list", "sessions.subscribe", "sessions.unsubscribe", "permissions.list":
-		scopes = uiReader
-	}
-	if err := c.bind("ui", scopes); err != nil {
+	if err := c.who.require(guiOnly); err != nil {
 		return nil, err
 	}
 	check := &domain.Check{}
-	if route, ok := nodeRoutes[method]; ok {
-		nodeID := check.String(domain.Field(params, "node_id"), "params.node_id")
-		if check.Err != nil {
-			return nil, check.Err
-		}
-		delete(params, "node_id")
-		return r.callNode(nodeID, route.method, params, route.timeout)
-	}
 	if strings.HasPrefix(method, "sessions.") {
 		return r.handleSession(c, message, params)
 	}
@@ -538,20 +505,14 @@ func (r *relay) handle(c *client, message *protocol.Message) (any, error) {
 		return map[string]any{"ok": true}, nil
 	case "permissions.list":
 		return map[string]any{"permissions": r.hub.turns.waiting()}, nil
-	case "permissions.respond":
-		id := check.String(domain.Field(params, "session_id"), "params.session_id")
-		requestID := check.String(domain.Field(params, "request_id"), "params.request_id")
-		decision := check.Enum(domain.Field(params, "decision"), "params.decision", []string{"allow_once", "reject_once"})
-		if check.Err != nil {
-			return nil, check.Err
-		}
-		nodeID, err := r.owner(id)
-		if err != nil {
-			return nil, err
-		}
-		r.hub.turns.answered(id, requestID)
-		r.sessionsChanged()
-		return r.callNode(nodeID, "agent.permission_respond", map[string]any{"session_id": id, "request_id": requestID, "decision": decision}, 0)
+	case "nodes.instruct":
+		return r.instruct(c, message.Params)
+	}
+	if result, ok, err := r.hub.handleTokens(method, params); ok {
+		return result, err
+	}
+	if result, ok, err := r.hub.handlePairings(c.who, method, message.Params); ok {
+		return result, err
 	}
 	// The Hub's own sidecar can take minutes to install, like a node's.
 	ctx, cancel := context.WithTimeout(r.life, sidecarInstall)
@@ -577,6 +538,7 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 	}
 	node := nodeState{NodeID: id, Epoch: epoch}
 	if method == "node.register" {
+		node.Run = check.String(domain.Field(params, "run"), "params.run")
 		node.HostOS = check.Enum(domain.Field(params, "host_os"), "params.host_os", domain.HostOSes)
 	}
 	if method == "node.register" || method == "node.status" {
@@ -591,11 +553,8 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 	c.mu.Unlock()
 
 	if method == "node.register" {
-		if c.who.nodeID != "" && c.who.nodeID != id {
-			return nil, domain.Forbidden("Token bound to node "+c.who.nodeID, scopeNode)
-		}
-		if bound != "" && bound != id {
-			return nil, domain.Forbidden("Connection is already bound to node "+bound, scopeNode)
+		if c.who.nodeID != id {
+			return nil, domain.Forbidden("This device is registered as node " + c.who.nodeID)
 		}
 		if err := r.hub.nodes.register(node); err != nil {
 			return nil, err
@@ -616,10 +575,10 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 	}
 
 	if bound == "" {
-		return nil, domain.Forbidden("Register a node before sending node-scoped operations", scopeNode)
+		return nil, domain.Forbidden("Register a node before sending node-scoped operations")
 	}
 	if bound != id {
-		return nil, domain.Forbidden(fmt.Sprintf("This connection belongs to node %s, not %s", bound, id), scopeNode)
+		return nil, domain.Forbidden(fmt.Sprintf("This connection belongs to node %s, not %s", bound, id))
 	}
 	switch method {
 	case "node.heartbeat":
@@ -668,20 +627,11 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 		}
 		sessions, err := r.hub.sessions(r.life, query)
 		return map[string]any{"sessions": sessions}, err
-	case "sessions.create":
-		return r.createSession(params)
 	}
 
 	id := check.String(domain.Field(params, "session_id"), "params.session_id")
 	if check.Err != nil {
 		return nil, check.Err
-	}
-	if route, ok := sessionRoutes[message.Method]; ok {
-		nodeID, err := r.owner(id)
-		if err != nil {
-			return nil, err
-		}
-		return r.callNode(nodeID, route, map[string]any{"session_id": id}, 0)
 	}
 	switch message.Method {
 	case "sessions.subscribe":
@@ -699,33 +649,6 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 			unsubscribe()
 		}
 		return map[string]any{"ok": true}, nil
-	case "sessions.prompt":
-		blocks := parsePrompt(check, domain.Field(params, "blocks"))
-		if check.Err != nil {
-			return nil, check.Err
-		}
-		return r.prompt(c, id, blocks)
-	case "sessions.steer":
-		text := check.Prose(domain.Field(params, "text"), "params.text")
-		if check.Err != nil {
-			return nil, check.Err
-		}
-		nodeID, err := r.owner(id)
-		if err != nil {
-			return nil, err
-		}
-		return r.callNode(nodeID, "agent.session_steer", map[string]any{"session_id": id, "text": text}, 0)
-	case "sessions.set_config":
-		configID := check.String(domain.Field(params, "config_id"), "params.config_id")
-		value := check.Verbatim(domain.Field(params, "value"), "params.value")
-		if check.Err != nil {
-			return nil, check.Err
-		}
-		nodeID, err := r.owner(id)
-		if err != nil {
-			return nil, err
-		}
-		return r.callNode(nodeID, "agent.session_set_config", map[string]any{"session_id": id, "config_id": configID, "value": value}, 0)
 	case "sessions.set_title":
 		title := check.Prose(domain.Field(params, "title"), "params.title")
 		if check.Err != nil {
@@ -739,63 +662,6 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 	default:
 		return nil, &domain.Error{RPC: domain.RPCMethodNotFound, Message: "Unknown method: " + message.Method}
 	}
-}
-
-func (r *relay) createSession(params domain.Object) (any, error) {
-	check := &domain.Check{}
-	nodeID := check.String(domain.Field(params, "node_id"), "params.node_id")
-	path := check.Optional(domain.Field(params, "local_path"), "params.local_path")
-	project := check.Optional(domain.Field(params, "project_id"), "params.project_id")
-	if path != nil && project != nil {
-		check.Fail("params", "at most one of local_path or project_id is allowed")
-	}
-	request := map[string]any{}
-	for _, key := range []string{"model", "thinking_level"} {
-		if value := check.Optional(domain.Field(params, key), "params."+key); value != nil {
-			request[key] = *value
-		}
-	}
-	if check.Err != nil {
-		return nil, check.Err
-	}
-	if project != nil {
-		request["project_id"] = *project
-		folder, err := r.hub.nodes.projectPath(nodeID, *project)
-		if err != nil {
-			return nil, err
-		}
-		path = &folder
-	}
-	if path != nil {
-		request["cwd"] = *path
-	}
-	raw, err := r.callNode(nodeID, "agent.session_create", request, sessionCreateTime)
-	if err != nil {
-		return nil, err
-	}
-	var created struct {
-		SessionID         string          `json:"session_id"`
-		NodeID            string          `json:"node_id"`
-		ProjectID         *string         `json:"project_id"`
-		Cwd               string          `json:"cwd"`
-		ConfigOptions     json.RawMessage `json:"config_options,omitempty"`
-		AvailableCommands json.RawMessage `json:"available_commands,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &created); err != nil || created.SessionID == "" {
-		return nil, fmt.Errorf("node %s returned an invalid session: %s", nodeID, raw)
-	}
-	created.NodeID = nodeID
-	session, err := r.hub.DB.EnsureSession(r.life, domain.Session{
-		SessionID: created.SessionID, NodeID: nodeID, ProjectID: created.ProjectID, Cwd: &created.Cwd, CreatedAt: domain.Now(),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if session.NodeID != nodeID {
-		return nil, domain.SessionBindingConflict(created.SessionID, session.NodeID, nodeID)
-	}
-	r.sessionsChanged()
-	return created, nil
 }
 
 func (r *relay) subscribe(c *client, requestID json.RawMessage, sessionID string, after *string) error {
@@ -831,45 +697,4 @@ func (r *relay) subscribe(c *client, requestID json.RawMessage, sessionID string
 	}
 	c.subs[sessionID] = unsubscribe
 	return nil
-}
-
-func (r *relay) prompt(c *client, sessionID string, blocks []any) (any, error) {
-	nodeID, err := r.owner(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.hub.turns.begin(sessionID, c.id); err != nil {
-		return nil, err
-	}
-	r.sessionsChanged()
-	defer func() {
-		r.hub.turns.end(sessionID)
-		r.sessionsChanged()
-	}()
-	return r.callNode(nodeID, "agent.session_prompt", map[string]any{"session_id": sessionID, "blocks": blocks}, -1)
-}
-
-func parsePrompt(check *domain.Check, value any) []any {
-	blocks := []any{}
-	for index, item := range check.Array(value, "params.blocks") {
-		at := fmt.Sprintf("params.blocks[%d]", index)
-		record := check.Object(item, at)
-		kind := check.Enum(domain.Field(record, "type"), at+".type", []string{"text", "image"})
-		if kind == "text" {
-			blocks = append(blocks, map[string]any{"type": "text", "text": check.Verbatim(domain.Field(record, "text"), at+".text")})
-			continue
-		}
-		block := map[string]any{
-			"type": "image", "data": check.String(domain.Field(record, "data"), at+".data"),
-			"mime_type": check.String(domain.Field(record, "mime_type"), at+".mime_type"),
-		}
-		if name := check.Optional(domain.Field(record, "name"), at+".name"); name != nil {
-			block["name"] = *name
-		}
-		blocks = append(blocks, block)
-	}
-	if len(blocks) == 0 {
-		check.Fail("params.blocks", "must not be empty")
-	}
-	return blocks
 }

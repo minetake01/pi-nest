@@ -35,10 +35,6 @@ func TestClientAppendEventAndDuplicateConflict(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer token" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
 		var event CanonicalEvent
 		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -56,7 +52,7 @@ func TestClientAppendEventAndDuplicateConflict(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	client := NewClient(server.URL, "token", server.Client())
+	client := NewClient(server.URL, server.Client())
 	event := CanonicalEvent{
 		EventID:   "event-1",
 		SessionID: "session-1",
@@ -95,7 +91,7 @@ func TestRecorderUsesSessionMetaAndTimestamp(t *testing.T) {
 	projectID := "project-1"
 	gitHead := "abc123"
 	recorder := &Recorder{
-		Client:    NewClient(server.URL, "token", server.Client()),
+		Client:    NewClient(server.URL, server.Client()),
 		SessionID: "session-1",
 		NodeID:    "node-1",
 		HostOS:    "linux",
@@ -130,7 +126,7 @@ func TestProjectLookupNotFoundIsNil(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	project, err := NewClient(server.URL, "token", server.Client()).FindProjectByAlias(context.Background(), "https://example.test/repo")
+	project, err := NewClient(server.URL, server.Client()).FindProjectByAlias(context.Background(), "https://example.test/repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +152,7 @@ func TestPutSnapshotUsesDigestPathAndSurfacesFailure(t *testing.T) {
 		w.WriteHeader(status)
 	}))
 	defer server.Close()
-	client := NewClient(server.URL, "token", server.Client())
+	client := NewClient(server.URL, server.Client())
 	if err := client.PutSnapshot(context.Background(), "abc123", []byte("snapshot")); err != nil {
 		t.Fatalf("PutSnapshot: %v", err)
 	}

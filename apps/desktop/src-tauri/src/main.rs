@@ -1,426 +1,53 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
-use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+mod link;
+mod node;
+mod program;
 
-use futures_util::{SinkExt, StreamExt};
 use base64::Engine;
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager, State};
-use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::Message;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+use link::Link;
+use node::LocalNode;
 
-struct HubState {
-    pending: Pending,
-    next_id: AtomicU64,
-    outbound: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    hub_url: Mutex<String>,
-    token: Mutex<String>,
-}
-
-/// What this app runs on this PC.
-const NODE_BINARY: &str = if cfg!(windows) { "pi-nest-node.exe" } else { "pi-nest-node" };
-
-const LOG_LINES: usize = 300;
-
-type ProcessLog = Arc<Mutex<VecDeque<String>>>;
-
-#[derive(Default)]
-struct LocalProcess {
-    child: Option<Child>,
-    exit: Option<String>,
-    log: ProcessLog,
-}
-
-#[derive(Default)]
-struct LocalNode(Mutex<LocalProcess>);
-
-impl LocalNode {
-    fn kill(&self) {
-        if let Some(mut child) = self.0.lock().unwrap().child.take() {
-            kill_tree(&mut child);
-        }
-    }
-}
-
-/// Stops the node and any sidecar it started. A plain kill on Windows leaves
-/// the sidecar child running because the node never gets to clean up after
-/// TerminateProcess.
-fn kill_tree(child: &mut Child) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-#[derive(serde::Serialize)]
-struct LocalProcessStatus {
-    running: bool,
-    pid: Option<u32>,
-    message: String,
-    log: Vec<String>,
-}
-
-/// An installed app has the node beside it; a development build finds the one
-/// built in the repository.
-fn find_node() -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var("PI_NEST_NODE_BIN") {
-        let path = PathBuf::from(&value);
-        if !path.is_file() {
-            return Err(format!("PI_NEST_NODE_BIN のファイルがありません: {value}"));
-        }
-        return Ok(path);
-    }
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    exe.parent()
-        .map(|folder| folder.join(NODE_BINARY))
-        .into_iter()
-        .chain(exe.ancestors().map(|folder| folder.join("backend").join("bin").join(NODE_BINARY)))
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| format!("{NODE_BINARY} が見つかりません。インストールし直してください"))
-}
-
-impl LocalProcess {
-    fn status(&mut self) -> Result<LocalProcessStatus, String> {
-        if let Some(child) = self.child.as_mut() {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-                self.child = None;
-                self.exit = Some(format!("終了しました（{status}）"));
-            }
-        }
-        let pid = self.child.as_ref().map(Child::id);
-        Ok(LocalProcessStatus {
-            running: pid.is_some(),
-            pid,
-            message: match (&pid, &self.exit) {
-                (Some(_), _) => "稼働中".to_owned(),
-                (None, Some(exit)) => exit.clone(),
-                (None, None) => "停止".to_owned(),
-            },
-            log: self.log.lock().unwrap().iter().cloned().collect(),
-        })
-    }
-}
-
-fn collect_log(stream: impl Read + Send + 'static, log: ProcessLog) {
-    std::thread::spawn(move || {
-        for line in BufReader::new(stream).lines().map_while(Result::ok) {
-            let mut log = log.lock().unwrap();
-            if log.len() == LOG_LINES {
-                log.pop_front();
-            }
-            log.push_back(line);
-        }
-    });
-}
-
-#[tauri::command]
-fn start_local_node(
-    hub: State<'_, HubState>,
-    node: State<'_, LocalNode>,
-    node_token: String,
-    node_id: String,
-    state_dir: String,
-) -> Result<LocalProcessStatus, String> {
-    if node_token.trim().is_empty() {
-        return Err("ノードトークンを入力してください".to_owned());
-    }
-    if node_id.trim().is_empty() {
-        return Err("ノード ID を入力してください".to_owned());
-    }
-    let hub_url = hub.connected_url()?;
-    let binary = find_node()?;
-    let mut process = node.0.lock().unwrap();
-    if process.status()?.running {
-        return Err("すでに稼働しています".to_owned());
-    }
-    let mut command = std::process::Command::new(binary);
-    command
-        .env("PI_NEST_HUB_URL", hub_url)
-        .env("PI_NEST_HUB_TOKEN", node_token)
-        .env("PI_NEST_NODE_ID", node_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if !state_dir.trim().is_empty() {
-        command.env("PI_NEST_NODE_STATE_DIR", state_dir);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{NODE_BINARY} を起動できません: {error}"))?;
-    let log = ProcessLog::default();
-    if let Some(stdout) = child.stdout.take() {
-        collect_log(stdout, Arc::clone(&log));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        collect_log(stderr, Arc::clone(&log));
-    }
-    *process = LocalProcess {
-        child: Some(child),
-        exit: None,
-        log,
-    };
-    process.status()
-}
-
-#[tauri::command]
-fn local_node_status(node: State<'_, LocalNode>) -> Result<LocalProcessStatus, String> {
-    node.0.lock().unwrap().status()
-}
-
-#[tauri::command]
-fn stop_local_node(node: State<'_, LocalNode>) -> Result<LocalProcessStatus, String> {
-    node.kill();
-    let mut process = node.0.lock().unwrap();
-    process.exit = None;
-    process.status()
-}
-
-impl HubState {
-    fn new() -> Self {
-        Self {
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            next_id: AtomicU64::new(1),
-            outbound: Mutex::new(None),
-            tasks: Mutex::new(Vec::new()),
-            hub_url: Mutex::new(String::new()),
-            token: Mutex::new(String::new()),
-        }
-    }
-
-    fn connected_url(&self) -> Result<String, String> {
-        let url = self.hub_url.lock().unwrap().clone();
-        if url.is_empty() {
-            return Err("先に Hub へ接続してください".to_owned());
-        }
-        Ok(url)
-    }
-}
-
-fn websocket_url(hub_url: &str) -> Result<String, String> {
-    let mut parsed = url::Url::parse(hub_url).map_err(|error| error.to_string())?;
-    match parsed.scheme() {
-        "http" => {
-            parsed.set_scheme("ws").map_err(|_| "invalid URL".to_owned())?;
-        }
-        "https" => {
-            parsed.set_scheme("wss").map_err(|_| "invalid URL".to_owned())?;
-        }
-        other => return Err(format!("unsupported URL scheme {other}")),
-    }
-    let path = format!("{}/ws", parsed.path().trim_end_matches('/'));
-    parsed.set_path(&path);
-    parsed.set_query(None);
-    Ok(parsed.to_string())
-}
-
-/// Opens the Hub WebSocket. Responses go to the waiting `rpc` call; every
-/// other message is forwarded to the Solid frontend as `hub-event`.
+/// Connects to the Hub, or tells what this GUI has to do first. The node of this
+/// PC serves the Hub the window is connected to.
 #[tauri::command]
 async fn connect(
-    app: tauri::AppHandle,
-    state: State<'_, HubState>,
-    hub_url: String,
-    token: String,
-) -> Result<(), String> {
-    let ws_url = websocket_url(&hub_url)?;
-    let mut request = ws_url
-        .as_str()
-        .into_client_request()
-        .map_err(|error| error.to_string())?;
-    let header = HeaderValue::from_str(&format!("Bearer {token}"))
-        .map_err(|error| error.to_string())?;
-    request.headers_mut().insert("Authorization", header);
-
-    let (stream, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|error| format!("WebSocket connect failed: {error}"))?;
-    let (mut write, mut read) = stream.split();
-    let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
-
-    if let Ok(mut tasks) = state.tasks.lock() {
-        for task in tasks.drain(..) {
-            task.abort();
-        }
+    app: AppHandle,
+    link: State<'_, Link>,
+    node: State<'_, LocalNode>,
+    url: String,
+) -> Result<Value, String> {
+    let state = link.call(&app, "connect", json!({ "url": url })).await?;
+    if state["state"] == "connected" {
+        let hub = format!("{} {}", state["hub"], state["hub_url"]);
+        node.serve(&app, &link, hub).await;
     }
-    // Dropping a sender fails the call that was waiting on the old connection.
-    state.pending.lock().unwrap().clear();
-    *state.outbound.lock().unwrap() = Some(outbound_tx);
-    *state.hub_url.lock().unwrap() = hub_url;
-    *state.token.lock().unwrap() = token;
+    Ok(state)
+}
 
-    let writer = tokio::spawn(async move {
-        while let Some(text) = outbound_rx.recv().await {
-            if write.send(Message::Text(text.into())).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    let pending = Arc::clone(&state.pending);
-    let reader_app = app.clone();
-    let reader = tokio::spawn(async move {
-        while let Some(message) = read.next().await {
-            match message {
-                Ok(Message::Text(text)) => {
-                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                        continue;
-                    };
-                    if let Some(id) = value.get("id").and_then(Value::as_u64) {
-                        let sender = pending.lock().unwrap().remove(&id);
-                        if let Some(sender) = sender {
-                            let _ = sender.send(value);
-                        }
-                    } else if value.get("method").is_some() {
-                        let _ = reader_app.emit("hub-event", value);
-                    }
-                }
-                Ok(Message::Close(_)) => break,
-                Err(_) => break,
-                _ => {}
-            }
-        }
-        pending.lock().unwrap().clear();
-        let _ = reader_app.emit("hub-closed", ());
-    });
-
-    state.tasks.lock().unwrap().extend([writer, reader]);
+/// Starts the node of this PC again after it stopped by itself.
+#[tauri::command]
+async fn restart_node(app: AppHandle, link: State<'_, Link>, node: State<'_, LocalNode>) -> Result<(), String> {
+    node.restart(&app, &link).await;
     Ok(())
 }
 
-/// Waits as long as the Hub does: it times out node calls itself, and a prompt
-/// answers only when its turn ends.
+/// Everything else the screens ask of the Hub, the PCs and this GUI's key.
 #[tauri::command]
-async fn rpc(
-    state: State<'_, HubState>,
-    method: String,
-    params: Option<Value>,
-) -> Result<Value, String> {
-    let id = state.next_id.fetch_add(1, Ordering::SeqCst);
-    let (sender, receiver) = oneshot::channel();
-    state.pending.lock().unwrap().insert(id, sender);
-    let message = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params.unwrap_or_else(|| json!({})),
-    });
-    let outbound = state
-        .outbound
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| "Hub に接続されていません".to_owned())?;
-    if outbound.send(message.to_string()).is_err() {
-        state.pending.lock().unwrap().remove(&id);
-        return Err("Hub との接続が切れました".to_owned());
-    }
-    match receiver.await {
-        Ok(value) => match value.get("error") {
-            Some(error) => Err(error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Hub request failed")
-                .to_owned()),
-            None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
-        },
-        Err(_) => Err("Hub との接続が切れました".to_owned()),
-    }
-}
-
-#[tauri::command]
-async fn http_get(state: State<'_, HubState>, path: String) -> Result<Value, String> {
-    hub_http(&state, "GET", path, None).await
-}
-
-/// Authenticated JSON write for the Hub's management endpoints (definitions).
-#[tauri::command]
-async fn http_json(
-    state: State<'_, HubState>,
-    method: String,
-    path: String,
-    body: Option<Value>,
-) -> Result<Value, String> {
-    hub_http(&state, &method, path, body).await
-}
-
-/// A context snapshot can be as large as the Hub's own 64MB blob limit.
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
-
-async fn hub_http(
-    state: &HubState,
-    method: &str,
-    path: String,
-    body: Option<Value>,
-) -> Result<Value, String> {
-    let base = state.connected_url()?;
-    let token = state.token.lock().unwrap().clone();
-    let request = tauri::http::Request::builder()
-        .method(method)
-        .uri(format!("{}{}", base.trim_end_matches('/'), path))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
-        .body(body.map(|value| value.to_string()).unwrap_or_default())
-        .map_err(|error| error.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let mut response = if request.body().is_empty() {
-            agent.run(request.map(|_| ()))
-        } else {
-            agent.run(request)
-        }
-        .map_err(|error| error.to_string())?;
-        let status = response.status().as_u16();
-        let text = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_RESPONSE_BYTES)
-            .read_to_string()
-            .map_err(|error| error.to_string())?;
-        let value = serde_json::from_str::<Value>(&text).map_err(|error| error.to_string());
-        if !(200..300).contains(&status) {
-            let message = value
-                .ok()
-                .and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| text.chars().take(300).collect());
-            return Err(format!("HTTP {status}: {message}"));
-        }
-        value
-    })
-    .await
-    .map_err(|error| error.to_string())?
+async fn link_call(app: AppHandle, link: State<'_, Link>, method: String, params: Value) -> Result<Value, String> {
+    link.call(&app, &method, params).await
 }
 
 /// Opens an authorization URL in the system browser. The URL only carries the
 /// OAuth start parameters; the management key stays in the node.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    let scheme = url::Url::parse(&url)
+    let scheme = tauri::Url::parse(&url)
         .map_err(|error| error.to_string())?
         .scheme()
         .to_owned();
@@ -439,23 +66,54 @@ fn open_url(url: String) -> Result<(), String> {
     spawned.map(|_| ()).map_err(|error| error.to_string())
 }
 
-/// Development launchers pass the throwaway Hub URL and tokens on the command
-/// line so a dev run never needs the real settings file.
-#[tauri::command]
-fn startup_args() -> Value {
-    let mut hub_url = String::new();
-    let mut token = String::new();
-    let mut node_id = String::new();
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--hub-url" => hub_url = args.next().unwrap_or_default(),
-            "--token" => token = args.next().unwrap_or_default(),
-            "--node-id" => node_id = args.next().unwrap_or_default(),
-            _ => {}
+/// Development launchers pass a throwaway Hub on the command line so a dev run
+/// never needs the real one.
+#[derive(Default)]
+struct LaunchOptions {
+    hub_url: String,
+    setup_code: String,
+    no_node: bool,
+}
+
+impl LaunchOptions {
+    fn read() -> Self {
+        let mut options = Self {
+            no_node: std::env::var_os("PI_NEST_NO_NODE").is_some_and(|value| !value.is_empty()),
+            ..Self::default()
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--hub-url" => options.hub_url = args.next().unwrap_or_default(),
+                "--setup-code" => options.setup_code = args.next().unwrap_or_default(),
+                "--no-node" => options.no_node = true,
+                _ => {}
+            }
         }
+        options
     }
-    json!({ "hubUrl": hub_url, "token": token, "nodeId": node_id })
+}
+
+/// `localNodeId` is null when this app runs no node.
+#[tauri::command]
+async fn startup(
+    app: AppHandle,
+    link: State<'_, Link>,
+    options: State<'_, LaunchOptions>,
+    node: State<'_, LocalNode>,
+) -> Result<Value, String> {
+    let status = link.call(&app, "status", json!({})).await?;
+    let hub_url = match options.hub_url.as_str() {
+        "" => status["hub_url"].as_str().unwrap_or_default(),
+        given => given,
+    };
+    Ok(json!({ "hubUrl": hub_url, "setupCode": options.setup_code, "localNodeId": node.name() }))
+}
+
+/// Writes the backup codes where the user chose in the save dialog.
+#[tauri::command]
+fn write_text(path: String, text: String) -> Result<(), String> {
+    std::fs::write(&path, text).map_err(|error| format!("{path} に書き込めません: {error}"))
 }
 
 #[derive(serde::Serialize)]
@@ -511,30 +169,80 @@ fn read_folder(path: String) -> Result<Vec<FolderFile>, String> {
     Ok(files)
 }
 
+fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn add_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "PiNest を開く", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
+    TrayIconBuilder::new()
+        .icon(app.default_window_icon().expect("the bundle has an icon").clone())
+        .tooltip("PiNest")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
 fn main() {
+    let options = LaunchOptions::read();
+    let mut context = tauri::generate_context!();
+    if cfg!(debug_assertions) {
+        // Its own identity, or an installed PiNest in the tray would take over
+        // the launch of a development build.
+        context.config_mut().identifier.push_str(".dev");
+    }
     tauri::Builder::default()
+        // First, so that a second launch ends before it sets anything up.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
         .plugin(tauri_plugin_dialog::init())
-        .manage(HubState::new())
-        .manage(LocalNode::default())
+        .manage(Link::default())
+        .manage(LocalNode::new(!options.no_node))
+        .manage(options)
+        .setup(|app| Ok(add_tray(app)?))
+        .on_window_event(|window, event| {
+            // Closing puts the window away in the tray; the node works on.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             connect,
-            rpc,
-            http_get,
-            http_json,
+            link_call,
             open_url,
             read_folder,
-            startup_args,
-            local_node_status,
-            stop_local_node,
-            start_local_node
+            restart_node,
+            startup,
+            write_text
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building PiNest desktop")
         .run(|app, event| {
             // The process exits without dropping its state, so the node is
             // stopped here.
             if let tauri::RunEvent::Exit = event {
-                app.state::<LocalNode>().kill();
+                tauri::async_runtime::block_on(app.state::<LocalNode>().stop());
             }
         });
 }

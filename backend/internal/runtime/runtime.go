@@ -13,9 +13,9 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/definitions"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/identity"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -26,6 +26,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 	"github.com/minetake01/pi-nest/backend/internal/transport"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 type liveSession struct {
@@ -52,6 +53,11 @@ type Runtime struct {
 	client    *hubclient.Client
 	transport *transport.Transport
 	identity  *identity.Store
+	conn      *hubconn.Client
+	key       *trust.Key
+	devices   *trust.Store
+	inbox     *trust.Inbox
+	failed    chan error
 	sessions  *agent.SessionStore
 	snapshots *snapshot.Store
 	models    *modelhost.Host
@@ -61,7 +67,7 @@ type Runtime struct {
 	mu           sync.Mutex
 	live         map[string]*liveSession
 	nodeCfg      nodeSettings
-	pending      map[string]chan approval.Decision
+	pending      map[string]pendingPermission
 	mcpConns     []*mcptools.Connection
 	mcpToolNames []string
 	mcpMu        sync.Mutex
@@ -72,16 +78,30 @@ func New(cfg config.Config, logger func(string)) *Runtime {
 	if logger == nil {
 		logger = func(string) {}
 	}
-	return &Runtime{config: cfg, logger: logger, live: map[string]*liveSession{}, pending: map[string]chan approval.Decision{}}
+	return &Runtime{config: cfg, logger: logger, live: map[string]*liveSession{}, pending: map[string]pendingPermission{}, failed: make(chan error, 1)}
 }
 
+// Failed delivers the reason for which the node cannot go on.
+func (r *Runtime) Failed() <-chan error { return r.failed }
+
+func (r *Runtime) NodeID() string { return r.config.NodeID }
+
 func (r *Runtime) Start(ctx context.Context) error {
+	if err := r.openTrust(); err != nil {
+		return err
+	}
 	store, err := identity.Open(r.config.StateDir)
 	if err != nil {
 		return err
 	}
 	r.identity = store
-	r.client = hubclient.NewClient(r.config.HubURL, r.config.HubToken, nil)
+	if r.conn, err = hubconn.Dial(r.key, r.config.HubURL, r.devices.Registry().Hub()); err != nil {
+		return err
+	}
+	if err := r.syncDevices(ctx); err != nil {
+		return fmt.Errorf("Hub に接続できません: %w", err)
+	}
+	r.client = hubclient.NewClient(r.config.HubURL, r.conn.HTTP())
 
 	r.snapshots, err = snapshot.Open(filepath.Join(r.config.StateDir, "snapshots"))
 	if err != nil {
@@ -115,16 +135,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.loadNodeSettings(); err != nil {
 		return err
 	}
-	r.syncDefinitions(ctx)
+	r.syncDefinitions(ctx, true)
 	r.loadMCPServers(ctx)
 
-	wsURL, err := r.config.WebSocketURL()
-	if err != nil {
-		return err
-	}
 	tr, err := transport.New(transport.Options{
-		URL:    wsURL,
-		Token:  r.config.HubToken,
+		Dial:   r.dial,
+		Run:    r.inbox.Run(),
 		NodeID: r.config.NodeID,
 		HostOS: r.config.HostOS,
 		NextEpoch: func() (uint64, error) {
@@ -134,7 +150,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 		GetConfig: func() transport.RuntimeConfig {
 			return transport.RuntimeConfig{ApprovalMode: string(r.approvalMode())}
 		},
-		OnRequest:      r.handleRequest,
+		OnRequest:      r.handleHubRequest,
+		OnRegistered:   r.catchUp,
 		OnNotification: r.handleNotification,
 		Logger:         r.logger,
 	})
@@ -166,30 +183,41 @@ func (r *Runtime) Stop() {
 	}
 }
 
-// syncDefinitions fetches the Hub-owned skill and MCP definitions and writes
-// them into the node state. It is called at startup and again whenever the Hub
-// announces a change.
-func (r *Runtime) syncDefinitions(ctx context.Context) {
-	data, err := r.client.Definitions(ctx)
-	if err != nil {
-		r.logger(fmt.Sprintf("[node] fetch Hub definitions: %v", err))
-		return
-	}
-	if err := definitions.Apply(ctx, data, r.config.StateDir, r.logger); err != nil {
-		r.logger(fmt.Sprintf("[node] apply Hub definitions: %v", err))
+func (r *Runtime) handleNotification(method string, raw json.RawMessage) {
+	switch method {
+	case "devices.changed":
+		var body struct {
+			Log []trust.Signed `json:"log"`
+		}
+		err := json.Unmarshal(raw, &body)
+		if err == nil {
+			err = r.followDevices(body.Log)
+		}
+		if err != nil {
+			r.logger(fmt.Sprintf("[node] device log refused: %v", err))
+		}
+	case "definitions.changed":
+		r.refreshDefinitions()
 	}
 }
 
-func (r *Runtime) handleNotification(method string, _ json.RawMessage) {
-	if method != "definitions.changed" {
-		return
+func (r *Runtime) catchUp() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := r.syncDevices(ctx); err != nil {
+		r.logger(fmt.Sprintf("[node] device log: %v", err))
 	}
+	r.refreshDefinitions()
+}
+
+func (r *Runtime) refreshDefinitions() {
 	r.mcpMu.Lock()
 	defer r.mcpMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	r.syncDefinitions(ctx)
-	r.reloadMCPServers(ctx)
+	if r.syncDefinitions(ctx, false) {
+		r.reloadMCPServers(ctx)
+	}
 }
 
 // reloadMCPServers drops the old MCP connections and tools and connects the

@@ -3,18 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import Composer, { type Attachment, type RunConfig } from "./Composer";
+import Connect, { type Enrollment } from "./Connect";
 import Context from "./Context";
 import FolderDialog from "./FolderDialog";
 import ProjectDialog from "./ProjectDialog";
-import Settings from "./settings/Settings";
+import Settings, { type SectionId } from "./settings/Settings";
 import Transcript, { usageLine } from "./Transcript";
 import WindowBar from "./WindowBar";
 import {
   Badge,
   Banner,
   Dot,
-  Field,
-  Note,
   SearchField,
   Section,
   Select,
@@ -26,16 +25,20 @@ import {
 } from "./design/components";
 import { BrandMark, Icon } from "./design/icons";
 import {
+  CODES_PENDING,
   defaultModelRef,
   folderName,
   httpGet,
+  link,
   projectFolder,
   rpc,
   type CanonicalEvent,
   type EventTarget,
+  type HubEvent,
   type ModelInfo,
   type NodeModels,
   type NodeSummary,
+  type Pairing,
   type PermissionRequest,
   type ProjectSummary,
   type SessionSummary,
@@ -95,21 +98,29 @@ const readPage = (sessionId: string, before: number) =>
   ).then((result) => result.events);
 
 export default function App() {
-  const [hubUrl, setHubUrl] = createSignal(localStorage.getItem("pinest.hubUrl") ?? "http://127.0.0.1:8080");
-  const [token, setToken] = createSignal(localStorage.getItem("pinest.token") ?? "");
+  const [hubUrl, setHubUrl] = createSignal("");
+  const [setupCode, setSetupCode] = createSignal("");
+  const [started, setStarted] = createSignal(false);
+  /** What this GUI has to do before the Hub takes it. */
+  const [enrollment, setEnrollment] = createSignal<Enrollment | null>(null);
+  const [codesPending, setCodesPending] = createSignal(false);
+  const [pairings, setPairings] = createSignal<Pairing[]>([]);
   const [hubVersion, setHubVersion] = createSignal("");
   const [connected, setConnected] = createSignal(false);
   const [editConnection, setEditConnection] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [showSettings, setShowSettings] = createSignal(false);
+  const [showSettings, setShowSettings] = createSignal<SectionId | null>(null);
   const [openProject, setOpenProject] = createSignal<string | null>(null);
 
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
   const [projects, setProjects] = createSignal<ProjectSummary[]>([]);
   const [permissions, setPermissions] = createSignal<PermissionRequest[]>([]);
-  const [localNodeId, setLocalNodeId] = createSignal(localStorage.getItem("pinest.nodeId") ?? "");
+  /** The node this app runs on this PC; null when it was started without one. */
+  const [localNodeId, setLocalNodeId] = createSignal<string | null>(null);
+  /** Why that node stopped; empty while it starts or runs. */
+  const [localProblem, setLocalProblem] = createSignal("");
 
   const [selected, setSelected] = createSignal<string | null>(null);
   const [tab, setTab] = createSignal<"chat" | "context">("chat");
@@ -144,8 +155,11 @@ export default function App() {
   const targetNode = createMemo(() => {
     if (selected()) return session()?.node_id ?? "";
     const online = onlineNodes();
-    return online.some((node) => node.node_id === draftNode()) ? draftNode() : (online[0]?.node_id ?? "");
+    const preferred = [draftNode(), localNodeId()].find((id) => online.some((node) => node.node_id === id));
+    return preferred ?? online[0]?.node_id ?? "";
   });
+  /** With only this PC there is nothing to tell apart, so no screen names it. */
+  const hasOtherNodes = createMemo(() => nodes().some((node) => node.node_id !== localNodeId()));
   const targetOnline = createMemo(() => onlineNodes().some((node) => node.node_id === targetNode()));
   /** A picked folder exists only on the node it was picked on. */
   const newFolder = () => {
@@ -165,8 +179,11 @@ export default function App() {
   /** The project is chosen, but this node has not been told where it is. */
   const lacksFolder = () => draftProject() !== null && !targetFolder();
   const blocked = () => {
-    if (selected()) return targetOnline() ? "" : `このセッションのノード ${targetNode()} がオフラインです`;
-    return targetNode() ? "" : "オンラインのノードがありません";
+    if (selected() ? targetOnline() : targetNode()) return "";
+    if (localNodeId() !== null && (!selected() || targetNode() === localNodeId())) {
+      return localProblem() ? "この PC では実行できない状態です" : "この PC の準備をしています";
+    }
+    return selected() ? `このセッションの PC ${targetNode()} がオフラインです` : "オンラインの PC がありません";
   };
 
   const projectName = (projectId: string | null) =>
@@ -231,6 +248,15 @@ export default function App() {
     },
   );
 
+  function closeSettings() {
+    setShowSettings(null);
+    setCodesPending(localStorage.getItem(CODES_PENDING) !== null);
+  }
+
+  const readPairings = async () => {
+    setPairings((await link<{ pairings: Pairing[] }>("pairings")).pairings);
+  };
+
   async function changeConfig(next: RunConfig) {
     const before = config();
     const sessionId = selected();
@@ -245,19 +271,23 @@ export default function App() {
     }
   }
 
-  /** Values from the command line belong to that launch, so only the form remembers. */
-  async function connect(url: string, uiToken: string, remember: boolean) {
+  async function connect(url: string) {
     setBusy(true);
     setError("");
+    setLocalProblem("");
     try {
-      await invoke("connect", { hubUrl: url, token: uiToken });
+      const reached = await invoke<{ state: string; hub_url: string; notice: string }>("connect", { url });
+      setHubUrl(reached.hub_url);
+      if (reached.state !== "connected") {
+        setConnected(false);
+        setEnrollment({ state: reached.state as Enrollment["state"], hubUrl: reached.hub_url, notice: reached.notice });
+        return;
+      }
+      setEnrollment(null);
       subscribed = null;
       const hello = await rpc<{ hub_version: string }>("hub.hello");
-      if (remember) {
-        localStorage.setItem("pinest.hubUrl", url);
-        localStorage.setItem("pinest.token", uiToken);
-      }
-      await refreshLists();
+      await Promise.all([refreshLists(), readPairings()]);
+      setCodesPending(localStorage.getItem(CODES_PENDING) !== null);
       setHubVersion(hello.hub_version);
       setConnected(true);
       setEditConnection(false);
@@ -270,6 +300,11 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function restartNode() {
+    setLocalProblem("");
+    await invoke("restart_node").catch(fail);
   }
 
   async function openSession(sessionId: string, eventId?: string) {
@@ -339,7 +374,7 @@ export default function App() {
     setChosenPlace(place);
   }
 
-  /** The system's picker sees only this PC, so another node's folders are walked through the Hub. */
+  /** The system's picker sees only this PC, so another PC's folders are walked through the Hub. */
   function pickFolder(nodeId: string): Promise<string | null> {
     if (nodeId === localNodeId()) return open({ directory: true });
     return new Promise((done) => setPicking({ nodeId, done }));
@@ -449,7 +484,7 @@ export default function App() {
 
   onSettled(() => {
     void (async () => {
-      await listen<any>("hub-event", ({ payload: message }) => {
+      await listen<HubEvent>("hub-event", ({ payload: message }) => {
         switch (message.method) {
           case "hub.event":
             applyEvent(message.params.event);
@@ -459,6 +494,9 @@ export default function App() {
           case "hub.projects_changed":
             queueRefresh();
             break;
+          case "hub.pairings_changed":
+            readPairings().catch(fail);
+            break;
           case "session.stream":
             if (message.params.session_id !== selected()) break;
             if (message.params.kind === "text") setStreaming((current) => current + message.params.text);
@@ -467,21 +505,22 @@ export default function App() {
       });
       await listen("hub-closed", () => {
         setConnected(false);
-        setShowSettings(false);
+        closeSettings();
         setOpenProject(null);
         endPicking(null);
         setError("Hub との接続が切れました");
       });
-      const args = await invoke<{ hubUrl: string; token: string; nodeId: string }>("startup_args");
-      if (args.nodeId) setLocalNodeId(args.nodeId);
-      if (args.hubUrl && args.token) {
-        setHubUrl(args.hubUrl);
-        setToken(args.token);
-      }
-      const url = args.hubUrl || hubUrl();
-      const uiToken = args.token || token();
-      if (uiToken) await connect(url, uiToken, false);
-    })().catch(fail);
+      await listen<string>("node-stopped", ({ payload: reason }) => setLocalProblem(reason));
+      await listen<string>("local-node", ({ payload: name }) => setLocalNodeId(name));
+      await listen<string>("problem", ({ payload: reason }) => setError(reason));
+      const args = await invoke<{ hubUrl: string; setupCode: string; localNodeId: string | null }>("startup");
+      setLocalNodeId(args.localNodeId);
+      setHubUrl(args.hubUrl);
+      setSetupCode(args.setupCode);
+      if (args.hubUrl) await connect(args.hubUrl);
+    })()
+      .catch(fail)
+      .finally(() => setStarted(true));
   });
 
   createEffect(
@@ -576,7 +615,6 @@ export default function App() {
   });
 
   const nodeSummary = () => {
-    if (nodes().length === 0) return "ノードなし";
     if (onlineNodes().length === nodes().length) return nodes().map((node) => node.node_id).join(", ");
     return `オンライン ${onlineNodes().length}/${nodes().length}`;
   };
@@ -690,10 +728,12 @@ export default function App() {
             <span class="muted">{connected() ? "接続中" : busy() ? "接続しています" : "未接続"}</span>
           </button>
           <span class="foot-nodes">
-            <Dot tone={onlineNodes().length > 0 ? "ok" : undefined} />
-            <span class="muted">{nodeSummary()}</span>
+            <Show when={hasOtherNodes()}>
+              <Dot tone={onlineNodes().length > 0 ? "ok" : undefined} />
+              <span class="muted">{nodeSummary()}</span>
+            </Show>
           </span>
-          <button class="icon-btn" aria-label="設定" title="設定" disabled={!connected()} onClick={() => setShowSettings(true)}>
+          <button class="icon-btn" aria-label="設定" title="設定" disabled={!connected()} onClick={() => setShowSettings("models")}>
             <Icon name="gear" size={18} />
           </button>
         </footer>
@@ -702,39 +742,25 @@ export default function App() {
         <Show
           when={connected() && !editConnection()}
           fallback={
-            <div class="connect">
-              <div class="connect-card">
-                <div class="connect-title">Hub に接続</div>
-                <Show when={connected()}>
-                  <Note>いまは PiNest Hub {hubVersion()} に接続しています</Note>
-                </Show>
-                <Field label="Hub URL">
-                  <input class="input" aria-label="Hub URL" value={hubUrl()} onInput={(e) => setHubUrl(e.currentTarget.value)} />
-                </Field>
-                <Field label="UI トークン" hint="hub:ui スコープのトークン">
-                  <input
-                    class="input"
-                    type="password"
-                    aria-label="UI トークン"
-                    value={token()}
-                    onInput={(e) => setToken(e.currentTarget.value)}
-                  />
-                </Field>
-                <Show when={error()}>
-                  <Note tone="error">{error()}</Note>
-                </Show>
-                <div class="connect-actions">
-                  <Show when={connected()}>
-                    <button class="btn ghost muted" onClick={() => setEditConnection(false)}>
-                      キャンセル
-                    </button>
-                  </Show>
-                  <button class="btn primary" disabled={busy()} onClick={() => void connect(hubUrl().trim(), token().trim(), true)}>
-                    接続
-                  </button>
-                </div>
-              </div>
-            </div>
+            <Show when={started()}>
+              <Connect
+                hubUrl={hubUrl()}
+                setupCode={setupCode()}
+                connected={connected()}
+                hubVersion={hubVersion()}
+                busy={busy()}
+                error={error()}
+                enrollment={enrollment()}
+                onConnect={(url) => void connect(url)}
+                onEnrolled={(recovered) =>
+                  void connect(hubUrl()).then(() => {
+                    if (recovered && connected()) setShowSettings("devices");
+                  })
+                }
+                onCancel={() => setEditConnection(false)}
+                onBack={() => setEnrollment(null)}
+              />
+            </Show>
           }
         >
           <Show when={session()}>
@@ -770,7 +796,7 @@ export default function App() {
                   </Show>
                   <StatusBadge status={session()!.status} />
                   <span class="describe where" title={session()!.cwd ?? ""}>
-                    {[session()!.node_id, session()!.cwd].filter(Boolean).join(" · ")}
+                    {[session()!.node_id === localNodeId() ? "" : session()!.node_id, session()!.cwd].filter(Boolean).join(" · ")}
                   </span>
                 </>
               }
@@ -788,6 +814,42 @@ export default function App() {
                 />
               }
             />
+          </Show>
+          <Show when={pairings().some((item) => item.state === "new")}>
+            <Banner
+              tone="warn"
+              action={
+                <button class="btn sm ghost" onClick={() => setShowSettings("devices")}>
+                  確認
+                </button>
+              }
+            >
+              登録を待っている機器があります: {pairings().filter((item) => item.state === "new").map((item) => item.name).join(", ")}
+            </Banner>
+          </Show>
+          <Show when={codesPending()}>
+            <Banner
+              tone="warn"
+              action={
+                <button class="btn sm ghost" onClick={() => setShowSettings("devices")}>
+                  作り直す
+                </button>
+              }
+            >
+              バックアップコードを控えたことを確認できていません。控えていなければ、作り直してください
+            </Banner>
+          </Show>
+          <Show when={localProblem()}>
+            <Banner
+              tone="error"
+              action={
+                <button class="btn sm ghost" onClick={() => void restartNode()}>
+                  再開
+                </button>
+              }
+            >
+              この PC で実行できません: {localProblem()}
+            </Banner>
           </Show>
           <Show when={error()}>
             <Banner
@@ -812,17 +874,19 @@ export default function App() {
                       どこから始めますか
                     </h1>
                     <div class="draft-place">
-                      <span class="place">
-                        <Icon name="computer" />
-                        <Select
-                          class="picker"
-                          label="ノード"
-                          placeholder="オンラインのノードがありません"
-                          value={targetNode()}
-                          options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
-                          onChange={setDraftNode}
-                        />
-                      </span>
+                      <Show when={hasOtherNodes()}>
+                        <span class="place">
+                          <Icon name="computer" />
+                          <Select
+                            class="picker"
+                            label="PC"
+                            placeholder="オンラインの PC がありません"
+                            value={targetNode()}
+                            options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
+                            onChange={setDraftNode}
+                          />
+                        </span>
+                      </Show>
                       <span class="place">
                         <Icon name="folder" />
                         <Select
@@ -848,7 +912,7 @@ export default function App() {
                         }
                       >
                         <span class="draft-unset">
-                          <span class="dim">このノードではフォルダが未設定です</span>
+                          <span class="dim">{hasOtherNodes() ? `${targetNode()} ではフォルダが未設定です` : "フォルダが未設定です"}</span>
                           <button class="btn sm" onClick={() => void setProjectFolder(draftProject()!)}>
                             フォルダを選択
                           </button>
@@ -937,22 +1001,24 @@ export default function App() {
       </main>
       <Show when={projects().find((project) => project.project_id === openProject())}>
         {(project) => (
-          <ProjectDialog project={project()} nodes={nodes()} pickFolder={pickFolder} onClose={() => setOpenProject(null)} />
+          <ProjectDialog project={project()} nodes={nodes()} hasOtherNodes={hasOtherNodes()} pickFolder={pickFolder} onClose={() => setOpenProject(null)} />
         )}
       </Show>
       <Show when={picking()}>{(request) => <FolderDialog nodeId={request().nodeId} onClose={endPicking} />}</Show>
-      <Show when={showSettings()}>
-        <Settings
+      <Show when={showSettings()} keyed>
+        {(section) => <Settings
+          section={section}
           nodes={onlineNodes()}
           initialNode={targetNode()}
           projectName={projectName}
           onOpenEvent={(target: EventTarget) => {
-            setShowSettings(false);
+            closeSettings();
             void openSession(target.sessionId, target.eventId);
           }}
-          onLocalNode={setLocalNodeId}
-          onClose={() => setShowSettings(false)}
-        />
+          hasOtherNodes={hasOtherNodes()}
+          unavailable={blocked() || "オンラインの PC がありません"}
+          onClose={() => closeSettings()}
+        />}
       </Show>
     </div>
   );

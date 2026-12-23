@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,9 +32,10 @@ func ParseApprovalMode(value string) (ApprovalMode, error) {
 // ApprovalMode and the SessionMonitor fields are what a node uses until the
 // GUI saves its own values in the node settings.
 type Config struct {
-	HubURL            string
-	HubToken          string
+	// NodeID is the name the node asks for when it is registered. The
+	// registration then decides it, and HubURL.
 	NodeID            string
+	HubURL            string
 	HostOS            string
 	StateDir          string
 	ApprovalMode      ApprovalMode
@@ -53,25 +53,14 @@ func Load() (Config, error) {
 	return LoadFrom(os.Getenv)
 }
 
-// LoadFrom reads the same environment contract the previous node used so a
-// supervisor can launch the Go node without a second configuration format.
 func LoadFrom(getenv func(string) string) (Config, error) {
-	hubURL := strings.TrimSpace(getenv("PI_NEST_HUB_URL"))
-	if hubURL == "" {
-		hubURL = "http://127.0.0.1:8080"
-	}
-	if _, err := DeriveWebSocketURL(hubURL); err != nil {
-		return Config{}, err
-	}
-
-	token := strings.TrimSpace(getenv("PI_NEST_HUB_TOKEN"))
-	if token == "" {
-		return Config{}, fmt.Errorf("PI_NEST_HUB_TOKEN is required")
-	}
-
 	nodeID := strings.TrimSpace(getenv("PI_NEST_NODE_ID"))
 	if nodeID == "" {
-		return Config{}, fmt.Errorf("PI_NEST_NODE_ID is required")
+		hostname, err := os.Hostname()
+		if err != nil {
+			return Config{}, fmt.Errorf("PI_NEST_NODE_ID is not set and the computer name is unknown: %w", err)
+		}
+		nodeID = hostname
 	}
 
 	stateDir := strings.TrimSpace(getenv("PI_NEST_NODE_STATE_DIR"))
@@ -120,8 +109,6 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	}
 
 	return Config{
-		HubURL:             strings.TrimRight(hubURL, "/"),
-		HubToken:           token,
 		NodeID:             nodeID,
 		HostOS:             DetectHostOS(runtime.GOOS),
 		StateDir:           stateDir,
@@ -141,25 +128,4 @@ func DetectHostOS(goos string) string {
 	default:
 		return "linux"
 	}
-}
-
-func (c Config) WebSocketURL() (string, error) {
-	return DeriveWebSocketURL(c.HubURL)
-}
-
-func DeriveWebSocketURL(hubURL string) (string, error) {
-	parsed, err := url.Parse(hubURL)
-	if err != nil {
-		return "", fmt.Errorf("PI_NEST_HUB_URL is not a URL: %w", err)
-	}
-	switch parsed.Scheme {
-	case "http":
-		parsed.Scheme = "ws"
-	case "https":
-		parsed.Scheme = "wss"
-	default:
-		return "", fmt.Errorf("PI_NEST_HUB_URL must use http or https, got %q", parsed.Scheme)
-	}
-	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/ws"
-	return parsed.String(), nil
 }

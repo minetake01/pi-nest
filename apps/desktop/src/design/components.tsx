@@ -114,7 +114,7 @@ export function TabStrip<T extends string>(props: {
   );
 }
 
-export function Banner(props: { tone: "error"; action?: JSX.Element; children: JSX.Element }) {
+export function Banner(props: { tone: "error" | "warn"; action?: JSX.Element; children: JSX.Element }) {
   return (
     <div class={`banner ${props.tone}`} role="alert">
       <span class="message">{props.children}</span>

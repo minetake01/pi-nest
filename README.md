@@ -42,41 +42,46 @@ tools/            # 開発用の起動、ビルド、配布物の作成
 | `pi-nest-node-v<版>-…` | ノードだけ（Windows x64、Linux x64） |
 | `pi-nest-hub-v<版>-…` | Hub だけ（Windows x64、Linux x64 / arm64） |
 
-1. Hub を 1 台で起動します。トークンは自分で決めた推測できない文字列にします。
+1. Hub を 1 台で起動します。最初の起動では、画面かログに登録コードが出ます。
 
    ```sh
-   export PI_NEST_HUB_BEARER_TOKENS='[
-     {"token":"<UI 用>","subject":"gui","scopes":["hub:ui"]},
-     {"token":"<ノード用>","subject":"pc-1","scopes":["hub:node"],"node_id":"pc-1"}
-   ]'
-   ./pi-nest-hub
+   PI_NEST_HUB_HOST=0.0.0.0 ./pi-nest-hub
    ```
 
-2. GUI を開き、Hub の URL と UI 用のトークンで接続します。
-3. 設定の「この PC」で、ノード用のトークンとノード ID を入力して起動します。GUI のない PC では、ノードだけを次のように起動します。
+2. GUI を開き、Hub の場所（例: `192.168.1.10:8080`）と登録コードを入力します。バックアップコードが 10 個表示されるので、この PC とは別の場所に控えます。その PC のノードも一緒に登録され、起動します。
+3. ほかの PC を加えます。
+   - GUI のある PC では、同じ Hub に接続して「登録を申し込む」を押します。
+   - GUI のない PC では、次のように登録してから起動します。
 
-   ```sh
-   PI_NEST_HUB_URL=http://<Hub>:8080 PI_NEST_HUB_TOKEN=<ノード用> PI_NEST_NODE_ID=pc-1 ./pi-nest-node
-   ```
+     ```sh
+     ./pi-nest-node join 192.168.1.10:8080
+     ./pi-nest-node
+     ```
 
+   どちらも、登録済みの GUI の「設定」→「機器」で番号が同じことを確かめて「登録する」を押します。
 4. 設定の「モデル」か「サブスクリプション」で、使うモデルを用意します。
 
-Hub は既定で同じ PC からの接続だけを受け付けます。ほかの PC から使うときは `PI_NEST_HUB_HOST` を変え、通信の暗号化は VPN やリバースプロキシで行ってください。
+ウィンドウを閉じると PiNest はタスクトレイに入り、ノードは実行を続けます。ノードも止めるときは、トレイのアイコンのメニューから「終了」を選びます。GUI だけを使う PC では、`--no-node` を付けるか、環境変数 `PI_NEST_NO_NODE=1` を設定して起動します。
+
+ノードの名前は、登録したときのコンピューター名です。登録後にコンピューター名を変えても、ノードの名前とセッションはそのまま続きます。
+
+Hub は既定で同じ PC からの接続だけを受け付けます。ほかの PC から使うときは、上のように `PI_NEST_HUB_HOST` を指定します。通信は常に暗号化されます。TLS を終端するリバースプロキシは、機器の確認ができなくなるため間に置けません。
 
 ## GUI でできること
 
 | 場所 | できること |
 |---|---|
 | サイドバー | セッションの一覧と検索、プロジェクトごとの新規セッション、プロジェクトの設定、接続先の変更 |
-| 新規セッション | ノードと作業場所の選択 |
+| 新規セッション | 作業場所の選択。PC が複数あれば実行する PC の選択 |
 | 会話 | 送信・介入・停止、モデルと思考レベル、画像の添付、`/` コマンド、承認、改名 |
 | モデルに渡した文脈 | モデル呼び出しごとの入力と応答 |
 | 設定 → モデル | API キー、OpenAI 互換と Anthropic 互換の接続先・ヘッダー、カタログにないモデル、既定のモデル（ノードごと、および Hub） |
 | 設定 → 承認と監視 | 承認モード、判断モデル、Session Monitor |
 | 設定 → サブスクリプション | サイドカーの導入・起動・更新、ログインとログアウト（ノードごと、および Hub） |
 | 設定 → スキルと MCP | 全ノードに配るスキルと MCP サーバー |
+| 設定 → 機器 | 機器の登録と取り消し、バックアップコードの作り直し |
+| 設定 → 外部ツール | 読み取り専用のアクセストークンの発行と取り消し |
 | 設定 → 記憶 | 自動の整理のオン・オフとモデル・間隔、記憶と出典、整理の記録 |
-| 設定 → この PC | ノードの起動・停止・ログ |
 
 カタログにないモデルでは、選んだ能力がそのまま動作になります。ツールがオフならツールを渡さず、画像がオフなら画像の送信を断り、最大出力は応答の上限になります。
 
@@ -95,7 +100,7 @@ pnpm package     # Hub 単体とノード単体の配布物を dist に作る
 pnpm installer   # GUI とノードのインストーラーを作る（Windows）
 ```
 
-- `pnpm dev` のデータは `data/dev/` に置き、通常の Hub や GUI の設定には触れません。トークンは起動ごとに作り、`data/dev/env.json` に書きます。`--no-gui` で Hub とノードだけ、`--no-build` でビルドなし、`--port` でポートを変えられます。
+- `pnpm dev` のデータと機器の鍵は `data/dev/` に置き、通常の Hub や GUI の登録には触れません。最初の起動では、入力済みの登録コードでセットアップします。`--no-gui` で Hub だけ、`--no-build` でビルドなし、`--port` でポートを変えられます。
 - 版は `package.json` の `version` が唯一の値です。`v<版>` のタグを push すると配布物が公開されます。
 - 実アカウントでのサブスクリプションのログインは、利用者の認証操作が必要なため自動では確認していません。
 
@@ -105,9 +110,11 @@ pnpm installer   # GUI とノードのインストーラーを作る（Windows�
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `PI_NEST_HUB_BEARER_TOKENS` | 必須 | `[{ "token", "subject", "scopes", "node_id?" }]` |
 | `PI_NEST_HUB_HOST` / `PI_NEST_HUB_PORT` | `127.0.0.1` / `8080` | 待ち受け |
-| `PI_NEST_HUB_DATA_DIR` | `./data` | データの置き場所 |
+| `PI_NEST_HUB_SETUP_CODE` | 起動ごとに生成 | 最初の GUI を登録するコード（英数字 16 文字）。セットアップ後は使わない |
+| `PI_NEST_HUB_TOOLS_HOST` / `PI_NEST_HUB_TOOLS_PORT` | `127.0.0.1` / `8081` | 外部ツール用の待ち受け |
+| `PI_NEST_HUB_TOOLS_TLS_CERT` / `_KEY` | なし | 外部ツール用の証明書と鍵のファイル。ほかの機器に公開するなら必須 |
+| `PI_NEST_HUB_DATA_DIR` | `./data` | データ、Hub の鍵、機器の登録の置き場所 |
 | `PI_NEST_HUB_DB_PATH` | `<DATA_DIR>/hub.sqlite` | データベース |
 | `PI_NEST_HUB_MODEL_SETTINGS` | `<DATA_DIR>/models.json` | Hub が使うモデルの認証情報 |
 | `PI_NEST_HUB_BLOB_DRIVER` | `local` | `local` または `s3` |
@@ -118,14 +125,22 @@ pnpm installer   # GUI とノードのインストーラーを作る（Windows�
 | `PI_NEST_HUB_HEARTBEAT_INTERVAL_MS` / `_TIMEOUT_MS` | `15000` / `45000` | ノードの生存確認 |
 | `PI_NEST_MODELS_DEV_URL` | `https://models.dev/api.json` | モデルカタログ（ノードと共通） |
 
+### GUI
+
+| 変数 | 既定値 | 説明 |
+|---|---|---|
+| `PI_NEST_NO_NODE` | なし | 空でなければノードを起動しない（起動引数 `--no-node` と同じ） |
+| `PI_NEST_NODE_BIN` | GUI と同じ場所 | 起動するノードのプログラム |
+| `PI_NEST_GUI_STATE_DIR` | アプリのデータフォルダ | GUI の鍵と登録の置き場所 |
+
+GUI が起動するノードは、GUI の環境変数を引き継ぎます。
+
 ### ノード
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `PI_NEST_HUB_URL` | `http://127.0.0.1:8080` | Hub の URL |
-| `PI_NEST_HUB_TOKEN` | 必須 | `hub:node` のトークン |
-| `PI_NEST_NODE_ID` | 必須 | 変わらないノード ID |
-| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | セッション、設定、スナップショット |
+| `PI_NEST_NODE_ID` | コンピューター名 | 登録するときの名前。登録後は変わらない |
+| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | ノードの鍵と登録、セッション、設定、スナップショット |
 | `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | GUI で保存した値が優先 |
 | `PI_NEST_MODEL_SETTINGS` | `<STATE_DIR>/models.json` | ノードが使うモデルの認証情報 |
 | `PI_NEST_SESSION_MONITOR_TYPE` | なし（オフ） | `llm` または `decision`。GUI で保存した値が優先 |
@@ -134,20 +149,23 @@ pnpm installer   # GUI とノードのインストーラーを作る（Windows�
 
 ノードは `pi-nest-node auth` で API キーを、`pi-nest-node sidecar status|install|update` でサイドカーを、GUI なしでも設定できます。
 
-## トークンの権限
+## 機器の登録と信頼
 
-| スコープ | できること |
-|---|---|
-| `hub:ui` | GUI のすべての操作 |
-| `hub:node` | ノードとしての接続と記録。`node_id` を付けるとそのノードに限る |
-| `hub:read` / `hub:write` | 外部ツール用の読み取り / 記録の追加 |
+GUI、ノード、Hub は機器ごとの鍵を自分で作り、互いの鍵を確認して暗号化した通信でつなぎます。トークンは使いません。
 
-記憶を書き換えられるのは Hub の中の Memory Runner だけで、どのトークンでもできません。
+- 登録された機器の一覧は GUI が署名した記録で、各機器が自分で検証します。Hub は一覧に機器を加えられません。
+- ノードは、登録済みの GUI が署名した指示だけを実行し、スキルと MCP も GUI が署名したものだけを取り込みます。同じ指示は二度実行しません。
+- 指示には時刻が入ります。GUI とノードの時計が 5 分以上ずれていると、ノードは指示を断ります。
+- API キーなどノードへの設定は、宛先のノードだけが読めます。Hub は中継するだけです。
+- 記憶を書き換えられるのは、Hub の中の Memory Runner だけです。
+
+GUI を失ったときは、新しい GUI で Hub に接続し、「バックアップコードを使う」を選びます。復旧したら「設定」→「機器」で、失った機器を取り消してください。バックアップコードも登録済みの GUI もないときは、Hub とすべてのノードで登録をやり直します。Hub では `<DATA_DIR>/devices.json` を、ノードでは状態フォルダの `devices.json` を消します。記録とセッションは残りますが、スキルと MCP の定義は `<DATA_DIR>/blobs/definitions` も消して登録し直します。
+
+乗っ取られた Hub は、保存している記録や記憶、MCP のシークレットを読めます。守れるものと守れないものは [設計文書](docs/design-rationale.md) の 12 章にあります。
 
 ## 外部からの利用
 
-`/healthz` 以外は Bearer 認証が必要です。
+外部ツールは、「設定」→「外部ツール」で発行したアクセストークンを Bearer 認証に使い、外部ツール用のポート（既定 `http://127.0.0.1:8081`）に接続します。できるのは読み取りだけです。
 
 - `POST /mcp`: 記憶と会話を検索する、読み取り専用の MCP サーバー（Streamable HTTP）。
 - `GET /api/events`、`/api/events/search`、`/api/sessions`、`/api/projects`、`/api/memory`、`/api/memory-runs`: 記録の読み取り。
-- `/ws`: GUI とノードが使う JSON-RPC 2.0。メソッドは `backend/internal/hub/relay.go` にあります。

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 )
 
 const (
@@ -18,17 +17,16 @@ const (
 // Implementation-defined server errors live inside JSON-RPC's reserved
 // -32000..-32099 window.
 const (
-	RPCHubError               = -32000
-	RPCSessionNotFound        = -32002
-	RPCForbidden              = -32003
-	RPCWriterLockConflict     = -32010
-	RPCNodeOffline            = -32011
-	RPCInvalidCursor          = -32012
-	RPCNodeConflict           = -32013
-	RPCProjectAliasConflict   = -32014
-	RPCAlreadySubscribed      = -32017
-	RPCDuplicateEvent         = -32018
-	RPCProjectPathUnavailable = -32019
+	RPCHubError             = -32000
+	RPCSessionNotFound      = -32002
+	RPCForbidden            = -32003
+	RPCWriterLockConflict   = -32010
+	RPCNodeOffline          = -32011
+	RPCInvalidCursor        = -32012
+	RPCNodeConflict         = -32013
+	RPCProjectAliasConflict = -32014
+	RPCAlreadySubscribed    = -32017
+	RPCDuplicateEvent       = -32018
 )
 
 // Error is a failure a Hub client can act on. It is classified once, by what
@@ -72,16 +70,8 @@ func Unauthorized(message string) *Error {
 	return &Error{Code: "unauthorized", RPC: RPCInvalidRequest, HTTP: http.StatusUnauthorized, Message: message}
 }
 
-func Forbidden(message string, scopes ...string) *Error {
-	failure := &Error{Code: "forbidden", RPC: RPCForbidden, HTTP: http.StatusForbidden, Message: message}
-	if len(scopes) > 0 {
-		failure.Data = map[string]any{"required_scopes": scopes}
-	}
-	return failure
-}
-
-func MissingScope(scopes []string) *Error {
-	return Forbidden("This credential lacks one of the required scopes: "+strings.Join(scopes, ", "), scopes...)
+func Forbidden(message string) *Error {
+	return &Error{Code: "forbidden", RPC: RPCForbidden, HTTP: http.StatusForbidden, Message: message}
 }
 
 func InvalidGitRemote(input, reason string) *Error {
@@ -167,12 +157,6 @@ func StaleNodeEpoch(id string, epoch int64) *Error {
 	return &Error{Code: "stale_node_epoch", RPC: RPCForbidden, HTTP: http.StatusConflict,
 		Message: fmt.Sprintf("Node %s connection epoch %d is no longer active", id, epoch),
 		Data:    map[string]any{"node_id": id, "epoch": epoch}}
-}
-
-func NodeProjectPathUnavailable(nodeID, projectID string) *Error {
-	return &Error{Code: "project_path_unavailable", RPC: RPCProjectPathUnavailable, HTTP: http.StatusConflict,
-		Message: fmt.Sprintf("Node %s has no local path registered for project %s", nodeID, projectID),
-		Data:    map[string]any{"node_id": nodeID, "project_id": projectID}}
 }
 
 func SessionBindingConflict(sessionID, existing, requested string) *Error {

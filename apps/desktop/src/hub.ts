@@ -57,17 +57,21 @@ export type SlashCommand = { name: string; description: string; source?: string 
 /** Where a jump from a search hit or a memory source should land. */
 export type EventTarget = { sessionId: string; eventId: string };
 
-export async function rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  return (await invoke("rpc", { method, params })) as T;
+export type HubEvent = { method: string; params: any };
+
+export type Pairing = { key: string; name: string; role: "gui" | "node"; state: "new" | "comparing" | "elsewhere"; number: string };
+
+/** Set while backup codes were made that nobody has confirmed to have kept. */
+export const CODES_PENDING = "pinest.codesPending";
+
+/** Asks the program that holds this GUI's key; it signs, and checks the answers. */
+export async function link<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return (await invoke("link_call", { method, params })) as T;
 }
 
-export async function httpGet<T>(path: string): Promise<T> {
-  return (await invoke("http_get", { path })) as T;
-}
+export const rpc = <T>(method: string, params: Record<string, unknown> = {}) => link<T>("rpc", { method, params });
 
-export async function httpWrite(method: "PUT" | "DELETE", path: string, body: unknown = null): Promise<void> {
-  await invoke("http_json", { method, path, body });
-}
+export const httpGet = <T>(path: string) => link<T>("http_get", { path });
 
 export const modelRef = (model: ModelInfo) => `${model.provider}/${model.id}`;
 

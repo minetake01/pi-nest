@@ -2,6 +2,7 @@ package hub
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
@@ -25,6 +26,8 @@ type nodeState struct {
 	RegisteredAt string        `json:"registered_at"`
 	LastSeenAt   string        `json:"last_seen_at"`
 	Config       *nodeConfig   `json:"config"`
+	// Run names the node's current run, which every instruction is for.
+	Run string `json:"run"`
 }
 
 // nodeRegistry is live presence only. Which node owns a session is a stored
@@ -74,6 +77,14 @@ func (r *nodeRegistry) markOffline(id string, epoch int64) {
 	}
 }
 
+// keep forgets the nodes that no longer belong. Another PC may take such a name,
+// and its epochs start over.
+func (r *nodeRegistry) keep(belongs func(id string) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nodes = slices.DeleteFunc(r.nodes, func(node *nodeState) bool { return !belongs(node.NodeID) })
+}
+
 func (r *nodeRegistry) update(id string, epoch int64, edit func(*nodeState)) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -106,21 +117,6 @@ func (r *nodeRegistry) list() []nodeState {
 		result = append(result, *node)
 	}
 	return result
-}
-
-func (r *nodeRegistry) projectPath(id, projectID string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	node := r.find(id)
-	if node == nil {
-		return "", domain.NodeNotFound(id)
-	}
-	for _, project := range node.Projects {
-		if project.ProjectID == projectID && project.LocalPath != nil {
-			return *project.LocalPath, nil
-		}
-	}
-	return "", domain.NodeProjectPathUnavailable(id, projectID)
 }
 
 func parseNodeProjects(c *domain.Check, value any) []nodeProject {

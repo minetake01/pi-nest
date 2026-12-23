@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,14 +18,18 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 type testHub struct {
 	*testing.T
-	hub *Hub
-	url string
+	hub      *Hub
+	url      string
+	keys     map[string]*trust.Key
+	registry *trust.Registry
 }
 
 func startHub(t *testing.T) *testHub {
@@ -40,34 +43,74 @@ func startHub(t *testing.T) *testHub {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys := map[string]*trust.Key{}
+	for _, name := range []string{"hub", "ui", "node-a", "node-b", "stranger"} {
+		if keys[name], err = trust.NewKey(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, codes, err := trust.NewCodes(keys["hub"].ID(), keys["ui"].ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := trust.Found(keys["ui"], "ui", keys["hub"].ID(), codes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := trust.ReadLog([]trust.Signed{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"node-a", "node-b"} {
+		entry, err := registry.SignAdd(keys["ui"], trust.Device{Key: keys[name].ID(), Role: trust.RoleNode, Name: name, SealKey: keys[name].SealID()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if registry, err = registry.Append(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	devices, err := trust.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := devices.Pin("", registry); err != nil {
+		t.Fatal(err)
+	}
 	hub, err := New(Options{
 		DB: db, Blobs: blobs, Memory: memory.NewStore(blobs, db), Logger: func(string) {},
-		Tokens: []Token{
-			{Token: "ui", Subject: "ui", Scopes: []string{scopeUI}},
-			{Token: "read", Subject: "read", Scopes: []string{scopeRead}},
-			{Token: "node-a", Subject: "a", Scopes: []string{scopeNode}, NodeID: "node-a"},
-			{Token: "node-b", Subject: "b", Scopes: []string{scopeNode}, NodeID: "node-b"},
-		},
+		Dir: dir, Key: keys["hub"], Devices: devices, SetupCode: trust.NewCode(),
 		NodeRequestTimeout: 100 * time.Millisecond, HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
 	}, NewTurns())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(hub.Handler())
+	server := httptest.NewUnstartedServer(hub.Handler())
+	if server.TLS, err = keys["hub"].ServerTLS(); err != nil {
+		t.Fatal(err)
+	}
+	server.StartTLS()
 	t.Cleanup(func() { hub.Close(); server.Close(); _ = db.Close() })
-	return &testHub{T: t, hub: hub, url: server.URL}
+	return &testHub{T: t, hub: hub, url: server.URL, keys: keys, registry: registry}
 }
 
-func (h *testHub) request(token, method, path string, body []byte) (int, string) {
+func (h *testHub) client(name string) *hubconn.Client {
+	h.Helper()
+	client, err := hubconn.Dial(h.keys[name], h.url, h.keys["hub"].ID())
+	if err != nil {
+		h.Fatal(err)
+	}
+	h.Cleanup(client.HTTP().CloseIdleConnections)
+	return client
+}
+
+func (h *testHub) request(name, method, path string, body []byte) (int, string) {
 	h.Helper()
 	request, err := http.NewRequest(method, h.url+path, bytes.NewReader(body))
 	if err != nil {
 		h.Fatal(err)
 	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := h.client(name).HTTP().Do(request)
 	if err != nil {
 		h.Fatal(err)
 	}
@@ -92,9 +135,9 @@ type peer struct {
 	id   int
 }
 
-func (h *testHub) connect(token string) *peer {
+func (h *testHub) connect(name string) *peer {
 	h.Helper()
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(h.url, "http")+"/ws", http.Header{"Authorization": {"Bearer " + token}})
+	ws, err := h.client(name).WebSocket(context.Background())
 	if err != nil {
 		h.Fatal(err)
 	}
@@ -105,7 +148,7 @@ func (h *testHub) connect(token string) *peer {
 func (h *testHub) node(id string) *peer {
 	h.Helper()
 	node := h.connect(id)
-	if answer := node.call("node.register", map[string]any{"node_id": id, "host_os": "linux", "epoch": 1, "projects": []any{}}); answer["error"] != nil {
+	if answer := node.call("node.register", map[string]any{"node_id": id, "host_os": "linux", "run": "run", "epoch": 1, "projects": []any{}}); answer["error"] != nil {
 		h.Fatal(answer)
 	}
 	return node
@@ -168,6 +211,30 @@ func code(message map[string]any) any {
 	return failure["code"]
 }
 
+func (h *testHub) instruction(signer, node, method, params string) any {
+	h.Helper()
+	member, _ := h.registry.Node(node)
+	signed, err := h.keys[signer].SignInstruction(h.registry, member, "run", method, json.RawMessage(params), false)
+	if err != nil {
+		h.Fatal(err)
+	}
+	return map[string]any{"instruction": signed}
+}
+
+func (h *testHub) signedAnswer(node string, request map[string]any, result any) any {
+	h.Helper()
+	var instruction trust.Signed
+	data, _ := json.Marshal(request["params"].(map[string]any)["instruction"])
+	if err := json.Unmarshal(data, &instruction); err != nil {
+		h.Fatal(err)
+	}
+	answer, err := h.keys[node].SignAnswer(instruction, result, nil)
+	if err != nil {
+		h.Fatal(err)
+	}
+	return answer
+}
+
 func (h *testHub) session(id, node string) {
 	h.Helper()
 	if _, err := h.hub.DB.EnsureSession(context.Background(), domain.Session{SessionID: id, NodeID: node, CreatedAt: domain.Now()}); err != nil {
@@ -175,25 +242,27 @@ func (h *testHub) session(id, node string) {
 	}
 }
 
-func TestOnlyTheRightCredentialReachesARoute(t *testing.T) {
+func TestOnlyTheRightDeviceReachesARoute(t *testing.T) {
 	h := startHub(t)
 	for _, test := range []struct {
-		token, method, path string
-		body                []byte
-		want                int
+		name, method, path string
+		body               []byte
+		want               int
 	}{
-		{"", "GET", "/healthz", nil, 200},
-		{"", "GET", "/api/sessions", nil, 401},
-		{"wrong", "GET", "/api/sessions", nil, 401},
-		{"read", "POST", "/api/events", []byte("{}"), 403},
-		{"node-a", "PUT", "/api/definitions/skills/x", []byte("{}"), 403},
+		{"stranger", "GET", "/healthz", nil, 200},
+		{"stranger", "GET", "/api/sessions", nil, 401},
+		{"stranger", "GET", "/api/devices", nil, 401},
+		{"ui", "GET", "/api/sessions", nil, 200},
+		{"ui", "POST", "/api/events", []byte("{}"), 403},
+		{"node-a", "PUT", "/api/definitions", []byte("{}"), 403},
+		{"node-a", "POST", "/api/devices", []byte("{}"), 403},
 		{"node-b", "POST", "/api/events", event("e1", "s", "node-a", "hi"), 400},
 		{"node-a", "POST", "/api/events", event("e1", "s", "node-a", "hi"), 201},
 		{"node-a", "POST", "/api/events", event("e1", "s", "node-a", "hi"), 409},
 		{"node-b", "POST", "/api/events", event("e2", "s", "node-b", "hi"), 409},
 	} {
-		if got, body := h.request(test.token, test.method, test.path, test.body); got != test.want {
-			t.Errorf("%s %s as %q = %d %s, want %d", test.method, test.path, test.token, got, body, test.want)
+		if got, body := h.request(test.name, test.method, test.path, test.body); got != test.want {
+			t.Errorf("%s %s as %q = %d %s, want %d", test.method, test.path, test.name, got, body, test.want)
 		}
 	}
 }
@@ -278,10 +347,10 @@ func TestASessionHasOneTurnAtATimeAndItMayOutlastTheTimeout(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")
 	node, first, second := h.node("node-a"), h.connect("ui"), h.connect("ui")
-	prompt := map[string]any{"session_id": "s", "blocks": []any{map[string]any{"type": "text", "text": "go"}}}
-	running := first.start("sessions.prompt", prompt)
-	request := node.method("agent.session_prompt")
-	if got := code(second.call("sessions.prompt", prompt)); got != float64(domain.RPCWriterLockConflict) {
+	prompt := func() any { return h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`) }
+	running := first.start("nodes.instruct", prompt())
+	request := node.method("agent.instruct")
+	if got := code(second.call("nodes.instruct", prompt())); got != float64(domain.RPCWriterLockConflict) {
 		t.Fatalf("second prompt = %v", got)
 	}
 	if h.hub.turns.Idle() {
@@ -292,7 +361,7 @@ func TestASessionHasOneTurnAtATimeAndItMayOutlastTheTimeout(t *testing.T) {
 	}
 	first.method("session.permission_requested")
 	time.Sleep(200 * time.Millisecond)
-	node.reply(request, map[string]any{"stop_reason": "end_turn"})
+	node.reply(request, h.signedAnswer("node-a", request, map[string]any{"stop_reason": "end_turn"}))
 	if answer := first.answer(running); answer["error"] != nil {
 		t.Fatal(answer)
 	}
@@ -305,8 +374,8 @@ func TestALostNodeEndsWhatWasWaitingForIt(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")
 	node, ui := h.node("node-a"), h.connect("ui")
-	running := ui.start("sessions.prompt", map[string]any{"session_id": "s", "blocks": []any{map[string]any{"type": "text", "text": "go"}}})
-	node.method("agent.session_prompt")
+	running := ui.start("nodes.instruct", h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`))
+	node.method("agent.instruct")
 	_ = node.ws.Close()
 	if got := code(ui.answer(running)); got != float64(domain.RPCNodeOffline) {
 		t.Fatalf("answer = %v", got)
@@ -324,12 +393,80 @@ func TestANodeActsOnlyForItself(t *testing.T) {
 	if got := code(a.call("node.heartbeat", map[string]any{"node_id": "node-b", "epoch": 1})); got != float64(domain.RPCForbidden) {
 		t.Fatalf("heartbeat = %v", got)
 	}
-	if got := code(h.connect("node-a").call("node.register", map[string]any{"node_id": "node-a", "host_os": "linux", "epoch": 0, "projects": []any{}})); got != float64(domain.RPCNodeConflict) {
+	if got := code(h.connect("node-a").call("node.register", map[string]any{"node_id": "node-a", "host_os": "linux", "run": "run", "epoch": 0, "projects": []any{}})); got != float64(domain.RPCNodeConflict) {
 		t.Fatalf("stale registration = %v", got)
 	}
 	_ = a.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": "session.permission_requested", "params": map[string]any{"session_id": "of-b", "request_id": "forged"}})
 	a.call("node.heartbeat", map[string]any{"node_id": "node-a", "epoch": 1})
 	if len(h.hub.turns.waiting()) != 0 {
 		t.Fatal("a node asked for approval in another node's session")
+	}
+}
+
+func TestAnAccessTokenOnlyReadsAndCanBeWithdrawn(t *testing.T) {
+	h := startHub(t)
+	server := httptest.NewServer(h.hub.ToolsHandler())
+	defer server.Close()
+	ui := h.connect("ui")
+	created := ui.call("tokens.create", map[string]any{"name": "editor", "days": 30})
+	token := created["result"].(map[string]any)["token"].(string)
+	status := func(method, path, token string) int {
+		request, _ := http.NewRequest(method, server.URL+path, bytes.NewReader([]byte("{}")))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response.StatusCode
+	}
+	for _, test := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{"GET", "/api/sessions", token, 200},
+		{"GET", "/api/sessions", token + "x", 401},
+		{"POST", "/api/events", token, 403},
+		{"POST", "/api/projects", token, 403},
+		{"GET", "/api/definitions", token, 403},
+		{"GET", "/api/devices", token, 403},
+		{"GET", "/ws", token, 404},
+		{"GET", "/api/setup", token, 404},
+	} {
+		if got := status(test.method, test.path, test.token); got != test.want {
+			t.Errorf("%s %s = %d, want %d", test.method, test.path, got, test.want)
+		}
+	}
+	listed := ui.call("tokens.list", map[string]any{})["result"].(map[string]any)["tokens"].([]any)
+	if text, _ := json.Marshal(listed); bytes.Contains(text, []byte(token)) {
+		t.Error("the list shows the token")
+	}
+	ui.call("tokens.revoke", map[string]any{"id": listed[0].(map[string]any)["id"]})
+	if got := status("GET", "/api/sessions", token); got != 401 {
+		t.Errorf("a revoked token = %d", got)
+	}
+}
+
+func TestARevokedDeviceIsCutOffAtOnce(t *testing.T) {
+	h := startHub(t)
+	node := h.node("node-a")
+	entry, err := h.registry.SignRevoke(h.keys["ui"], []string{h.keys["node-a"].ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.client("ui").AddEntry(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+	_ = node.ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		if _, _, err := node.ws.ReadMessage(); err != nil {
+			if !websocket.IsCloseError(err, 4003) {
+				t.Fatalf("closed by %v", err)
+			}
+			break
+		}
+	}
+	if got, _ := h.request("node-a", "GET", "/api/sessions", nil); got != 401 {
+		t.Fatalf("status = %d", got)
 	}
 }

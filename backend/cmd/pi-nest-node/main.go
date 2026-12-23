@@ -25,6 +25,16 @@ func main() {
 		return
 	}
 
+	for name, run := range map[string]func([]string) error{"join": runJoin, "gui-link": runGUILink} {
+		if len(os.Args) > 1 && os.Args[1] == name {
+			if err := run(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -43,8 +53,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf("[node] %s connected to %s\n", cfg.NodeID, cfg.HubURL)
+	fmt.Printf("[node] %s is ready\n", node.NodeID())
 
-	<-ctx.Done()
-	node.Stop()
+	select {
+	case <-ctx.Done():
+		node.Stop()
+	case err := <-node.Failed():
+		node.Stop()
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

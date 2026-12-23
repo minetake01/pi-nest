@@ -72,7 +72,6 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := config.Config{
 		HubURL:            hubServer.URL,
-		HubToken:          "token",
 		NodeID:            "node-1",
 		HostOS:            config.DetectHostOS(runtime.GOOS),
 		StateDir:          stateDir,
@@ -81,7 +80,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		ModelsDevURL:      "https://models.dev/api.json",
 	}
 	rt := New(cfg, nil)
-	rt.client = hubclient.NewClient(hubServer.URL, "token", hubServer.Client())
+	rt.client = hubclient.NewClient(hubServer.URL, hubServer.Client())
 	var err error
 	rt.snapshots, err = snapshot.Open(filepath.Join(stateDir, "snapshots"))
 	if err != nil {
@@ -130,7 +129,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	}
 
 	cwd := t.TempDir()
-	created, err := rt.handleRequest(context.Background(), "agent.session_create", json.RawMessage(mustJSON(t, map[string]any{"cwd": cwd})))
+	created, err := rt.handleRequest(context.Background(), "agent.session_create", json.RawMessage(mustJSON(t, map[string]any{"local_path": cwd})))
 	if err != nil {
 		t.Fatalf("session create: %v", err)
 	}

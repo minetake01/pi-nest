@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -33,13 +32,26 @@ type call struct {
 }
 
 type endpoint struct {
-	scopes []string
+	roles  []string
 	handle func(*call) error
 }
 
 type methods map[string]endpoint
 
+type authenticator func(*http.Request) (principal, error)
+
+// Handler serves PiNest's own devices, which TLS client keys identify.
 func (h *Hub) Handler() http.Handler {
+	mux := h.mux(h.device)
+	mux.HandleFunc("/ws", h.relay.upgrade)
+	h.enrollment(mux)
+	return mux
+}
+
+// ToolsHandler serves external programs, which bring an access token.
+func (h *Hub) ToolsHandler() http.Handler { return h.mux(h.tokens.authenticate) }
+
+func (h *Hub) mux(authenticate authenticator) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -48,11 +60,10 @@ func (h *Hub) Handler() http.Handler {
 		}
 		sendJSON(w, 200, map[string]any{"ok": true})
 	})
-	mux.HandleFunc("/ws", h.relay.upgrade)
 	for path, endpoints := range h.routes() {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { h.serve(w, r, endpoints) })
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { h.serve(w, r, authenticate, endpoints) })
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { h.serve(w, r, nil) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { h.serve(w, r, authenticate, nil) })
 	return mux
 }
 
@@ -61,35 +72,27 @@ func (h *Hub) routes() map[string]methods {
 		"/api/hub": {"GET": {anyone, func(c *call) error {
 			return c.send(200, map[string]any{"version": Version, "started_at": h.startedAt, "idle": h.turns.Idle()})
 		}}},
-		"/mcp": {"POST": {eventReader, h.postMCP}},
-		"/api/nodes/identity": {"GET": {nodeOnly, func(c *call) error {
-			var id any
-			if c.who.nodeID != "" {
-				id = c.who.nodeID
-			}
-			return c.send(200, map[string]any{"node_id": id})
-		}}},
-		"/api/harness-tools":                {"POST": {eventReader, h.postHarnessTool}},
-		"/api/definitions":                  {"GET": {eventReader, h.getDefinitions}},
-		"/api/definitions/skills/{id}":      {"PUT": {uiOnly, h.putSkill}, "DELETE": {uiOnly, h.deleteSkill}},
-		"/api/definitions/mcp-servers/{id}": {"PUT": {uiOnly, h.putServer}, "DELETE": {uiOnly, h.deleteServer}},
-		"/api/events":                       {"POST": {eventWriter, h.postEvent}, "GET": {eventReader, h.getEvents}},
-		"/api/events/search":                {"GET": {eventReader, h.searchEvents}},
-		"/api/events/{id}":                  {"GET": {eventReader, h.getEvent}},
-		"/api/sessions":                     {"GET": {eventReader, h.getSessions}},
-		"/api/projects":                     {"GET": {eventReader, h.getProjects}, "POST": {eventWriter, h.postProject}},
-		"/api/projects/resolve":             {"GET": {eventReader, h.resolveProject}},
-		"/api/projects/{id}/aliases":        {"POST": {eventWriter, h.postAlias}},
-		"/api/memory":                       {"GET": {eventReader, h.getMemory}},
-		"/api/memory-runs":                  {"GET": {eventReader, h.getMemoryRuns}},
-		"/api/memory-runs/{id}/changes":     {"GET": {eventReader, h.getMemoryChanges}},
-		"/api/snapshots/{digest}":           {"GET": {anyone, h.getSnapshot}, "PUT": {eventWriter, h.putSnapshot}},
-		"/api/blobs/{key}":                  {"GET": {eventReader, h.getBlob}, "HEAD": {eventReader, h.getBlob}, "PUT": {eventWriter, h.putBlob}},
+		"/mcp":                          {"POST": {anyone, h.postMCP}},
+		"/api/devices":                  {"GET": {devices, h.getDevices}, "POST": {guiOnly, h.postDevice}},
+		"/api/harness-tools":            {"POST": {anyone, h.postHarnessTool}},
+		"/api/definitions":              {"GET": {devices, h.getDefinitions}, "PUT": {guiOnly, h.putDefinitions}},
+		"/api/events":                   {"POST": {nodeOnly, h.postEvent}, "GET": {anyone, h.getEvents}},
+		"/api/events/search":            {"GET": {anyone, h.searchEvents}},
+		"/api/events/{id}":              {"GET": {anyone, h.getEvent}},
+		"/api/sessions":                 {"GET": {anyone, h.getSessions}},
+		"/api/projects":                 {"GET": {anyone, h.getProjects}, "POST": {nodeOnly, h.postProject}},
+		"/api/projects/resolve":         {"GET": {anyone, h.resolveProject}},
+		"/api/projects/{id}/aliases":    {"POST": {nodeOnly, h.postAlias}},
+		"/api/memory":                   {"GET": {anyone, h.getMemory}},
+		"/api/memory-runs":              {"GET": {anyone, h.getMemoryRuns}},
+		"/api/memory-runs/{id}/changes": {"GET": {anyone, h.getMemoryChanges}},
+		"/api/snapshots/{digest}":       {"GET": {anyone, h.getSnapshot}, "PUT": {nodeOnly, h.putSnapshot}},
+		"/api/blobs/{key}":              {"GET": {anyone, h.getBlob}, "HEAD": {anyone, h.getBlob}, "PUT": {nodeOnly, h.putBlob}},
 	}
 }
 
-func (h *Hub) serve(w http.ResponseWriter, r *http.Request, endpoints methods) {
-	who, err := h.verifier.authenticate(r.Header.Get("Authorization"))
+func (h *Hub) serve(w http.ResponseWriter, r *http.Request, authenticate authenticator, endpoints methods) {
+	who, err := authenticate(r)
 	if err == nil {
 		if endpoints == nil {
 			err = domain.HTTPError(404, "not_found", "Route not found")
@@ -101,7 +104,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, endpoints methods) {
 			sort.Strings(allowed)
 			methodNotAllowed(w, allowed)
 			return
-		} else if err = who.require(target.scopes); err == nil {
+		} else if err = who.require(target.roles); err == nil {
 			err = target.handle(&call{Request: r, w: w, who: who, query: r.URL.Query()})
 		}
 	}
@@ -265,62 +268,6 @@ func (h *Hub) postHarnessTool(c *call) error {
 		return err
 	}
 	return c.send(200, map[string]any{"result": result})
-}
-
-func (h *Hub) getDefinitions(c *call) error {
-	manifest, err := h.definitions.read(c.Context())
-	if err != nil {
-		return err
-	}
-	return c.send(200, manifest)
-}
-
-func (h *Hub) putSkill(c *call) error {
-	body, err := c.json()
-	if err != nil {
-		return err
-	}
-	skill, err := parseSkill(c.PathValue("id"), body)
-	if err != nil {
-		return err
-	}
-	if skill, err = h.definitions.putSkill(c.Context(), skill); err != nil {
-		return err
-	}
-	h.relay.definitionsChanged()
-	return c.send(200, map[string]any{"skill": skill})
-}
-
-func (h *Hub) putServer(c *call) error {
-	body, err := c.json()
-	if err != nil {
-		return err
-	}
-	server, err := parseMcpServer(c.PathValue("id"), body)
-	if err != nil {
-		return err
-	}
-	if server, err = h.definitions.putServer(c.Context(), server); err != nil {
-		return err
-	}
-	h.relay.definitionsChanged()
-	return c.send(200, map[string]any{"mcp_server": server})
-}
-
-func (h *Hub) deleteSkill(c *call) error {
-	return h.deleteDefinition(c, h.definitions.deleteSkill)
-}
-
-func (h *Hub) deleteServer(c *call) error {
-	return h.deleteDefinition(c, h.definitions.deleteServer)
-}
-
-func (h *Hub) deleteDefinition(c *call, remove func(context.Context, string) error) error {
-	if err := remove(c.Context(), c.PathValue("id")); err != nil {
-		return err
-	}
-	h.relay.definitionsChanged()
-	return c.send(200, map[string]any{"ok": true})
 }
 
 func (h *Hub) postEvent(c *call) error {

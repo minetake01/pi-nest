@@ -43,7 +43,7 @@ func newTestResolver(t *testing.T) *Resolver {
 		}
 	}))
 	t.Cleanup(server.Close)
-	return NewResolver(hubclient.NewClient(server.URL, "token", server.Client()), filepath.Join(t.TempDir(), "projects.json"))
+	return NewResolver(hubclient.NewClient(server.URL, server.Client()), filepath.Join(t.TempDir(), "projects.json"))
 }
 
 func clone(t *testing.T) string {

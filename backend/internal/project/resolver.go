@@ -175,6 +175,21 @@ func (m *mapFile) keyOf(projectID string) string {
 	return ""
 }
 
+// Folder is where the project's sessions begin on this node.
+func (r *Resolver) Folder(projectID string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, err := r.load()
+	if err != nil {
+		return "", err
+	}
+	key := m.keyOf(projectID)
+	if key == "" {
+		return "", fmt.Errorf("project %s has no folder on this node", projectID)
+	}
+	return m.Paths[key].LocalPath, nil
+}
+
 func (r *Resolver) Known() ([]mapEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

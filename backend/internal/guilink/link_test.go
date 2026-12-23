@@ -1,0 +1,439 @@
+package guilink_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/blob"
+	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/guilink"
+	"github.com/minetake01/pi-nest/backend/internal/hub"
+	"github.com/minetake01/pi-nest/backend/internal/hubdb"
+	"github.com/minetake01/pi-nest/backend/internal/memory"
+	"github.com/minetake01/pi-nest/backend/internal/runtime"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
+)
+
+// world is a real Hub that real GUIs and nodes connect to.
+type world struct {
+	*testing.T
+	dir, code, url string
+	blobs          blob.Store
+	devices        *trust.Store
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	w := &world{T: t, dir: t.TempDir(), code: trust.NewCode()}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := hubdb.Open(context.Background(), filepath.Join(w.dir, "hub.sqlite"))
+	must(err)
+	w.blobs, err = blob.NewLocal(filepath.Join(w.dir, "blobs"))
+	must(err)
+	key, err := trust.OpenKey(w.dir)
+	must(err)
+	w.devices, err = trust.OpenStore(w.dir)
+	must(err)
+	service, err := hub.New(hub.Options{
+		DB: db, Blobs: w.blobs, Memory: memory.NewStore(w.blobs, db), Logger: func(string) {},
+		Dir: w.dir, Key: key, Devices: w.devices, SetupCode: w.code,
+		NodeRequestTimeout: 5 * time.Second, HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
+	}, hub.NewTurns())
+	must(err)
+	server := httptest.NewUnstartedServer(service.Handler())
+	server.TLS, err = key.ServerTLS()
+	must(err)
+	server.StartTLS()
+	w.url = server.URL
+	t.Cleanup(func() { service.Close(); server.Close(); _ = db.Close() })
+	return w
+}
+
+type gui struct {
+	*testing.T
+	*guilink.Link
+	nodeDir string
+	numbers chan string
+}
+
+func (w *world) gui(name string) *gui {
+	w.Helper()
+	g := &gui{T: w.T, nodeDir: w.TempDir(), numbers: make(chan string, 1)}
+	link, err := guilink.New(guilink.Options{Dir: w.TempDir(), NodeDir: g.nodeDir, Name: name, NodeName: name}, func(event string, payload any) {
+		if event == "pairing-number" {
+			g.numbers <- payload.(string)
+		}
+	})
+	if err != nil {
+		w.Fatal(err)
+	}
+	g.Link = link
+	return g
+}
+
+func (g *gui) try(method string, params any, result any) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		g.Fatal(err)
+	}
+	value, err := g.Handle(context.Background(), method, raw)
+	if err != nil {
+		return err
+	}
+	if result != nil {
+		data, _ := json.Marshal(value)
+		return json.Unmarshal(data, result)
+	}
+	return nil
+}
+
+func (g *gui) do(method string, params any, result any) {
+	g.Helper()
+	if err := g.try(method, params, result); err != nil {
+		g.Fatalf("%s: %v", method, err)
+	}
+}
+
+func (g *gui) rpc(method string, params any, result any) error {
+	return g.try("rpc", map[string]any{"method": method, "params": params}, result)
+}
+
+func (w *world) founder() (*gui, []string) {
+	w.Helper()
+	g := w.gui("PC-1")
+	var state struct{ State string }
+	g.do("connect", map[string]any{"url": w.url}, &state)
+	if state.State != "set_up" {
+		w.Fatalf("state = %q", state.State)
+	}
+	var made struct{ Codes []string }
+	g.do("set_up", map[string]any{"url": w.url, "code": w.code}, &made)
+	g.connect(w)
+	return g, made.Codes
+}
+
+func (g *gui) connect(w *world) {
+	g.Helper()
+	var state struct{ State, Notice string }
+	g.do("connect", map[string]any{"url": w.url}, &state)
+	if state.State != "connected" {
+		g.Fatalf("state = %+v", state)
+	}
+}
+
+// node starts the node of the GUI's PC the way the desktop shell does.
+func (g *gui) node() *runtime.Runtime {
+	g.Helper()
+	g.do("prepare_node", map[string]any{}, nil)
+	catalog := httptest.NewServer(http.NotFoundHandler())
+	g.Cleanup(catalog.Close)
+	cfg, err := config.LoadFrom(func(name string) string {
+		return map[string]string{"PI_NEST_NODE_ID": "ignored", "PI_NEST_NODE_STATE_DIR": g.nodeDir, "PI_NEST_MODELS_DEV_URL": catalog.URL}[name]
+	})
+	if err != nil {
+		g.Fatal(err)
+	}
+	node := runtime.New(cfg, func(line string) { g.Log(line) })
+	if err := node.Start(context.Background()); err != nil {
+		g.Fatal(err)
+	}
+	g.Cleanup(node.Stop)
+	g.rpcOK("nodes.list", map[string]any{})
+	return node
+}
+
+func (g *gui) rpcOK(method string, params any) {
+	g.Helper()
+	if err := g.rpc(method, params, nil); err != nil {
+		g.Fatalf("%s: %v", method, err)
+	}
+}
+
+func eventually(t *testing.T, what string, check func() bool) {
+	t.Helper()
+	for range 100 {
+		if check() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("never happened: %s", what)
+}
+
+type waiting struct {
+	Pairings []struct{ Key, Name, State, Number string }
+}
+
+func TestASecondGUIJoinsWhenTheNumbersMatch(t *testing.T) {
+	w := newWorld(t)
+	first, _ := w.founder()
+	if err := w.gui("PC-X").try("set_up", map[string]any{"url": w.url, "code": w.code}, nil); err == nil {
+		t.Fatal("the Hub was set up twice")
+	}
+	second := w.gui("PC-2")
+	joined := make(chan error, 1)
+	go func() { joined <- second.try("pair", map[string]any{"url": w.url}, nil) }()
+
+	var list waiting
+	eventually(t, "the request", func() bool { first.do("pairings", nil, &list); return len(list.Pairings) == 1 })
+	key := list.Pairings[0].Key
+	if err := first.try("pair_accept", map[string]any{"key": key}, nil); err == nil {
+		t.Fatal("accepted without comparing")
+	}
+	first.do("pair_answer", map[string]any{"key": key}, nil)
+	number := <-second.numbers
+	eventually(t, "the number", func() bool { first.do("pairings", nil, &list); return list.Pairings[0].Number != "" })
+	if list.Pairings[0].Number != number {
+		t.Fatalf("numbers differ: %q and %q", list.Pairings[0].Number, number)
+	}
+	first.do("pair_accept", map[string]any{"key": key}, nil)
+	if err := <-joined; err != nil {
+		t.Fatal(err)
+	}
+	second.connect(w)
+
+	// The new GUI can use the node at once, and cannot after it is revoked.
+	first.node()
+	second.rpcOK("nodes.list", map[string]any{})
+	if err := second.rpc("nodes.settings", map[string]any{"node_id": "PC-1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	first.do("revoke", map[string]any{"keys": []string{key}}, nil)
+	eventually(t, "the cut", func() bool { return second.rpc("nodes.list", map[string]any{}, nil) != nil })
+	var state struct{ State, Notice string }
+	second.do("connect", map[string]any{"url": w.url}, &state)
+	if state.State != "join" || state.Notice == "" {
+		t.Fatalf("a revoked GUI got %+v", state)
+	}
+}
+
+func TestABackupCodeReplacesALostGUI(t *testing.T) {
+	w := newWorld(t)
+	lost, codes := w.founder()
+	lost.node()
+	lost.do("put_definition", map[string]any{"kind": "skill", "id": "review", "value": map[string]any{"name": "review", "source": "folder"}}, nil)
+
+	fresh := w.gui("PC-1")
+	if err := fresh.try("recover", map[string]any{"url": w.url, "code": trust.NewCode()}, nil); err == nil {
+		t.Fatal("an invented code worked")
+	}
+	fresh.do("recover", map[string]any{"url": w.url, "code": codes[0]}, nil)
+	fresh.connect(w)
+	if err := w.gui("PC-9").try("recover", map[string]any{"url": w.url, "code": codes[0]}, nil); err == nil {
+		t.Fatal("a code worked twice")
+	}
+	var view struct {
+		Self      string
+		CodesLeft int `json:"codes_left"`
+		Devices   []trust.Member
+	}
+	fresh.do("devices", nil, &view)
+	if view.CodesLeft != trust.CodeCount-1 {
+		t.Fatalf("codes left = %d", view.CodesLeft)
+	}
+	for _, device := range view.Devices {
+		if device.Role == trust.RoleGUI && device.Key != view.Self {
+			fresh.do("revoke", map[string]any{"keys": []string{device.Key}}, &view)
+		}
+	}
+	for _, device := range view.Devices {
+		if device.Revoked == (device.Key == view.Self) {
+			t.Errorf("after the recovery: %+v", device)
+		}
+	}
+	// The name is free again, and the skill outlives the GUI that signed it.
+	fresh.node()
+	if _, err := os.Stat(filepath.Join(fresh.nodeDir, "skills", "review")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARevokedNodeEnds(t *testing.T) {
+	w := newWorld(t)
+	g, _ := w.founder()
+	node := g.node()
+	var view struct{ Devices []trust.Member }
+	g.do("devices", nil, &view)
+	for _, device := range view.Devices {
+		if device.Role == trust.RoleNode {
+			g.do("revoke", map[string]any{"keys": []string{device.Key}}, nil)
+		}
+	}
+	select {
+	case <-node.Failed():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the revoked node goes on")
+	}
+}
+
+// TestANewPCTakesTheNameOfARevokedOne starts the second node from an empty
+// folder, so that it counts its connections from the beginning again.
+func TestANewPCTakesTheNameOfARevokedOne(t *testing.T) {
+	w := newWorld(t)
+	lost, codes := w.founder()
+	lost.node().Stop()
+	lost.node().Stop()
+
+	fresh := w.gui("PC-1")
+	fresh.do("recover", map[string]any{"url": w.url, "code": codes[0]}, nil)
+	fresh.connect(w)
+	var view struct {
+		Self    string
+		Devices []trust.Member
+	}
+	fresh.do("devices", nil, &view)
+	for _, device := range view.Devices {
+		if device.Role == trust.RoleGUI && device.Key != view.Self {
+			fresh.do("revoke", map[string]any{"keys": []string{device.Key}}, nil)
+		}
+	}
+	var list struct{ Nodes []any }
+	if err := fresh.rpc("nodes.list", map[string]any{}, &list); err != nil || len(list.Nodes) != 0 {
+		t.Fatalf("the revoked PC is still listed: %v %v", list.Nodes, err)
+	}
+	fresh.node()
+}
+func TestSecretsPassTheHubUnread(t *testing.T) {
+	w := newWorld(t)
+	g, _ := w.founder()
+	g.node()
+	secret := "sk-very-secret"
+	if err := g.rpc("nodes.set_provider", map[string]any{"node_id": "PC-1", "provider": "openai", "api_key": secret}, nil); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(filepath.Join(g.nodeDir, "models.json"))
+	if err != nil || !strings.Contains(string(saved), secret) {
+		t.Fatalf("the node did not get the key: %v", err)
+	}
+}
+
+func TestANodeKeepsItsSkillsWhenTheHubForgesOthers(t *testing.T) {
+	w := newWorld(t)
+	g, _ := w.founder()
+	put := func(id string) {
+		g.do("put_definition", map[string]any{"kind": "skill", "id": id, "value": map[string]any{"name": id, "source": "folder"}}, nil)
+	}
+	put("one")
+	old, err := w.blobs.Get(context.Background(), "definitions/signed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("two")
+	node := g.node()
+	node.Stop()
+	has := func(id string) bool {
+		_, err := os.Stat(filepath.Join(g.nodeDir, "skills", id))
+		return err == nil
+	}
+	if !has("one") || !has("two") {
+		t.Fatal("the signed skills are missing")
+	}
+	hubKey, _ := trust.OpenKey(w.dir)
+	forged, _ := hubKey.Sign("definitions", map[string]any{"version": 9, "items": []any{}})
+	fake, _ := json.Marshal(map[string]any{"manifest": forged, "items": map[string]string{}})
+	for name, data := range map[string][]byte{"older": old.Data, "forged": fake, "empty": []byte(`{"manifest":null,"items":{}}`)} {
+		if _, err := w.blobs.Put(context.Background(), "definitions/signed.json", data, "application/json"); err != nil {
+			t.Fatal(err)
+		}
+		again := g.node()
+		again.Stop()
+		if !has("one") || !has("two") {
+			t.Fatalf("the node followed %s definitions", name)
+		}
+	}
+}
+
+// TestAPersonApprovesWhatTheNodeAsked runs a whole turn through a model that
+// wants to run a command.
+func TestAPersonApprovesWhatTheNodeAsked(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		rw.Header().Set("Content-Type", "text/event-stream")
+		delta, finish := `{"role":"assistant","content":"done"}`, "stop"
+		if first {
+			name := "bash"
+			if os.PathSeparator == '\\' {
+				name = "pwsh"
+			}
+			delta = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":%q,"arguments":"{\"command\":\"echo approved-output\"}"}}]}`, name)
+			finish = "tool_calls"
+		}
+		chunk := `data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":%s,"finish_reason":%s}]}` + "\n\n"
+		fmt.Fprintf(rw, chunk, delta, "null")
+		fmt.Fprintf(rw, chunk, "{}", `"`+finish+`"`)
+		fmt.Fprint(rw, "data: [DONE]\n\n")
+	}))
+	defer model.Close()
+
+	w := newWorld(t)
+	g, _ := w.founder()
+	g.node()
+	node := map[string]any{"node_id": "PC-1"}
+	with := func(more map[string]any) map[string]any {
+		for key, value := range node {
+			more[key] = value
+		}
+		return more
+	}
+	g.rpcOK("nodes.set_provider", with(map[string]any{"provider": "openai-compatible", "base_url": model.URL + "/v1"}))
+	g.rpcOK("nodes.set_manual_model", with(map[string]any{"provider": "openai-compatible", "model": "m", "capabilities": map[string]any{"tools": true}}))
+	g.rpcOK("nodes.set_defaults", with(map[string]any{"model": "direct:openai-compatible/m"}))
+	g.rpcOK("nodes.update_settings", with(map[string]any{"approval_mode": "supervised"}))
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := g.rpc("sessions.create", with(map[string]any{}), &created); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		ended <- g.rpc("sessions.prompt", map[string]any{"session_id": created.SessionID, "blocks": []any{map[string]any{"type": "text", "text": "go"}}}, nil)
+	}()
+	var asked struct {
+		Permissions []map[string]any
+	}
+	eventually(t, "the question", func() bool {
+		return g.rpc("permissions.list", map[string]any{}, &asked) == nil && len(asked.Permissions) == 1
+	})
+	request := asked.Permissions[0]
+	if request["command"] != "echo approved-output" {
+		t.Fatalf("request = %v", request)
+	}
+	g.rpcOK("permissions.respond", map[string]any{"session_id": created.SessionID, "request_id": request["request_id"], "decision": "allow_once"})
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	var events struct {
+		Events []struct {
+			Kind    string
+			Payload map[string]any
+		}
+	}
+	g.do("http_get", map[string]any{"path": "/api/events?session_id=" + created.SessionID}, &events)
+	found := false
+	for _, event := range events.Events {
+		found = found || event.Kind == "tool_result" && strings.Contains(fmt.Sprint(event.Payload["text"]), "approved-output")
+	}
+	if !found {
+		t.Fatalf("the approved command did not run: %+v", events.Events)
+	}
+}

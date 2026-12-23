@@ -11,41 +11,35 @@ import (
 	"testing"
 
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 func file(path, content string) File {
 	return File{Path: path, ContentBase64: base64.StdEncoding.EncodeToString([]byte(content))}
 }
 
-func TestApplyWritesFolderSkillsAndMcpConfig(t *testing.T) {
+func folderSkill(id string, files ...File) Skill {
+	return Skill{ID: id, Name: id, Source: "folder", Files: files}
+}
+
+func TestInstallWritesFolderSkillsAndMcpConfig(t *testing.T) {
 	stateDir := t.TempDir()
-	manifest := Manifest{
-		Version: 1,
-		Skills: []Skill{{
-			ID: "review", Name: "review", Description: "Review changes", Source: "folder",
-			Files: []File{file("SKILL.md", "---\nname: review\ndescription: Review changes\n---\nbody")},
-		}},
-		MCPServers: []McpServer{{
+	err := Install(context.Background(),
+		[]Skill{folderSkill("review", file("SKILL.md", "body"))},
+		[]McpServer{{
 			ID: "tools", Name: "tools",
 			Command: []string{"node", "${MCP_DIR}/server.js"},
 			Env:     map[string]string{"MCP_HOME": "${MCP_DIR}"},
 			Files:   []File{file("server.js", "console.log('mcp')")},
-		}},
-	}
-	data, err := json.Marshal(manifest)
+		}}, stateDir, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Install: %v", err)
 	}
-	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	skillFile := filepath.Join(stateDir, "skills", "review", "SKILL.md")
-	if _, err := os.Stat(skillFile); err != nil {
-		t.Fatalf("skill file missing: %v", err)
-	}
-	mcpServer := filepath.Join(stateDir, "mcp", "tools", "server.js")
-	if _, err := os.Stat(mcpServer); err != nil {
-		t.Fatalf("mcp file missing: %v", err)
+	mcpDir := filepath.Join(stateDir, "mcp", "tools")
+	for _, path := range []string{filepath.Join(stateDir, "skills", "review", "SKILL.md"), filepath.Join(mcpDir, "server.js")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	raw, err := os.ReadFile(filepath.Join(stateDir, "mcp-servers.json"))
 	if err != nil {
@@ -55,31 +49,21 @@ func TestApplyWritesFolderSkillsAndMcpConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &configs); err != nil {
 		t.Fatal(err)
 	}
-	if len(configs) != 1 || configs[0].Server != "tools" {
+	if len(configs) != 1 || configs[0].Server != "tools" || configs[0].Env["MCP_HOME"] != mcpDir ||
+		filepath.Clean(configs[0].Command[1]) != filepath.Join(mcpDir, "server.js") {
 		t.Fatalf("configs = %+v", configs)
-	}
-	mcpDir := filepath.Join(stateDir, "mcp", "tools")
-	if filepath.Clean(configs[0].Command[1]) != filepath.Join(mcpDir, "server.js") {
-		t.Fatalf("command = %v", configs[0].Command)
-	}
-	if configs[0].Env["MCP_HOME"] != mcpDir {
-		t.Fatalf("env = %v", configs[0].Env)
 	}
 }
 
-func TestApplyRunsInstallCommandAndFindsSkill(t *testing.T) {
+func TestInstallRunsInstallCommandAndFindsSkill(t *testing.T) {
 	stateDir := t.TempDir()
 	command := `mkdir -p "$PINEST_SKILL_DIR/nested" && printf 'installed' > "$PINEST_SKILL_DIR/nested/SKILL.md"`
 	if runtime.GOOS == "windows" {
 		command = `New-Item -ItemType Directory -Force -Path "$env:PINEST_SKILL_DIR\nested" | Out-Null; Set-Content -Path "$env:PINEST_SKILL_DIR\nested\SKILL.md" -Value "installed"`
 	}
-	manifest := Manifest{Version: 1, Skills: []Skill{{
-		ID: "installed", Name: "installed", Description: "Installed", Source: "command",
-		InstallCommand: &command,
-	}}}
-	data, _ := json.Marshal(manifest)
-	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
-		t.Fatalf("Apply: %v", err)
+	skill := Skill{ID: "installed", Name: "installed", Source: "command", InstallCommand: &command}
+	if err := Install(context.Background(), []Skill{skill}, nil, stateDir, nil); err != nil {
+		t.Fatalf("Install: %v", err)
 	}
 	content, err := os.ReadFile(filepath.Join(stateDir, "skills", "installed", "SKILL.md"))
 	if err != nil {
@@ -90,21 +74,12 @@ func TestApplyRunsInstallCommandAndFindsSkill(t *testing.T) {
 	}
 }
 
-func TestApplyRemovesDeletedSkills(t *testing.T) {
+func TestInstallRemovesDeletedSkills(t *testing.T) {
 	stateDir := t.TempDir()
-	first := Manifest{Version: 1, Skills: []Skill{{
-		ID: "gone", Name: "gone", Description: "gone", Source: "folder",
-		Files: []File{file("SKILL.md", "body")},
-	}}}
-	data, _ := json.Marshal(first)
-	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
+	if err := Install(context.Background(), []Skill{folderSkill("gone", file("SKILL.md", "body"))}, nil, stateDir, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "skills", "gone")); err != nil {
-		t.Fatal(err)
-	}
-	data, _ = json.Marshal(Manifest{Version: 1})
-	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
+	if err := Install(context.Background(), nil, nil, stateDir, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "skills", "gone")); !os.IsNotExist(err) {
@@ -112,32 +87,70 @@ func TestApplyRemovesDeletedSkills(t *testing.T) {
 	}
 }
 
-func TestApplyRejectsEscapingFilePaths(t *testing.T) {
-	stateDir := t.TempDir()
-	manifest := Manifest{Version: 1, Skills: []Skill{{
-		ID: "bad", Name: "bad", Description: "bad", Source: "folder",
-		Files: []File{file("../outside.txt", "bad")},
-	}}}
-	data, _ := json.Marshal(manifest)
-	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(stateDir), "outside.txt")); !os.IsNotExist(err) {
-		t.Fatal("file escaped the state directory")
+func TestInstallStaysInItsFolder(t *testing.T) {
+	for _, skill := range []Skill{folderSkill("bad", file("../outside.txt", "bad")), folderSkill("../outside", file("SKILL.md", "bad"))} {
+		if err := Install(context.Background(), []Skill{skill}, nil, t.TempDir(), nil); err == nil {
+			t.Errorf("installed %+v", skill)
+		}
 	}
 }
 
-func TestApplyRejectsFileDigestMismatch(t *testing.T) {
-	stateDir := t.TempDir()
-	manifest := Manifest{Version: 1, Skills: []Skill{{
-		ID: "bad-digest", Name: "bad-digest", Description: "bad", Source: "folder",
-		Files: []File{{Path: "SKILL.md", ContentBase64: base64.StdEncoding.EncodeToString([]byte("body")), SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}},
-	}}}
-	data, _ := json.Marshal(manifest)
-	if err := Apply(context.Background(), data, stateDir, nil); err != nil {
-		t.Fatalf("Apply: %v", err)
+func TestOnlyWhatARegisteredGUISignedIsTaken(t *testing.T) {
+	key := func() *trust.Key {
+		key, err := trust.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "skills", "bad-digest", "SKILL.md")); !os.IsNotExist(err) {
-		t.Fatal("a file with a mismatched digest was written")
+	hub, gui := key(), key()
+	_, codes, err := trust.NewCodes(hub.ID(), gui.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := trust.Found(gui, "PC", hub.ID(), codes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := trust.ReadLog([]trust.Signed{first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(bundle Bundle, signer *trust.Key, id string) (Bundle, error) {
+		manifest, err := bundle.Open(registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update, err := bundle.Put(signer, manifest, KindSkill, id, json.RawMessage(`{"name":"x","source":"folder"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bundle.Apply(update, registry)
+	}
+	one, err := add(Bundle{}, gui, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := add(one, gui, "b")
+	if err != nil || len(two.Items) != 2 {
+		t.Fatalf("second definition: %d items, %v", len(two.Items), err)
+	}
+	if _, err := add(two, hub, "c"); err == nil {
+		t.Error("the Hub defined a skill")
+	}
+	manifest, _ := one.Open(registry)
+	late, err := one.Put(gui, manifest, KindSkill, "late", json.RawMessage(`{"name":"x","source":"folder"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := two.Apply(late, registry); err == nil {
+		t.Error("an edit of an older state replaced a newer one")
+	}
+	for digest := range two.Items {
+		two.Items[digest] += " "
+		break
+	}
+	if _, err := two.Open(registry); err == nil {
+		t.Error("an altered definition was accepted")
 	}
 }

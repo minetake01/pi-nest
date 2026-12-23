@@ -135,7 +135,8 @@ func (r *Runtime) handleListFolders(raw json.RawMessage) (any, error) {
 
 func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
-		Cwd           string `json:"cwd"`
+		Cwd string `json:"local_path"`
+		// ProjectID starts in the folder this node knows for the project.
 		ProjectID     string `json:"project_id"`
 		Model         string `json:"model"`
 		ThinkingLevel string `json:"thinking_level"`
@@ -148,6 +149,14 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	cwd := params.Cwd
+	if params.ProjectID != "" {
+		if cwd != "" {
+			return nil, fmt.Errorf("at most one of local_path or project_id is allowed")
+		}
+		if cwd, err = r.projects.Folder(params.ProjectID); err != nil {
+			return nil, err
+		}
+	}
 	if cwd == "" {
 		cwd = filepath.Join(r.config.StateDir, "workspaces", sessionID)
 		if err := os.MkdirAll(cwd, 0o700); err != nil {
@@ -464,12 +473,13 @@ func (r *Runtime) handlePermissionRespond(raw json.RawMessage) (any, error) {
 	var params struct {
 		SessionID string `json:"session_id"`
 		RequestID string `json:"request_id"`
+		Request   string `json:"request"`
 		Decision  string `json:"decision"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": r.respondPermission(params.SessionID, params.RequestID, params.Decision)}, nil
+	return map[string]any{"ok": r.respondPermission(params.SessionID, params.RequestID, params.Request, params.Decision)}, nil
 }
 
 func decodeParams(raw json.RawMessage, target any) error {

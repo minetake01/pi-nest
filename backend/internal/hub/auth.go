@@ -1,102 +1,202 @@
 package hub
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
-const (
-	scopeRead  = "hub:read"
-	scopeWrite = "hub:write"
-	scopeNode  = "hub:node"
-	scopeUI    = "hub:ui"
-)
+// roleTool is an external program with an access token. It only reads.
+const roleTool = "tool"
 
 var (
-	anyone      = []string{scopeRead, scopeWrite, scopeNode, scopeUI}
-	eventReader = []string{scopeRead, scopeNode, scopeUI}
-	eventWriter = []string{scopeWrite, scopeNode}
-	uiReader    = []string{scopeUI, scopeRead}
-	uiOnly      = []string{scopeUI}
-	nodeOnly    = []string{scopeNode}
+	anyone  = []string{trust.RoleGUI, trust.RoleNode, roleTool}
+	devices = []string{trust.RoleGUI, trust.RoleNode}
+	guiOnly = []string{trust.RoleGUI}
+	// nodeOnly also covers every record: a GUI has nothing to write, and a tool
+	// could put words into the user's mouth.
+	nodeOnly = []string{trust.RoleNode}
 )
 
-type Token struct {
-	Token   string   `json:"token"`
-	Subject string   `json:"subject"`
-	Scopes  []string `json:"scopes"`
-	// NodeID binds the credential to one node identity.
-	NodeID string `json:"node_id"`
-}
-
+// principal is who makes a request. key is empty for a tool.
 type principal struct {
-	scopes []string
-	nodeID string
+	role, key, nodeID string
 }
 
-func (p principal) require(scopes []string) error {
-	for _, scope := range scopes {
-		if slices.Contains(p.scopes, scope) {
-			return nil
-		}
+func (p principal) require(roles []string) error {
+	if !slices.Contains(roles, p.role) {
+		return domain.Forbidden("This is not available to a " + p.role)
 	}
-	return domain.MissingScope(scopes)
+	return nil
 }
 
-type storedToken struct {
-	digest    [sha256.Size]byte
-	principal principal
+// device recognizes a registered device by the key its connection proved.
+func (h *Hub) device(r *http.Request) (principal, error) {
+	key, ok := trust.PeerKey(r.TLS)
+	if !ok {
+		return principal{}, domain.Unauthorized("A PiNest device has to identify itself")
+	}
+	registry := h.Devices.Registry()
+	if registry == nil {
+		return principal{}, domain.Unauthorized("この Hub はまだセットアップされていません")
+	}
+	member, ok := registry.Active(key)
+	if !ok {
+		return principal{}, domain.Unauthorized("この機器は Hub に登録されていません")
+	}
+	who := principal{role: member.Role, key: key}
+	if member.Role == trust.RoleNode {
+		who.nodeID = member.Name
+	}
+	return who, nil
 }
 
-type verifier struct{ tokens []storedToken }
+// accessToken is a stored token. Its value was shown once and is not kept.
+type accessToken struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Digest    string    `json:"digest"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
 
-func newVerifier(tokens []Token) (*verifier, error) {
-	if len(tokens) == 0 {
-		return nil, fmt.Errorf("at least one bearer token is required")
+const maxTokenDays = 365
+
+type tokenStore struct {
+	path   string
+	mu     sync.Mutex
+	tokens []accessToken
+}
+
+func openTokens(dir string) (*tokenStore, error) {
+	store := &tokenStore{path: filepath.Join(dir, "access-tokens.json")}
+	raw, err := os.ReadFile(store.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return store, nil
 	}
-	v := &verifier{}
-	for _, token := range tokens {
-		if token.Token == "" || strings.ContainsAny(token.Token, " \t\r\n") {
-			return nil, fmt.Errorf("the bearer token of subject %q must not be empty or contain whitespace", token.Subject)
-		}
-		if strings.TrimSpace(token.Subject) == "" {
-			return nil, fmt.Errorf("a bearer token has no subject")
-		}
-		digest := sha256.Sum256([]byte(token.Token))
-		for _, stored := range v.tokens {
-			if stored.digest == digest {
-				return nil, fmt.Errorf("duplicate bearer token for subject %s", token.Subject)
-			}
-		}
-		v.tokens = append(v.tokens, storedToken{digest: digest, principal: principal{scopes: token.Scopes, nodeID: token.NodeID}})
+	if err != nil {
+		return nil, fmt.Errorf("read access tokens: %w", err)
 	}
-	return v, nil
+	if err := json.Unmarshal(raw, &store.tokens); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", store.path, err)
+	}
+	return store, nil
+}
+
+func (s *tokenStore) change(tokens []accessToken) error {
+	if err := trust.WriteJSON(s.path, tokens); err != nil {
+		return fmt.Errorf("write access tokens: %w", err)
+	}
+	s.tokens = tokens
+	return nil
+}
+
+func (s *tokenStore) list() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := []map[string]any{}
+	for _, token := range s.tokens {
+		result = append(result, map[string]any{
+			"id": token.ID, "name": token.Name, "created_at": token.CreatedAt, "expires_at": token.ExpiresAt,
+			"expired": time.Now().After(token.ExpiresAt),
+		})
+	}
+	return result
+}
+
+func digestOf(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *tokenStore) create(name string, days int64) (id, value string, err error) {
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	value = "pinest_" + base64.RawURLEncoding.EncodeToString(raw)
+	if id, err = domain.NewUUIDv7(); err != nil {
+		return "", "", err
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return id, value, s.change(append(slices.Clone(s.tokens), accessToken{
+		ID: id, Name: name, Digest: digestOf(value), CreatedAt: now, ExpiresAt: now.AddDate(0, 0, int(days)),
+	}))
+}
+
+func (s *tokenStore) revoke(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := slices.DeleteFunc(slices.Clone(s.tokens), func(token accessToken) bool { return token.ID == id })
+	if len(kept) == len(s.tokens) {
+		return domain.Invalid("params.id", "no such access token")
+	}
+	return s.change(kept)
 }
 
 var bearer = regexp.MustCompile(`(?i)^Bearer[ \t]+(\S+)$`)
 
-// authenticate compares every stored digest in constant time, so timing does
-// not reveal which tokens exist.
-func (v *verifier) authenticate(header string) (principal, error) {
-	match := bearer.FindStringSubmatch(strings.TrimSpace(header))
+// authenticate compares every digest in constant time, so timing does not
+// reveal which tokens exist.
+func (s *tokenStore) authenticate(r *http.Request) (principal, error) {
+	match := bearer.FindStringSubmatch(strings.TrimSpace(r.Header.Get("Authorization")))
 	if match == nil {
 		return principal{}, domain.Unauthorized("Missing or malformed bearer token")
 	}
-	presented := sha256.Sum256([]byte(match[1]))
-	var found *principal
-	for index := range v.tokens {
-		if subtle.ConstantTimeCompare(v.tokens[index].digest[:], presented[:]) == 1 {
-			found = &v.tokens[index].principal
+	presented := []byte(digestOf(match[1]))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	valid := false
+	for _, token := range s.tokens {
+		if subtle.ConstantTimeCompare([]byte(token.Digest), presented) == 1 {
+			valid = time.Now().Before(token.ExpiresAt)
 		}
 	}
-	if found == nil {
-		return principal{}, domain.Unauthorized("Bearer token is not recognized")
+	if !valid {
+		return principal{}, domain.Unauthorized("The access token is unknown or expired")
 	}
-	return *found, nil
+	return principal{role: roleTool}, nil
+}
+
+// handleTokens answers the GUI's requests about access tokens.
+func (h *Hub) handleTokens(method string, params domain.Object) (result any, ok bool, err error) {
+	check := &domain.Check{}
+	switch method {
+	case "tokens.list":
+	case "tokens.create":
+		name := check.Prose(domain.Field(params, "name"), "params.name")
+		days := check.Integer(domain.Field(params, "days"), "params.days", 1, maxTokenDays)
+		if check.Err != nil {
+			return nil, true, check.Err
+		}
+		id, value, err := h.tokens.create(name, days)
+		return map[string]any{"id": id, "token": value}, true, err
+	case "tokens.revoke":
+		id := check.String(domain.Field(params, "id"), "params.id")
+		if check.Err != nil {
+			return nil, true, check.Err
+		}
+		if err := h.tokens.revoke(id); err != nil {
+			return nil, true, err
+		}
+	default:
+		return nil, false, nil
+	}
+	return map[string]any{"tokens": h.tokens.list()}, true, nil
 }

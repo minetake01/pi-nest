@@ -2,7 +2,7 @@ import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmButton, Field, Section, Select, TaskNote } from "../design/components";
-import { createTask, httpGet, httpWrite } from "../hub";
+import { createTask, link } from "../hub";
 import { parsePairs } from "./node-settings";
 
 type DefinitionFile = { path: string; content_base64: string };
@@ -26,9 +26,8 @@ type McpServer = {
   version: number;
 };
 
-const SAVED = "保存しました。ノードに配布されます";
-const skillPath = (id: string) => `/api/definitions/skills/${encodeURIComponent(id)}`;
-const mcpPath = (id: string) => `/api/definitions/mcp-servers/${encodeURIComponent(id)}`;
+const SAVED = "保存しました。各 PC に配布されます";
+const put = (kind: "skill" | "mcp", id: string, value: Record<string, unknown>) => link("put_definition", { kind, id, value });
 
 async function pickFolder(title: string): Promise<{ name: string; files: DefinitionFile[] } | null> {
   const path = await open({ directory: true, title });
@@ -64,7 +63,7 @@ function SkillCommandForm(props: { skill: Skill | null; onSaved: () => void; onC
       <Field label="説明">
         <input class="input" aria-label="スキルの説明" value={description()} onInput={(e) => setDescription(e.currentTarget.value)} />
       </Field>
-      <Field label="コマンド" hint="各ノードの空のフォルダで実行し、できた SKILL.md を登録します">
+      <Field label="コマンド" hint="各 PC の空のフォルダで実行し、できた SKILL.md を登録します">
         <textarea class="textarea short" aria-label="インストールコマンド" value={command()} onInput={(e) => setCommand(e.currentTarget.value)} />
       </Field>
       <TaskNote task={task} />
@@ -77,7 +76,7 @@ function SkillCommandForm(props: { skill: Skill | null; onSaved: () => void; onC
           disabled={task.busy() || !id().trim() || !command().trim()}
           onClick={() =>
             void task.run(async () => {
-              await httpWrite("PUT", skillPath(id().trim()), {
+              await put("skill", id().trim(), {
                 name: skill?.name ?? id().trim(),
                 description: description().trim(),
                 source: "command",
@@ -126,7 +125,7 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
           label="つなぎ方"
           value={kind()}
           options={[
-            { value: "command", label: "ノードでコマンドを起動する" },
+            { value: "command", label: "各 PC でコマンドを起動する" },
             { value: "url", label: "URL に接続する" },
           ]}
           onChange={setKind}
@@ -191,7 +190,7 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
                       files: files(),
                     }
                   : { url: url().trim(), headers: parsePairs(headers(), ":") };
-              await httpWrite("PUT", mcpPath(id().trim()), { name: name().trim(), ...transport });
+              await put("mcp", id().trim(), { name: name().trim(), ...transport });
               props.onSaved();
             })
           }
@@ -210,16 +209,16 @@ export default function Definitions() {
   const task = createTask();
 
   async function load() {
-    const result = await httpGet<{ skills: Skill[]; mcp_servers: McpServer[] }>("/api/definitions");
+    const result = await link<{ skills: Skill[]; mcp_servers: McpServer[] }>("definitions");
     setSkills(result.skills);
     setServers(result.mcp_servers);
     setEditing(null);
   }
   onSettled(() => void task.run(load));
   const saved = () => void task.run(load, SAVED);
-  const remove = (path: string) =>
+  const remove = (kind: "skill" | "mcp", id: string) =>
     void task.run(async () => {
-      await httpWrite("DELETE", path);
+      await link("delete_definition", { kind, id });
       await load();
     }, "削除しました");
 
@@ -230,7 +229,7 @@ export default function Definitions() {
       if (!picked) return false;
       const id = existing ?? picked.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-._]+/, "");
       if (!id) throw new Error("フォルダ名を ID に使えません");
-      await httpWrite("PUT", skillPath(id), {
+      await put("skill", id, {
         ...describeSkill(picked.files, picked.name),
         source: "folder",
         install_command: null,
@@ -265,7 +264,7 @@ export default function Definitions() {
                   >
                     {skill.source === "command" ? "変更" : "差し替え"}
                   </button>
-                  <ConfirmButton label="削除" confirm="スキルを削除する" onConfirm={() => remove(skillPath(skill.id))} />
+                  <ConfirmButton label="削除" confirm="スキルを削除する" onConfirm={() => remove("skill", skill.id)} />
                 </div>
               }
             >
@@ -308,7 +307,7 @@ export default function Definitions() {
                   <button class="btn sm" aria-label={`MCP ${server.name} を変更`} onClick={() => setEditing(`mcp:${server.id}`)}>
                     変更
                   </button>
-                  <ConfirmButton label="削除" confirm="サーバーを削除する" onConfirm={() => remove(mcpPath(server.id))} />
+                  <ConfirmButton label="削除" confirm="サーバーを削除する" onConfirm={() => remove("mcp", server.id)} />
                 </div>
               }
             >

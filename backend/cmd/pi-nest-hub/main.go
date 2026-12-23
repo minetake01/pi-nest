@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -23,6 +22,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
+	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 type config struct {
@@ -31,7 +31,8 @@ type config struct {
 	databasePath      string
 	modelSettings     string
 	modelsDevURL      string
-	tokens            []hub.Token
+	setupCode         string
+	tools             toolsConfig
 	nodeTimeout       time.Duration
 	heartbeatInterval time.Duration
 	heartbeatTimeout  time.Duration
@@ -72,6 +73,27 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
+	toolsListener, err := cfg.tools.listen()
+	if err != nil {
+		return err
+	}
+	defer toolsListener.Close()
+
+	key, err := trust.OpenKey(cfg.dataDir)
+	if err != nil {
+		return err
+	}
+	devices, err := trust.OpenStore(cfg.dataDir)
+	if err != nil {
+		return err
+	}
+	if registry := devices.Registry(); registry != nil && registry.Hub() != key.ID() {
+		return fmt.Errorf("the device log in %s belongs to another Hub key", cfg.dataDir)
+	}
+	tlsConfig, err := key.ServerTLS()
+	if err != nil {
+		return err
+	}
 
 	models, err := modelhost.Open(ctx, modelhost.Config{
 		Dir: cfg.dataDir, SettingsPath: cfg.modelSettings, CatalogURL: cfg.modelsDevURL, Logger: logger,
@@ -88,7 +110,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	service, err := hub.New(hub.Options{
-		DB: db, Blobs: blobs, Tokens: cfg.tokens, Models: models, Runner: runner, Memory: memory.NewStore(blobs, db),
+		DB: db, Blobs: blobs, Dir: cfg.dataDir, Key: key, Devices: devices, SetupCode: cfg.setupCode, Models: models, Runner: runner, Memory: memory.NewStore(blobs, db),
 		NodeRequestTimeout: cfg.nodeTimeout, HeartbeatInterval: cfg.heartbeatInterval, HeartbeatTimeout: cfg.heartbeatTimeout,
 		Logger: logger,
 	}, turns)
@@ -102,10 +124,18 @@ func run(ctx context.Context) error {
 		defer close(running)
 		runner.Run(runnerCtx, service.Tools())
 	}()
-	server := &http.Server{Handler: service.Handler(), ReadHeaderTimeout: 30 * time.Second}
-	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(listener) }()
-	logger(fmt.Sprintf("PiNest Hub %s listening on http://%s", hub.Version, listener.Addr()))
+	// A WebSocket needs HTTP/1.
+	var http1 http.Protocols
+	http1.SetHTTP1(true)
+	server := &http.Server{Handler: service.Handler(), ReadHeaderTimeout: 30 * time.Second, TLSConfig: tlsConfig, Protocols: &http1}
+	tools := &http.Server{Handler: service.ToolsHandler(), ReadHeaderTimeout: 30 * time.Second}
+	failed := make(chan error, 2)
+	go func() { failed <- server.ServeTLS(listener, "", "") }()
+	go func() { failed <- cfg.tools.serve(tools, toolsListener) }()
+	logger(fmt.Sprintf("PiNest Hub %s listening on %s, for external tools on %s", hub.Version, listener.Addr(), toolsListener.Addr()))
+	if devices.Registry() == nil {
+		logger("この Hub はまだセットアップされていません。GUI で接続し、次の登録コードを入力してください: " + cfg.setupCode)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -119,11 +149,43 @@ func run(ctx context.Context) error {
 	if shutdownErr := server.Shutdown(shutdownCtx); shutdownErr != nil {
 		_ = server.Close()
 	}
+	_ = tools.Close()
 	<-running
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
+}
+
+// toolsConfig is where external programs connect. Their token travels with each
+// request, so beyond this machine it needs a certificate.
+type toolsConfig struct{ host, port, cert, key string }
+
+func loadTools() (toolsConfig, error) {
+	cfg := toolsConfig{
+		host: env("PI_NEST_HUB_TOOLS_HOST", "127.0.0.1"), port: env("PI_NEST_HUB_TOOLS_PORT", "8081"),
+		cert: env("PI_NEST_HUB_TOOLS_TLS_CERT", ""), key: env("PI_NEST_HUB_TOOLS_TLS_KEY", ""),
+	}
+	address := net.ParseIP(cfg.host)
+	local := cfg.host == "localhost" || (address != nil && address.IsLoopback())
+	if (cfg.cert == "") != (cfg.key == "") {
+		return cfg, fmt.Errorf("PI_NEST_HUB_TOOLS_TLS_CERT and PI_NEST_HUB_TOOLS_TLS_KEY belong together")
+	}
+	if !local && cfg.cert == "" {
+		return cfg, fmt.Errorf("PI_NEST_HUB_TOOLS_HOST beyond this machine needs PI_NEST_HUB_TOOLS_TLS_CERT and PI_NEST_HUB_TOOLS_TLS_KEY")
+	}
+	return cfg, nil
+}
+
+func (c toolsConfig) listen() (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort(c.host, c.port))
+}
+
+func (c toolsConfig) serve(server *http.Server, listener net.Listener) error {
+	if c.cert == "" {
+		return server.Serve(listener)
+	}
+	return server.ServeTLS(listener, c.cert, c.key)
 }
 
 func env(name, fallback string) string {
@@ -142,12 +204,13 @@ func loadConfig() (config, error) {
 		modelSettings: env("PI_NEST_HUB_MODEL_SETTINGS", filepath.Join(dataDir, "models.json")),
 		modelsDevURL:  env("PI_NEST_MODELS_DEV_URL", model.ModelsDevURL),
 	}
-	raw := env("PI_NEST_HUB_BEARER_TOKENS", "")
-	if raw == "" {
-		return cfg, fmt.Errorf("PI_NEST_HUB_BEARER_TOKENS is required")
+	cfg.setupCode = env("PI_NEST_HUB_SETUP_CODE", trust.NewCode())
+	if _, err := trust.SetupProof(cfg.setupCode, "", "", ""); err != nil {
+		return cfg, fmt.Errorf("PI_NEST_HUB_SETUP_CODE: %w", err)
 	}
-	if err := json.Unmarshal([]byte(raw), &cfg.tokens); err != nil {
-		return cfg, fmt.Errorf("PI_NEST_HUB_BEARER_TOKENS must be a JSON array of tokens: %w", err)
+	var err error
+	if cfg.tools, err = loadTools(); err != nil {
+		return cfg, err
 	}
 	for _, duration := range []struct {
 		name     string

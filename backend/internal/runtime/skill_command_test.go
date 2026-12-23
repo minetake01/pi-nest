@@ -62,13 +62,13 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 	}
 
 	cfg := config.Config{
-		HubURL: hubServer.URL, HubToken: "token", NodeID: "node-1",
+		HubURL: hubServer.URL, NodeID: "node-1",
 		HostOS: config.DetectHostOS(runtime.GOOS), StateDir: stateDir,
 		ApprovalMode: config.ApprovalAllowAll, ModelSettingsPath: filepath.Join(stateDir, "models.json"),
 		ModelsDevURL: "https://models.dev/api.json",
 	}
 	rt := New(cfg, nil)
-	rt.client = hubclient.NewClient(hubServer.URL, "token", hubServer.Client())
+	rt.client = hubclient.NewClient(hubServer.URL, hubServer.Client())
 	var err error
 	if rt.snapshots, err = snapshot.Open(filepath.Join(stateDir, "snapshots")); err != nil {
 		t.Fatal(err)

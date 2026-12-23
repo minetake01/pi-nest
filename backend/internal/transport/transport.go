@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 	"time"
 
@@ -30,18 +29,20 @@ type RuntimeConfig struct {
 }
 
 type Options struct {
-	URL               string
-	Token             string
+	Dial              func(context.Context) (*websocket.Conn, error)
 	NodeID            string
 	HostOS            string
+	Run               string
 	HeartbeatInterval time.Duration
 	NextEpoch         func() (uint64, error)
 	GetProjects       func(context.Context) ([]Project, error)
 	GetConfig         func() RuntimeConfig
-	OnRegistered      func(epoch uint64)
-	OnRequest         func(context.Context, string, json.RawMessage) (any, error)
-	OnNotification    func(method string, params json.RawMessage)
-	Logger            func(string)
+	// OnRegistered follows every connection, so what was announced in between
+	// can be caught up with.
+	OnRegistered   func()
+	OnRequest      func(context.Context, string, json.RawMessage) (any, error)
+	OnNotification func(method string, params json.RawMessage)
+	Logger         func(string)
 }
 
 type pendingCall struct {
@@ -67,11 +68,8 @@ type Transport struct {
 }
 
 func New(opts Options) (*Transport, error) {
-	if opts.URL == "" {
-		return nil, fmt.Errorf("transport URL is required")
-	}
-	if opts.Token == "" {
-		return nil, fmt.Errorf("transport token is required")
+	if opts.Dial == nil {
+		return nil, fmt.Errorf("transport dialer is required")
 	}
 	if opts.NodeID == "" {
 		return nil, fmt.Errorf("transport node id is required")
@@ -196,9 +194,7 @@ func (t *Transport) connect(ctx context.Context) error {
 		return fmt.Errorf("allocate node epoch: %w", err)
 	}
 
-	headers := http.Header{}
-	headers.Set("Authorization", "Bearer "+t.opts.Token)
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, t.opts.URL, headers)
+	conn, err := t.opts.Dial(ctx)
 	if err != nil {
 		return fmt.Errorf("connect to Hub WebSocket: %w", err)
 	}
@@ -238,6 +234,7 @@ func (t *Transport) connect(ctx context.Context) error {
 	raw, err := t.Request(registerCtx, "node.register", map[string]any{
 		"node_id":  t.opts.NodeID,
 		"host_os":  t.opts.HostOS,
+		"run":      t.opts.Run,
 		"epoch":    epoch,
 		"projects": projects,
 		"config":   config,
@@ -261,7 +258,7 @@ func (t *Transport) connect(ctx context.Context) error {
 	}
 
 	if t.opts.OnRegistered != nil {
-		t.opts.OnRegistered(epoch)
+		go t.opts.OnRegistered()
 	}
 
 	t.wg.Add(1)

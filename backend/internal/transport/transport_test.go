@@ -24,16 +24,11 @@ type registerParams struct {
 }
 
 func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
-	const token = "test-token"
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	registered := make(chan registerParams, 1)
 	serverDone := make(chan error, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer "+token {
-			http.Error(w, "bad authorization", http.StatusUnauthorized)
-			return
-		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			serverDone <- err
@@ -121,8 +116,10 @@ func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	tr, err := New(Options{
-		URL:               wsURL,
-		Token:             token,
+		Dial: func(ctx context.Context) (*websocket.Conn, error) {
+			conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
+			return conn, err
+		},
 		NodeID:            "node-1",
 		HostOS:            "linux",
 		HeartbeatInterval: time.Hour,

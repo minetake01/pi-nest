@@ -1,8 +1,9 @@
 # PiNest desktop (Tauri + SolidJS)
 
 The Tauri shell hosts the Hub client and the window; the UI is SolidJS 2.
-The Rust side only owns the WebSocket, the pending JSON-RPC requests, and
-authenticated Hub HTTP requests, and the node it runs on this PC.
+The Rust side owns the window, the tray, and two children it runs from the
+`pi-nest-node` program: the link, which holds this GUI's key and speaks with the
+Hub, and the node of this PC.
 
 ## Run
 
@@ -15,32 +16,41 @@ cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml
 or `pnpm --dir apps/desktop tauri dev` from the repository root after
 `pnpm install`.
 
-The window asks for the Hub URL and a `hub:ui` token and remembers them. The
+The window asks where the Hub is and how to be registered with it, once. The
 repository README lists what each screen does. A function has one place: the
 title bar names a session, the composer sets what it runs with, and the
 settings dialog holds what outlives a session.
 
 - `src/hub.ts` — the Hub calls and the types the screens share.
 - `src/App.tsx` — the sidebar, a session, and the start of a new one.
+- `src/Connect.tsx`, `src/BackupCodes.tsx` — the Hub's address, and the ways to be
+  registered: setup code, another GUI, backup code.
 - `src/ProjectDialog.tsx` — a project's name and its folder on each node.
-- `src/FolderDialog.tsx` — picks a folder on another node; this PC's folders
+- `src/FolderDialog.tsx` — picks a folder on another PC; this PC's folders
   use the system's own picker.
 - `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — the parts of a
   session.
 - `src/settings/` — one file per settings page.
 
 The local node is the one installed beside the app, or, in a development build,
-the one in `backend/bin/`; `PI_NEST_NODE_BIN` names another. It runs as a child
-with its token in the environment and is stopped when the app closes. Its other
-settings are remembered in the webview storage; the token is asked for each
-time.
+the one in `backend/bin/`; `PI_NEST_NODE_BIN` names another. It starts when the
+window connects to a Hub: the link registers its key, under the computer name,
+and hands it the device log. `--no-node` or `PI_NEST_NO_NODE` starts the app
+without it. Its output is in `node.log` in the app's log folder.
+
+Closing the window hides it in the tray and leaves the node running; the tray
+menu quits both. A second launch shows the window of the first. A development
+build has an identifier of its own, so it runs beside an installed PiNest.
+
+No screen asks the user to manage the node. If it stops by itself, a banner says
+why and offers to start it again. PCs are named only when there is more than
+this one.
 
 The model, subscription and memory pages also manage the Hub's own model
 access, which only the Memory Runner uses.
 
-Stopping the local node also stops the sidecar it started: on Windows the
-app ends the process tree, because a plain kill would leave the sidecar
-running.
+On Windows the node and the sidecar it started belong to a job that ends with
+the app, even when the app is killed.
 
 ## Design
 
@@ -72,11 +82,12 @@ colours and sizes from the tokens rather than writing its own.
 
 ## Boundaries
 
-- The token never enters a URL query; the Rust side attaches it to the
-  WebSocket and to Hub HTTP requests.
-- The frontend reaches the Hub only through `connect`, `rpc`, `http_get` and
-  `http_json`.
-- An API key typed for a node passes through the Hub to that node, which stores
-  it; the Hub keeps only the keys typed for itself. No screen can read one back.
+- This GUI's key never reaches the webview or the Rust side. The link
+  (`backend/internal/guilink`) signs instructions and checks what nodes answered,
+  what they ask approval for, and who signed the definitions.
+- The frontend reaches the Hub only through `connect` and `link_call`.
+- An API key typed for a node is sealed for that node, which stores it; the Hub
+  only carries it, and keeps the keys typed for itself. No screen can read one
+  back.
 - Model references (`backend:provider/model`) are displayed as the Hub
   sends them; the GUI never calls a provider directly.

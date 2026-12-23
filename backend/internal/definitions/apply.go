@@ -2,9 +2,7 @@ package definitions
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,12 +16,9 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 )
 
-const ManifestVersion = 1
-
 type File struct {
 	Path          string `json:"path"`
 	ContentBase64 string `json:"content_base64"`
-	SHA256        string `json:"sha256"`
 }
 
 type Skill struct {
@@ -33,50 +28,45 @@ type Skill struct {
 	Source         string  `json:"source"`
 	InstallCommand *string `json:"install_command"`
 	Files          []File  `json:"files"`
-	UpdatedAt      string  `json:"updated_at"`
 	Version        int     `json:"version"`
 }
 
 type McpServer struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Command   []string          `json:"command"`
-	Env       map[string]string `json:"env"`
-	URL       *string           `json:"url"`
-	Headers   map[string]string `json:"headers"`
-	Files     []File            `json:"files"`
-	UpdatedAt string            `json:"updated_at"`
-	Version   int               `json:"version"`
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Command []string          `json:"command"`
+	Env     map[string]string `json:"env"`
+	URL     *string           `json:"url"`
+	Headers map[string]string `json:"headers"`
+	Files   []File            `json:"files"`
+	Version int               `json:"version"`
 }
 
-type Manifest struct {
-	Version    int         `json:"version"`
-	UpdatedAt  string      `json:"updated_at"`
-	Skills     []Skill     `json:"skills"`
-	MCPServers []McpServer `json:"mcp_servers"`
-}
-
-// Apply mirrors the Hub's definitions into the node state directory. Skills go
+// Install mirrors definitions into the node state directory. The caller has
+// checked who signed them. Skills go
 // under skills/<id> (the same layout the skill loader reads), and MCP servers
 // become mcp-servers.json for the next connection pass. A failed skill or
 // command is logged and skipped so one bad definition does not block the rest.
-func Apply(ctx context.Context, data []byte, stateDir string, logger func(string)) error {
+func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir string, logger func(string)) error {
 	if logger == nil {
 		logger = func(string) {}
 	}
-	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return fmt.Errorf("parse Hub definitions: %w", err)
+	for _, skill := range skills {
+		if err := skill.check(); err != nil {
+			return fmt.Errorf("skill %q: %w", skill.ID, err)
+		}
 	}
-	if manifest.Version != ManifestVersion {
-		return fmt.Errorf("unsupported Hub definitions version %d", manifest.Version)
+	for _, server := range servers {
+		if err := server.check(); err != nil {
+			return fmt.Errorf("MCP server %q: %w", server.ID, err)
+		}
 	}
 	skillsRoot := filepath.Join(stateDir, "skills")
 	if err := os.MkdirAll(skillsRoot, 0o700); err != nil {
 		return err
 	}
 	wanted := map[string]bool{}
-	for _, skill := range manifest.Skills {
+	for _, skill := range skills {
 		wanted[skill.ID] = true
 	}
 	if entries, err := os.ReadDir(skillsRoot); err == nil {
@@ -86,12 +76,12 @@ func Apply(ctx context.Context, data []byte, stateDir string, logger func(string
 			}
 		}
 	}
-	for _, skill := range manifest.Skills {
+	for _, skill := range skills {
 		if err := applySkill(ctx, skill, stateDir, logger); err != nil {
 			logger(fmt.Sprintf("[node] skill %s skipped: %v", skill.ID, err))
 		}
 	}
-	return applyMcpServers(manifest.MCPServers, stateDir, logger)
+	return applyMcpServers(servers, stateDir, logger)
 }
 
 func applySkill(ctx context.Context, skill Skill, stateDir string, logger func(string)) error {
@@ -101,9 +91,6 @@ func applySkill(ctx context.Context, skill Skill, stateDir string, logger func(s
 	}
 	switch skill.Source {
 	case "command":
-		if skill.InstallCommand == nil || strings.TrimSpace(*skill.InstallCommand) == "" {
-			return fmt.Errorf("install command is missing")
-		}
 		staging := filepath.Join(stateDir, "skills-install", skill.ID)
 		if err := os.RemoveAll(staging); err != nil {
 			return err
@@ -158,12 +145,6 @@ func writeFiles(root string, files []File) error {
 		data, err := base64.StdEncoding.DecodeString(file.ContentBase64)
 		if err != nil {
 			return fmt.Errorf("decode %s: %w", file.Path, err)
-		}
-		if file.SHA256 != "" {
-			sum := sha256.Sum256(data)
-			if !strings.EqualFold(hex.EncodeToString(sum[:]), file.SHA256) {
-				return fmt.Errorf("sha256 mismatch for %s", file.Path)
-			}
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err

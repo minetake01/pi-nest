@@ -852,3 +852,53 @@
   gap: var(--s2);
   justify-content: flex-end;
 }
+
+.pair-wait {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  color: var(--text-muted);
+}
+
+.pair-number {
+  font-size: 28px;
+  line-height: 40px;
+  letter-spacing: 0.08em;
+  color: var(--text-base);
+}
+
+.backup-codes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.code-sheet {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s2) var(--s5);
+  margin: 0;
+  padding: var(--s4) var(--s5) var(--s4) 44px;
+  border-radius: var(--r-control);
+  background: var(--field);
+  user-select: text;
+}
+
+/* The only thing anyone prints is the sheet of backup codes. */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .code-sheet,
+  .code-sheet * {
+    visibility: visible;
+    color: black;
+    background: white;
+  }
+
+  .code-sheet {
+    position: fixed;
+    inset: 0 auto auto 0;
+  }
+}
