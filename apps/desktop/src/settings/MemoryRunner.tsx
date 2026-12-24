@@ -1,6 +1,7 @@
 import { Show, createSignal, onSettled } from "solid-js";
-import { Badge, Field, Kv, Note, Section, Select, TaskNote } from "../design/components";
-import { createTask, modelOptions, type ModelInfo } from "../hub";
+import { Badge, Field, Kv, Note, Section, TaskNote } from "../design/components";
+import { createTask, type ModelList } from "../hub";
+import ModelSelect, { ModelSetup } from "../ModelSelect";
 import { HUB, callHost } from "./node-settings";
 
 type Settings = { enabled: boolean; model: string; interval_ms: number; only_when_idle: boolean };
@@ -14,7 +15,7 @@ export default function MemoryRunner(props: {
 }) {
   const [status, setStatus] = createSignal<Status | null>(null);
   const [draft, setDraft] = createSignal<Settings | null>(null);
-  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [models, setModels] = createSignal<ModelList | null>(null);
   const task = createTask();
   const show = (next: Status) => {
     const before = status();
@@ -24,7 +25,7 @@ export default function MemoryRunner(props: {
   const read = () => callHost<Status>(HUB, "memory_runner");
   onSettled(() => {
     void task.run(async () => {
-      const [current, available] = await Promise.all([read(), callHost<{ models: ModelInfo[] }>(HUB, "models")]);
+      const [current, available] = await Promise.all([read(), callHost<ModelList>(HUB, "models")]);
       show(current);
       setDraft({
         enabled: current.enabled,
@@ -32,7 +33,7 @@ export default function MemoryRunner(props: {
         interval_ms: current.interval_ms,
         only_when_idle: current.only_when_idle,
       });
-      setModels(available.models);
+      setModels(available);
     });
     const timer = setInterval(() => {
       if (status()) read().then(show, () => undefined);
@@ -71,27 +72,10 @@ export default function MemoryRunner(props: {
             会話での発言から、残すべきことを自動で記憶する
           </label>
         </Field>
-        <Field label="モデル" hint="Hub に設定したモデルから選びます">
-          <Select
-            label="整理のモデル"
-            placeholder={models().length > 0 ? "選択してください" : "Hub で使えるモデルがありません"}
-            value={draft()!.model}
-            options={modelOptions(models())}
-            onChange={(model) => edit({ model })}
-          />
+        <Field label="モデル" hint="Hub に設定した接続先のモデルを使います">
+          <ModelSelect label="整理のモデル" value={draft()!.model} list={models()} onChange={(model) => edit({ model })} />
         </Field>
-        <Show when={models().length === 0}>
-          <Field label="モデルの準備">
-            <div class="inline-fields">
-              <button class="btn sm" onClick={() => props.onOpenHub("models")}>
-                API キーを設定
-              </button>
-              <button class="btn sm" onClick={() => props.onOpenHub("subscriptions")}>
-                サブスクリプションでログイン
-              </button>
-            </div>
-          </Field>
-        </Show>
+        <ModelSetup list={models()} onOpen={props.onOpenHub} />
         <Field label="間隔（秒）">
           <input
             class="input"

@@ -109,7 +109,7 @@ func TestMonitorDeliversGroundedSupplementOnce(t *testing.T) {
 func TestMonitorDecisionTypeSelectsCandidate(t *testing.T) {
 	project := "p1"
 	delivered := make(chan Delivery, 1)
-	var body map[string]any
+	var asked model.DecisionQuestion
 	monitor := New(Options{
 		Config:        Config{Type: "decision", Model: model.Reference{Backend: model.BackendSidecar, Provider: "codex", Model: "judge-model"}, Interval: time.Hour},
 		ReadProjectID: func() *string { return &project },
@@ -117,11 +117,10 @@ func TestMonitorDecisionTypeSelectsCandidate(t *testing.T) {
 		QueryMemory: func(context.Context, string, string, int) ([]Candidate, error) {
 			return []Candidate{{UnitID: "u1", Scope: "project:p1", Content: "Use pnpm, never npm."}}, nil
 		},
-		Decide: func(_ context.Context, _ model.Reference, value map[string]any) (map[string]any, error) {
-			body = value
-			return map[string]any{"answers": []any{map[string]any{
-				"name": "supplement", "type": "choice", "choice": "m1", "confidence": 0.8,
-			}}}, nil
+		Choose: func(_ context.Context, _ model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+			asked = question
+			confidence := 0.8
+			return model.DecisionAnswer{Choice: "m1", Confidence: &confidence}, nil
 		},
 		Deliver: func(delivery Delivery) bool {
 			delivered <- delivery
@@ -141,10 +140,7 @@ func TestMonitorDecisionTypeSelectsCandidate(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("decision monitor did not deliver")
 	}
-	if body["model"] != "judge-model" {
-		t.Fatalf("decision body model = %v", body["model"])
-	}
-	input, _ := body["input"].(string)
+	input := asked.Input
 	if !strings.Contains(input, "CANDIDATE MEMORY") || !strings.Contains(input, "Use pnpm, never npm.") {
 		t.Fatalf("decision input = %q", input)
 	}

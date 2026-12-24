@@ -26,7 +26,7 @@ type Options struct {
 	ReadProjectID func() *string
 	ReadTurn      func() (thought string, tools []ToolUse)
 	QueryMemory   func(ctx context.Context, projectID, query string, limit int) ([]Candidate, error)
-	Decide        func(ctx context.Context, reference model.Reference, body map[string]any) (map[string]any, error)
+	Choose        func(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error)
 	Deliver       func(delivery Delivery) bool
 	Logger        func(string)
 	Timeout       time.Duration
@@ -318,66 +318,32 @@ func (m *Monitor) requestPlan(ctx context.Context, contextValue ModelContext) (P
 }
 
 func (m *Monitor) requestDecisionPlan(ctx context.Context, contextValue ModelContext) (Plan, error) {
-	if m.options.Decide == nil {
-		return Plan{}, fmt.Errorf("decision monitor is not configured")
-	}
 	labels := map[string]Candidate{}
-	choices := []any{map[string]any{
-		"value": "none", "description": "No candidate is clearly and materially useful for the current work. Stay silent.",
+	choices := []model.DecisionChoice{{
+		Value: "none", Description: "No candidate is clearly and materially useful for the current work. Stay silent.",
 	}}
 	for index, candidate := range contextValue.Candidates {
 		value := fmt.Sprintf("m%d", index+1)
 		labels[value] = candidate
-		choices = append(choices, map[string]any{"value": value, "description": clip(candidate.Content, 1500)})
-	}
-	body := map[string]any{
-		"model": m.options.Config.Model.Model,
-		"input": BuildDecisionInput(contextValue),
-		"questions": []any{map[string]any{
-			"type": "choice", "name": "supplement",
-			"instructions": "Which single candidate memory, if any, would materially help this running coding session right now without repeating what is already known? Prefer none over a weak or generic match. The decision selects a memory; it does not write text.",
-			"choices":      choices,
-		}},
+		choices = append(choices, model.DecisionChoice{Value: value, Description: clip(candidate.Content, 1500)})
 	}
 	runCtx, cancel := context.WithTimeout(ctx, m.options.Timeout)
 	defer cancel()
-	response, err := m.options.Decide(runCtx, m.options.Config.Model, body)
+	answer, err := m.options.Choose(runCtx, m.options.Config.Model, model.DecisionQuestion{
+		Input:        BuildDecisionInput(contextValue),
+		Instructions: "Which single candidate memory, if any, would materially help this running coding session right now without repeating what is already known? Prefer none over a weak or generic match. The decision selects a memory; it does not write text.",
+		Choices:      choices,
+	})
 	if err != nil {
 		return Plan{}, err
 	}
-	answers, ok := response["answers"].([]any)
-	if !ok {
-		return Plan{}, fmt.Errorf("decisions response has no answers array")
-	}
-	var answer map[string]any
-	for _, raw := range answers {
-		record, ok := raw.(map[string]any)
-		if ok && record["name"] == "supplement" {
-			answer = record
-			break
-		}
-	}
-	if answer == nil {
-		return Plan{}, fmt.Errorf("decisions response has no supplement answer")
-	}
-	choice, _ := answer["choice"].(string)
-	if answer["type"] != "choice" || choice == "" {
-		return Plan{}, fmt.Errorf("supplement answer is not a choice")
-	}
-	var confidence *float64
-	if value, ok := answer["confidence"].(float64); ok && value >= 0 && value <= 1 {
-		confidence = &value
-	}
-	candidate, known := labels[choice]
-	if !known {
-		if choice != "none" {
-			return Plan{}, fmt.Errorf("supplement answer chose unknown option %s", choice)
-		}
-		return Plan{Confidence: confidence}, nil
+	candidate, chosen := labels[answer.Choice]
+	if !chosen {
+		return Plan{Confidence: answer.Confidence}, nil
 	}
 	return Plan{
 		Selections: []Selection{{UnitID: candidate.UnitID, Quote: candidate.Content}},
-		Confidence: confidence,
+		Confidence: answer.Confidence,
 	}, nil
 }
 

@@ -158,7 +158,7 @@ func (r *Runtime) handleUpdateSettings(ctx context.Context, raw json.RawMessage)
 	}
 	var judge *model.Reference
 	if params.JudgeModel != nil && *params.JudgeModel != "" {
-		reference, err := r.models.Usable(*params.JudgeModel)
+		reference, err := r.models.UsableDecision(*params.JudgeModel)
 		if err != nil {
 			return nil, err
 		}
@@ -185,6 +185,9 @@ func (r *Runtime) handleUpdateSettings(ctx context.Context, raw json.RawMessage)
 			return nil, err
 		}
 	}
+	if mode == config.ApprovalAllowAll {
+		r.allowPending()
+	}
 	if params.ApprovalMode != nil && r.transport != nil {
 		if err := r.transport.PublishStatus(ctx); err != nil {
 			return nil, err
@@ -202,13 +205,7 @@ func (r *Runtime) validateMonitor(monitor *monitorSettings) error {
 			return err
 		}
 	case "decision":
-		// Decision models answer another endpoint and are not in the chat
-		// catalog, so only the route to them can be checked.
-		reference, err := model.ParseReference(monitor.Model)
-		if err != nil {
-			return err
-		}
-		if _, err := r.models.DecisionClient(context.Background(), reference); err != nil {
+		if _, err := r.models.UsableDecision(monitor.Model); err != nil {
 			return err
 		}
 	default:

@@ -364,7 +364,8 @@
 }
 
 /* Walking the folders of another node. */
-.folder-picker {
+.folder-picker,
+.model-entry {
   display: flex;
   flex-direction: column;
   gap: var(--s4);
@@ -424,7 +425,7 @@
   padding: var(--s3) 10px;
 }
 
-.folder-actions {
+.dialog-actions {
   display: flex;
   justify-content: flex-end;
   flex: none;

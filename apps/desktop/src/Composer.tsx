@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { Select } from "./design/components";
 import { Icon } from "./design/icons";
-import { modelOptions, modelRef, rpc, thinkingOptions, type ModelInfo, type SlashCommand } from "./hub";
+import { modelRef, rpc, thinkingOptions, type ModelList, type SlashCommand } from "./hub";
+import ModelSelect from "./ModelSelect";
 
 export type Attachment = { name: string; mime_type: string; data: string; size: number };
 export type RunConfig = { model: string; thinking: string };
@@ -31,7 +32,7 @@ export default function Composer(props: {
   nodeId: string;
   cwd: string;
   isNew: boolean;
-  models: ModelInfo[];
+  models: ModelList | null;
   config: RunConfig;
   onConfig: (config: RunConfig) => void;
   /** Resolves to false when the text was not taken and should stay. */
@@ -100,7 +101,7 @@ export default function Composer(props: {
     if (!sendable()) return;
     const text = input().trim();
     const attached = props.running ? [] : images();
-    const model = props.models.find((item) => modelRef(item) === props.config.model);
+    const model = props.models?.models.find((item) => modelRef(item) === props.config.model);
     if (attached.length > 0 && model && !model.images) {
       props.onError(`${model.name || model.id} は画像を扱えません。モデルを変えるか、画像を外してください`);
       return;
@@ -216,13 +217,12 @@ export default function Composer(props: {
         >
           <Icon name="plus" size={18} />
         </button>
-        <Select
+        <ModelSelect
           class="picker"
           label="モデル"
-          placeholder={props.models.length > 0 ? "モデルを選択" : "使えるモデルがありません"}
+          list={props.models}
           disabled={props.running || !!props.blocked}
           value={props.config.model}
-          options={modelOptions(props.models)}
           onChange={(model) => props.onConfig({ ...props.config, model })}
         />
         <Show when={props.config.model}>
@@ -231,7 +231,7 @@ export default function Composer(props: {
             label="思考レベル"
             disabled={props.running || !!props.blocked}
             value={props.config.thinking}
-            options={thinkingOptions(props.models, props.config.model, props.config.thinking)}
+            options={thinkingOptions(props.models?.models ?? [], props.config.model, props.config.thinking)}
             onChange={(thinking) => props.onConfig({ ...props.config, thinking })}
           />
         </Show>

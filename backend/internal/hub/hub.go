@@ -115,19 +115,23 @@ func (t *Turns) status(sessionID string) string {
 }
 
 func (t *Turns) ask(sessionID, requestID string, params domain.Object) {
-	t.answered(sessionID, requestID)
+	t.decided(sessionID, requestID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.permissions[sessionID] = append(t.permissions[sessionID], permission{requestID: requestID, params: params})
 }
 
-func (t *Turns) answered(sessionID, requestID string) {
+// decided drops the request, and reports whether it was waiting.
+func (t *Turns) decided(sessionID, requestID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	before := len(t.permissions[sessionID])
 	t.permissions[sessionID] = slices.DeleteFunc(t.permissions[sessionID], func(p permission) bool { return p.requestID == requestID })
-	if len(t.permissions[sessionID]) == 0 {
+	left := len(t.permissions[sessionID])
+	if left == 0 {
 		delete(t.permissions, sessionID)
 	}
+	return left < before
 }
 
 func (t *Turns) waiting() []domain.Object {
@@ -199,6 +203,12 @@ func (h *Hub) appendEvent(ctx context.Context, value any, boundNode string, epoc
 	if event.Kind == "user_message" {
 		// The first one names an untitled session.
 		h.relay.sessionsChanged()
+	}
+	if event.Kind == "permission" {
+		// The node records every decision, also one that no person made.
+		if id, _ := event.Payload["request_id"].(string); h.turns.decided(event.SessionID, id) {
+			h.relay.sessionsChanged()
+		}
 	}
 	return event, nil
 }
@@ -321,7 +331,7 @@ func (h *Hub) handleModels(ctx context.Context, method string, raw json.RawMessa
 	}
 	switch operation {
 	case "models":
-		return map[string]any{"models": h.Models.Models()}, true, nil
+		return map[string]any{"models": h.Models.Models(), "connections": h.Models.Connections(false)}, true, nil
 	case "settings":
 		return h.Models.View(), true, nil
 	case "memory_runner":

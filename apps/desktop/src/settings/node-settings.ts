@@ -1,4 +1,4 @@
-import type { NodeModels } from "../hub";
+import type { ModelList, NodeModels } from "../hub";
 import { rpc } from "../hub";
 
 export type Provider = {
@@ -37,6 +37,10 @@ export const callHost = <T>(target: string, operation: string, params: Record<st
 
 export const readSettings = (nodeId: string) => rpc<NodeSettings>("nodes.settings", { node_id: nodeId });
 export const readModels = (nodeId: string) => rpc<NodeModels>("nodes.models", { node_id: nodeId });
+
+/** Models that answer typed questions instead of chatting; the node asks its providers for them. */
+export const readDecisionModels = (nodeId: string) =>
+  rpc<ModelList & { problem?: string }>("nodes.models", { node_id: nodeId, kind: "decision" });
 
 /** "KEY=VALUE" lines, the way people paste environment variables. */
 export function parsePairs(text: string, separator: "=" | ":"): Record<string, string> {

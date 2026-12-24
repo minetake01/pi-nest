@@ -239,7 +239,10 @@ export function Dialog(props: { title: string; compact?: boolean; onClose: () =>
         if (e.target === e.currentTarget) props.onClose();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") props.onClose();
+        if (e.key !== "Escape") return;
+        // A dialog can stand inside another one, which stays open.
+        e.stopPropagation();
+        props.onClose();
       }}
     >
       <section

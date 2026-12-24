@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
-import { Badge, ConfirmButton, Field, Section, Select, TaskNote } from "../design/components";
-import { createTask, defaultModelRef, modelOptions, thinkingOptions, type NodeModels } from "../hub";
+import { Badge, ConfirmButton, Field, Note, Section, Select, TaskNote } from "../design/components";
+import { createTask, defaultModelRef, thinkingOptions, type NodeModels } from "../hub";
+import ModelSelect from "../ModelSelect";
 import { HUB, callHost, parsePairs, type ManualModel, type ModelSettings, type Provider } from "./node-settings";
 
 const ENDPOINT_HINTS: Record<string, string> = {
@@ -180,50 +181,61 @@ export default function Models(props: { target: string }) {
   const [settings, setSettings] = createSignal<ModelSettings | null>(null);
   /** A node's models with its defaults; the Hub starts no sessions and has none. */
   const [models, setModels] = createSignal<NodeModels | null>(null);
+  const [defaults, setDefaults] = createSignal<{ model: string; thinking: string } | null>(null);
   /** The one form that is open: a provider id, a manual model, or a new one. */
   const [editing, setEditing] = createSignal<string | null>(null);
   const task = createTask();
+  const saving = createTask();
 
   async function applied(next: ModelSettings) {
     setSettings(next);
     setEditing(null);
-    if (target !== HUB) setModels(await callHost<NodeModels>(target, "models"));
+    if (target === HUB) return;
+    const available = await callHost<NodeModels>(target, "models");
+    setModels(available);
+    // What is being chosen outlives a change of the keys below it.
+    setDefaults((current) => current ?? { model: defaultModelRef(available), thinking: available.defaults.thinking_level });
   }
   onSettled(() => {
     void task.run(async () => applied(await callHost<ModelSettings>(target, "settings")));
   });
-  const saveDefaults = (model: string, thinking: string) =>
-    task.run(async () => {
+  const saveDefaults = () =>
+    saving.run(async () => {
+      const { model, thinking } = defaults()!;
       await callHost(target, "set_defaults", { model, thinking_level: thinking });
-      setModels(await callHost<NodeModels>(target, "models"));
-    }, "既定のモデルを保存しました");
+    }, "保存しました");
   const modelKey = (model: ManualModel) => `model:${model.provider}/${model.model}`;
   const providerName = (id: string) => settings()?.providers.find((provider) => provider.id === id)?.name ?? id;
 
   return (
     <>
       <TaskNote task={task} />
-      <Show when={models()}>
+      <Show when={models() && defaults()}>
         <Section label="新しいセッションの既定" />
-        <Field label="モデル">
-          <Select
+        <Field label="モデル" hint={models()!.connections.length > 0 ? undefined : "先に API キーかサブスクリプションを設定してください"}>
+          <ModelSelect
             label="既定のモデル"
-            placeholder={models()!.models.length > 0 ? "選択してください" : "先に API キーかサブスクリプションを設定してください"}
-            value={defaultModelRef(models()!)}
-            options={modelOptions(models()!.models)}
-            onChange={(model) => void saveDefaults(model, models()!.defaults.thinking_level)}
+            value={defaults()!.model}
+            list={models()}
+            onChange={(model) => setDefaults((current) => ({ ...current!, model }))}
           />
         </Field>
-        <Show when={defaultModelRef(models()!)}>
+        <Show when={defaults()!.model}>
           <Field label="思考レベル">
             <Select
               label="既定の思考レベル"
-              value={models()!.defaults.thinking_level}
-              options={thinkingOptions(models()!.models, defaultModelRef(models()!), models()!.defaults.thinking_level)}
-              onChange={(level) => void saveDefaults(defaultModelRef(models()!), level)}
+              value={defaults()!.thinking}
+              options={thinkingOptions(models()!.models, defaults()!.model, defaults()!.thinking)}
+              onChange={(thinking) => setDefaults((current) => ({ ...current!, thinking }))}
             />
           </Field>
         </Show>
+        <TaskNote task={saving} />
+        <div class="actions">
+          <button class="btn primary" disabled={saving.busy() || !defaults()!.model} onClick={() => void saveDefaults()}>
+            保存
+          </button>
+        </div>
       </Show>
       <Show when={settings()}>
         <Section label="API キー" />
@@ -271,6 +283,7 @@ export default function Models(props: { target: string }) {
           </For>
         </div>
         <Section label="カタログにないモデル" count={settings()!.manual_models.length} />
+        <Note>モデルの選択欄で ID を入力すれば、登録しなくても使えます。登録すると一覧に並び、できることや文脈の長さを指定できます。</Note>
         <div class="list">
           <For each={settings()!.manual_models} fallback={<div class="list-empty dim">ありません</div>}>
             {(model) => (

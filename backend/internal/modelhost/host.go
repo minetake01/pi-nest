@@ -6,6 +6,7 @@ package modelhost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -112,8 +113,12 @@ func (h *Host) Client(ctx context.Context, reference model.Reference) (model.Cli
 	return h.factory.Client(ctx, reference)
 }
 
-func (h *Host) DecisionClient(ctx context.Context, reference model.Reference) (*model.DecisionClient, error) {
-	return h.factory.DecisionClient(ctx, reference)
+func (h *Host) Choose(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+	client, err := h.factory.DecisionClient(reference)
+	if err != nil {
+		return model.DecisionAnswer{}, err
+	}
+	return client.Choose(ctx, question)
 }
 
 // Limits says what a request to the model may contain. It is nil for a model
@@ -132,20 +137,26 @@ func (h *Host) Limits(reference model.Reference) *model.Capabilities {
 	return &limits
 }
 
-// Usable accepts a reference only when the model is known and there is what it
-// takes to call it. The sidecar is the authority on its own models, many of
-// which models.dev does not list.
+// Usable accepts a reference when there is what it takes to call it. Whether the
+// model exists is for the provider to say: the catalog misses some.
 func (h *Host) Usable(value string) (model.Reference, error) {
 	reference, err := model.ParseReference(value)
 	if err != nil {
 		return model.Reference{}, err
 	}
-	if reference.Backend == model.BackendDirect {
-		if _, err := h.models().Resolve(reference); err != nil {
-			return model.Reference{}, err
-		}
-	}
 	if _, err := h.factory.Client(context.Background(), reference); err != nil {
+		return model.Reference{}, err
+	}
+	return reference, nil
+}
+
+// UsableDecision is Usable for a model that answers decision questions.
+func (h *Host) UsableDecision(value string) (model.Reference, error) {
+	reference, err := model.ParseReference(value)
+	if err != nil {
+		return model.Reference{}, err
+	}
+	if _, err := h.factory.DecisionClient(reference); err != nil {
 		return model.Reference{}, err
 	}
 	return reference, nil
@@ -244,11 +255,7 @@ func (h *Host) sidecarModels(registry *model.Registry) []Entry {
 	}
 	entries := make([]Entry, 0, len(models))
 	for _, item := range models {
-		provider := item.OwnedBy
-		if provider == "" {
-			provider = "cliproxyapi"
-		}
-		reference := model.Reference{Backend: model.BackendSidecar, Provider: provider, Model: item.ID}
+		reference := model.Reference{Backend: model.BackendSidecar, Provider: sidecarProvider(item), Model: item.ID}
 		name, capabilities := item.ID, model.Capabilities{Tools: true, Images: true}
 		if known, err := registry.Resolve(reference); err == nil {
 			name, capabilities = known.Info.Name, known.Info.Capabilities
@@ -256,6 +263,60 @@ func (h *Host) sidecarModels(registry *model.Registry) []Entry {
 		entries = append(entries, entry(reference, name, capabilities))
 	}
 	return entries
+}
+
+// Connection is what a model id can be entered for by hand.
+type Connection struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Connections lists what can be called now, for chat or for decision questions.
+func (h *Host) Connections(decision bool) []Connection {
+	usable := h.Usable
+	if decision {
+		usable = h.UsableDecision
+	}
+	connections := []Connection{}
+	add := func(backend model.Backend, provider, name string) {
+		if _, err := usable(model.Reference{Backend: backend, Provider: provider, Model: "any"}.ProtocolString()); err == nil {
+			connections = append(connections, Connection{ID: string(backend) + ":" + provider, Name: name})
+		}
+	}
+	for _, provider := range providers {
+		add(model.BackendDirect, provider.id, provider.name)
+	}
+	add(model.BackendSidecar, sidecarProvider(sidecar.Model{}), "CLIProxyAPI")
+	return connections
+}
+
+// DecisionModels lists the models that answer decision questions. An error comes
+// with the models of the providers that did answer.
+func (h *Host) DecisionModels(ctx context.Context) ([]Entry, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	models, err := h.factory.DecisionModels(ctx)
+	entries := make([]Entry, 0, len(models))
+	for _, item := range models {
+		entries = append(entries, entry(item.Reference, item.Name, model.Capabilities{}))
+	}
+	process := h.sidecarProcess()
+	if process == nil {
+		return entries, err
+	}
+	deciding, sidecarErr := process.ListDecisionModels(ctx)
+	for _, item := range deciding {
+		reference := model.Reference{Backend: model.BackendSidecar, Provider: sidecarProvider(item), Model: item.ID}
+		entries = append(entries, entry(reference, item.ID, model.Capabilities{}))
+	}
+	return entries, errors.Join(err, sidecarErr)
+}
+
+func sidecarProvider(item sidecar.Model) string {
+	if item.OwnedBy == "" {
+		return "cliproxyapi"
+	}
+	return item.OwnedBy
 }
 
 type ProviderView struct {

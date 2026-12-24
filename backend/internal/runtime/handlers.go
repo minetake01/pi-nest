@@ -19,7 +19,7 @@ import (
 func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
 	case "agent.node_models":
-		return r.nodeModels(), nil
+		return r.handleModels(ctx, raw)
 	case "agent.node_settings":
 		return r.settingsView(), nil
 	case "agent.node_update_settings":
@@ -59,6 +59,31 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 			}
 		}
 		return nil, fmt.Errorf("Unknown node RPC method: %s", method)
+	}
+}
+
+// handleModels lists the chat models with the defaults, or the models that
+// answer decision questions.
+func (r *Runtime) handleModels(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		Kind string `json:"kind"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	switch params.Kind {
+	case "":
+		return r.nodeModels(), nil
+	case "decision":
+		models, err := r.models.DecisionModels(ctx)
+		result := map[string]any{"models": models, "connections": r.models.Connections(true)}
+		if err != nil {
+			// The other models can still be chosen, and any can be entered.
+			result["problem"] = err.Error()
+		}
+		return result, nil
+	default:
+		return nil, fmt.Errorf("unknown kind of models %q", params.Kind)
 	}
 }
 

@@ -12,14 +12,14 @@ import Subscriptions from "./Subscriptions";
 import { HUB } from "./node-settings";
 
 const SECTIONS = [
-  { id: "models", icon: "cube", label: "モデル", perNode: true, hub: true, lead: "モデルと API キーです。各 PC はセッションに、Hub は記憶の整理に使い、それぞれ別に設定します。変更はすぐに反映されます。" },
+  { id: "models", icon: "cube", label: "モデル", perNode: true, hub: true, lead: "モデルと API キーです。各 PC はセッションに、Hub は記憶の整理に使い、それぞれ別に設定します。保存した変更はすぐに反映されます。" },
   {
     id: "approval",
     icon: "shield",
     label: "承認と監視",
     perNode: true,
     hub: false,
-    lead: "コマンドや外部ツールを実行する前の確認と、実行中のターンへの記憶の補足です。次のターンから反映されます。",
+    lead: "コマンドや外部ツールを実行する前の確認と、実行中のターンへの記憶の補足です。承認の変更は実行中のターンにもすぐに、補足の変更は次のターンから反映されます。",
   },
   {
     id: "subscriptions",
@@ -62,8 +62,8 @@ export default function Settings(props: {
     setOnHub(next === HUB);
     if (next !== HUB) setChosenNode(next);
   };
-  const openHub = (id: "models" | "subscriptions") => {
-    setOnHub(true);
+  const open = (id: "models" | "subscriptions", hub: boolean) => {
+    setOnHub(hub);
     setSectionId(id);
   };
 
@@ -112,7 +112,7 @@ export default function Settings(props: {
                       <Models target={id} />
                     </Match>
                     <Match when={sectionId() === "approval"}>
-                      <Approval nodeId={id} />
+                      <Approval nodeId={id} onOpen={(section) => open(section, false)} />
                     </Match>
                     <Match when={sectionId() === "subscriptions"}>
                       <Subscriptions target={id} />
@@ -132,7 +132,7 @@ export default function Settings(props: {
                 <Access />
               </Match>
               <Match when={sectionId() === "memory"}>
-                <Memory projectName={props.projectName} onOpenEvent={props.onOpenEvent} onOpenHub={openHub} />
+                <Memory projectName={props.projectName} onOpenEvent={props.onOpenEvent} onOpenHub={(section) => open(section, true)} />
               </Match>
             </Switch>
           </div>

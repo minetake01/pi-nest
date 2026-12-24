@@ -47,8 +47,10 @@ export type PermissionRequest = {
 
 export type ModelInfo = { provider: string; id: string; name: string; images: boolean; thinking_levels: string[] };
 
-export type NodeModels = {
-  models: ModelInfo[];
+/** `connections` are what a model id can be entered for when `models` lacks it. */
+export type ModelList = { models: ModelInfo[]; connections: { id: string; name: string }[] };
+
+export type NodeModels = ModelList & {
   defaults: { provider: string | null; model: string | null; thinking_level: string };
 };
 
@@ -104,7 +106,8 @@ const THINKING_LABELS: Record<string, string> = {
 };
 
 export function thinkingOptions(models: ModelInfo[], ref: string, current: string) {
-  const levels = models.find((model) => modelRef(model) === ref)?.thinking_levels ?? [];
+  // What an unlisted model can do is unknown, so nothing is held back.
+  const levels = models.find((model) => modelRef(model) === ref)?.thinking_levels ?? Object.keys(THINKING_LABELS);
   // A session keeps its level when it moves to a model that lists fewer.
   const shown = levels.includes(current) || !current ? levels : [current, ...levels];
   return shown.map((level) => ({ value: level, label: THINKING_LABELS[level] ?? level }));

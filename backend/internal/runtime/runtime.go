@@ -322,21 +322,24 @@ func (r *Runtime) judge() approval.Judge {
 	if settings.JudgeModel == nil {
 		return nil
 	}
-	return &approval.ModelJudge{Reference: *settings.JudgeModel, ClientFor: r.models.Client}
+	reference := *settings.JudgeModel
+	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+		answer, err := r.models.Choose(ctx, reference, question)
+		if err != nil {
+			r.logger(fmt.Sprintf("[approval] %s: %v", reference.ProtocolString(), err))
+		}
+		return answer, err
+	}}
 }
 
 func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
-	gate, err := approval.NewGate(approval.Mode(r.approvalMode()), r.judge(), r)
-	if err != nil {
-		return nil, err
-	}
 	return agent.NewAgent(agent.Options{
 		Sessions:     r.sessions,
 		Snapshots:    r.snapshots,
 		Tools:        r.toolbox,
 		ClientFor:    r.models.Client,
 		Limits:       r.models.Limits,
-		Approval:     gate,
+		Approval:     r,
 		Sink:         &hubSink{runtime: r, live: live},
 		SystemPrompt: r.systemPrompt(live.session),
 		Steer: func(*agent.Session) []model.Message {
@@ -434,7 +437,7 @@ func (r *Runtime) nodeModels() map[string]any {
 			defaults["model"] = reference.Model
 		}
 	}
-	return map[string]any{"models": r.models.Models(), "defaults": defaults}
+	return map[string]any{"models": r.models.Models(), "connections": r.models.Connections(false), "defaults": defaults}
 }
 
 func (r *Runtime) configOptions(session *agent.Session) []map[string]any {

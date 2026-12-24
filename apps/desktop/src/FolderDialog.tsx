@@ -49,7 +49,7 @@ export default function FolderDialog(props: { nodeId: string; onClose: (path: st
           </Show>
         </div>
         <TaskNote task={task} />
-        <div class="folder-actions">
+        <div class="dialog-actions">
           <button class="btn ghost muted" onClick={() => props.onClose(null)}>
             キャンセル
           </button>

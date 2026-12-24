@@ -94,6 +94,22 @@ func TestAChangedProviderAppliesWithoutARestart(t *testing.T) {
 	}
 }
 
+func TestAModelNobodyListsCanBeUsedOnceItsProviderIsSetUp(t *testing.T) {
+	rt := settingsRuntime(t, t.TempDir())
+	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"anthropic","api_key":"k"}`)
+	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"openai-compatible","base_url":"http://127.0.0.1:1/v1"}`)
+	mustRequest(t, rt, "agent.node_set_defaults", `{"model":"direct:anthropic/unlisted"}`)
+	mustRequest(t, rt, "agent.node_update_settings", `{"judge_model":"direct:openai-compatible/unlisted"}`)
+	for params, want := range map[string]string{
+		`{}`:                  `"connections":[{"id":"direct:anthropic","name":"Anthropic"},{"id":"direct:openai-compatible","name":"OpenAI-compatible"}]`,
+		`{"kind":"decision"}`: `"connections":[{"id":"direct:openai-compatible","name":"OpenAI-compatible"}]`,
+	} {
+		if got := mustRequest(t, rt, "agent.node_models", params); !strings.Contains(got, want) {
+			t.Errorf("%s: %s", params, got)
+		}
+	}
+}
+
 func TestSavedNodeSettingsWinOverTheEnvironmentAfterARestart(t *testing.T) {
 	stateDir := t.TempDir()
 	rt := settingsRuntime(t, stateDir)

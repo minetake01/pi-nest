@@ -24,9 +24,9 @@ type fakeHuman struct {
 	calls    int
 }
 
-func (h *fakeHuman) RequestApproval(context.Context, Request) (Decision, error) {
+func (h *fakeHuman) RequestApproval(context.Context, Request) (Result, error) {
 	h.calls++
-	return h.decision, h.err
+	return Result{Decision: h.decision, DecidedBy: "user"}, h.err
 }
 
 func TestAutoSafeAllowsJudgeApprovedCommandWithoutHuman(t *testing.T) {
@@ -98,18 +98,5 @@ func TestGateFailsClosedWithoutHuman(t *testing.T) {
 	}
 	if result.Decision != DecisionCancelled {
 		t.Fatalf("result = %+v", result)
-	}
-}
-
-func TestParseVerdictAcceptsProseAroundJSON(t *testing.T) {
-	safe, reason, err := parseVerdict("Here is my verdict:\n```json\n{\"safe\": true, \"reason\": \"read-only\"}\n```")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !safe || reason != "read-only" {
-		t.Fatalf("safe=%v reason=%q", safe, reason)
-	}
-	if _, _, err := parseVerdict("not json"); err == nil {
-		t.Fatal("invalid verdict accepted")
 	}
 }

@@ -53,13 +53,7 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 			return live.monitorThought, tools
 		},
 		QueryMemory: r.queryMonitorMemory,
-		Decide: func(ctx context.Context, reference model.Reference, body map[string]any) (map[string]any, error) {
-			client, err := r.models.DecisionClient(ctx, reference)
-			if err != nil {
-				return nil, err
-			}
-			return client.Decide(ctx, body)
-		},
+		Choose:      r.models.Choose,
 		Deliver: func(delivery sessionmonitor.Delivery) bool {
 			live.mu.Lock()
 			defer live.mu.Unlock()

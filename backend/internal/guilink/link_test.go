@@ -364,21 +364,41 @@ func TestANodeKeepsItsSkillsWhenTheHubForgesOthers(t *testing.T) {
 // TestAPersonApprovesWhatTheNodeAsked runs a whole turn through a model that
 // wants to run a command.
 func TestAPersonApprovesWhatTheNodeAsked(t *testing.T) {
+	approveInATurn(t, 1, func(g *gui, session string, request any) {
+		g.rpcOK("permissions.respond", map[string]any{"session_id": session, "request_id": request, "decision": "allow_once"})
+	})
+}
+
+// TestAllowingAllAppliesToTheRunningTurn covers the command that waits and the
+// one that follows.
+func TestAllowingAllAppliesToTheRunningTurn(t *testing.T) {
+	approveInATurn(t, 2, func(g *gui, _ string, _ any) {
+		g.rpcOK("nodes.update_settings", map[string]any{"node_id": "PC-1", "approval_mode": "allow_all"})
+	})
+}
+
+// approveInATurn has the model run commands one after another, and approves once.
+func approveInATurn(t *testing.T, commands int, approve func(g *gui, session string, request any)) {
+	t.Helper()
+	answered := make(chan struct{})
 	var mu sync.Mutex
 	calls := 0
 	model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		calls++
-		first := calls == 1
+		call := calls
 		mu.Unlock()
+		if call > 1 {
+			<-answered
+		}
 		rw.Header().Set("Content-Type", "text/event-stream")
 		delta, finish := `{"role":"assistant","content":"done"}`, "stop"
-		if first {
+		if call <= commands {
 			name := "bash"
 			if os.PathSeparator == '\\' {
 				name = "pwsh"
 			}
-			delta = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":%q,"arguments":"{\"command\":\"echo approved-output\"}"}}]}`, name)
+			delta = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"call-%d","type":"function","function":{"name":%q,"arguments":"{\"command\":\"echo approved-output\"}"}}]}`, call, name)
 			finish = "tool_calls"
 		}
 		chunk := `data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":%s,"finish_reason":%s}]}` + "\n\n"
@@ -422,7 +442,11 @@ func TestAPersonApprovesWhatTheNodeAsked(t *testing.T) {
 	if request["command"] != "echo approved-output" {
 		t.Fatalf("request = %v", request)
 	}
-	g.rpcOK("permissions.respond", map[string]any{"session_id": created.SessionID, "request_id": request["request_id"], "decision": "allow_once"})
+	approve(g, created.SessionID, request["request_id"])
+	eventually(t, "the end of the question", func() bool {
+		return g.rpc("permissions.list", map[string]any{}, &asked) == nil && len(asked.Permissions) == 0
+	})
+	close(answered)
 	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
@@ -433,12 +457,14 @@ func TestAPersonApprovesWhatTheNodeAsked(t *testing.T) {
 		}
 	}
 	g.do("http_get", map[string]any{"path": "/api/events?session_id=" + created.SessionID}, &events)
-	found := false
+	ran := 0
 	for _, event := range events.Events {
-		found = found || event.Kind == "tool_result" && strings.Contains(fmt.Sprint(event.Payload["text"]), "approved-output")
+		if event.Kind == "tool_result" && strings.Contains(fmt.Sprint(event.Payload["text"]), "approved-output") {
+			ran++
+		}
 	}
-	if !found {
-		t.Fatalf("the approved command did not run: %+v", events.Events)
+	if ran != commands {
+		t.Fatalf("%d of %d commands ran: %+v", ran, commands, events.Events)
 	}
 }
 

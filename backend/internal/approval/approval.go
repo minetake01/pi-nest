@@ -43,8 +43,13 @@ type Result struct {
 	Reason    string
 }
 
+// AllowedAll is the answer to every request while the mode is allow_all.
+var AllowedAll = Result{Decision: DecisionAllowOnce, DecidedBy: "gate", Reason: "approval mode allow_all"}
+
+// HumanApprover waits for a person. The result says who decided, because the
+// mode can change to allow_all while the question is open.
 type HumanApprover interface {
-	RequestApproval(ctx context.Context, request Request) (Decision, error)
+	RequestApproval(ctx context.Context, request Request) (Result, error)
 }
 
 type Judge interface {
@@ -82,7 +87,7 @@ func (g *Gate) Authorize(ctx context.Context, request Request) (Result, error) {
 	}
 	switch g.mode {
 	case ModeAllowAll:
-		return Result{Decision: DecisionAllowOnce, DecidedBy: "gate", Reason: "approval mode allow_all"}, nil
+		return AllowedAll, nil
 	case ModeSupervised:
 		return g.askHuman(ctx, request)
 	case ModeAutoSafe:
@@ -106,14 +111,14 @@ func (g *Gate) askHuman(ctx context.Context, request Request) (Result, error) {
 	if g.human == nil {
 		return Result{Decision: DecisionCancelled, DecidedBy: "gate", Reason: "human approval is unavailable"}, nil
 	}
-	decision, err := g.human.RequestApproval(ctx, request)
+	result, err := g.human.RequestApproval(ctx, request)
 	if err != nil {
 		return Result{Decision: DecisionCancelled, DecidedBy: "user", Reason: err.Error()}, nil
 	}
-	switch decision {
+	switch result.Decision {
 	case DecisionAllowOnce, DecisionRejectOnce, DecisionCancelled:
 	default:
 		return Result{Decision: DecisionCancelled, DecidedBy: "user", Reason: "invalid approval response"}, nil
 	}
-	return Result{Decision: decision, DecidedBy: "user"}, nil
+	return result, nil
 }

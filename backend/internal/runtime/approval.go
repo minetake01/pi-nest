@@ -4,15 +4,26 @@ import (
 	"context"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
+	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 type pendingPermission struct {
 	digest  string
-	decided chan approval.Decision
+	decided chan approval.Result
 }
 
-func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request) (approval.Decision, error) {
+// Authorize reads the mode and the judge for each request, so that a change
+// also applies to the turn that is running.
+func (r *Runtime) Authorize(ctx context.Context, request approval.Request) (approval.Result, error) {
+	gate, err := approval.NewGate(approval.Mode(r.approvalMode()), r.judge(), r)
+	if err != nil {
+		return approval.Result{}, err
+	}
+	return gate.Authorize(ctx, request)
+}
+
+func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request) (approval.Result, error) {
 	options := make([]map[string]any, 0, len(request.Options))
 	for _, option := range request.Options {
 		options = append(options, map[string]any{"option_id": option.OptionID, "name": option.Name, "kind": option.Kind})
@@ -32,10 +43,10 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 	}
 	signed, err := r.key.Sign(trust.PurposePermission, params)
 	if err != nil {
-		return approval.DecisionCancelled, err
+		return approval.Result{}, err
 	}
 	key := request.SessionID + ":" + request.RequestID
-	channel := make(chan approval.Decision, 1)
+	channel := make(chan approval.Result, 1)
 	r.mu.Lock()
 	r.pending[key] = pendingPermission{digest: signed.Digest(), decided: channel}
 	r.mu.Unlock()
@@ -44,15 +55,32 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 		delete(r.pending, key)
 		r.mu.Unlock()
 	}()
+	if r.approvalMode() == config.ApprovalAllowAll {
+		// The mode changed before allowPending could see this request.
+		return approval.AllowedAll, nil
+	}
 	r.notify("session.permission_requested", map[string]any{
 		"session_id": request.SessionID, "request_id": request.RequestID, "request": signed,
 	})
 
 	select {
-	case decision := <-channel:
-		return decision, nil
+	case result := <-channel:
+		return result, nil
 	case <-ctx.Done():
-		return approval.DecisionCancelled, ctx.Err()
+		return approval.Result{}, ctx.Err()
+	}
+}
+
+// allowPending answers the requests that were waiting when the mode became
+// allow_all.
+func (r *Runtime) allowPending() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, pending := range r.pending {
+		select {
+		case pending.decided <- approval.AllowedAll:
+		default:
+		}
 	}
 }
 
@@ -69,7 +97,7 @@ func (r *Runtime) respondPermission(sessionID, requestID, digest, decision strin
 	switch decision {
 	case "allow_once", "reject_once":
 		select {
-		case pending.decided <- approval.Decision(decision):
+		case pending.decided <- approval.Result{Decision: approval.Decision(decision), DecidedBy: "user"}:
 		default:
 		}
 		return true

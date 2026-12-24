@@ -96,7 +96,6 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 
 	var about struct {
 		SessionID string `json:"session_id"`
-		RequestID string `json:"request_id"`
 	}
 	if err := json.Unmarshal(instruction.Params, &about); err != nil || about.SessionID == "" {
 		return nil, domain.Invalid("params.instruction", "it names no session")
@@ -108,8 +107,7 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 	if owner != node {
 		return nil, domain.SessionBindingConflict(about.SessionID, owner, node)
 	}
-	switch instruction.Method {
-	case "agent.session_prompt":
+	if instruction.Method == "agent.session_prompt" {
 		if err := r.hub.turns.begin(about.SessionID, c.id); err != nil {
 			return nil, err
 		}
@@ -118,13 +116,6 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 			r.hub.turns.end(about.SessionID)
 			r.sessionsChanged()
 		}()
-	case "agent.permission_respond":
-		answer, signed, err := send()
-		if err == nil && answer.Error == nil {
-			r.hub.turns.answered(about.SessionID, about.RequestID)
-		}
-		r.sessionsChanged()
-		return signed, err
 	}
 	_, signed, err := send()
 	return signed, err

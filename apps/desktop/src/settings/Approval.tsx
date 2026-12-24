@@ -1,22 +1,32 @@
 import { Show, createSignal, onSettled, untrack } from "solid-js";
 import { Field, Section, Select, TaskNote } from "../design/components";
-import { createTask, modelOptions, rpc, type ModelInfo } from "../hub";
-import { readModels, readSettings, type NodeSettings } from "./node-settings";
+import { createTask, rpc, type ModelList } from "../hub";
+import ModelSelect, { ModelSetup } from "../ModelSelect";
+import { readDecisionModels, readModels, readSettings, type NodeSettings } from "./node-settings";
 
-export default function Approval(props: { nodeId: string }) {
+export default function Approval(props: { nodeId: string; onOpen: (section: "models" | "subscriptions") => void }) {
   const nodeId = untrack(() => props.nodeId);
   const [draft, setDraft] = createSignal<NodeSettings | null>(null);
-  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [models, setModels] = createSignal<ModelList | null>(null);
+  const [decisionModels, setDecisionModels] = createSignal<ModelList | null>(null);
   const task = createTask();
+  /** Apart, so that a provider that is down does not keep the mode from being changed. */
+  const listing = createTask();
   onSettled(() => {
+    void listing.run(async () => {
+      const available = await readDecisionModels(nodeId);
+      setDecisionModels(available);
+      if (available.problem) throw new Error(available.problem);
+    });
     void task.run(async () => {
       const [settings, available] = await Promise.all([readSettings(nodeId), readModels(nodeId)]);
-      setModels(available.models);
+      setModels(available);
       setDraft(settings);
     });
   });
   const edit = (patch: Partial<NodeSettings>) => setDraft((current) => current && { ...current, ...patch });
   const monitor = () => draft()!.session_monitor;
+  const monitorModels = () => (monitor().type === "llm" ? models() : decisionModels());
   const editMonitor = (patch: Partial<NodeSettings["session_monitor"]>) => edit({ session_monitor: { ...monitor(), ...patch } });
 
   const save = () =>
@@ -45,13 +55,16 @@ export default function Approval(props: { nodeId: string }) {
         </Field>
         <Show when={draft()!.approval_mode === "auto_safe"}>
           <Field label="判断モデル" hint={draft()!.judge_model ? undefined : "未設定の間は、すべて人に確認します"}>
-            <Select
+            <ModelSelect
               label="判断モデル"
+              optional
               value={draft()!.judge_model}
-              options={[{ value: "", label: "使わない" }, ...modelOptions(models())]}
+              list={decisionModels()}
               onChange={(judge_model) => edit({ judge_model })}
             />
           </Field>
+          <ModelSetup list={decisionModels()} onOpen={props.onOpen} />
+          <TaskNote task={listing} />
         </Show>
         <Section label="実行中の補足（Session Monitor）" />
         <Field label="方式" hint="プロジェクトの記憶から、いまのターンに役立つものを選んで渡します">
@@ -67,21 +80,13 @@ export default function Approval(props: { nodeId: string }) {
           />
         </Field>
         <Show when={monitor().type}>
-          <Field label="監視のモデル" hint={monitor().type === "decision" ? "例: direct:opencode-go/jev-1.14" : undefined}>
-            <Show
-              when={monitor().type === "llm"}
-              fallback={
-                <input
-                  class="input"
-                  aria-label="監視のモデル"
-                  value={monitor().model}
-                  onInput={(e) => editMonitor({ model: e.currentTarget.value.trim() })}
-                />
-              }
-            >
-              <Select label="監視のモデル" value={monitor().model} options={modelOptions(models())} onChange={(model) => editMonitor({ model })} />
-            </Show>
+          <Field label="監視のモデル">
+            <ModelSelect label="監視のモデル" value={monitor().model} list={monitorModels()} onChange={(model) => editMonitor({ model })} />
           </Field>
+          <ModelSetup list={monitorModels()} onOpen={props.onOpen} />
+          <Show when={monitor().type === "decision"}>
+            <TaskNote task={listing} />
+          </Show>
           <Field label="間隔（秒）">
             <input
               class="input"
@@ -97,7 +102,7 @@ export default function Approval(props: { nodeId: string }) {
       <TaskNote task={task} />
       <Show when={draft()}>
         <div class="actions">
-          <button class="btn primary" disabled={task.busy()} onClick={() => void save()}>
+          <button class="btn primary" disabled={task.busy() || (monitor().type !== "" && !monitor().model)} onClick={() => void save()}>
             保存
           </button>
         </div>

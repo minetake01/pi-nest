@@ -35,7 +35,7 @@ import {
   type CanonicalEvent,
   type EventTarget,
   type HubEvent,
-  type ModelInfo,
+  type ModelList,
   type NodeModels,
   type NodeSummary,
   type Pairing,
@@ -136,7 +136,7 @@ export default function App() {
   const [pickedFolder, setPickedFolder] = createSignal<{ nodeId: string; path: string } | null>(null);
   /** The other node whose folders are being walked, and who waits for the answer. */
   const [picking, setPicking] = createSignal<{ nodeId: string; done: (path: string | null) => void } | null>(null);
-  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [models, setModels] = createSignal<ModelList | null>(null);
   const [config, setConfig] = createSignal<RunConfig>({ model: "", thinking: "" });
 
   let scroller: HTMLDivElement | undefined;
@@ -236,7 +236,7 @@ export default function App() {
         try {
           const available = await rpc<NodeModels>("nodes.models", { node_id: nodeId });
           if (!current()) return;
-          setModels(available.models);
+          setModels(available);
           if (!sessionId) {
             setConfig({ model: defaultModelRef(available), thinking: available.defaults.thinking_level });
             return;
