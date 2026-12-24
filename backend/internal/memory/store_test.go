@@ -101,6 +101,16 @@ func TestEvidenceMustMatchTheEventWordForWord(t *testing.T) {
 	wantError(t, err, "at least one evidence")
 }
 
+func TestAMemoryCannotProveItself(t *testing.T) {
+	store, log := newStore(t)
+	source := log.say("e1", "s", "Use tabs", 1)
+	note := log.events["e1"]
+	note.Kind, note.Payload = "session_monitor_note", domain.Object{"content": "Use tabs"}
+	log.events["e1"] = note
+	_, err := apply(store, "p", put("u", domain.GlobalScope, source))
+	wantError(t, err, "cannot prove itself")
+}
+
 func TestProjectMemoryNeedsEvidenceFromThatProject(t *testing.T) {
 	store, log := newStore(t)
 	log.sessions["joined"], log.sessions["other"] = "p1", "p2"

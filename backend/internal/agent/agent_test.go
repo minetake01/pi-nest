@@ -388,6 +388,30 @@ func TestStoppingATurnIsNotAnErrorAndAnswersEveryToolCall(t *testing.T) {
 	}
 }
 
+func TestASupplementReachesTheModelButIsNotRecordedAsSaid(t *testing.T) {
+	client := &scriptedClient{responses: []model.Response{textResponse(testModel, "done")}}
+	sink := &recordingSink{}
+	agent, _, _ := newTestAgent(t, client, sink)
+	agent.options.Supplements = func(*Session) []string { return []string{"from memory"} }
+	agent.options.Steer = func(*Session) []model.Message { return []model.Message{say("a correction")} }
+	session := NewSession("session-1", "node-1", t.TempDir(), nil, testModel)
+	if _, err := agent.RunTurn(context.Background(), session, say("go")); err != nil {
+		t.Fatal(err)
+	}
+	if got := allText(client.requests[0].Messages); !strings.Contains(got, "from memory") || !strings.Contains(got, "a correction") {
+		t.Fatalf("request = %s", got)
+	}
+	said := []string{}
+	for _, event := range sink.events {
+		if event.Kind == EventUserMessage {
+			said = append(said, event.Text)
+		}
+	}
+	if strings.Join(said, "|") != "go|a correction" {
+		t.Fatalf("recorded as said by the user: %q", said)
+	}
+}
+
 func TestAMessageSentDuringTheFinalAnswerIsStillAnswered(t *testing.T) {
 	reference := model.Reference{Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test"}
 	client := &scriptedClient{responses: []model.Response{textResponse(reference, "first"), textResponse(reference, "second")}}

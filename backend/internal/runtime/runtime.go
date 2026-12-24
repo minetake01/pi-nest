@@ -342,11 +342,18 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Approval:     r,
 		Sink:         &hubSink{runtime: r, live: live},
 		SystemPrompt: r.systemPrompt(live.session),
+		Supplements: func(*agent.Session) []string {
+			live.mu.Lock()
+			defer live.mu.Unlock()
+			texts := live.supplements
+			live.supplements = nil
+			return texts
+		},
 		Steer: func(*agent.Session) []model.Message {
 			live.mu.Lock()
 			defer live.mu.Unlock()
-			texts := append(live.supplements, live.steer...)
-			live.supplements, live.steer = nil, nil
+			texts := live.steer
+			live.steer = nil
 			messages := make([]model.Message, 0, len(texts))
 			for _, text := range texts {
 				messages = append(messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}})

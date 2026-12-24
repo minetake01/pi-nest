@@ -238,6 +238,9 @@ func (s *Store) verify(ctx context.Context, scope string, source domain.Evidence
 	if event.Ts != source.StatedAt {
 		return 0, evidenceError(source.EventID, fmt.Sprintf("stated_at %s does not match %s", source.StatedAt, event.Ts))
 	}
+	if event.Kind == "session_monitor_note" {
+		return 0, evidenceError(source.EventID, "the event only repeats a memory, which cannot prove itself")
+	}
 	if !strings.Contains(event.Text(), source.Quote) {
 		return 0, evidenceError(source.EventID, "the quote is not present in the event")
 	}

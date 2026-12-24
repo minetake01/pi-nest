@@ -65,7 +65,11 @@ type Options struct {
 	Approval     approval.Authorizer
 	Sink         Sink
 	SystemPrompt func(*Session) (string, error)
-	Steer        func(session *Session) []model.Message
+	// Supplements are reference texts for the next model call. Nobody said them,
+	// so they are no user message in the event log; whoever offers them records
+	// them.
+	Supplements func(session *Session) []string
+	Steer       func(session *Session) []model.Message
 	// SteerPending reports whether the person said something the final answer
 	// has not seen; the turn then takes another step instead of ending.
 	SteerPending func() bool
@@ -160,6 +164,13 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		ProjectID: session.ProjectID,
 	}
 	for {
+		if a.options.Supplements != nil {
+			for _, text := range a.options.Supplements(session) {
+				session.Messages = append(session.Messages, model.Message{
+					Role: model.RoleUser, Content: []model.Content{model.TextContent(text)},
+				})
+			}
+		}
 		if a.options.Steer != nil {
 			for _, steered := range a.options.Steer(session) {
 				if steered.Role == "" {
