@@ -95,6 +95,19 @@
   padding: 0 10px;
 }
 
+.archive-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+}
+
+.archive-toggle:hover:not(:disabled) {
+  background: var(--hover);
+}
+
 .inbox-empty {
   padding: var(--s3) 10px;
 }
@@ -131,8 +144,40 @@
   background: var(--selected);
 }
 
+/* The name opens the session; the button that acts on it takes the time's place. */
+.session-row {
+  position: relative;
+  padding: 0;
+}
+
+.session-open {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: var(--s3);
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.session-row > .icon-btn {
+  position: absolute;
+  right: 3px;
+}
+
+.session-row:not(:hover, :has(:focus-visible)) > .icon-btn {
+  opacity: 0;
+}
+
+.session-row:is(:hover, :has(:focus-visible)) .time {
+  visibility: hidden;
+}
+
 /* Under a project the title stands below the project's name, past its icon. */
-.session-row.sub {
+.session-row.sub > .session-open {
   padding-left: 36px;
 }
 

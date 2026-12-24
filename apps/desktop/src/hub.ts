@@ -16,6 +16,7 @@ export type SessionSummary = {
   status: "idle" | "active" | "awaiting_approval";
   updated_at: string;
   cwd: string | null;
+  archived: boolean;
 };
 
 export type ProjectSummary = { project_id: string; name: string; aliases: string[] };

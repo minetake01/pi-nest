@@ -373,6 +373,44 @@ func TestASessionHasOneTurnAtATimeAndItMayOutlastTheTimeout(t *testing.T) {
 	}
 }
 
+func TestAnArchivedSessionStaysReadableAndComesBackWhenContinued(t *testing.T) {
+	h := startHub(t)
+	h.session("s", "node-a")
+	if status, body := h.request("node-a", "POST", "/api/events", event("e1", "s", "node-a", "Fix the login")); status != 201 {
+		t.Fatalf("status = %d: %s", status, body)
+	}
+	node, ui := h.node("node-a"), h.connect("ui")
+	archived := func() any {
+		listed := ui.call("sessions.list", map[string]any{})["result"].(map[string]any)["sessions"].([]any)
+		return listed[0].(map[string]any)["archived"]
+	}
+	set := func(id string, value bool) map[string]any {
+		return ui.call("sessions.set_archived", map[string]any{"session_id": id, "archived": value})
+	}
+	for _, value := range []bool{true, true, false, false, true} {
+		if answer := set("s", value); answer["error"] != nil || archived() != value {
+			t.Fatalf("archived = %v after %v, want %v", archived(), answer, value)
+		}
+	}
+	if got := code(set("none", true)); got != float64(domain.RPCSessionNotFound) {
+		t.Fatalf("an unknown session = %v", got)
+	}
+	if _, body := h.request("ui", "GET", "/api/events/search?q=login", nil); !bytes.Contains([]byte(body), []byte("e1")) {
+		t.Fatalf("search = %s", body)
+	}
+	running := ui.start("nodes.instruct", h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`))
+	request := node.method("agent.instruct")
+	if archived() != false {
+		t.Fatal("the continued session is still archived")
+	}
+	set("s", true)
+	node.reply(request, h.signedAnswer("node-a", request, map[string]any{"stop_reason": "end_turn"}))
+	ui.answer(running)
+	if archived() != true {
+		t.Fatal("a session archived during its turn came back when the turn ended")
+	}
+}
+
 func TestALostNodeEndsWhatWasWaitingForIt(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")

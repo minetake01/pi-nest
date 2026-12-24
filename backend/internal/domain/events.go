@@ -56,6 +56,7 @@ type SessionSummary struct {
 	UpdatedAt       string  `json:"updated_at"`
 	Cwd             *string `json:"cwd"`
 	Title           *string `json:"title"`
+	Archived        bool    `json:"archived"`
 }
 
 type Project struct {

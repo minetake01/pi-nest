@@ -659,6 +659,19 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 		}
 		r.sessionsChanged()
 		return map[string]any{"ok": true}, nil
+	case "sessions.set_archived":
+		archived := check.Bool(domain.Field(params, "archived"), "params.archived")
+		if check.Err != nil {
+			return nil, check.Err
+		}
+		if _, err := r.owner(id); err != nil {
+			return nil, err
+		}
+		if err := r.hub.DB.SetSessionArchived(r.life, id, archived); err != nil {
+			return nil, err
+		}
+		r.sessionsChanged()
+		return map[string]any{"ok": true}, nil
 	default:
 		return nil, &domain.Error{RPC: domain.RPCMethodNotFound, Message: "Unknown method: " + message.Method}
 	}

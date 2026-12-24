@@ -7,6 +7,7 @@ import Connect, { type Enrollment } from "./Connect";
 import Context from "./Context";
 import FolderDialog from "./FolderDialog";
 import ProjectDialog from "./ProjectDialog";
+import SessionDialog from "./SessionDialog";
 import Settings, { type SectionId } from "./settings/Settings";
 import Transcript, { usageLine } from "./Transcript";
 import WindowBar from "./WindowBar";
@@ -23,7 +24,7 @@ import {
   TitleBar,
   relativeTime,
 } from "./design/components";
-import { BrandMark, Icon } from "./design/icons";
+import { BrandMark, Disclosure, Icon } from "./design/icons";
 import {
   CODES_PENDING,
   defaultModelRef,
@@ -47,6 +48,7 @@ import {
 type InboxRow =
   | { kind: "section"; label: string; count?: number; warn?: boolean }
   | { kind: "project"; key: string; name: string; count: number; collapsed: boolean }
+  | { kind: "archive"; count: number; collapsed: boolean }
   | { kind: "session"; session: SessionSummary; sub: boolean };
 
 /** Rows keep their element across a re-read, so a press never lands on a replaced one. */
@@ -56,12 +58,15 @@ function rowKey(row: InboxRow): string {
       return `section:${row.label}`;
     case "project":
       return `project:${row.key}`;
+    case "archive":
+      return "archive";
     case "session":
       return `session:${row.session.session_id}`;
   }
 }
 const sectionRow = (row: InboxRow) => (row.kind === "section" ? row : null);
 const projectRow = (row: InboxRow) => (row.kind === "project" ? row : null);
+const archiveRow = (row: InboxRow) => (row.kind === "archive" ? row : null);
 const sessionRow = (row: InboxRow) => (row.kind === "session" ? row : null);
 
 const PAGE = 500;
@@ -112,6 +117,8 @@ export default function App() {
   const [error, setError] = createSignal("");
   const [showSettings, setShowSettings] = createSignal<SectionId | null>(null);
   const [openProject, setOpenProject] = createSignal<string | null>(null);
+  /** The session whose settings are open, which need not be the selected one. */
+  const [managedSession, setManagedSession] = createSignal<string | null>(null);
 
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
@@ -513,6 +520,7 @@ export default function App() {
         setConnected(false);
         closeSettings();
         setOpenProject(null);
+        setManagedSession(null);
         endPicking(null);
         setError("Hub との接続が切れました");
       });
@@ -574,8 +582,11 @@ export default function App() {
     });
   }
 
+  const [archiveOpen, setArchiveOpen] = createSignal(false);
+
   /**
-   * 要対応, 実行中, then 最近: what needs a person first. Only 最近 is folded
+   * 要対応, 実行中, then 最近: what needs a person first. An archived session
+   * stands last, but not while it runs. Only 最近 is folded
    * by project; the action queues stay one press away however many projects
    * there are.
    */
@@ -584,7 +595,8 @@ export default function App() {
     const matching = sessions().filter((item) => !needle || titleOf(item).toLowerCase().includes(needle));
     const waiting = matching.filter((item) => item.status === "awaiting_approval");
     const active = matching.filter((item) => item.status === "active");
-    const recent = matching.filter((item) => item.status === "idle");
+    const recent = matching.filter((item) => item.status === "idle" && !item.archived);
+    const archived = matching.filter((item) => item.status === "idle" && item.archived);
 
     const rows: InboxRow[] = [];
     if (waiting.length > 0) {
@@ -615,6 +627,14 @@ export default function App() {
         if (!collapsed) {
           for (const item of group.sessions) rows.push({ kind: "session", session: item, sub: true });
         }
+      }
+    }
+    if (archived.length > 0) {
+      // A search shows what it finds, wherever that was put away.
+      const collapsed = !archiveOpen() && !needle;
+      rows.push({ kind: "archive", count: archived.length, collapsed });
+      if (!collapsed) {
+        for (const item of archived) rows.push({ kind: "session", session: item, sub: false });
       }
     }
     return rows;
@@ -680,25 +700,51 @@ export default function App() {
                     </div>
                   )}
                 </Match>
+                <Match when={archiveRow(row())}>
+                  {(archive) => (
+                    <button
+                      class="archive-toggle row-btn"
+                      aria-expanded={archive().collapsed ? "false" : "true"}
+                      disabled={query().trim() !== ""}
+                      onClick={() => setArchiveOpen(!archiveOpen())}
+                    >
+                      <Section label="アーカイブ" count={archive().count} />
+                      <Disclosure />
+                    </button>
+                  )}
+                </Match>
                 <Match when={sessionRow(row())}>
                   {(item) => (
-                    <button
-                      class={`session-row row-btn${item().sub ? " sub" : ""}${
+                    <div
+                      class={`session-row${item().sub ? " sub" : ""}${
                         selected() === item().session.session_id ? " selected" : ""
                       }`}
-                      disabled={!connected()}
-                      onClick={() => void openSession(item().session.session_id)}
                     >
-                      <Show when={item().session.status !== "idle"}>
-                        <span class="mark">
-                          <Show when={item().session.status === "awaiting_approval"} fallback={<Spinner />}>
-                            <Dot tone="warn" />
-                          </Show>
-                        </span>
-                      </Show>
-                      <span class="session-title">{titleOf(item().session)}</span>
-                      <span class="time">{relativeTime(item().session.updated_at, now())}</span>
-                    </button>
+                      <button
+                        class="session-open row-btn"
+                        disabled={!connected()}
+                        onClick={() => void openSession(item().session.session_id)}
+                      >
+                        <Show when={item().session.status !== "idle"}>
+                          <span class="mark">
+                            <Show when={item().session.status === "awaiting_approval"} fallback={<Spinner />}>
+                              <Dot tone="warn" />
+                            </Show>
+                          </span>
+                        </Show>
+                        <span class="session-title">{titleOf(item().session)}</span>
+                        <span class="time">{relativeTime(item().session.updated_at, now())}</span>
+                      </button>
+                      <button
+                        class="icon-btn"
+                        aria-label={`${titleOf(item().session)} の設定`}
+                        title="名前の変更・アーカイブなど"
+                        disabled={!connected()}
+                        onClick={() => setManagedSession(item().session.session_id)}
+                      >
+                        <Icon name="more" />
+                      </button>
+                    </div>
                   )}
                 </Match>
               </Switch>
@@ -1022,6 +1068,17 @@ export default function App() {
       <Show when={projects().find((project) => project.project_id === openProject())}>
         {(project) => (
           <ProjectDialog project={project()} nodes={nodes()} hasOtherNodes={hasOtherNodes()} pickFolder={pickFolder} onClose={() => setOpenProject(null)} />
+        )}
+      </Show>
+      <Show when={sessions().find((item) => item.session_id === managedSession())}>
+        {(item) => (
+          <SessionDialog
+            session={item()}
+            title={titleOf(item())}
+            projectName={projectName(item().project_id)}
+            hasOtherNodes={hasOtherNodes()}
+            onClose={() => setManagedSession(null)}
+          />
         )}
       </Show>
       <Show when={picking()}>{(request) => <FolderDialog nodeId={request().nodeId} onClose={endPicking} />}</Show>

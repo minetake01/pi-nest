@@ -108,6 +108,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL
 );
 
+-- An archived session is only put away in the GUI: it can still be read,
+-- searched and continued.
+CREATE TABLE IF NOT EXISTS archived_sessions (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+  archived_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory_runs (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL UNIQUE,
@@ -409,7 +416,8 @@ func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
 	    COALESCE((
 	      SELECT e.ts FROM canonical_events e
 	      WHERE e.session_id = s.session_id ORDER BY e.seq DESC LIMIT 1
-	    ), s.created_at)
+	    ), s.created_at),
+	    s.session_id IN (SELECT session_id FROM archived_sessions)
 	  FROM sessions s`)
 	if err != nil {
 		return nil, err
@@ -418,7 +426,7 @@ func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
 	sessions := []domain.SessionSummary{}
 	for rows.Next() {
 		session := domain.SessionSummary{Status: "idle"}
-		if err := rows.Scan(&session.SessionID, &session.ProjectID, &session.NodeID, &session.Cwd, &session.Title, &session.UpdatedAt); err != nil {
+		if err := rows.Scan(&session.SessionID, &session.ProjectID, &session.NodeID, &session.Cwd, &session.Title, &session.UpdatedAt, &session.Archived); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
@@ -463,6 +471,16 @@ func changed(result sql.Result, err error, missing error) error {
 func (d *DB) SetSessionTitle(ctx context.Context, id, title string) error {
 	result, err := d.sql.ExecContext(ctx, "UPDATE sessions SET title = ? WHERE session_id = ?", title, id)
 	return changed(result, err, domain.SessionNotFound(id))
+}
+
+// SetSessionArchived does nothing to a session that already is as asked.
+func (d *DB) SetSessionArchived(ctx context.Context, id string, archived bool) error {
+	if !archived {
+		_, err := d.sql.ExecContext(ctx, "DELETE FROM archived_sessions WHERE session_id = ?", id)
+		return err
+	}
+	_, err := d.sql.ExecContext(ctx, "INSERT OR IGNORE INTO archived_sessions (session_id, archived_at) VALUES (?, ?)", id, domain.Now())
+	return err
 }
 
 func (d *DB) AppendMemoryRun(ctx context.Context, run domain.MemoryRun) error {

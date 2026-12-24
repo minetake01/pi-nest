@@ -229,7 +229,7 @@ func (s *session) call(ctx context.Context, method string, params any) (json.Raw
 // when the Hub answers it.
 func instructionOf(method string) string {
 	switch method {
-	case "nodes.list", "sessions.list", "sessions.subscribe", "sessions.unsubscribe", "sessions.set_title":
+	case "nodes.list", "sessions.list", "sessions.subscribe", "sessions.unsubscribe", "sessions.set_title", "sessions.set_archived":
 		return ""
 	case "permissions.respond":
 		return "agent.permission_respond"

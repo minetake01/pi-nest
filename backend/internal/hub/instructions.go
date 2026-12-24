@@ -111,11 +111,15 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 		if err := r.hub.turns.begin(about.SessionID, c.id); err != nil {
 			return nil, err
 		}
-		r.sessionsChanged()
 		defer func() {
 			r.hub.turns.end(about.SessionID)
 			r.sessionsChanged()
 		}()
+		// Whoever continues a session wants it back among the others.
+		if err := r.hub.DB.SetSessionArchived(r.life, about.SessionID, false); err != nil {
+			return nil, err
+		}
+		r.sessionsChanged()
 	}
 	_, signed, err := send()
 	return signed, err

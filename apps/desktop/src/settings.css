@@ -63,7 +63,8 @@
 }
 
 .project-alias {
-  line-height: var(--row);
+  padding: 7px 0;
+  line-height: 22px;
   overflow-wrap: anywhere;
 }
 
