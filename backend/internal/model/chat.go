@@ -58,6 +58,8 @@ type Content struct {
 	Image     *Image      `json:"image,omitempty"`
 	Thinking  string      `json:"thinking,omitempty"`
 	Signature string      `json:"signature,omitempty"`
+	// Reasoning says how an OpenAI-compatible endpoint sent the thinking.
+	Reasoning *ReasoningSource `json:"reasoning,omitempty"`
 	// Redacted is thinking that only the provider can read.
 	Redacted         string      `json:"redacted,omitempty"`
 	ThoughtSignature []byte      `json:"thought_signature,omitempty"`
@@ -68,6 +70,15 @@ type Content struct {
 type Message struct {
 	Role    Role      `json:"role"`
 	Content []Content `json:"content"`
+}
+
+// ReasoningSource is where thinking came from and the message field it came in.
+// The Chat Completions shape has no standard field for it, so only the endpoint
+// that sent one is known to take it back.
+type ReasoningSource struct {
+	Backend  Backend `json:"backend"`
+	Provider string  `json:"provider"`
+	Field    string  `json:"field"`
 }
 
 type ToolDefinition struct {

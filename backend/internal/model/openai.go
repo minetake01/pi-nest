@@ -105,7 +105,7 @@ func openAIParams(request Request) (openai.ChatCompletionNewParams, error) {
 				return openai.ChatCompletionNewParams{}, err
 			}
 		}
-		converted, err := openAIMessage(message)
+		converted, err := openAIMessage(message, request.Model)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, err
 		}
@@ -162,7 +162,7 @@ func openAIParams(request Request) (openai.ChatCompletionNewParams, error) {
 	return params, nil
 }
 
-func openAIMessage(message Message) ([]openai.ChatCompletionMessageParamUnion, error) {
+func openAIMessage(message Message, target Reference) ([]openai.ChatCompletionMessageParamUnion, error) {
 	switch message.Role {
 	case RoleSystem:
 		text := joinText(message.Content)
@@ -173,7 +173,7 @@ func openAIMessage(message Message) ([]openai.ChatCompletionMessageParamUnion, e
 	case RoleUser:
 		return openAIUserMessage(message.Content)
 	case RoleAssistant:
-		return openAIAssistantMessage(message.Content)
+		return openAIAssistantMessage(message.Content, target), nil
 	case RoleTool:
 		result := make([]openai.ChatCompletionMessageParamUnion, 0)
 		for _, content := range message.Content {
@@ -227,10 +227,14 @@ func openAIUserMessage(content []Content) ([]openai.ChatCompletionMessageParamUn
 	return []openai.ChatCompletionMessageParamUnion{openai.UserMessage(parts)}, nil
 }
 
-func openAIAssistantMessage(content []Content) ([]openai.ChatCompletionMessageParamUnion, error) {
+func openAIAssistantMessage(content []Content, target Reference) []openai.ChatCompletionMessageParamUnion {
 	text := joinText(content)
 	toolCalls := make([]openai.ChatCompletionMessageToolCallUnionParam, 0)
+	reasoning := map[string]any{}
 	for _, part := range content {
+		if source := part.Reasoning; source != nil && source.Backend == target.Backend && source.Provider == target.Provider {
+			reasoning[source.Field] = part.Thinking
+		}
 		if part.Type != ContentToolCall || part.ToolCall == nil {
 			continue
 		}
@@ -248,18 +252,18 @@ func openAIAssistantMessage(content []Content) ([]openai.ChatCompletionMessagePa
 			},
 		})
 	}
-	if len(toolCalls) == 0 {
-		if text == "" {
-			return nil, nil
-		}
-		return []openai.ChatCompletionMessageParamUnion{openai.AssistantMessage(text)}, nil
+	if len(toolCalls) == 0 && text == "" {
+		return nil
 	}
 	assistant := &openai.ChatCompletionAssistantMessageParam{}
 	if text != "" {
 		assistant.Content.OfString = openai.String(text)
 	}
 	assistant.ToolCalls = toolCalls
-	return []openai.ChatCompletionMessageParamUnion{{OfAssistant: assistant}}, nil
+	if len(reasoning) > 0 {
+		assistant.SetExtraFields(reasoning)
+	}
+	return []openai.ChatCompletionMessageParamUnion{{OfAssistant: assistant}}
 }
 
 func functionDefinition(tool ToolDefinition) (shared.FunctionDefinitionParam, error) {
@@ -313,6 +317,7 @@ func collectOpenAIStream(
 	order := make([]int, 0)
 	var text strings.Builder
 	var thinking strings.Builder
+	thinkingField := ""
 	usage := Usage{}
 	finishReason := ""
 
@@ -323,7 +328,8 @@ func collectOpenAIStream(
 			value := usage
 			events <- StreamEvent{Type: EventUsage, Usage: &value}
 		}
-		if reasoning := reasoningDelta(chunk); reasoning != "" {
+		if field, reasoning := reasoningDelta(chunk); reasoning != "" {
+			thinkingField = field
 			thinking.WriteString(reasoning)
 			events <- StreamEvent{Type: EventThinkingDelta, Text: reasoning}
 		}
@@ -378,7 +384,13 @@ func collectOpenAIStream(
 
 	message := Message{Role: RoleAssistant}
 	if thinking.Len() > 0 {
-		message.Content = append(message.Content, Content{Type: ContentThinking, Thinking: thinking.String()})
+		part := Content{Type: ContentThinking, Thinking: thinking.String()}
+		// Not for the sidecar: it also stands for providers that accept earlier
+		// thinking only with a signature, which this format does not carry.
+		if reference.Backend == BackendDirect {
+			part.Reasoning = &ReasoningSource{Backend: reference.Backend, Provider: reference.Provider, Field: thinkingField}
+		}
+		message.Content = append(message.Content, part)
 	}
 	if text.Len() > 0 {
 		message.Content = append(message.Content, Content{Type: ContentText, Text: text.String()})
@@ -445,7 +457,7 @@ func stopReasonFromOpenAI(reason string) StopReason {
 	}
 }
 
-func reasoningDelta(chunk openai.ChatCompletionChunk) string {
+func reasoningDelta(chunk openai.ChatCompletionChunk) (field, text string) {
 	var raw struct {
 		Choices []struct {
 			Delta struct {
@@ -455,18 +467,17 @@ func reasoningDelta(chunk openai.ChatCompletionChunk) string {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal([]byte(chunk.RawJSON()), &raw); err != nil {
-		return ""
+		return "", ""
 	}
 	for _, choice := range raw.Choices {
 		if choice.Delta.ReasoningContent != "" {
-			return choice.Delta.ReasoningContent
+			return "reasoning_content", choice.Delta.ReasoningContent
 		}
 		if len(choice.Delta.Reasoning) > 0 {
-			var text string
 			if json.Unmarshal(choice.Delta.Reasoning, &text) == nil && text != "" {
-				return text
+				return "reasoning", text
 			}
 		}
 	}
-	return ""
+	return "", ""
 }

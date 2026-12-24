@@ -11,6 +11,71 @@ import (
 	"testing"
 )
 
+func TestThinkingGoesBackOnlyToTheEndpointThatSentIt(t *testing.T) {
+	for _, field := range []string{"reasoning_content", "reasoning"} {
+		var sent struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sent.Messages = nil
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Error(err)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, delta := range []string{
+				fmt.Sprintf(`{"role":"assistant","%s":"first "}`, field),
+				fmt.Sprintf(`{"%s":"second"}`, field),
+				`{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"read","arguments":"{}"}}]}`,
+			} {
+				fmt.Fprintf(w, "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s}]}\n\n", delta)
+			}
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer server.Close()
+		client, err := NewOpenAICompatible(OpenAICompatibleConfig{BaseURL: server.URL, APIKey: "k", HTTPClient: server.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// call asks origin for an answer and gives it to target as history.
+		call := func(origin, target Reference) map[string]any {
+			t.Helper()
+			question := Message{Role: RoleUser, Content: []Content{TextContent("go")}}
+			answer, err := Complete(context.Background(), client, Request{Model: origin, Messages: []Message{question}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A session keeps its messages as JSON between calls.
+			stored, err := json.Marshal(answer.Message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored Message
+			if err := json.Unmarshal(stored, &restored); err != nil {
+				t.Fatal(err)
+			}
+			history := []Message{question, restored, {Role: RoleTool, Content: []Content{ToolResultContent(ToolResult{ToolCallID: "call-1", Text: "text"})}}}
+			if _, err := Complete(context.Background(), client, Request{Model: target, Messages: history}); err != nil {
+				t.Fatal(err)
+			}
+			return sent.Messages[1]
+		}
+		deepseek := Reference{Backend: BackendDirect, Provider: ProviderOpenCodeGo, Model: "deepseek"}
+		kimi := Reference{Backend: BackendDirect, Provider: ProviderOpenCodeGo, Model: "kimi"}
+		other := Reference{Backend: BackendDirect, Provider: ProviderOpenAI, Model: "gpt"}
+		sidecar := Reference{Backend: BackendSidecar, Provider: "anthropic", Model: "claude"}
+		for _, target := range []Reference{deepseek, kimi} {
+			if message := call(deepseek, target); message[field] != "first second" || message["tool_calls"] == nil {
+				t.Errorf("%s: history sent to %s = %v", field, target, message)
+			}
+		}
+		for _, pair := range [][2]Reference{{deepseek, other}, {sidecar, sidecar}} {
+			if message := call(pair[0], pair[1]); message[field] != nil || message["tool_calls"] == nil {
+				t.Errorf("%s: history of %s sent to %s = %v", field, pair[0], pair[1], message)
+			}
+		}
+	}
+}
+
 func TestOpenAICompatibleSerializesRequestAndStreamsResponse(t *testing.T) {
 	serverErrors := make(chan error, 32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
