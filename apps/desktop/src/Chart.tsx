@@ -40,8 +40,11 @@ function polyline(points: Point[]): string {
 export default function Chart(props: {
   /** What the chart measures. */
   title: string;
-  /** Starts the values under the title as one right-aligned line. */
-  valuesBelow?: boolean;
+  /**
+   * The values to show, one string per line, for the hovered part or for the
+   * whole chart when there is none. Without it each series is named in turn.
+   */
+  readout?: (index: number | null) => string[];
   series: Series[];
   /** How tall the drawing is, without its caption and legend. */
   height?: number;
@@ -119,27 +122,31 @@ export default function Chart(props: {
     });
     return found;
   };
-  const reading = () => {
+  const lines = () => {
     const index = hovered();
+    const at = index === null || list()[0].values[index] === null ? null : index;
+    if (props.readout) return props.readout(at);
     const parts = list().map((series) => {
-      const shown = index === null ? undefined : series.values[index];
+      const shown = at === null ? undefined : series.values[at];
       const label = props.format(shown ?? peak(series), series);
       if (list().length > 1) return `${series.name} ${label}`;
       return shown == null ? `最大 ${label}` : label;
     });
-    return parts.join(" / ");
+    return [parts.join(" / ")];
   };
   return (
-    <figure class={`chart${props.valuesBelow ? " below" : ""}`}>
+    <figure class="chart">
       <figcaption>
         <span>{props.title}</span>
-        <span class="reading">{reading()}</span>
+        <span class="reading">
+          <For each={lines()}>{(line) => <span class="line">{line}</span>}</For>
+        </span>
       </figcaption>
       <svg
         width={WIDTH}
         height={size()}
         role="img"
-        aria-label={`${props.title}、${reading()}`}
+        aria-label={`${props.title}、${lines().join("、")}`}
         onPointerMove={(e) => setHovered(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left))}
         onPointerLeave={() => setHovered(null)}
       >

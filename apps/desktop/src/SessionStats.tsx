@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import Chart, { duration } from "./Chart";
+import Chart, { duration, type Series } from "./Chart";
 import {
   currentQuota,
   firstTokenOf,
@@ -234,6 +234,27 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
   const share = () => (summary().tokens.input > 0 ? Math.round((summary().tokens.cached / summary().tokens.input) * 100) : 0);
   const speeds = () => each(speedOf);
   const waits = () => each(firstTokenOf);
+  const tokenSeries = createMemo<Series[]>(() => [
+    { name: "キャッシュ", tone: "soft", shape: "area", values: mean((call) => call.cached) },
+    { name: "キャッシュ以外", tone: "main", shape: "area", values: mean((call) => call.input - call.cached) },
+    { name: "出力", tone: "third", shape: "line", own: true, values: mean((call) => call.output) },
+  ]);
+  /** Input as a whole beside its cached part, then what the model wrote. */
+  const tokenReading = (at: number | null): string[] => {
+    const [cached, uncached, output] = tokenSeries();
+    const added = (index: number) => (cached.values[index] ?? 0) + (uncached.values[index] ?? 0);
+    let input = 0;
+    if (at === null) {
+      cached.values.forEach((value, index) => {
+        if (value !== null) input = Math.max(input, added(index));
+      });
+    } else {
+      input = added(at);
+    }
+    const cache = at === null ? Math.max(...cached.values.map((value) => value ?? 0)) : (cached.values[at] ?? 0);
+    const writing = at === null ? Math.max(...output.values.map((value) => value ?? 0)) : (output.values[at] ?? 0);
+    return [`入力 ${compact(input)} / キャッシュ ${compact(cache)}`, `出力 ${compact(writing)}`];
+  };
   return (
     <div class="under">
       <Stat
@@ -293,13 +314,9 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
         <Show when={summary().calls.length > 0} fallback={<Note>計測した呼び出しがまだありません</Note>}>
           <Chart
             title="トークン数"
-            valuesBelow
             height={64}
-            series={[
-              { name: "キャッシュ", tone: "soft", shape: "area", values: mean((call) => call.cached) },
-              { name: "キャッシュ以外", tone: "main", shape: "area", values: mean((call) => call.input - call.cached) },
-              { name: "出力", tone: "third", shape: "line", own: true, values: mean((call) => call.output) },
-            ]}
+            series={tokenSeries()}
+            readout={tokenReading}
             runTime={summary().runTime}
             changes={summary().changes}
             format={compact}

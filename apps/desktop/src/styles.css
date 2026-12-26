@@ -1103,18 +1103,14 @@
 
 .chart > figcaption > .reading {
   margin-left: auto;
-  white-space: nowrap;
-}
-
-/* Values that cannot share the title's line start the next one, whole. */
-.chart.below > figcaption {
+  display: flex;
   flex-direction: column;
-  gap: 0;
+  align-items: flex-end;
+  text-align: right;
 }
 
-.chart.below > figcaption > .reading {
-  margin-left: 0;
-  text-align: right;
+.chart > figcaption > .reading > .line {
+  white-space: nowrap;
 }
 
 .chart > svg {
