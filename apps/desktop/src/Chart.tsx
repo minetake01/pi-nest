@@ -38,7 +38,8 @@ function polyline(points: Point[]): string {
  * the next part that has one.
  */
 export default function Chart(props: {
-  title: string;
+  /** What the chart measures; left out where its values name themselves. */
+  title?: string;
   series: Series[];
   /** How tall the drawing is, without its caption and legend. */
   height?: number;
@@ -124,21 +125,21 @@ export default function Chart(props: {
       if (list().length > 1) return `${series.name} ${label}`;
       return shown == null ? `最大 ${label}` : label;
     });
-    return index === null || list()[0].values[index] == null
-      ? parts.join(" / ")
-      : `${duration(((index + 0.5) / count()) * props.runTime)} · ${parts.join(" / ")}`;
+    return parts.join(" / ");
   };
   return (
     <figure class="chart">
       <figcaption>
-        <span>{props.title}</span>
+        <Show when={props.title}>
+          <span>{props.title}</span>
+        </Show>
         <span class="reading">{reading()}</span>
       </figcaption>
       <svg
         width={WIDTH}
         height={size()}
         role="img"
-        aria-label={`${props.title}、${reading()}`}
+        aria-label={[props.title, reading()].filter(Boolean).join("、")}
         onPointerMove={(e) => setHovered(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left))}
         onPointerLeave={() => setHovered(null)}
       >

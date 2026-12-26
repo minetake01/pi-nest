@@ -1096,8 +1096,14 @@
 .chart > figcaption {
   display: flex;
   justify-content: space-between;
+  gap: var(--s2);
   margin-bottom: var(--s1);
   color: var(--text-muted);
+}
+
+.chart > figcaption > .reading {
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 .chart > svg {
@@ -1147,8 +1153,7 @@
 }
 
 .legend,
-.changes,
-.axis {
+.changes {
   display: flex;
   gap: var(--s4);
   color: var(--text-faint);
@@ -1175,11 +1180,6 @@
   height: 2px;
   margin-block: 3px;
   border-radius: 1px;
-}
-
-.axis {
-  justify-content: space-between;
-  margin-top: calc(-1 * var(--s2));
 }
 
 .changes {

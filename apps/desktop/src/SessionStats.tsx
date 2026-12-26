@@ -52,23 +52,18 @@ function Stat(props: { id: string; icon: IconName; label: string; title: string;
   );
 }
 
-function Axis(props: { summary: Summary }) {
+/** Marks where the model changed, over the charts of the session. */
+function ModelChanges(props: { summary: Summary }) {
   return (
-    <>
-      <div class="axis">
-        <span>0</span>
-        <span>実行時間 {duration(props.summary.runTime)}</span>
+    <Show when={props.summary.changes.length > 0}>
+      <div class="changes">
+        <i />
+        <span>
+          モデルを変更:{" "}
+          {[props.summary.calls[0].model, ...props.summary.changes.map((change) => change.model)].map(modelName).join(" → ")}
+        </span>
       </div>
-      <Show when={props.summary.changes.length > 0}>
-        <div class="changes">
-          <i />
-          <span>
-            モデルを変更:{" "}
-            {[props.summary.calls[0].model, ...props.summary.changes.map((change) => change.model)].map(modelName).join(" → ")}
-          </span>
-        </div>
-      </Show>
-    </>
+    </Show>
   );
 }
 
@@ -216,7 +211,7 @@ function CostStat(props: { summary: Summary }) {
           changes={props.summary.changes}
           format={(value) => dollars(value)}
         />
-        <Axis summary={props.summary} />
+        <ModelChanges summary={props.summary} />
       </Show>
       <Show when={cost().unpriced > 0}>
         <Note>価格が分からない呼び出しが {cost().unpriced} 回あり、合計に含まれていません</Note>
@@ -278,7 +273,7 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
               format={(value) => duration(value)}
             />
           </Show>
-          <Axis summary={summary()} />
+          <ModelChanges summary={summary()} />
         </Show>
       </Stat>
       <Stat
@@ -297,7 +292,6 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
         />
         <Show when={summary().calls.length > 0} fallback={<Note>計測した呼び出しがまだありません</Note>}>
           <Chart
-            title="入力と出力（1 回あたり）"
             height={64}
             series={[
               { name: "キャッシュ", tone: "soft", shape: "area", values: mean((call) => call.cached) },
@@ -308,7 +302,7 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
             changes={summary().changes}
             format={compact}
           />
-          <Axis summary={summary()} />
+          <ModelChanges summary={summary()} />
         </Show>
       </Stat>
       <Show when={props.model}>
