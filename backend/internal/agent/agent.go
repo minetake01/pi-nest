@@ -251,67 +251,89 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			}
 			continue
 		}
-		for _, call := range calls {
-			if call.ID == "" {
-				call.ID = fmt.Sprintf("call-%d-%d", session.Turn, len(session.Messages))
+		for index := range calls {
+			if calls[index].ID == "" {
+				calls[index].ID = fmt.Sprintf("call-%d-%d", session.Turn, len(session.Messages))
 			}
 			if err := a.record(ctx, session, Event{
 				Kind:       EventToolCall,
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				ToolInput:  call.Arguments,
+				ToolCallID: calls[index].ID,
+				ToolName:   calls[index].Name,
+				ToolInput:  calls[index].Arguments,
 			}); err != nil {
 				return "", err
 			}
-			result := tools.Result{}
-			allowed := ctx.Err() == nil
-			if tool, ok := a.options.Tools.Get(call.Name); ok && allowed {
+		}
+		// The permissions are settled one by one, in the order the model wrote
+		// them, before anything runs: a call that may run beside its siblings
+		// still needs its own answer first.
+		allowed := make([]bool, len(calls))
+		results := make([]tools.Result, len(calls))
+		for index, call := range calls {
+			allowed[index] = ctx.Err() == nil
+			if tool, ok := a.options.Tools.Get(call.Name); ok && allowed[index] {
 				if candidate, ok := tool.(tools.ApprovalCandidate); ok {
-					request, needsApproval := candidate.ApprovalRequest(call)
+					permission, needsApproval := candidate.ApprovalRequest(call)
 					if needsApproval {
-						request.RequestID = call.ID
-						request.SessionID = session.SessionID
-						authorization, approvalErr := a.authorize(ctx, request)
-						if approvalErr != nil {
-							result = tools.Result{Text: approvalErr.Error(), IsError: true}
-							allowed = false
-						} else {
-							if err := a.recordPermission(ctx, session, request, authorization); err != nil {
-								return "", err
-							}
-							if authorization.Decision != approval.DecisionAllowOnce {
-								result = tools.Result{Text: "Rejected by approval gate", IsError: true}
-								allowed = false
-							}
+						permission.RequestID = call.ID
+						permission.SessionID = session.SessionID
+						authorization, authorizeErr := a.authorize(ctx, permission)
+						if authorizeErr != nil {
+							results[index] = tools.Result{Text: authorizeErr.Error(), IsError: true}
+							allowed[index] = false
+							continue
+						}
+						if err := a.recordPermission(ctx, session, permission, authorization); err != nil {
+							return "", err
+						}
+						if authorization.Decision != approval.DecisionAllowOnce {
+							results[index] = tools.Result{Text: "Rejected by approval gate", IsError: true}
+							allowed[index] = false
 						}
 					}
 				}
 			}
-			if allowed {
-				var executeErr error
-				result, executeErr = a.options.Tools.Execute(ctx, call, environment)
-				if executeErr != nil {
-					result = tools.Result{Text: executeErr.Error(), IsError: true}
+		}
+		if err := a.runCalls(ctx, session, calls, results, allowed, environment); err != nil {
+			return "", err
+		}
+	}
+}
+
+// runCalls executes the calls and answers every one of them. The calls that
+// promised they can run beside their siblings and are allowed run side by
+// side; the rest runs alone. The results are answered in the order the model
+// wrote the calls, whatever finished first.
+func (a *Agent) runCalls(ctx context.Context, session *Session, calls []model.ToolCall, results []tools.Result, allowed []bool, environment *tools.Environment) error {
+	for _, run := range planRuns(calls, allowed, a.options.Tools) {
+		if ctx.Err() == nil && allowed[run[0]] {
+			if len(run) == 1 {
+				results[run[0]] = a.executeCall(ctx, calls[run[0]], environment)
+			} else {
+				for index, result := range a.executeRun(ctx, calls[run[0]:run[len(run)-1]+1], environment) {
+					results[run[index]] = result
 				}
 			}
+		}
+		for _, index := range run {
 			session.Reads = environment.ReadState.Records()
 			status := "completed"
 			if ctx.Err() != nil {
-				// Providers refuse a history whose tool calls have no result, so
-				// a stopped turn still answers every call it made.
+				// Providers refuse a history whose tool calls have no result,
+				// so a stopped turn still answers every call it made.
 				status = "cancelled"
-				if result.Text == "" {
-					result = tools.Result{Text: "Cancelled by the user", IsError: true}
+				if results[index].Text == "" {
+					results[index] = tools.Result{Text: "Cancelled by the user", IsError: true}
 				}
-			} else if result.IsError {
+			} else if results[index].IsError {
 				status = "failed"
 			}
-
-			if err := a.answerToolCall(ctx, session, call, result, status); err != nil {
-				return "", err
+			if err := a.answerToolCall(ctx, session, calls[index], results[index], status); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
 }
 
 // answerToolCall appends a call's result to the session and records it. The

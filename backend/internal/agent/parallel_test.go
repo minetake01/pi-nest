@@ -1,0 +1,159 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/tools"
+)
+
+// blockingTool signals each start and waits for its release before it
+// answers. A tool that does not promise concurrency runs alone, so it only
+// has to signal and answer.
+type blockingTool struct {
+	name    string
+	promise bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (t *blockingTool) Name() string { return t.name }
+
+func (t *blockingTool) Definition() model.ToolDefinition {
+	return model.ToolDefinition{Name: t.name, Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+
+func (t *blockingTool) ConcurrencySafe(json.RawMessage) bool { return t.promise }
+
+func (t *blockingTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.Environment) (tools.Result, error) {
+	t.started <- struct{}{}
+	<-t.release
+	return tools.Result{Text: "ok"}, nil
+}
+
+// delayedTool answers after the milliseconds its arguments name.
+type delayedTool struct{}
+
+func (delayedTool) Name() string { return "delayed" }
+
+func (delayedTool) Definition() model.ToolDefinition {
+	return model.ToolDefinition{Name: "delayed", Parameters: json.RawMessage(`{"type":"object","properties":{"ms":{"type":"number"}}}`)}
+}
+
+func (delayedTool) ConcurrencySafe(json.RawMessage) bool { return true }
+
+func (delayedTool) Execute(_ context.Context, raw json.RawMessage, _ *tools.Environment) (tools.Result, error) {
+	var args struct {
+		Ms int `json:"ms"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return tools.Result{Text: err.Error(), IsError: true}, nil
+	}
+	time.Sleep(time.Duration(args.Ms) * time.Millisecond)
+	return tools.Result{Text: fmt.Sprintf("ms=%d", args.Ms)}, nil
+}
+
+func callsResponse(calls ...model.ToolCall) callOutcome {
+	content := make([]model.Content, 0, len(calls))
+	for _, call := range calls {
+		content = append(content, model.ToolCallContent(call))
+	}
+	return callOutcome{response: &model.Response{
+		Model:      model.Reference{Backend: model.BackendDirect, Provider: "test", Model: "m"},
+		Message:    model.Message{Role: model.RoleAssistant, Content: content},
+		StopReason: model.StopToolUse,
+	}}
+}
+
+func waitSignal(t *testing.T, signal chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(2 * time.Second):
+		t.Fatal(message)
+	}
+}
+
+func TestPromisedCallsRunSideBySide(t *testing.T) {
+	block := &blockingTool{name: "block", promise: true, started: make(chan struct{}, 4), release: make(chan struct{})}
+	client := &scriptedCalls{outcomes: []callOutcome{
+		callsResponse(
+			model.ToolCall{ID: "call-1", Name: "block", Arguments: []byte(`{}`)},
+			model.ToolCall{ID: "call-2", Name: "block", Arguments: []byte(`{}`)},
+		),
+		says("done", model.StopEndTurn),
+	}}
+	agent, sessions, _ := newTestAgentWith(t, client, &recordingSink{}, tools.NewRegistry(block), nil)
+	session := newTestSession(t, sessions)
+	done := make(chan error, 1)
+	go func() {
+		_, err := agent.RunTurn(context.Background(), session, userTurn("hi"))
+		done <- err
+	}()
+	waitSignal(t, block.started, "the first promised call did not start")
+	waitSignal(t, block.started, "the second promised call did not start beside the first")
+	close(block.release)
+	if err := <-done; err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+}
+
+func TestResultsAreAnsweredInTheModelOrder(t *testing.T) {
+	client := &scriptedCalls{outcomes: []callOutcome{
+		callsResponse(
+			model.ToolCall{ID: "call-1", Name: "delayed", Arguments: []byte(`{"ms":150}`)},
+			model.ToolCall{ID: "call-2", Name: "delayed", Arguments: []byte(`{"ms":10}`)},
+		),
+		says("done", model.StopEndTurn),
+	}}
+	sink := &recordingSink{}
+	agent, sessions, _ := newTestAgentWith(t, client, sink, tools.NewRegistry(delayedTool{}), nil)
+	session := newTestSession(t, sessions)
+	if _, err := agent.RunTurn(context.Background(), session, userTurn("hi")); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	order := make([]string, 0)
+	for _, event := range sinkEvents(sink) {
+		if event.Kind == EventToolResult {
+			order = append(order, event.ToolCallID)
+		}
+	}
+	if len(order) != 2 || order[0] != "call-1" || order[1] != "call-2" {
+		t.Fatalf("the results were answered in the order %v, want the model's order", order)
+	}
+}
+
+func TestUnpromisedCallRunsAlone(t *testing.T) {
+	block := &blockingTool{name: "block", promise: true, started: make(chan struct{}, 4), release: make(chan struct{})}
+	slow := &blockingTool{name: "slow", promise: false, started: make(chan struct{}, 4), release: make(chan struct{})}
+	client := &scriptedCalls{outcomes: []callOutcome{
+		callsResponse(
+			model.ToolCall{ID: "call-1", Name: "block", Arguments: []byte(`{}`)},
+			model.ToolCall{ID: "call-2", Name: "slow", Arguments: []byte(`{}`)},
+		),
+		says("done", model.StopEndTurn),
+	}}
+	agent, sessions, _ := newTestAgentWith(t, client, &recordingSink{}, tools.NewRegistry(block, slow), nil)
+	session := newTestSession(t, sessions)
+	done := make(chan error, 1)
+	go func() {
+		_, err := agent.RunTurn(context.Background(), session, userTurn("hi"))
+		done <- err
+	}()
+	waitSignal(t, block.started, "the promised call did not start")
+	select {
+	case <-slow.started:
+		t.Fatal("the unpromised call started beside the promised one")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(block.release)
+	waitSignal(t, slow.started, "the unpromised call did not run after the promised one")
+	close(slow.release)
+	if err := <-done; err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+}

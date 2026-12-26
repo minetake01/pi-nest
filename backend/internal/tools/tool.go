@@ -36,6 +36,15 @@ type ApprovalCandidate interface {
 	ApprovalRequest(call model.ToolCall) (approval.Request, bool)
 }
 
+// ConcurrencySafe is the promise that one call of a tool may run beside its
+// siblings. The promise is drawn from the call's own arguments alone: a call
+// whose safety depends on another call cannot make it.
+type ConcurrencySafe interface {
+	// ConcurrencySafe says whether this call may run beside its siblings. It
+	// answers from the arguments alone and says false when unsure.
+	ConcurrencySafe(args json.RawMessage) bool
+}
+
 type Registry struct {
 	mu    sync.RWMutex
 	tools map[string]Tool
@@ -101,6 +110,23 @@ func (r *Registry) Names() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return append([]string(nil), r.order...)
+}
+
+// ConcurrencySafe reports whether the tool promised that this call may run
+// beside its siblings. A tool that makes no promise, and a tool the registry
+// does not know, runs alone.
+func (r *Registry) ConcurrencySafe(name string, args json.RawMessage) bool {
+	r.mu.RLock()
+	tool, ok := r.tools[name]
+	r.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	promise, ok := tool.(ConcurrencySafe)
+	if !ok {
+		return false
+	}
+	return promise.ConcurrencySafe(args)
 }
 
 func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Environment) (Result, error) {

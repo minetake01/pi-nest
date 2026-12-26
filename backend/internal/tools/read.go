@@ -21,6 +21,10 @@ type ReadTool struct{}
 
 func (ReadTool) Name() string { return "read" }
 
+// ConcurrencySafe is the tool's promise that reads may run side by side: a
+// read changes nothing, not even the read record, which the store guards.
+func (ReadTool) ConcurrencySafe(json.RawMessage) bool { return true }
+
 func (ReadTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "read",
