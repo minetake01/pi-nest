@@ -16,7 +16,7 @@ func (JobsTool) Name() string { return "jobs" }
 
 func (JobsTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
-		Name: "jobs",
+		Name:        "jobs",
 		Description: "Look in on the background jobs: shell commands that outlived their calls and are still running or have finished. list says what exists, output reads the end of one job's output, and stop ends a job and everything it left running.",
 		Parameters: json.RawMessage(`{
   "type": "object",

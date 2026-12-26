@@ -181,7 +181,7 @@ func (a *Agent) repairOpenCalls(ctx context.Context, session *Session) error {
 	}
 	for _, call := range open {
 		if err := a.answerToolCall(ctx, session, call, tools.Result{
-			Text: "The node was stopped before this call's result was recorded, so its outcome is unknown. Retry it only if it is read-only or idempotent; if it may have had side effects, check the state first.",
+			Text:    "The node was stopped before this call's result was recorded, so its outcome is unknown. Retry it only if it is read-only or idempotent; if it may have had side effects, check the state first.",
 			IsError: true,
 		}, "unknown"); err != nil {
 			return err

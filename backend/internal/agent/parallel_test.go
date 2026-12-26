@@ -83,7 +83,7 @@ func (verboseTool) Definition() model.ToolDefinition {
 }
 
 func (verboseTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.Environment) (tools.Result, error) {
-	return tools.Result{Text: strings.Repeat("word ", 40 * 1024)}, nil
+	return tools.Result{Text: strings.Repeat("word ", 40*1024)}, nil
 }
 
 func waitSignal(t *testing.T, signal chan struct{}, message string) {

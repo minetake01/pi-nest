@@ -146,7 +146,7 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
 				return Result{
-					Text: fmt.Sprintf("Command timed out after %g seconds. It is still running as background job %s. The jobs tool can read its output or stop it.", timeout.Seconds(), jobID),
+					Text:    fmt.Sprintf("Command timed out after %g seconds. It is still running as background job %s. The jobs tool can read its output or stop it.", timeout.Seconds(), jobID),
 					Outcome: &Outcome{Kind: OutcomeTimedOut},
 				}, nil
 			}

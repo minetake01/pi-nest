@@ -13,7 +13,8 @@ var (
 	SessionStatuses = []string{"idle", "active", "awaiting_approval"}
 	EventKinds      = []string{
 		"user_message", "thought", "assistant_message", "tool_call", "tool_result",
-		"permission", "session_monitor_note", "turn_usage", "compaction", "session_meta",
+		"permission", "permission_requested", "retry", "session_monitor_note",
+		"turn_usage", "compaction", "session_meta",
 	}
 	toolKinds = []string{"read", "edit", "execute", "search", "fetch", "think", "other"}
 )
@@ -128,7 +129,17 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.blob()
 		p.images()
 		p.string("tool_call_id")
-		p.enum("status", "completed", []string{"completed", "failed", "cancelled"})
+		p.enum("status", "completed", []string{"completed", "failed", "cancelled", "unknown"})
+		p.verbatim("text")
+	case "permission_requested":
+		p.optional("command")
+		p.string("request_id")
+		p.string("tool_name")
+		p.string("title")
+		p.verbatim("text")
+	case "retry":
+		p.optional("delay_ms")
+		p.count("attempt")
 		p.verbatim("text")
 	case "permission":
 		p.optional("command")
@@ -311,6 +322,10 @@ func (e Event) Text() string {
 		return parts("", "content")
 	case "permission":
 		return parts("\n", "title", "command", "reason")
+	case "permission_requested":
+		return parts("\n", "title", "command")
+	case "retry":
+		return parts("", "text")
 	case "compaction":
 		return parts("", "summary")
 	default:

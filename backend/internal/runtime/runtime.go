@@ -24,8 +24,8 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/project"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
-	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
+	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 	"github.com/minetake01/pi-nest/backend/internal/transport"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
@@ -50,23 +50,23 @@ type liveSession struct {
 }
 
 type Runtime struct {
-	config    config.Config
-	logger    func(string)
-	client    *hubclient.Client
-	transport *transport.Transport
-	identity  *identity.Store
-	conn      *hubconn.Client
-	key       *trust.Key
-	devices   *trust.Store
-	inbox     *trust.Inbox
-	failed    chan error
-	sessions  *agent.SessionStore
-	snapshots *snapshot.Store
-	spills    *spill.Store
+	config     config.Config
+	logger     func(string)
+	client     *hubclient.Client
+	transport  *transport.Transport
+	identity   *identity.Store
+	conn       *hubconn.Client
+	key        *trust.Key
+	devices    *trust.Store
+	inbox      *trust.Inbox
+	failed     chan error
+	sessions   *agent.SessionStore
+	snapshots  *snapshot.Store
+	spills     *spill.Store
 	background *jobs.Registry
-	models    *modelhost.Host
-	toolbox   *tools.Registry
-	projects  *project.Resolver
+	models     *modelhost.Host
+	toolbox    *tools.Registry
+	projects   *project.Resolver
 
 	mu           sync.Mutex
 	live         map[string]*liveSession

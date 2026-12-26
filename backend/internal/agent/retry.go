@@ -51,8 +51,8 @@ func retryDelay(policy RetryPolicy, attempt int) time.Duration {
 // its retries to itself: it is not part of the conversation.
 func (a *Agent) recordRetry(ctx context.Context, session *Session, attempt int, delay time.Duration, cause error) error {
 	return a.record(ctx, session, Event{
-		Kind: EventRetry,
-		Text: fmt.Sprintf("Model call failed: %v. Trying again in %s.", cause, delay),
+		Kind:    EventRetry,
+		Text:    fmt.Sprintf("Model call failed: %v. Trying again in %s.", cause, delay),
 		Attempt: attempt,
 		DelayMS: delay.Milliseconds(),
 	})
@@ -101,7 +101,7 @@ func (a *Agent) refuseTruncatedCalls(ctx context.Context, session *Session, call
 			return err
 		}
 		result := tools.Result{
-			Text: fmt.Sprintf("Tool call %q was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.", call.Name),
+			Text:    fmt.Sprintf("Tool call %q was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.", call.Name),
 			IsError: true,
 		}
 		if err := a.answerToolCall(ctx, session, call, result, "failed"); err != nil {
