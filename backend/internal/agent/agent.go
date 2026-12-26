@@ -130,6 +130,9 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 	if session.Reads == nil {
 		session.Reads = map[string]tools.ReadRecord{}
 	}
+	if err := a.repairOpenCalls(ctx, session); err != nil {
+		return "", err
+	}
 	session.Status = "active"
 	session.UpdatedAt = time.Now().UTC()
 	if err := a.addUserMessage(ctx, session, input); err != nil {
@@ -153,6 +156,38 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 		return "", err
 	}
 	return stopReason, nil
+}
+
+// repairOpenCalls answers the calls a stopped node left unanswered. The node
+// records each result as it happens, so a call without one means the node
+// died in between: the answer says so, because the model has to know that
+// an effect may have happened and check before it relies on anything.
+func (a *Agent) repairOpenCalls(ctx context.Context, session *Session) error {
+	answered := map[string]bool{}
+	for _, message := range session.Messages {
+		for _, part := range message.Content {
+			if part.ToolResult != nil {
+				answered[part.ToolResult.ToolCallID] = true
+			}
+		}
+	}
+	open := make([]model.ToolCall, 0)
+	for _, message := range session.Messages {
+		for _, part := range message.Content {
+			if part.ToolCall != nil && part.ToolCall.ID != "" && !answered[part.ToolCall.ID] {
+				open = append(open, *part.ToolCall)
+			}
+		}
+	}
+	for _, call := range open {
+		if err := a.answerToolCall(ctx, session, call, tools.Result{
+			Text: "The node was stopped before this call's result was recorded, so its outcome is unknown. Retry it only if it is read-only or idempotent; if it may have had side effects, check the state first.",
+			IsError: true,
+		}, "unknown"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AppendUserMessage adds a user message to the session without calling the

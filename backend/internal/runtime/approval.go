@@ -5,6 +5,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -24,6 +25,22 @@ func (r *Runtime) Authorize(ctx context.Context, request approval.Request) (appr
 }
 
 func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request) (approval.Result, error) {
+	// The ask is a fact before its answer is, so the record shows an ask even
+	// one that never got one. The judge's own path stays quiet: a call the
+	// decision model allowed asked nobody.
+	if live, err := r.liveSession(request.SessionID); err == nil {
+		text := request.Title
+		if text == "" {
+			text = request.Command
+		}
+		_, _ = live.recorder.Append(ctx, hubclient.ActorAgent, "permission_requested", hubclient.PermissionRequestedPayload{
+			Text:      text,
+			RequestID: request.RequestID,
+			ToolName:  request.ToolName,
+			Title:     request.Title,
+			Command:   request.Command,
+		})
+	}
 	options := make([]map[string]any, 0, len(request.Options))
 	for _, option := range request.Options {
 		options = append(options, map[string]any{"option_id": option.OptionID, "name": option.Name, "kind": option.Kind})

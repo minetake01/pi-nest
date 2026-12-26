@@ -79,6 +79,10 @@ type ReasoningSource struct {
 	Backend  Backend `json:"backend"`
 	Provider string  `json:"provider"`
 	Field    string  `json:"field"`
+	// Model is the model that made the thinking. A signature belongs to its
+	// maker: another model on the same endpoint gets plain text it would
+	// read as its own answer.
+	Model string `json:"model,omitempty"`
 }
 
 type ToolDefinition struct {

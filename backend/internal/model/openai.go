@@ -23,6 +23,9 @@ type OpenAICompatibleConfig struct {
 	// SessionHeader names the header in which the provider demands the
 	// conversation of every call. Empty means that it demands none.
 	SessionHeader string
+	// ReasoningReplay says whether the endpoint takes its earlier thinking
+	// back. nil means it does, for the model that made it.
+	ReasoningReplay *bool
 }
 
 // OpenAICompatible is the single adapter for providers that expose the OpenAI
@@ -30,8 +33,9 @@ type OpenAICompatibleConfig struct {
 // endpoints, and the subscription sidecar; the backend in the model reference
 // decides which credentials and base URL were selected.
 type OpenAICompatible struct {
-	client        openai.Client
-	sessionHeader string
+	client          openai.Client
+	sessionHeader   string
+	reasoningReplay bool
 }
 
 func NewOpenAICompatible(config OpenAICompatibleConfig) (*OpenAICompatible, error) {
@@ -52,14 +56,15 @@ func NewOpenAICompatible(config OpenAICompatibleConfig) (*OpenAICompatible, erro
 	for key, value := range config.Headers {
 		options = append(options, option.WithHeader(key, value))
 	}
-	return &OpenAICompatible{client: openai.NewClient(options...), sessionHeader: config.SessionHeader}, nil
+	replay := config.ReasoningReplay == nil || *config.ReasoningReplay
+	return &OpenAICompatible{client: openai.NewClient(options...), sessionHeader: config.SessionHeader, reasoningReplay: replay}, nil
 }
 
 func (c *OpenAICompatible) Stream(ctx context.Context, request Request) (<-chan StreamEvent, error) {
 	if err := request.Model.Validate(); err != nil {
 		return nil, err
 	}
-	params, err := openAIParams(request)
+	params, err := openAIParams(request, c.reasoningReplay)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +87,7 @@ func (c *OpenAICompatible) Stream(ctx context.Context, request Request) (<-chan 
 	return events, nil
 }
 
-func openAIParams(request Request) (openai.ChatCompletionNewParams, error) {
+func openAIParams(request Request, reasoningReplay bool) (openai.ChatCompletionNewParams, error) {
 	messages := make([]openai.ChatCompletionMessageParamUnion, 0, len(request.Messages)+1)
 	if request.System != "" {
 		messages = append(messages, openai.SystemMessage(request.System))
@@ -105,7 +110,7 @@ func openAIParams(request Request) (openai.ChatCompletionNewParams, error) {
 				return openai.ChatCompletionNewParams{}, err
 			}
 		}
-		converted, err := openAIMessage(message, request.Model)
+		converted, err := openAIMessage(message, request.Model, reasoningReplay)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, err
 		}
@@ -162,7 +167,7 @@ func openAIParams(request Request) (openai.ChatCompletionNewParams, error) {
 	return params, nil
 }
 
-func openAIMessage(message Message, target Reference) ([]openai.ChatCompletionMessageParamUnion, error) {
+func openAIMessage(message Message, target Reference, reasoningReplay bool) ([]openai.ChatCompletionMessageParamUnion, error) {
 	switch message.Role {
 	case RoleSystem:
 		text := joinText(message.Content)
@@ -173,7 +178,7 @@ func openAIMessage(message Message, target Reference) ([]openai.ChatCompletionMe
 	case RoleUser:
 		return openAIUserMessage(message.Content)
 	case RoleAssistant:
-		return openAIAssistantMessage(message.Content, target), nil
+		return openAIAssistantMessage(message.Content, target, reasoningReplay), nil
 	case RoleTool:
 		result := make([]openai.ChatCompletionMessageParamUnion, 0)
 		for _, content := range message.Content {
@@ -227,12 +232,12 @@ func openAIUserMessage(content []Content) ([]openai.ChatCompletionMessageParamUn
 	return []openai.ChatCompletionMessageParamUnion{openai.UserMessage(parts)}, nil
 }
 
-func openAIAssistantMessage(content []Content, target Reference) []openai.ChatCompletionMessageParamUnion {
+func openAIAssistantMessage(content []Content, target Reference, reasoningReplay bool) []openai.ChatCompletionMessageParamUnion {
 	text := joinText(content)
 	toolCalls := make([]openai.ChatCompletionMessageToolCallUnionParam, 0)
 	reasoning := map[string]any{}
 	for _, part := range content {
-		if source := part.Reasoning; source != nil && source.Backend == target.Backend && source.Provider == target.Provider {
+		if source := part.Reasoning; source != nil && source.Backend == target.Backend && source.Provider == target.Provider && source.Model == target.Model && reasoningReplay {
 			reasoning[source.Field] = part.Thinking
 		}
 		if part.Type != ContentToolCall || part.ToolCall == nil {
@@ -388,7 +393,7 @@ func collectOpenAIStream(
 		// Not for the sidecar: it also stands for providers that accept earlier
 		// thinking only with a signature, which this format does not carry.
 		if reference.Backend == BackendDirect {
-			part.Reasoning = &ReasoningSource{Backend: reference.Backend, Provider: reference.Provider, Field: thinkingField}
+			part.Reasoning = &ReasoningSource{Backend: reference.Backend, Provider: reference.Provider, Field: thinkingField, Model: reference.Model}
 		}
 		message.Content = append(message.Content, part)
 	}

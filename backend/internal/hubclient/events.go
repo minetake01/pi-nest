@@ -105,6 +105,16 @@ type PermissionPayload struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+// PermissionRequestedPayload records that a call was held for a decision. The
+// text is the line the transcript shows while the ask is open.
+type PermissionRequestedPayload struct {
+	Text      string `json:"text"`
+	RequestID string `json:"request_id"`
+	ToolName  string `json:"tool_name"`
+	Title     string `json:"title"`
+	Command   string `json:"command,omitempty"`
+}
+
 // RetryPayload records one automatic retry of a model call, or the recovery
 // from a context the model refused. The text explains what failed and what
 // happens next.

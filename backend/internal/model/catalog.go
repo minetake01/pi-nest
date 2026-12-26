@@ -18,6 +18,10 @@ type Capabilities struct {
 	Thinking        bool `json:"thinking"`
 	ContextWindow   int  `json:"context_window"`
 	MaxOutputTokens int  `json:"max_output_tokens"`
+	// ReasoningReplay says whether the model takes its earlier thinking
+	// back. nil means it does, for the model that made it. The catalog says
+	// nothing about it; a model defined by hand can refuse it.
+	ReasoningReplay *bool `json:"reasoning_replay,omitempty"`
 }
 
 type ModelInfo struct {

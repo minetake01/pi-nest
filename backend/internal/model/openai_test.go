@@ -63,12 +63,14 @@ func TestThinkingGoesBackOnlyToTheEndpointThatSentIt(t *testing.T) {
 		kimi := Reference{Backend: BackendDirect, Provider: ProviderOpenCodeGo, Model: "kimi"}
 		other := Reference{Backend: BackendDirect, Provider: ProviderOpenAI, Model: "gpt"}
 		sidecar := Reference{Backend: BackendSidecar, Provider: "anthropic", Model: "claude"}
-		for _, target := range []Reference{deepseek, kimi} {
+		// The thinking goes back to the model that made it, on the endpoint
+		// that sent it: another model reads it as its own answer.
+		for _, target := range []Reference{deepseek} {
 			if message := call(deepseek, target); message[field] != "first second" || message["tool_calls"] == nil {
 				t.Errorf("%s: history sent to %s = %v", field, target, message)
 			}
 		}
-		for _, pair := range [][2]Reference{{deepseek, other}, {sidecar, sidecar}} {
+		for _, pair := range [][2]Reference{{deepseek, kimi}, {deepseek, other}, {sidecar, sidecar}} {
 			if message := call(pair[0], pair[1]); message[field] != nil || message["tool_calls"] == nil {
 				t.Errorf("%s: history of %s sent to %s = %v", field, pair[0], pair[1], message)
 			}

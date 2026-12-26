@@ -72,10 +72,11 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 			return nil, fmt.Errorf("model %s requires a subscription sidecar, but no sidecar is configured", reference)
 		}
 		client, err := NewOpenAICompatible(OpenAICompatibleConfig{
-			BaseURL:    sidecar.BaseURL,
-			APIKey:     sidecar.APIKey,
-			HTTPClient: firstHTTPClient(sidecar.HTTPClient, f.client),
-			Headers:    sidecar.Headers,
+			BaseURL:         sidecar.BaseURL,
+			APIKey:          sidecar.APIKey,
+			HTTPClient:      firstHTTPClient(sidecar.HTTPClient, f.client),
+			Headers:         sidecar.Headers,
+			ReasoningReplay: f.replaysReasoning(settings, reference),
 		})
 		if err != nil {
 			return nil, err
@@ -111,10 +112,11 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 		return client, nil
 	default:
 		config := OpenAICompatibleConfig{
-			BaseURL:    credential.BaseURL,
-			APIKey:     credential.APIKey,
-			HTTPClient: f.client,
-			Headers:    credential.Headers,
+			BaseURL:         credential.BaseURL,
+			APIKey:          credential.APIKey,
+			HTTPClient:      f.client,
+			Headers:         credential.Headers,
+			ReasoningReplay: f.replaysReasoning(settings, reference),
 		}
 		if reference.Provider == ProviderOpenCodeGo {
 			config.SessionHeader = "x-opencode-session"
@@ -125,6 +127,20 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 		}
 		return client, nil
 	}
+}
+
+// replaysReasoning says whether the model takes its earlier thinking back. A
+// model defined by hand can refuse it; the catalog has no word for it.
+func (f *Factory) replaysReasoning(settings *Settings, reference Reference) *bool {
+	if settings == nil {
+		return nil
+	}
+	for _, manual := range settings.ManualModels {
+		if manual.Backend == reference.Backend && manual.Provider == reference.Provider && manual.Model == reference.Model {
+			return manual.Capabilities.ReasoningReplay
+		}
+	}
+	return nil
 }
 
 var fixedBaseURLs = map[string]string{
