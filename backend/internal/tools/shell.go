@@ -140,9 +140,9 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		output.Close()
 		return s.finish(env, outputPath, waitErr)
 	case <-timeoutChannel:
+		output.Close()
 		if env.Jobs != nil {
-			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd); promoteErr == nil {
-				output.Close()
+			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd, done); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
 				return Result{
@@ -153,7 +153,6 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		}
 		_ = proc.KillTree(cmd)
 		<-done
-		output.Close()
 		return s.finish(env, outputPath, fmt.Errorf("the command timed out after %g seconds", timeout.Seconds()))
 	case <-ctx.Done():
 		_ = proc.KillTree(cmd)
@@ -193,35 +192,45 @@ func (s *ShellTool) finish(env *Environment, outputPath string, waitErr error) (
 
 // collected returns the command's output: inline while it fits, and a tail
 // with the spill's path once it does not. The spill file is the whole output,
-// so nothing the command said is lost.
+// so nothing the command said is lost. The file is moved before it is read:
+// Windows refuses a rename while a handle is open, and the reading handle
+// would be one.
 func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Outcome) {
-	file, err := os.Open(outputPath)
-	if err != nil {
-		return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
-	}
-	defer file.Close()
-	info, err := file.Stat()
+	info, err := os.Stat(outputPath)
 	if err != nil {
 		return fmt.Sprintf("Could not size the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
 	}
 	size := info.Size()
 	if size > defaultMaxShellBytes {
-		// The output outgrew what the answer keeps: keep the tail of the
-		// bytes, and the whole of the file.
+		spilled := ""
 		if env.Spills != nil {
-			if spilled, spillErr := env.Spills.Adopt(outputPath, env.SessionID, "shell-output"); spillErr == nil {
-				text := tailOf(file, size)
-				text = truncateShellLines(text)
-				return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB. Full output: %s]", defaultMaxShellLines, defaultMaxShellBytes/1024, spilled)), &Outcome{Kind: OutcomeCompleted}
+			if moved, spillErr := env.Spills.Adopt(outputPath, env.SessionID, "shell-output"); spillErr == nil {
+				spilled = moved
+				outputPath = moved
 			}
 		}
+		file, err := os.Open(outputPath)
+		if err != nil {
+			return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
+		}
+		defer file.Close()
 		text := tailOf(file, size)
 		text = truncateShellLines(text)
+		if spilled != "" {
+			return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB. Full output: %s]", defaultMaxShellLines, defaultMaxShellBytes/1024, spilled)), &Outcome{Kind: OutcomeCompleted}
+		}
 		return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB.]", defaultMaxShellLines, defaultMaxShellBytes/1024)), &Outcome{Kind: OutcomeCompleted}
 	}
-	data := make([]byte, size)
-	if _, err := file.ReadAt(data, 0); err != nil && err != io.EOF {
+	file, err := os.Open(outputPath)
+	if err != nil {
 		return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
+	}
+	data := make([]byte, size)
+	_, readErr := file.ReadAt(data, 0)
+	// Close before removing: Windows will not remove a file a handle holds.
+	file.Close()
+	if readErr != nil && readErr != io.EOF {
+		return fmt.Sprintf("Could not read the command's output: %v", readErr), &Outcome{Kind: OutcomeFailed}
 	}
 	os.Remove(outputPath)
 	return strings.TrimRight(string(data), "\n"), &Outcome{Kind: OutcomeCompleted}

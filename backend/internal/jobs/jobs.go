@@ -84,12 +84,17 @@ func NewRegistry(spills *spill.Store) *Registry {
 // Promote adopts a command its call gave up on. The command keeps running and
 // its output keeps going to the file it already writes to; when it ends, the
 // file moves into the session's spill store. It names the job it became.
-func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd) (string, error) {
+// done is the caller's wait for the command: the caller started it, so the
+// job listens to that wait instead of starting a second one.
+func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd, done <-chan error) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("the node keeps no background jobs")
 	}
 	if cmd == nil || cmd.Process == nil {
 		return "", fmt.Errorf("the command is not running")
+	}
+	if done == nil {
+		return "", fmt.Errorf("the caller's wait for the command is required")
 	}
 	r.mu.Lock()
 	r.seq++
@@ -105,7 +110,7 @@ func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd)
 	spills := r.spills
 	r.mu.Unlock()
 	go func() {
-		waitErr := cmd.Wait()
+		waitErr := <-done
 		job.mu.Lock()
 		switch {
 		case waitErr == nil:
