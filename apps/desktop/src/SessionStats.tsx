@@ -23,7 +23,7 @@ const PARTS = 54;
 const QUOTA_INTERVAL = 60_000;
 
 const compact = (value: number) =>
-  value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : `${Math.round(value)}`;
+  value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : value.toFixed(1);
 const tokens = (value: number) => `${compact(value)} tok`;
 const speed = (value: number) => `${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
 /** A single call often costs less than a cent. */
@@ -268,17 +268,17 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
           rows={[
             { key: "LLM時間", value: duration(summary().modelTime) },
             { key: "ツール時間", value: duration(summary().toolTime) },
-            { key: "平均初回トークン時間（TTFT）", value: summary().firstToken === null ? "—" : duration(summary().firstToken!) },
-            { key: "毎秒トークン数（TPS）", value: summary().speed === null ? "—" : speed(summary().speed!) },
+            { key: "初回応答時間", value: summary().firstToken === null ? "—" : duration(summary().firstToken!) },
+            { key: "出力速度", value: summary().speed === null ? "—" : speed(summary().speed!) },
           ]}
         />
-        <div class="dim">TTFT と TPS は、実行時間で直近 5 分間の平均です</div>
+        <div class="dim">初回応答時間と出力速度は実行時間で直近5分の平均です</div>
         <Show when={summary().calls.length > 0} fallback={<Note>計測した呼び出しがまだありません</Note>}>
           <Show when={speeds().some((value) => value !== null)}>
             <Chart
-              title="速度"
+              title="出力速度"
               height={44}
-              series={[{ name: "速度", tone: "main", shape: "line", values: speeds() }]}
+              series={[{ name: "出力速度", tone: "main", shape: "line", values: speeds() }]}
               runTime={summary().runTime}
               changes={summary().changes}
               format={(value) => speed(value)}
@@ -286,9 +286,9 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
           </Show>
           <Show when={waits().some((value) => value !== null)}>
             <Chart
-              title="TTFT"
+              title="初回応答時間"
               height={44}
-              series={[{ name: "TTFT", tone: "third", shape: "line", values: waits() }]}
+              series={[{ name: "初回応答時間", tone: "third", shape: "line", values: waits() }]}
               runTime={summary().runTime}
               changes={summary().changes}
               format={(value) => duration(value)}
@@ -306,8 +306,7 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
       >
         <Kv
           rows={[
-            { key: "入力", value: tokens(summary().tokens.input) },
-            { key: "うちキャッシュ", value: `${tokens(summary().tokens.cached)}（${share()}%）` },
+            { key: "入力(キャッシュ率)", value: `${tokens(summary().tokens.input)} (${share()}%)` },
             { key: "出力", value: tokens(summary().tokens.output) },
           ]}
         />
