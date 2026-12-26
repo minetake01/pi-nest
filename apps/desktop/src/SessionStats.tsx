@@ -277,7 +277,7 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
           <Show when={speeds().some((value) => value !== null)}>
             <Chart
               title="出力速度"
-              height={44}
+              height={36}
               series={[{ name: "出力速度", tone: "main", shape: "line", values: speeds() }]}
               runTime={summary().runTime}
               changes={summary().changes}
@@ -287,7 +287,7 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
           <Show when={waits().some((value) => value !== null)}>
             <Chart
               title="初回応答時間"
-              height={44}
+              height={36}
               series={[{ name: "初回応答時間", tone: "third", shape: "line", values: waits() }]}
               runTime={summary().runTime}
               changes={summary().changes}
