@@ -101,12 +101,13 @@ Anthropic の新しいモデルには思考を止められないものがあり�
 pnpm install
 pnpm dev         # 使い捨ての Hub・ノード・GUI をビルドして起動
 pnpm check       # Go の検査とテスト、GUI の型検査・テスト・ビルド
-pnpm build       # Hub とノードを backend/bin に作る
+pnpm build       # Hub・ノード・GUI をビルドする
 pnpm package     # Hub 単体とノード単体の配布物を dist に作る
 pnpm installer   # GUI とノードのインストーラーを作る（Windows）
 ```
 
 - `pnpm dev` のデータと機器の鍵は `data/dev/` に置き、通常の Hub や GUI の登録には触れません。最初の起動では、入力済みの登録コードでセットアップします。`--no-gui` で Hub だけ、`--no-build` でビルドなし、`--port` でポートを変えられます。
+- `pnpm build` は Hub とノードを `backend/bin` に、GUI とその隣で動かすノードを `apps/desktop/src-tauri/target/release` に作ります。インストーラーは作りません。
 - 版は `package.json` の `version` が唯一の値です。`v<版>` のタグを push すると配布物が公開されます。
 - `pwsh ./scripts/update-pi-nest.ps1 <SSH のホスト名> -Deploy` は、64 ビットの Raspberry Pi にサービスとして入れた Hub を更新します。`-Deploy` を付けなければ、ビルドと事前の確認だけをします。設定ファイル `/etc/pi-nest-hub/hub.env` は先に用意します。起動や確認に失敗すると、前の版に戻します。保存形式の変わる版では、データの変換が別に必要です。
 - 実アカウントでのサブスクリプションのログインは、利用者の認証操作が必要なため自動では確認していません。

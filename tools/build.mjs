@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the Hub and the node into backend/bin, for this machine or for the
-// target named by GOOS and GOARCH.
+// target named by GOOS and GOARCH, and the GUI with its node as a release build.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +26,15 @@ export function build(program, { os = process.platform === "win32" ? "windows" :
   return path;
 }
 
+/** Builds the desktop app in release mode, without an installer, with the node for this machine beside it. */
+export function buildGui() {
+  run(process.execPath, [
+    join("node_modules", "@tauri-apps", "cli", "tauri.js"), "build", "--no-bundle",
+  ], { cwd: join(repo, "apps", "desktop") });
+  build("pi-nest-node", { out: join(repo, "apps", "desktop", "src-tauri", "target", "release") });
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const program of ["pi-nest-hub", "pi-nest-node"]) build(program);
+  buildGui();
 }

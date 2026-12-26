@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "./build.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
@@ -164,7 +165,8 @@ function setupCode() {
 
 async function main() {
   if (!noBuild) {
-    run("pnpm build");
+    build("pi-nest-hub");
+    build("pi-nest-node");
     if (withGui) {
       run("cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml");
     }
