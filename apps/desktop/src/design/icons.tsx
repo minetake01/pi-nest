@@ -8,6 +8,19 @@ import type { JSX } from "@solidjs/web";
  */
 const PATHS = {
   "chevron-right": () => <path d="M6.25 4.25L10 8L6.25 11.75" />,
+  check: () => <path d="M3.25 8.35L6.4 11.4L12.75 4.9" stroke-width="1.6" />,
+  "circle-x": () => (
+    <>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M5.9 5.9L10.1 10.1M10.1 5.9L5.9 10.1" />
+    </>
+  ),
+  "circle-slash": () => (
+    <>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M4.25 11.75L11.75 4.25" />
+    </>
+  ),
   "arrow-up": () => <path d="M8 12.75V3.5M4 7.25L8 3.25L12 7.25" stroke-width="1.6" />,
   "arrow-right": () => <path d="M3 8H12.75M9 4.25L12.75 8L9 11.75" />,
   more: () => (

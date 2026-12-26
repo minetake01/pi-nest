@@ -1,35 +1,15 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
-import { Badge, Spinner } from "./design/components";
-import { Disclosure, Icon } from "./design/icons";
+import { Spinner } from "./design/components";
+import { Disclosure, Icon, type IconName } from "./design/icons";
 import type { CanonicalEvent, StoredImage } from "./hub";
 import Markdown from "./Markdown";
 import Thumbnail from "./Thumbnail";
+import { itemEvents, items, type Item, type ToolItem } from "./toolRows";
 
-/** A tool call and the result that answers it, read as one line. */
-type ToolItem = { kind: "tool"; id: string; call: CanonicalEvent; result?: CanonicalEvent };
 /** Which rows the user opened; it outlives a row rebuilt by a late result. */
 type Opened = { has: (id: string) => boolean; set: (id: string, open: boolean) => void };
 
-type Item = { kind: "event"; id: string; event: CanonicalEvent } | ToolItem;
-
 const toolItem = (item: Item) => (item.kind === "tool" ? item : null);
-
-function items(events: CanonicalEvent[]): Item[] {
-  const out: Item[] = [];
-  const calls = new Map<string, ToolItem>();
-  for (const event of events) {
-    if (event.kind === "tool_call") {
-      const item: ToolItem = { kind: "tool", id: event.event_id, call: event };
-      calls.set(event.payload.tool_call_id, item);
-      out.push(item);
-    } else if (event.kind === "tool_result" && calls.has(event.payload.tool_call_id)) {
-      calls.get(event.payload.tool_call_id)!.result = event;
-    } else {
-      out.push({ kind: "event", id: event.event_id, event });
-    }
-  }
-  return out;
-}
 
 /** "0.8s" — tenths under a minute, where calls live. */
 function callDuration(from: string, to: string): string {
@@ -52,11 +32,26 @@ function toolSummary(payload: Record<string, any>): string {
   return input === undefined ? "" : String(input);
 }
 
+/** A mark on a tool row: its colour carries the tone, its tooltip the fact. */
+function ToolMark(props: { icon: IconName; label: string; tone?: "ok" | "error" }) {
+  return (
+    <span
+      class={`tool-mark${props.tone ? ` ${props.tone}` : ""}`}
+      role="img"
+      aria-label={props.label}
+      title={props.label}
+    >
+      <Icon name={props.icon} size={14} />
+    </span>
+  );
+}
+
 function ToolLine(props: { item: ToolItem; opened: Opened }) {
   const open = () => props.opened.has(props.item.id);
   const setOpen = (value: boolean) => props.opened.set(props.item.id, value);
   const failed = () => props.item.result?.payload.status === "failed";
   const cancelled = () => props.item.result?.payload.status === "cancelled";
+  const approval = () => (props.item.approval?.payload.decided_by === "user" ? "ユーザーが許可" : "ゲートが許可");
   return (
     <div class="tool">
       <button class={`tool-line${failed() ? " failed" : ""}`} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
@@ -66,11 +61,14 @@ function ToolLine(props: { item: ToolItem; opened: Opened }) {
         <Show when={props.item.result} fallback={<Spinner />}>
           <span class="dim">{callDuration(props.item.call.ts, props.item.result!.ts)}</span>
         </Show>
+        <Show when={props.item.approval}>
+          <ToolMark icon="check" tone="ok" label={approval()} />
+        </Show>
         <Show when={failed()}>
-          <Badge tone="error">失敗</Badge>
+          <ToolMark icon="circle-x" tone="error" label="失敗" />
         </Show>
         <Show when={cancelled()}>
-          <Badge>中断</Badge>
+          <ToolMark icon="circle-slash" label="中断" />
         </Show>
       </button>
       <Show when={open()}>
@@ -104,10 +102,10 @@ function JobLine(props: { event: CanonicalEvent; opened: Opened }) {
         <span class="tool-name">{p().job_id} 終了</span>
         <span class="tool-summary">{p().command}</span>
         <Show when={failed()}>
-          <Badge tone="error">失敗</Badge>
+          <ToolMark icon="circle-x" tone="error" label="失敗" />
         </Show>
         <Show when={p().status === "stopped"}>
-          <Badge>停止</Badge>
+          <ToolMark icon="stop" label="停止" />
         </Show>
       </button>
       <Show when={open()}>
@@ -243,14 +241,13 @@ export default function Transcript(props: {
       }),
   };
   const rows = createMemo(() => items(props.events));
-  const ids = (item: Item) => (item.kind === "tool" ? [item.id, item.result?.event_id ?? ""] : [item.id]);
   return (
     <div class="lane">
       <For each={rows()} keyed={(item) => item.id}>
         {(item) => (
           <div
-            data-events={ids(item()).join(" ")}
-            class={props.marked !== null && ids(item()).includes(props.marked) ? "marked" : undefined}
+            data-events={itemEvents(item()).join(" ")}
+            class={props.marked !== null && itemEvents(item()).includes(props.marked) ? "marked" : undefined}
           >
             <Show
               when={toolItem(item())}

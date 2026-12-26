@@ -694,8 +694,23 @@
   padding-block: 6px;
 }
 
-.tool-line > :is(.icon, .badge) {
+.tool-line > .icon {
   align-self: center;
+}
+
+.tool-mark {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.tool-mark.ok {
+  color: var(--success-fg);
+}
+
+.tool-mark.error {
+  color: var(--failure-ink);
 }
 
 .tool-line:hover,

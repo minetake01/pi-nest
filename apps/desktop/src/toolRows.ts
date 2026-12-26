@@ -1,0 +1,51 @@
+import type { CanonicalEvent } from "./hub";
+
+/** A tool call and the things the log records around it, read as one line. */
+export type ToolItem = {
+  kind: "tool";
+  id: string;
+  call: CanonicalEvent;
+  result?: CanonicalEvent;
+  /** The decision that let the call run; the row draws it as a mark. */
+  approval?: CanonicalEvent;
+  /** The ask a person answered; the approval says how it ended. */
+  request?: CanonicalEvent;
+};
+
+export type Item = { kind: "event"; id: string; event: CanonicalEvent } | ToolItem;
+
+/**
+ * Groups the log into rows: a call owns its ask, its approval and its result,
+ * wherever in the log the Hub recorded them.
+ */
+export function items(events: CanonicalEvent[]): Item[] {
+  const out: Item[] = [];
+  const calls = new Map<string, ToolItem>();
+  for (const event of events) {
+    if (event.kind === "tool_call") {
+      const item: ToolItem = { kind: "tool", id: event.event_id, call: event };
+      calls.set(event.payload.tool_call_id, item);
+      out.push(item);
+      continue;
+    }
+    const call = calls.get(event.payload.request_id ?? event.payload.tool_call_id);
+    if (event.kind === "tool_result" && call) {
+      call.result = event;
+    } else if (event.kind === "permission_requested" && call) {
+      call.request = event;
+    } else if (event.kind === "permission" && event.payload.decision === "allow" && call) {
+      call.approval = event;
+    } else {
+      out.push({ kind: "event", id: event.event_id, event });
+    }
+  }
+  return out;
+}
+
+/** Every event a row stands for; a search hit on any of them marks the row. */
+export function itemEvents(item: Item): string[] {
+  if (item.kind === "event") return [item.id];
+  return [item.call, item.request, item.approval, item.result]
+    .filter((event): event is CanonicalEvent => event !== undefined)
+    .map((event) => event.event_id);
+}
