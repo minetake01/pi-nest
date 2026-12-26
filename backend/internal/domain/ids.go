@@ -26,6 +26,6 @@ func NewUUIDv7() (string, error) {
 }
 
 // Now has a fixed width, so timestamps the Hub writes sort as text.
-func Now() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-}
+func Now() string { return Timestamp(time.Now()) }
+
+func Timestamp(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z") }

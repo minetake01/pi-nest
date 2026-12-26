@@ -91,14 +91,17 @@ type ToolDefinition struct {
 	Parameters  json.RawMessage `json:"parameters"`
 }
 
+// Usage counts every token once per direction: the input includes what was read
+// from and written to the cache, and the output includes the thinking.
 type Usage struct {
-	InputTokens      int     `json:"input_tokens"`
-	OutputTokens     int     `json:"output_tokens"`
-	CacheReadTokens  int     `json:"cache_read_tokens"`
-	CacheWriteTokens int     `json:"cache_write_tokens"`
-	ReasoningTokens  int     `json:"reasoning_tokens"`
-	TotalTokens      int     `json:"total_tokens"`
-	CostUSD          float64 `json:"cost_usd"`
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	CacheReadTokens  int `json:"cache_read_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
+	ReasoningTokens  int `json:"reasoning_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	// CostUSD is nil when the price is unknown or nothing is charged per token.
+	CostUSD *float64 `json:"cost_usd,omitempty"`
 }
 
 type StopReason string
@@ -130,6 +133,8 @@ type Response struct {
 	Message    Message
 	Usage      Usage
 	StopReason StopReason
+	// Account is the subscription login the sidecar answered with.
+	Account string
 }
 
 type StreamEventType string

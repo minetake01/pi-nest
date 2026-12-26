@@ -160,7 +160,7 @@ func TestAnthropicSerializesRequestAndStreamsResponse(t *testing.T) {
 	if response.StopReason != StopToolUse {
 		t.Fatalf("StopReason = %q", response.StopReason)
 	}
-	if response.Usage.InputTokens != 10 || response.Usage.OutputTokens != 5 || response.Usage.CacheReadTokens != 3 || response.Usage.CacheWriteTokens != 2 || response.Usage.ReasoningTokens != 3 {
+	if response.Usage.InputTokens != 15 || response.Usage.TotalTokens != 20 || response.Usage.OutputTokens != 5 || response.Usage.CacheReadTokens != 3 || response.Usage.CacheWriteTokens != 2 || response.Usage.ReasoningTokens != 3 {
 		t.Fatalf("usage = %+v", response.Usage)
 	}
 	if len(response.Message.Content) != 3 {

@@ -162,7 +162,7 @@ func TestStateGeneratesKeysOnce(t *testing.T) {
 
 func TestSidecarConfigUsesLoopbackAndSecrets(t *testing.T) {
 	config := sidecarConfig(12345, `C:\auth`, State{APIKey: "api", ManagementKey: "mgmt"})
-	for _, want := range []string{"host: \"127.0.0.1\"", "port: 12345", "allow-remote: false", `secret-key: "mgmt"`, `- "api"`} {
+	for _, want := range []string{"host: \"127.0.0.1\"", "port: 12345", "allow-remote: false", `secret-key: "mgmt"`, `- "api"`, "session-affinity: true"} {
 		if !strings.Contains(config, want) {
 			t.Fatalf("config missing %q:\n%s", want, config)
 		}

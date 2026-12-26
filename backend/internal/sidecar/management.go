@@ -128,22 +128,30 @@ type Credential struct {
 }
 
 func (m *Management) Credentials(ctx context.Context) ([]Credential, error) {
-	result, err := m.call(ctx, http.MethodGet, "/credentials", nil)
-	if err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(result["files"])
-	if err != nil {
-		return nil, err
-	}
 	credentials := []Credential{}
-	if err := json.Unmarshal(data, &credentials); err != nil {
-		return nil, fmt.Errorf("parse sidecar credentials: %w", err)
+	if err := m.list(ctx, "/credentials", "files", &credentials); err != nil {
+		return nil, err
 	}
 	if credentials == nil {
 		credentials = []Credential{}
 	}
 	return credentials, nil
+}
+
+// list reads the array that an answer holds under the key.
+func (m *Management) list(ctx context.Context, path, key string, target any) error {
+	result, err := m.call(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(result[key])
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, target); err != nil {
+		return fmt.Errorf("parse sidecar %s: %w", key, err)
+	}
+	return nil
 }
 
 func (m *Management) DeleteCredential(ctx context.Context, name string) error {

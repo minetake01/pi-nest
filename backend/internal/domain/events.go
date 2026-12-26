@@ -141,6 +141,10 @@ func parsePayload(c *Check, kind string, value any) Object {
 			}
 			p.out["outcome"] = stored
 		}
+		if !IsMissing(Field(p.in, "started_at")) {
+			p.time("started_at")
+			p.count("duration_ms")
+		}
 		p.verbatim("text")
 	case "permission_requested":
 		p.optional("command")
@@ -180,19 +184,19 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.out["content"] = c.Prose(Field(p.in, "content"), payloadPath+".content")
 		p.out["unit_ids"] = c.Strings(Field(p.in, "unit_ids"), payloadPath+".unit_ids")
 	case "turn_usage":
-		p.orNull("model", func(value any, path string) any { return c.String(value, path) })
-		for _, key := range []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"} {
+		p.string("model")
+		for _, key := range []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "total_tokens", "turn", "duration_ms"} {
 			p.count(key)
 		}
-		p.orNull("reasoning_tokens", func(value any, path string) any { return c.Count(value, path) })
-		p.count("total_tokens")
-		cost := Field(p.in, "cost_usd")
-		if number := c.Number(cost, payloadPath+".cost_usd"); number < 0 || math.IsInf(number, 0) {
-			c.Fail(payloadPath+".cost_usd", "expected a finite number >= 0")
-		}
-		p.out["cost_usd"] = cost
-		p.out["cost_from_provider"] = c.Bool(Field(p.in, "cost_from_provider"), payloadPath+".cost_from_provider")
-		p.orNull("turn", func(value any, path string) any { return c.Count(value, path) })
+		p.time("started_at")
+		p.orNull("first_token_ms", func(value any, path string) any { return c.Count(value, path) })
+		p.orNull("cost_usd", func(value any, path string) any {
+			if number := c.Number(value, path); number < 0 || math.IsInf(number, 0) {
+				c.Fail(path, "expected a finite number >= 0")
+			}
+			return value
+		})
+		p.optional("account")
 	case "compaction":
 		p.verbatim("summary")
 	case "session_meta":
@@ -221,6 +225,10 @@ func (p payloadReader) string(key string) {
 
 func (p payloadReader) count(key string) {
 	p.out[key] = p.Count(Field(p.in, key), payloadPath+"."+key)
+}
+
+func (p payloadReader) time(key string) {
+	p.out[key] = p.Time(Field(p.in, key), payloadPath+"."+key)
 }
 
 func (p payloadReader) optional(key string) {

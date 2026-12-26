@@ -376,7 +376,7 @@ func usageFromGoogle(metadata *genai.GenerateContentResponseUsageMetadata) Usage
 	}
 	return Usage{
 		InputTokens:     int(metadata.PromptTokenCount),
-		OutputTokens:    int(metadata.CandidatesTokenCount),
+		OutputTokens:    int(metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount),
 		CacheReadTokens: int(metadata.CachedContentTokenCount),
 		ReasoningTokens: int(metadata.ThoughtsTokenCount),
 		TotalTokens:     total,

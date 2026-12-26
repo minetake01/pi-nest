@@ -48,5 +48,6 @@ jobs:
           workspaces: apps/desktop/src-tauri -> target
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir apps/desktop typecheck
+      - run: pnpm --dir apps/desktop test
       - run: pnpm --dir apps/desktop build
       - run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml

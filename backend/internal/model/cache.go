@@ -7,17 +7,26 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const ModelsDevURL = "https://models.dev/api.json"
 
-// LoadCatalogWithCache uses a local copy when present and fetches models.dev
-// only when the cache is missing or unreadable. The cache is written
-// atomically so an interrupted fetch cannot replace a working catalog.
+// catalogAge is how old a local copy may be before models.dev is asked again:
+// models appear and prices change.
+const catalogAge = 24 * time.Hour
+
+// LoadCatalogWithCache fetches models.dev when there is no recent local copy.
+// An older copy still serves while models.dev cannot be reached. The cache is
+// written atomically so an interrupted fetch cannot replace a working catalog.
 func LoadCatalogWithCache(ctx context.Context, cachePath, url string, client *http.Client) (*Catalog, error) {
+	var cached *Catalog
 	if cachePath != "" {
 		if catalog, err := LoadCatalogFile(cachePath); err == nil {
-			return catalog, nil
+			cached = catalog
+			if info, err := os.Stat(cachePath); err == nil && time.Since(info.ModTime()) < catalogAge {
+				return cached, nil
+			}
 		}
 	}
 	if url == "" {
@@ -25,6 +34,9 @@ func LoadCatalogWithCache(ctx context.Context, cachePath, url string, client *ht
 	}
 	catalog, err := FetchCatalog(ctx, url, client)
 	if err != nil {
+		if cached != nil {
+			return cached, nil
+		}
 		return nil, err
 	}
 	if cachePath != "" {

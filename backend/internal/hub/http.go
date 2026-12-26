@@ -82,6 +82,7 @@ func (h *Hub) routes() map[string]methods {
 		"/api/events/search":            {"GET": {anyone, h.searchEvents}},
 		"/api/events/{id}":              {"GET": {anyone, h.getEvent}},
 		"/api/sessions":                 {"GET": {anyone, h.getSessions}},
+		"/api/sessions/{id}/activity":   {"GET": {anyone, h.getActivity}},
 		"/api/projects":                 {"GET": {anyone, h.getProjects}, "POST": {nodeOnly, h.postProject}},
 		"/api/projects/resolve":         {"GET": {anyone, h.resolveProject}},
 		"/api/projects/{id}/aliases":    {"POST": {nodeOnly, h.postAlias}},
@@ -367,6 +368,14 @@ func (h *Hub) getSessions(c *call) error {
 		return err
 	}
 	return c.send(200, map[string]any{"sessions": sessions})
+}
+
+func (h *Hub) getActivity(c *call) error {
+	activity, err := h.DB.SessionActivity(c.Context(), c.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	return c.send(200, map[string]any{"activity": activity})
 }
 
 func (h *Hub) getProjects(c *call) error {

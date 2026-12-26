@@ -5,6 +5,7 @@ package hubdb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -375,6 +376,38 @@ func (d *DB) ReadEvents(ctx context.Context, query EventQuery) ([]domain.Event, 
 		sort.Slice(events, func(a, b int) bool { return events[a].Seq < events[b].Seq })
 	}
 	return events, nil
+}
+
+// Activity is one event of what a session ran, without what was said.
+type Activity struct {
+	EventID string          `json:"event_id"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// SessionActivity returns every measured model call and the span of every tool
+// that ran, in append order. A tool's output can be large and is left out.
+func (d *DB) SessionActivity(ctx context.Context, sessionID string) ([]Activity, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT event_id, kind, CASE kind WHEN 'turn_usage' THEN payload_json ELSE json_object(
+	    'started_at', json_extract(payload_json, '$.started_at'), 'duration_ms', json_extract(payload_json, '$.duration_ms')) END
+	  FROM canonical_events
+	  WHERE session_id = ? AND kind IN ('turn_usage', 'tool_result') AND json_extract(payload_json, '$.started_at') IS NOT NULL
+	  ORDER BY seq`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	activity := []Activity{}
+	for rows.Next() {
+		var item Activity
+		var payload string
+		if err := rows.Scan(&item.EventID, &item.Kind, &payload); err != nil {
+			return nil, err
+		}
+		item.Payload = json.RawMessage(payload)
+		activity = append(activity, item)
+	}
+	return activity, rows.Err()
 }
 
 type SearchQuery struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -45,13 +46,22 @@ func planRuns(calls []model.ToolCall, allowed []bool, registry *tools.Registry) 
 	return runs
 }
 
+// toolAnswer is what a call came to, and when it ran; Ran is nil for a call
+// that never did.
+type toolAnswer struct {
+	tools.Result
+	Ran *Span
+}
+
 // executeCall runs one call. A tool's failure is its answer, not the turn's.
-func (a *Agent) executeCall(ctx context.Context, call model.ToolCall, environment *tools.Environment) tools.Result {
+func (a *Agent) executeCall(ctx context.Context, call model.ToolCall, environment *tools.Environment) toolAnswer {
+	started := time.Now()
 	result, executeErr := a.options.Tools.Execute(ctx, call, environment)
+	ran := &Span{StartedAt: started, Duration: time.Since(started)}
 	if executeErr != nil {
 		result = tools.Result{Text: executeErr.Error(), IsError: true}
 	}
-	return a.spillResult(call, environment, result)
+	return toolAnswer{Result: a.spillResult(call, environment, result), Ran: ran}
 }
 
 // spillResult hands an oversized result to the spill store and answers with a
@@ -81,8 +91,8 @@ func (a *Agent) spillResult(call model.ToolCall, environment *tools.Environment,
 
 // executeRun runs the run's calls side by side and returns their results in
 // the order the model wrote the calls, whatever finished first.
-func (a *Agent) executeRun(ctx context.Context, calls []model.ToolCall, environment *tools.Environment) []tools.Result {
-	results := make([]tools.Result, len(calls))
+func (a *Agent) executeRun(ctx context.Context, calls []model.ToolCall, environment *tools.Environment) []toolAnswer {
+	results := make([]toolAnswer, len(calls))
 	sem := make(chan struct{}, maxParallelToolCalls)
 	var group sync.WaitGroup
 	for index := range calls {

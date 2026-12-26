@@ -63,6 +63,7 @@ type catalogModel struct {
 		Context int `json:"context"`
 		Output  int `json:"output"`
 	} `json:"limit"`
+	Cost *Price `json:"cost,omitempty"`
 }
 
 func ParseCatalog(data []byte) (*Catalog, error) {

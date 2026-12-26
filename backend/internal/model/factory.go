@@ -13,6 +13,10 @@ type SidecarEndpoint struct {
 	APIKey     string
 	HTTPClient *http.Client
 	Headers    map[string]string
+	// SessionHeader and AccountOf are how the sidecar is told the conversation
+	// of a call and says which login answered it.
+	SessionHeader string
+	AccountOf     func(http.Header) string
 }
 
 type FactoryConfig struct {
@@ -76,6 +80,8 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 			APIKey:          sidecar.APIKey,
 			HTTPClient:      firstHTTPClient(sidecar.HTTPClient, f.client),
 			Headers:         sidecar.Headers,
+			SessionHeader:   sidecar.SessionHeader,
+			AccountOf:       sidecar.AccountOf,
 			ReasoningReplay: f.replaysReasoning(settings, reference),
 		})
 		if err != nil {

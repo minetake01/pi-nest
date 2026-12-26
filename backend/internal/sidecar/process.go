@@ -31,6 +31,7 @@ type Process struct {
 	APIKey        string
 	ManagementKey string
 	Version       string
+	quotas        quotaReadings
 }
 
 type Model struct {
@@ -279,6 +280,8 @@ management:
 access:
   api-keys:
     - %q
+routing:
+  session-affinity: true
 `, port, escaped(authDir), state.ManagementKey, state.APIKey)
 }
 

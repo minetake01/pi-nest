@@ -999,12 +999,243 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0 var(--s4);
-  min-height: 18px;
-  margin: var(--s2) 0;
+  gap: 0 var(--s1);
+  margin: var(--s1) 0;
+}
+
+.stat {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: var(--badge);
+  padding: 0 var(--s3);
+  border: none;
+  border-radius: var(--r-mark);
+  background: transparent;
   font: var(--small);
   letter-spacing: 0;
   color: var(--text-faint);
+  cursor: pointer;
+}
+
+.stat:hover,
+.stat:has(+ .stat-panel:popover-open) {
+  background: var(--hover);
+  color: var(--text-base);
+}
+
+.stat:focus-visible {
+  outline: 2px solid var(--border-focus);
+}
+
+/* Over its fact, and moved sideways where the window ends. */
+.stat-panel {
+  inset: auto;
+  position-area: top span-all;
+  justify-self: anchor-center;
+  width: 360px;
+  max-height: calc(100vh - 160px);
+  margin: 0 var(--s3) var(--s2);
+  padding: var(--s4) 18px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  border: none;
+  border-radius: var(--r-card);
+  background: var(--layer-03);
+  box-shadow: var(--shadow-floating);
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-base);
+}
+
+.stat-panel:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.stat-panel > * {
+  flex: none;
+}
+
+.stat-panel > header {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding-bottom: var(--s3);
+  border-bottom: 1px solid var(--border-base);
+  font: var(--small-medium);
+}
+
+.stat-panel > header > .aside {
+  margin-left: auto;
+}
+
+.stat-panel .kv {
+  grid-template-columns: 1fr auto;
+}
+
+.stat-panel .kv dd {
+  text-align: right;
+}
+
+.stat-panel .note {
+  font: var(--small);
+}
+
+.stat-panel .kv dd,
+.chart .reading,
+.gauge .left {
+  font-variant-numeric: tabular-nums;
+}
+
+.chart {
+  margin: 0;
+}
+
+.chart > figcaption {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: var(--s1);
+  color: var(--text-muted);
+}
+
+.chart > svg {
+  display: block;
+}
+
+.chart .main {
+  --tone: var(--accent);
+}
+
+.chart .soft {
+  --tone: color-mix(in srgb, var(--accent) 35%, var(--layer-03));
+}
+
+.chart polyline {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.chart rect,
+.chart circle {
+  fill: var(--tone);
+}
+
+.chart .base {
+  stroke: var(--border-base);
+}
+
+.chart .cursor {
+  stroke: var(--text-faint);
+}
+
+.chart .change {
+  stroke: var(--warning-fg);
+  stroke-dasharray: 3 3;
+}
+
+.legend,
+.changes,
+.axis {
+  display: flex;
+  gap: var(--s4);
+  color: var(--text-faint);
+}
+
+.legend {
+  margin-top: var(--s1);
+}
+
+.legend > span {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--tone);
+}
+
+.axis {
+  justify-content: space-between;
+  margin-top: calc(-1 * var(--s2));
+}
+
+.changes {
+  gap: var(--s3);
+  overflow-wrap: anywhere;
+}
+
+.changes > i {
+  flex: none;
+  height: 16px;
+  border-left: 1px dashed var(--warning-fg);
+}
+
+.account,
+.others {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.others {
+  gap: var(--s2);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border-base);
+}
+
+.account-name,
+.account > summary,
+.gauge-text {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.account-name > :first-child,
+.account > summary > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.gauge-text > .dim {
+  margin-left: auto;
+}
+
+.gauge .track {
+  height: 6px;
+  margin-top: var(--s1);
+  overflow: hidden;
+  border-radius: var(--r-round);
+  background: var(--layer-04);
+}
+
+.gauge .fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--success-fg);
+}
+
+.gauge .fill.warn {
+  background: var(--warning-fg);
+}
+
+.gauge .fill.low {
+  background: var(--danger-fg);
 }
 
 /* Connect: the form centred in the page. */

@@ -351,6 +351,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Tools:        r.toolbox,
 		ClientFor:    r.models.Client,
 		Limits:       r.models.Limits,
+		Price:        r.models.Price,
 		Approval:     r,
 		Spills:       r.spills,
 		Jobs:         r.background,

@@ -31,13 +31,14 @@ type Session struct {
 	ContextStart  int             `json:"context_start,omitempty"`
 	// MeasuredTokens is the context size the provider reported when the session
 	// had MeasuredMessages messages.
-	MeasuredTokens   int                         `json:"measured_tokens,omitempty"`
-	MeasuredMessages int                         `json:"measured_messages,omitempty"`
-	Status           string                      `json:"status"`
-	Turn             int                         `json:"turn"`
-	Reads            map[string]tools.ReadRecord `json:"reads,omitempty"`
-	CreatedAt        time.Time                   `json:"created_at"`
-	UpdatedAt        time.Time                   `json:"updated_at"`
+	MeasuredTokens   int    `json:"measured_tokens,omitempty"`
+	MeasuredMessages int    `json:"measured_messages,omitempty"`
+	Status           string `json:"status"`
+	// Turn counts what the person asked for, not the model calls it took.
+	Turn      int                         `json:"turn"`
+	Reads     map[string]tools.ReadRecord `json:"reads,omitempty"`
+	CreatedAt time.Time                   `json:"created_at"`
+	UpdatedAt time.Time                   `json:"updated_at"`
 }
 
 func NewSession(sessionID, nodeID, cwd string, projectID *string, reference model.Reference) *Session {

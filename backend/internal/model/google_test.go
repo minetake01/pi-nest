@@ -133,7 +133,7 @@ func TestGoogleStreamsThoughtsTextAndToolCall(t *testing.T) {
 	if response.StopReason != StopToolUse {
 		t.Fatalf("StopReason = %q", response.StopReason)
 	}
-	if response.Usage.InputTokens != 10 || response.Usage.OutputTokens != 4 || response.Usage.CacheReadTokens != 3 || response.Usage.ReasoningTokens != 2 || response.Usage.TotalTokens != 16 {
+	if response.Usage.InputTokens != 10 || response.Usage.OutputTokens != 6 || response.Usage.CacheReadTokens != 3 || response.Usage.ReasoningTokens != 2 || response.Usage.TotalTokens != 16 {
 		t.Fatalf("usage = %+v", response.Usage)
 	}
 	if len(response.Message.Content) != 3 {

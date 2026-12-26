@@ -137,6 +137,12 @@ func (h *Host) Limits(reference model.Reference) *model.Capabilities {
 	return &limits
 }
 
+// Price is what a call to the model costs; nil when that is unknown or nothing
+// is charged per token.
+func (h *Host) Price(reference model.Reference) *model.Price {
+	return h.models().Price(reference)
+}
+
 // Usable accepts a reference when there is what it takes to call it. Whether the
 // model exists is for the provider to say: the catalog misses some.
 func (h *Host) Usable(value string) (model.Reference, error) {

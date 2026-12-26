@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,27 @@ func TestAnthropicCompatibleCallsTheGivenEndpointWithOnlyItsOwnCredential(t *tes
 func TestAKeyStoredForAnotherAddressIsNotSentToTheProvider(t *testing.T) {
 	if seen, err := callWith(t, ProviderOpenAI, ProviderCredential{APIKey: "k", BaseURL: "https://proxy.example.test"}, "s"); err == nil || seen != nil {
 		t.Fatalf("the call was sent: %v", err)
+	}
+}
+
+func TestTheSidecarIsToldTheSessionAndSaysWhoAnswered(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Answered-By", "account of "+r.Header.Get("X-Conversation"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	factory := NewFactory(FactoryConfig{Sidecar: &SidecarEndpoint{
+		BaseURL: server.URL, SessionHeader: "X-Conversation",
+		AccountOf: func(header http.Header) string { return header.Get("X-Answered-By") },
+	}})
+	reference := Reference{Backend: BackendSidecar, Provider: "openai", Model: "m"}
+	client, err := factory.Client(context.Background(), reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := Complete(context.Background(), client, Request{Model: reference, SessionID: "s", Messages: []Message{{Role: RoleUser, Content: []Content{TextContent("hi")}}}})
+	if err != nil || response.Account != "account of s" {
+		t.Fatalf("account = %q, %v", response.Account, err)
 	}
 }

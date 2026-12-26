@@ -261,9 +261,13 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 		Role:    model.RoleUser,
 		Content: []model.Content{model.TextContent(summaryInstruction)},
 	})
-	response, err := a.call(ctx, session, request, false)
+	response, measured, err := a.call(ctx, session, request, false)
 	if err != nil {
 		return fmt.Errorf("compact the context: %w", err)
+	}
+	// The summary is not part of the conversation, but it costs like the rest.
+	if err := a.recordUsage(ctx, session, response, measured); err != nil {
+		return err
 	}
 	if response.StopReason == model.StopMaxTokens {
 		return fmt.Errorf("compact the context: the summary was cut off at the token cap and is not a checkpoint to continue from")

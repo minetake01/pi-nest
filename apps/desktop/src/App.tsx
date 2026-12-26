@@ -2,14 +2,16 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSet
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { isMeasured, type Activity } from "./activity";
 import Composer, { type Attachment, type RunConfig } from "./Composer";
 import Connect, { type Enrollment } from "./Connect";
 import Context from "./Context";
 import FolderDialog from "./FolderDialog";
 import ProjectDialog from "./ProjectDialog";
 import SessionDialog from "./SessionDialog";
+import SessionStats from "./SessionStats";
 import Settings, { type SectionId } from "./settings/Settings";
-import Transcript, { usageLine } from "./Transcript";
+import Transcript from "./Transcript";
 import WindowBar from "./WindowBar";
 import {
   Badge,
@@ -132,6 +134,8 @@ export default function App() {
   const [selected, setSelected] = createSignal<string | null>(null);
   const [tab, setTab] = createSignal<"chat" | "context">("chat");
   const [events, setEvents] = createSignal<CanonicalEvent[]>([]);
+  /** Of the whole session, however little of its transcript is loaded. */
+  const [activity, setActivity] = createSignal<Activity[]>([]);
   const [hasOlder, setHasOlder] = createSignal(false);
   const [marked, setMarked] = createSignal<string | null>(null);
   const [streaming, setStreaming] = createSignal("");
@@ -327,6 +331,7 @@ export default function App() {
     setEditConnection(false);
     setTab("chat");
     setEvents([]);
+    setActivity([]);
     setHasOlder(false);
     setMarked(eventId ?? null);
     setStreaming("");
@@ -341,6 +346,10 @@ export default function App() {
         loaded = [...page, ...loaded];
       }
       if (turn !== opening) return;
+      // The subscription repeats what came after the page, so nothing falls between.
+      const ran = await httpGet<{ activity: Activity[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/activity`);
+      if (turn !== opening) return;
+      setActivity(ran.activity);
       setEvents(loaded);
       setHasOlder(page.length === PAGE);
       const previous = subscribed;
@@ -378,6 +387,7 @@ export default function App() {
     opening += 1;
     setSelected(null);
     setEvents([]);
+    setActivity([]);
     setRenaming(null);
     setEditConnection(false);
   }
@@ -492,7 +502,10 @@ export default function App() {
     // The complete record replaces the transient streamed text.
     if (event.kind === "assistant_message") setStreaming("");
     if (event.kind === "thought") setThinking("");
-    setEvents((current) => (current.some((item) => item.event_id === event.event_id) ? current : [...current, event]));
+    const added = <T extends { event_id: string }>(current: T[], item: T) =>
+      current.some((known) => known.event_id === item.event_id) ? current : [...current, item];
+    setEvents((current) => added(current, event));
+    if (isMeasured(event)) setActivity((current) => added<Activity>(current, event));
   }
 
   onSettled(() => {
@@ -1053,12 +1066,7 @@ export default function App() {
                   onError={setError}
                 />
                 <Show when={selected()}>
-                  <div class="under">
-                    <Show when={hasOlder()}>
-                      <span>表示中の範囲</span>
-                    </Show>
-                    <For each={usageLine(events())}>{(fact) => <span>{fact}</span>}</For>
-                  </div>
+                  <SessionStats activity={activity()} model={config().model} nodeId={targetNode()} online={targetOnline()} />
                 </Show>
               </div>
             </div>

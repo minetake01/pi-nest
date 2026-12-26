@@ -29,7 +29,10 @@ func (h *Host) sidecarProcess() *sidecar.Process {
 func (h *Host) adopt(process *sidecar.Process) {
 	h.mu.Lock()
 	h.process = process
-	h.factory.SetSidecar(&model.SidecarEndpoint{BaseURL: process.BaseURL + "/v1", APIKey: process.APIKey})
+	h.factory.SetSidecar(&model.SidecarEndpoint{
+		BaseURL: process.BaseURL + "/v1", APIKey: process.APIKey,
+		SessionHeader: sidecar.SessionHeader, AccountOf: sidecar.AccountOf,
+	})
 	h.mu.Unlock()
 	go func() {
 		<-process.Exited()
@@ -122,6 +125,7 @@ func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.Raw
 		Provider    string `json:"provider"`
 		State       string `json:"state"`
 		RedirectURL string `json:"redirect_url"`
+		Model       string `json:"model"`
 	}
 	if err := decode(raw, &params); err != nil {
 		return nil, true, err
@@ -130,6 +134,14 @@ func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.Raw
 	switch operation {
 	case "sidecar_credentials":
 		call = func(m *sidecar.Management) (any, error) { return credentials(ctx, m) }
+	case "sidecar_quotas":
+		if params.Model == "" {
+			return nil, true, fmt.Errorf("model id is required")
+		}
+		call = func(m *sidecar.Management) (any, error) {
+			quotas, err := m.Quotas(ctx, params.Model)
+			return map[string]any{"quotas": quotas}, err
+		}
 	case "sidecar_delete_credential":
 		if params.Name == "" {
 			return nil, true, fmt.Errorf("credential name is required")

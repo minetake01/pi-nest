@@ -87,6 +87,9 @@ type ToolResultPayload struct {
 	// Outcome says how the call came to its end: how it finished, its exit
 	// code, the signal that ended it.
 	Outcome *OutcomePayload `json:"outcome,omitempty"`
+	// StartedAt and DurationMS are absent for a call that never ran.
+	StartedAt  string `json:"started_at,omitempty"`
+	DurationMS *int64 `json:"duration_ms,omitempty"`
 }
 
 type OutcomePayload struct {
@@ -124,17 +127,24 @@ type RetryPayload struct {
 	DelayMS int64  `json:"delay_ms,omitempty"`
 }
 
+// TurnUsagePayload is about one model call of a turn. The input tokens include
+// the cached ones. CostUSD is null when the price is unknown or nothing is
+// charged per token, FirstTokenMS when the call had no output.
 type TurnUsagePayload struct {
-	Model            *string `json:"model"`
-	InputTokens      int     `json:"input_tokens"`
-	OutputTokens     int     `json:"output_tokens"`
-	CacheReadTokens  int     `json:"cache_read_tokens"`
-	CacheWriteTokens int     `json:"cache_write_tokens"`
-	ReasoningTokens  *int    `json:"reasoning_tokens"`
-	TotalTokens      int     `json:"total_tokens"`
-	CostUSD          float64 `json:"cost_usd"`
-	CostFromProvider bool    `json:"cost_from_provider"`
-	Turn             *int    `json:"turn"`
+	Model            string   `json:"model"`
+	InputTokens      int      `json:"input_tokens"`
+	OutputTokens     int      `json:"output_tokens"`
+	CacheReadTokens  int      `json:"cache_read_tokens"`
+	CacheWriteTokens int      `json:"cache_write_tokens"`
+	ReasoningTokens  int      `json:"reasoning_tokens"`
+	TotalTokens      int      `json:"total_tokens"`
+	CostUSD          *float64 `json:"cost_usd"`
+	Turn             int      `json:"turn"`
+	StartedAt        string   `json:"started_at"`
+	DurationMS       int64    `json:"duration_ms"`
+	FirstTokenMS     *int64   `json:"first_token_ms"`
+	// Account is the subscription login that answered, as its sidecar names it.
+	Account string `json:"account,omitempty"`
 }
 
 type SessionMetaPayload struct {

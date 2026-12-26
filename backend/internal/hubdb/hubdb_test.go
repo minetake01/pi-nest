@@ -123,3 +123,25 @@ func TestAnOlderDatabaseIsRefusedInsteadOfBeingMisread(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestActivityLeavesOutWhatWasSaid(t *testing.T) {
+	db := open(t)
+	for id, event := range map[string]domain.Event{
+		"other": {SessionID: "s2", Kind: "turn_usage", Payload: domain.Object{"turn": 1}},
+		"never": {SessionID: "s", Kind: "tool_result", Payload: domain.Object{"text": "refused"}},
+		"tool":  {SessionID: "s", Kind: "tool_result", Payload: domain.Object{"text": "long", "started_at": "2026-01-01T00:00:00Z", "duration_ms": 5}},
+	} {
+		event.EventID, event.Ts, event.Actor = id, "2026-01-01T00:00:00Z", "agent"
+		event.Meta = domain.EventMeta{NodeID: "n", HostOS: "linux"}
+		if err := db.AppendEvent(context.Background(), event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activity, err := db.SessionActivity(context.Background(), "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(activity) != 1 || string(activity[0].Payload) != `{"started_at":"2026-01-01T00:00:00Z","duration_ms":5}` {
+		t.Fatalf("activity = %+v", activity)
+	}
+}

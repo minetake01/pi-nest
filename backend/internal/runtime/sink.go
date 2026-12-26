@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 )
 
@@ -51,6 +52,10 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 		if event.Outcome != nil {
 			payload.Outcome = &hubclient.OutcomePayload{Kind: string(event.Outcome.Kind), ExitCode: event.Outcome.ExitCode, Signal: event.Outcome.Signal}
 		}
+		if event.Ran != nil {
+			took := event.Ran.Duration.Milliseconds()
+			payload.StartedAt, payload.DurationMS = domain.Timestamp(event.Ran.StartedAt), &took
+		}
 		_, err := recorder.Append(ctx, hubclient.ActorAgent, "tool_result", payload)
 		return err
 	case agent.EventPermission:
@@ -79,19 +84,24 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 		})
 		return err
 	case agent.EventTurnUsage:
-		payload := hubclient.TurnUsagePayload{}
-		if event.Usage != nil {
-			payload.InputTokens = event.Usage.InputTokens
-			payload.OutputTokens = event.Usage.OutputTokens
-			payload.CacheReadTokens = event.Usage.CacheReadTokens
-			payload.CacheWriteTokens = event.Usage.CacheWriteTokens
-			payload.ReasoningTokens = &event.Usage.ReasoningTokens
-			payload.TotalTokens = event.Usage.TotalTokens
-			payload.CostUSD = event.Usage.CostUSD
+		usage, call := event.Usage, event.Call
+		payload := hubclient.TurnUsagePayload{
+			Model:            event.Model,
+			InputTokens:      usage.InputTokens,
+			OutputTokens:     usage.OutputTokens,
+			CacheReadTokens:  usage.CacheReadTokens,
+			CacheWriteTokens: usage.CacheWriteTokens,
+			ReasoningTokens:  usage.ReasoningTokens,
+			TotalTokens:      usage.TotalTokens,
+			CostUSD:          usage.CostUSD,
+			Turn:             call.Turn,
+			StartedAt:        domain.Timestamp(call.StartedAt),
+			DurationMS:       call.Duration.Milliseconds(),
+			Account:          call.Account,
 		}
-		if event.Model != "" {
-			modelValue := event.Model
-			payload.Model = &modelValue
+		if call.FirstToken != nil {
+			first := call.FirstToken.Milliseconds()
+			payload.FirstTokenMS = &first
 		}
 		_, err := recorder.Append(ctx, hubclient.ActorSystem, "turn_usage", payload)
 		return err

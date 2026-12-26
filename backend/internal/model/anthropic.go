@@ -382,13 +382,20 @@ func collectAnthropicStream(
 ) {
 	blocks := make(map[int]*anthropicBlock)
 	usage := Usage{}
+	// Anthropic counts the cached input apart from the rest.
+	uncached := 0
+	total := func() Usage {
+		usage.InputTokens = uncached + usage.CacheReadTokens + usage.CacheWriteTokens
+		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		return usage
+	}
 	stopReason := ""
 
 	for stream.Next() {
 		event := stream.Current()
 		switch event.Type {
 		case "message_start":
-			usage.InputTokens = int(event.Message.Usage.InputTokens)
+			uncached = int(event.Message.Usage.InputTokens)
 			usage.CacheReadTokens = int(event.Message.Usage.CacheReadInputTokens)
 			usage.CacheWriteTokens = int(event.Message.Usage.CacheCreationInputTokens)
 			usage.OutputTokens = int(event.Message.Usage.OutputTokens)
@@ -463,7 +470,7 @@ func collectAnthropicStream(
 			}
 			usage.OutputTokens = int(event.Usage.OutputTokens)
 			if event.Usage.InputTokens != 0 {
-				usage.InputTokens = int(event.Usage.InputTokens)
+				uncached = int(event.Usage.InputTokens)
 			}
 			if event.Usage.CacheReadInputTokens != 0 {
 				usage.CacheReadTokens = int(event.Usage.CacheReadInputTokens)
@@ -472,8 +479,7 @@ func collectAnthropicStream(
 				usage.CacheWriteTokens = int(event.Usage.CacheCreationInputTokens)
 			}
 			usage.ReasoningTokens = int(event.Usage.OutputTokensDetails.ThinkingTokens)
-			usage.TotalTokens = usage.InputTokens + usage.OutputTokens
-			value := usage
+			value := total()
 			events <- StreamEvent{Type: EventUsage, Usage: &value}
 		}
 	}
@@ -518,13 +524,10 @@ func collectAnthropicStream(
 			}))
 		}
 	}
-	if usage.TotalTokens == 0 {
-		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
-	}
 	response := Response{
 		Model:      reference,
 		Message:    message,
-		Usage:      usage,
+		Usage:      total(),
 		StopReason: anthropicStopReason(stopReason),
 	}
 	events <- StreamEvent{Type: EventDone, Response: &response}

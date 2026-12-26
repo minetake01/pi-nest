@@ -191,23 +191,6 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
   );
 }
 
-/** One line of numbers under the composer: turns, tokens and cache, cost. */
-export function usageLine(events: CanonicalEvent[]): string[] {
-  const usage = events.filter((event) => event.kind === "turn_usage");
-  const steps = events.filter((event) => event.kind === "tool_call").length;
-  const facts = [`${usage.length} ターン · ${steps} ステップ`];
-  const total = usage.reduce((sum, event) => sum + Number(event.payload.total_tokens ?? 0), 0);
-  if (total > 0) {
-    const input = usage.reduce((sum, event) => sum + Number(event.payload.input_tokens ?? 0), 0);
-    const cached = usage.reduce((sum, event) => sum + Number(event.payload.cache_read_tokens ?? 0), 0);
-    const cost = usage.reduce((sum, event) => sum + Number(event.payload.cost_usd ?? 0), 0);
-    const short = total >= 1_000_000 ? `${(total / 1_000_000).toFixed(1)}M` : total >= 1000 ? `${(total / 1000).toFixed(1)}k` : `${total}`;
-    const share = input + cached > 0 ? Math.round((cached / (input + cached)) * 100) : 0;
-    facts.push(`${short} tok · キャッシュ ${share}%`, `$${cost.toFixed(2)}`);
-  }
-  return facts;
-}
-
 export default function Transcript(props: {
   events: CanonicalEvent[];
   streaming: string;

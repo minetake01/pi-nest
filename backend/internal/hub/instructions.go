@@ -29,6 +29,7 @@ var instructions = map[string]time.Duration{
 	"agent.sidecar_update":            sidecarInstall,
 	"agent.sidecar_start":             sidecarStart,
 	"agent.sidecar_credentials":       0,
+	"agent.sidecar_quotas":            0,
 	"agent.sidecar_delete_credential": 0,
 	"agent.sidecar_oauth_start":       0,
 	"agent.sidecar_oauth_status":      0,

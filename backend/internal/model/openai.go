@@ -23,6 +23,9 @@ type OpenAICompatibleConfig struct {
 	// SessionHeader names the header in which the provider demands the
 	// conversation of every call. Empty means that it demands none.
 	SessionHeader string
+	// AccountOf reads from the response which account answered. nil means that
+	// the endpoint has only one.
+	AccountOf func(http.Header) string
 	// ReasoningReplay says whether the endpoint takes its earlier thinking
 	// back. nil means it does, for the model that made it.
 	ReasoningReplay *bool
@@ -35,6 +38,7 @@ type OpenAICompatibleConfig struct {
 type OpenAICompatible struct {
 	client          openai.Client
 	sessionHeader   string
+	accountOf       func(http.Header) string
 	reasoningReplay bool
 }
 
@@ -60,7 +64,7 @@ func NewOpenAICompatible(config OpenAICompatibleConfig) (*OpenAICompatible, erro
 		options = append(options, option.WithHeader(key, value))
 	}
 	replay := config.ReasoningReplay == nil || *config.ReasoningReplay
-	return &OpenAICompatible{client: openai.NewClient(options...), sessionHeader: config.SessionHeader, reasoningReplay: replay}, nil
+	return &OpenAICompatible{client: openai.NewClient(options...), sessionHeader: config.SessionHeader, accountOf: config.AccountOf, reasoningReplay: replay}, nil
 }
 
 func (c *OpenAICompatible) Stream(ctx context.Context, request Request) (<-chan StreamEvent, error) {
@@ -80,12 +84,18 @@ func (c *OpenAICompatible) Stream(ctx context.Context, request Request) (<-chan 
 		options = append(options, option.WithHeader(c.sessionHeader, request.SessionID))
 	}
 
+	var answered *http.Response
+	options = append(options, option.WithResponseInto(&answered))
 	stream := c.client.Chat.Completions.NewStreaming(ctx, params, options...)
+	account := ""
+	if c.accountOf != nil && answered != nil {
+		account = c.accountOf(answered.Header)
+	}
 	events := make(chan StreamEvent, 32)
 	go func() {
 		defer close(events)
 		defer stream.Close()
-		collectOpenAIStream(stream, request.Model, events)
+		collectOpenAIStream(stream, request.Model, account, events)
 	}()
 	return events, nil
 }
@@ -319,6 +329,7 @@ func collectOpenAIStream(
 		Err() error
 	},
 	reference Reference,
+	account string,
 	events chan<- StreamEvent,
 ) {
 	toolCalls := make(map[int]*openAIToolAccumulator)
@@ -421,6 +432,7 @@ func collectOpenAIStream(
 		Message:    message,
 		Usage:      usage,
 		StopReason: stopReasonFromOpenAI(finishReason),
+		Account:    account,
 	}
 	events <- StreamEvent{Type: EventDone, Response: &response}
 }
