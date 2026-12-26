@@ -1,9 +1,17 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 
-const WIDTH = 324;
-const HEIGHT = 64;
-
-export type Series = { name: string; tone: "main" | "soft"; values: (number | null)[] };
+export type Series = {
+  name: string;
+  tone: "main" | "soft" | "third";
+  values: (number | null)[];
+  /** A line runs along the values; an area is filled down to what lies beneath it. */
+  shape: "line" | "area";
+  /**
+   * Scales this series to the top on its own, so that unlike units share one
+   * chart. The others then share the scale of the largest of them.
+   */
+  own?: boolean;
+};
 
 /** "33分34秒"; tenths while they still matter. */
 export function duration(ms: number): string {
@@ -15,51 +23,110 @@ export function duration(ms: number): string {
   return `${Math.floor(whole / 3600)}時間${Math.floor((whole % 3600) / 60)}分`;
 }
 
+type Point = { x: number; y: number };
+
+/** A course from point to point in straight pieces. */
+function polyline(points: Point[]): string {
+  if (points.length === 0) return "";
+  return `M${points[0].x},${points[0].y} ${points.slice(1).map((point) => `L${point.x},${point.y}`).join(" ")}`;
+}
+
 /**
- * Values over the running time, in equal parts of it. Bars stand on each other;
- * a line joins the parts that have a value.
+ * Values over the running time, in equal parts of it. Areas stand on the areas
+ * before them and are filled down to them; a line runs straight from part to
+ * part that has a value. A part without one is not drawn: a shape goes on to
+ * the next part that has one.
  */
 export default function Chart(props: {
   title: string;
-  kind: "line" | "bars";
   series: Series[];
+  /** How tall the drawing is, without its caption and legend. */
+  height?: number;
   runTime: number;
   changes: { at: number; model: string }[];
-  format: (value: number) => string;
+  /** Formats a value the way its series is measured. */
+  format: (value: number, series: Series) => string;
 }) {
+  const WIDTH = 324;
+  const INSET = 2;
   const [hovered, setHovered] = createSignal<number | null>(null);
-  const first = () => props.series[0].values;
-  const count = () => first().length;
-  const below = (index: number, until: number) =>
-    props.series.slice(0, until).reduce((sum, series) => sum + (series.values[index] ?? 0), 0);
-  const top = () => Math.max(...first().map((_, index) => below(index, props.series.length)));
+  /**
+   * One reading of the series for a whole render. A prop is read again every
+   * time it is asked for, and its list and objects would then be new ones: a
+   * layer could not be found among the series it came from.
+   */
+  const list = createMemo(() => props.series);
+  const count = () => list()[0].values.length;
+  /** The areas that come before one, whose heights it stands on. */
+  const beneath = (series: Series) => list().slice(0, list().indexOf(series)).filter((item) => item.shape === "area");
+  const valueOf = (series: Series, index: number) => series.values[index] ?? 0;
+  /** How high the top of a series is: its own value over the areas beneath it. */
+  const height = (series: Series, index: number) =>
+    valueOf(series, index) + beneath(series).reduce((sum, item) => sum + valueOf(item, index), 0);
+  /** The largest a series reaches: a line its own values, an area the pile it is part of. */
+  const crest = (series: Series) => {
+    let most = 0;
+    series.values.forEach((value, index) => {
+      if (value !== null) most = Math.max(most, series.shape === "area" ? height(series, index) : value);
+    });
+    return most;
+  };
+  /** The largest of a series' own values, without what it stands on. */
+  const peak = (series: Series) => {
+    let most = 0;
+    for (const value of series.values) if (value !== null) most = Math.max(most, value);
+    return most;
+  };
+  const scaleOf = (series: Series) => {
+    if (series.own) return crest(series);
+    // Series of one measure share the largest pile among them.
+    const shared = list().filter((item) => !item.own);
+    return shared.reduce((most, item) => Math.max(most, crest(item)), 0);
+  };
+  const size = () => props.height ?? 64;
   const x = (index: number) => ((index + 0.5) / count()) * WIDTH;
-  const y = (value: number) => HEIGHT - (top() > 0 ? value / top() : 0) * (HEIGHT - 4);
-  const points = (series: Series) =>
-    series.values.flatMap((value, index) => (value === null ? [] : [{ x: x(index), y: y(value) }]));
-  const bars = () =>
-    props.series.flatMap((series, at) =>
-      series.values.flatMap((value, index) => {
-        if (value === null) return [];
-        const from = below(index, at);
-        return [{ tone: series.tone, x: x(index), y: y(from + value), height: y(from) - y(from + value) }];
-      }),
+  const y = (series: Series, value: number) => {
+    const scale = scaleOf(series) || 1;
+    const room = size() - 2 * INSET;
+    return size() - INSET - Math.min(1, value / scale) * room;
+  };
+  /** Where an edge of a series lies, over the parts that have a value. */
+  const edge = (series: Series, lift: (index: number) => number) =>
+    series.values.flatMap((_, index): Point[] =>
+      series.values[index] === null ? [] : [{ x: x(index), y: y(series, lift(index)) }],
     );
+  /**
+   * One layer of a pile. Its outline runs along its own top, drops to the top
+   * of the layers beneath it, and returns along that.
+   */
+  const areaPath = (series: Series) => {
+    const rise = (index: number) => beneath(series).reduce((sum, item) => sum + valueOf(item, index), 0);
+    const upper = edge(series, (index) => rise(index) + valueOf(series, index));
+    const lower = edge(series, rise).reverse();
+    if (upper.length === 0 || lower.length === 0) return "";
+    return [polyline(upper), ...lower.map((point) => `L${point.x},${point.y}`), "Z"].join(" ");
+  };
+  const linePath = (series: Series) =>
+    polyline(series.values.flatMap((value, index): Point[] => (value === null ? [] : [{ x: x(index), y: y(series, value) }])));
   /** The nearest part with a value: most parts of a short session have none. */
   const nearest = (offset: number) => {
     let found: number | null = null;
-    first().forEach((value, index) => {
+    list()[0].values.forEach((value, index) => {
       if (value !== null && (found === null || Math.abs(x(index) - offset) < Math.abs(x(found) - offset))) found = index;
     });
     return found;
   };
   const reading = () => {
     const index = hovered();
-    if (index === null || first()[index] === null) return `最大 ${props.format(top())}`;
-    const values = props.series.map(
-      (series) => `${props.series.length > 1 ? `${series.name} ` : ""}${props.format(series.values[index]!)}`,
-    );
-    return `${duration(((index + 0.5) / count()) * props.runTime)} · ${values.join(" / ")}`;
+    const parts = list().map((series) => {
+      const shown = index === null ? undefined : series.values[index];
+      const label = props.format(shown ?? peak(series), series);
+      if (list().length > 1) return `${series.name} ${label}`;
+      return shown == null ? `最大 ${label}` : label;
+    });
+    return index === null || list()[0].values[index] == null
+      ? parts.join(" / ")
+      : `${duration(((index + 0.5) / count()) * props.runTime)} · ${parts.join(" / ")}`;
   };
   return (
     <figure class="chart">
@@ -69,50 +136,34 @@ export default function Chart(props: {
       </figcaption>
       <svg
         width={WIDTH}
-        height={HEIGHT}
+        height={size()}
         role="img"
         aria-label={`${props.title}、${reading()}`}
         onPointerMove={(e) => setHovered(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left))}
         onPointerLeave={() => setHovered(null)}
       >
-        <line class="base" x1="0" x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
-        <Show
-          when={props.kind === "line"}
-          fallback={
-            <For each={bars()}>
-              {(bar) => (
-                <rect class={bar.tone} x={bar.x - WIDTH / count() / 2 + 0.5} y={bar.y} width={WIDTH / count() - 1} height={bar.height} />
-              )}
-            </For>
-          }
-        >
-          <For each={props.series}>
-            {(series) => (
-              <>
-                <polyline class={series.tone} points={points(series).map((point) => `${point.x},${point.y}`).join(" ")} />
-                {/* Few points are measurements; many are a course. */}
-                <For each={points(series).length <= 12 ? points(series) : []}>
-                  {(point) => <circle class={series.tone} cx={point.x} cy={point.y} r="2" />}
-                </For>
-              </>
-            )}
-          </For>
-        </Show>
+        <For each={list().filter((series) => series.shape === "area")}>
+          {(series) => <path class={`${series.tone} area`} d={areaPath(series)} />}
+        </For>
+        <For each={list().filter((series) => series.shape === "line")}>
+          {(series) => <path class={`${series.tone} line`} d={linePath(series)} />}
+        </For>
+        <line class="base" x1="0" x2={WIDTH} y1={size() - 0.5} y2={size() - 0.5} />
         <For each={props.changes}>
           {(change) => (
-            <line class="change" x1={(change.at / props.runTime) * WIDTH} x2={(change.at / props.runTime) * WIDTH} y1="0" y2={HEIGHT} />
+            <line class="change" x1={(change.at / props.runTime) * WIDTH} x2={(change.at / props.runTime) * WIDTH} y1="0" y2={size()} />
           )}
         </For>
         <Show when={hovered() !== null}>
-          <line class="cursor" x1={x(hovered()!)} x2={x(hovered()!)} y1="0" y2={HEIGHT} />
+          <line class="cursor" x1={x(hovered()!)} x2={x(hovered()!)} y1="0" y2={size()} />
         </Show>
       </svg>
-      <Show when={props.series.length > 1}>
+      <Show when={list().length > 1}>
         <div class="legend">
-          <For each={props.series}>
+          <For each={list()}>
             {(series) => (
               <span>
-                <i class={series.tone} />
+                <i class={`${series.tone} ${series.shape}`} />
                 {series.name}
               </span>
             )}

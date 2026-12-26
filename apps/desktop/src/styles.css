@@ -1112,16 +1112,25 @@
   --tone: color-mix(in srgb, var(--accent) 35%, var(--layer-03));
 }
 
-.chart polyline {
-  fill: none;
+.chart .third {
+  --tone: var(--success-fg);
+}
+
+/* An area is a wash of its tone with a firmer edge; a line is only a stroke. */
+.chart path {
   stroke: var(--tone);
   stroke-width: 1.5;
+  stroke-linecap: round;
   stroke-linejoin: round;
 }
 
-.chart rect,
-.chart circle {
+.chart path.line {
+  fill: none;
+}
+
+.chart path.area {
   fill: var(--tone);
+  fill-opacity: 0.55;
 }
 
 .chart .base {
@@ -1160,6 +1169,12 @@
   height: 8px;
   border-radius: 2px;
   background: var(--tone);
+}
+
+.legend i.line {
+  height: 2px;
+  margin-block: 3px;
+  border-radius: 1px;
 }
 
 .axis {

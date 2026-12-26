@@ -211,11 +211,10 @@ function CostStat(props: { summary: Summary }) {
       >
         <Chart
           title="料金の累計"
-          kind="line"
-          series={[{ name: "料金", tone: "main", values: course() }]}
+          series={[{ name: "料金", tone: "main", shape: "line", values: course() }]}
           runTime={props.summary.runTime}
           changes={props.summary.changes}
-          format={dollars}
+          format={(value) => dollars(value)}
         />
         <Axis summary={props.summary} />
       </Show>
@@ -262,21 +261,21 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
           <Show when={speeds().some((value) => value !== null)}>
             <Chart
               title="速度"
-              kind="line"
-              series={[{ name: "速度", tone: "main", values: speeds() }]}
+              height={44}
+              series={[{ name: "速度", tone: "main", shape: "line", values: speeds() }]}
               runTime={summary().runTime}
               changes={summary().changes}
-              format={speed}
+              format={(value) => speed(value)}
             />
           </Show>
           <Show when={waits().some((value) => value !== null)}>
             <Chart
               title="TTFT"
-              kind="line"
-              series={[{ name: "TTFT", tone: "main", values: waits() }]}
+              height={44}
+              series={[{ name: "TTFT", tone: "third", shape: "line", values: waits() }]}
               runTime={summary().runTime}
               changes={summary().changes}
-              format={duration}
+              format={(value) => duration(value)}
             />
           </Show>
           <Axis summary={summary()} />
@@ -298,20 +297,13 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
         />
         <Show when={summary().calls.length > 0} fallback={<Note>計測した呼び出しがまだありません</Note>}>
           <Chart
-            title="入力（1 回あたり）"
-            kind="bars"
+            title="入力と出力（1 回あたり）"
+            height={64}
             series={[
-              { name: "キャッシュ", tone: "soft", values: mean((call) => call.cached) },
-              { name: "キャッシュ以外", tone: "main", values: mean((call) => call.input - call.cached) },
+              { name: "キャッシュ", tone: "soft", shape: "area", values: mean((call) => call.cached) },
+              { name: "キャッシュ以外", tone: "main", shape: "area", values: mean((call) => call.input - call.cached) },
+              { name: "出力", tone: "third", shape: "line", own: true, values: mean((call) => call.output) },
             ]}
-            runTime={summary().runTime}
-            changes={summary().changes}
-            format={compact}
-          />
-          <Chart
-            title="出力（1 回あたり）"
-            kind="bars"
-            series={[{ name: "出力", tone: "main", values: mean((call) => call.output) }]}
             runTime={summary().runTime}
             changes={summary().changes}
             format={compact}
