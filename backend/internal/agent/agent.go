@@ -21,6 +21,7 @@ const (
 	EventAssistantMessage EventKind = "assistant_message"
 	EventToolCall         EventKind = "tool_call"
 	EventToolResult       EventKind = "tool_result"
+	EventRetry            EventKind = "retry"
 	EventTurnUsage        EventKind = "turn_usage"
 	EventPermission       EventKind = "permission"
 	EventCompaction       EventKind = "compaction"
@@ -42,6 +43,10 @@ type Event struct {
 	Decision   string
 	DecidedBy  string
 	Reason     string
+	// Attempt and DelayMS say which try a retry event follows and how long it
+	// waited.
+	Attempt int
+	DelayMS int64
 }
 
 type StreamNotification struct {
@@ -75,6 +80,8 @@ type Options struct {
 	SteerPending func() bool
 	// Limits says what a model can take; nil means that nothing is known.
 	Limits func(model.Reference) *model.Capabilities
+	// Retry paces the retries of one model call. nil means the defaults.
+	Retry *RetryPolicy
 }
 
 type Agent struct {
@@ -163,6 +170,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		ReadState: tools.NewReadStateFromRecords(session.Reads),
 		ProjectID: session.ProjectID,
 	}
+	recoveries := 0
 	for {
 		if a.options.Supplements != nil {
 			for _, text := range a.options.Supplements(session) {
@@ -195,7 +203,29 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			}
 		}
 		response, err := a.call(ctx, session, request, true)
+		if err == nil && response.StopReason == model.StopMaxTokens && stoppedByContext(session, request, response, limits) {
+			// The provider ended the call because the input reached the
+			// window, not because the answer ran out of output room.
+			err = &model.OverflowError{Err: fmt.Errorf("the model stopped with its context window full")}
+		}
 		if err != nil {
+			if model.IsOverflow(err) && recoveries < maxOverflowRecoveries {
+				recoveries++
+				if recordErr := a.record(ctx, session, Event{
+					Kind:    EventRetry,
+					Text:    fmt.Sprintf("The model refused the request as too large for its context: %v. The conversation is being compacted and the call will be tried again.", err),
+					Attempt: recoveries,
+				}); recordErr != nil {
+					return "", recordErr
+				}
+				recovered, compactErr := a.recoverOverflow(ctx, session, request, limits)
+				if compactErr != nil {
+					return "", compactErr
+				}
+				if recovered {
+					continue
+				}
+			}
 			return "", err
 		}
 		session.Messages = append(session.Messages, response.Message)
@@ -213,6 +243,13 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 				continue
 			}
 			return response.StopReason, nil
+		}
+		if response.StopReason == model.StopMaxTokens {
+			// The output limit cut the answer before its calls were complete.
+			if err := a.refuseTruncatedCalls(ctx, session, calls); err != nil {
+				return "", err
+			}
+			continue
 		}
 		for _, call := range calls {
 			if call.ID == "" {
@@ -269,50 +306,58 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			} else if result.IsError {
 				status = "failed"
 			}
-			session.Messages = append(session.Messages, model.Message{
-				Role: model.RoleTool,
-				Content: []model.Content{
-					model.ToolResultContent(model.ToolResult{
-						ToolCallID: call.ID,
-						Name:       call.Name,
-						Text:       result.Text,
-						Images:     result.Images,
-						IsError:    result.IsError,
-					}),
-				},
-			})
-			for index := range result.Images {
-				if err := a.storeImage(&result.Images[index]); err != nil {
-					return "", err
-				}
-			}
-			if err := a.record(ctx, session, Event{
-				Kind:       EventToolResult,
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				ToolStatus: status,
-				Text:       result.Text,
-				Images:     result.Images,
-			}); err != nil {
-				return "", err
-			}
-			if err := a.stream(ctx, session, StreamNotification{
-				Kind:       "tool_update",
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				ToolStatus: status,
-			}); err != nil {
-				return "", err
-			}
-			if err := a.options.Sessions.Save(session); err != nil {
+
+			if err := a.answerToolCall(ctx, session, call, result, status); err != nil {
 				return "", err
 			}
 		}
 	}
 }
 
-// call makes one model call and records what it was given and answered. A
-// summary is not streamed: it is not part of the answer.
+// answerToolCall appends a call's result to the session and records it. The
+// status is what the event and the live stream say the call came to.
+func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model.ToolCall, result tools.Result, status string) error {
+	session.Messages = append(session.Messages, model.Message{
+		Role: model.RoleTool,
+		Content: []model.Content{
+			model.ToolResultContent(model.ToolResult{
+				ToolCallID: call.ID,
+				Name:       call.Name,
+				Text:       result.Text,
+				Images:     result.Images,
+				IsError:    result.IsError,
+			}),
+		},
+	})
+	for index := range result.Images {
+		if err := a.storeImage(&result.Images[index]); err != nil {
+			return err
+		}
+	}
+	if err := a.record(ctx, session, Event{
+		Kind:       EventToolResult,
+		ToolCallID: call.ID,
+		ToolName:   call.Name,
+		ToolStatus: status,
+		Text:       result.Text,
+		Images:     result.Images,
+	}); err != nil {
+		return err
+	}
+	if err := a.stream(ctx, session, StreamNotification{
+		Kind:       "tool_update",
+		ToolCallID: call.ID,
+		ToolName:   call.Name,
+		ToolStatus: status,
+	}); err != nil {
+		return err
+	}
+	return a.options.Sessions.Save(session)
+}
+
+// call makes one model call, retrying the temporary failures, and records what
+// it was given and answered. A summary is not streamed to the GUI, and its
+// retries stay out of the record: it is not part of the conversation.
 func (a *Agent) call(ctx context.Context, session *Session, request model.Request, live bool) (*model.Response, error) {
 	if err := a.recordCall(session, request); err != nil {
 		return nil, err
@@ -322,26 +367,53 @@ func (a *Agent) call(ctx context.Context, session *Session, request model.Reques
 		return nil, err
 	}
 	var response *model.Response
-	if live {
-		stream, err := client.Stream(ctx, request)
-		if err != nil {
-			return nil, err
+	policy := defaultRetry
+	if a.options.Retry != nil {
+		policy = *a.options.Retry
+	}
+	for attempt := 0; ; attempt++ {
+		response, err = a.attempt(ctx, session, client, request, live)
+		if err == nil || ctx.Err() != nil {
+			break
 		}
-		if response, err = a.consumeStream(ctx, session, stream); err != nil {
-			return nil, err
+		if attempt == policy.MaxRetries || model.ClassifyFailure(err) != model.FailureRetryable {
+			break
 		}
-	} else {
-		complete, err := model.Complete(ctx, client, request)
-		if err != nil {
-			return nil, err
+		delay := retryDelay(policy, attempt+1)
+		if live {
+			if recordErr := a.recordRetry(ctx, session, attempt, delay, err); recordErr != nil {
+				return nil, recordErr
+			}
 		}
-		response = &complete
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err != nil {
+		if model.ClassifyFailure(err) == model.FailureOverflow {
+			// The caller recovers from a refused context by compacting, so
+			// the failure is marked however the provider worded it.
+			err = &model.OverflowError{Err: err}
+		}
+		return nil, err
 	}
 	if err := a.recordAnswer(session, response); err != nil {
 		return nil, err
 	}
 	session.Turn++
 	return response, nil
+}
+
+// attempt makes one model call and consumes its stream. A live call forwards
+// the deltas to the sink; a summary call only assembles the answer.
+func (a *Agent) attempt(ctx context.Context, session *Session, client model.Client, request model.Request, live bool) (*model.Response, error) {
+	stream, err := client.Stream(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return a.consumeStream(ctx, session, stream, live)
 }
 
 func (a *Agent) authorize(ctx context.Context, request approval.Request) (approval.Result, error) {
@@ -375,41 +447,65 @@ func (a *Agent) recordPermission(ctx context.Context, session *Session, request 
 	})
 }
 
-func (a *Agent) consumeStream(ctx context.Context, session *Session, stream <-chan model.StreamEvent) (*model.Response, error) {
+func (a *Agent) consumeStream(ctx context.Context, session *Session, stream <-chan model.StreamEvent, live bool) (*model.Response, error) {
 	var response *model.Response
-	for event := range stream {
-		switch event.Type {
-		case model.EventThinkingDelta:
-			if err := a.stream(ctx, session, StreamNotification{Kind: "thought", Text: event.Text}); err != nil {
-				return nil, err
+	idle := time.NewTimer(streamIdleTimeout)
+	defer idle.Stop()
+	for {
+		select {
+		case event, ok := <-stream:
+			if !ok {
+				if response == nil {
+					return nil, fmt.Errorf("model stream ended without a response")
+				}
+				return response, nil
 			}
-		case model.EventTextDelta:
-			if err := a.stream(ctx, session, StreamNotification{Kind: "text", Text: event.Text}); err != nil {
-				return nil, err
+			if !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
 			}
-		case model.EventToolCallStart:
-			if err := a.stream(ctx, session, StreamNotification{
-				Kind:       "tool_start",
-				ToolCallID: event.ToolCallID,
-				ToolName:   event.ToolName,
-			}); err != nil {
-				return nil, err
+			idle.Reset(streamIdleTimeout)
+			switch event.Type {
+			case model.EventThinkingDelta:
+				if live {
+					if err := a.stream(ctx, session, StreamNotification{Kind: "thought", Text: event.Text}); err != nil {
+						return nil, err
+					}
+				}
+			case model.EventTextDelta:
+				if live {
+					if err := a.stream(ctx, session, StreamNotification{Kind: "text", Text: event.Text}); err != nil {
+						return nil, err
+					}
+				}
+			case model.EventToolCallStart:
+				if live {
+					if err := a.stream(ctx, session, StreamNotification{
+						Kind:       "tool_start",
+						ToolCallID: event.ToolCallID,
+						ToolName:   event.ToolName,
+					}); err != nil {
+						return nil, err
+					}
+				}
+			case model.EventError:
+				if event.Err == nil {
+					return nil, fmt.Errorf("model stream failed")
+				}
+				return nil, event.Err
+			case model.EventDone:
+				if event.Response != nil {
+					response = event.Response
+				}
 			}
-		case model.EventError:
-			if event.Err == nil {
-				return nil, fmt.Errorf("model stream failed")
-			}
-			return nil, event.Err
-		case model.EventDone:
-			if event.Response != nil {
-				response = event.Response
-			}
+		case <-idle.C:
+			return nil, fmt.Errorf("model stream timed out after %s without an event", streamIdleTimeout)
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	if response == nil {
-		return nil, fmt.Errorf("model stream ended without a response")
-	}
-	return response, nil
 }
 
 func (a *Agent) recordResponse(ctx context.Context, session *Session, response *model.Response) error {

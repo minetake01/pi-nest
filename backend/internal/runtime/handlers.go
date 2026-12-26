@@ -320,10 +320,13 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 			}
 			if err := agentInstance.Compact(runCtx, live.session); err != nil {
 				if runCtx.Err() != nil {
+					r.notifyTurnSettled(params.SessionID, model.StopCancelled, nil)
 					return map[string]any{"stop_reason": string(model.StopCancelled)}, nil
 				}
+				r.notifyTurnSettled(params.SessionID, "", err)
 				return nil, err
 			}
+			r.notifyTurnSettled(params.SessionID, model.StopEndTurn, nil)
 			return map[string]any{"stop_reason": "end_turn"}, nil
 		}
 		skill, ok := skills.Find(r.projectSkills(live.session.Cwd), commandName)
@@ -340,6 +343,7 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		}
 		injected := model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(skill.Expand())}}
 		stop, err := agentInstance.RunTurn(runCtx, live.session, injected)
+		r.notifyTurnSettled(params.SessionID, stop, err)
 		if err != nil {
 			return nil, err
 		}
@@ -351,10 +355,24 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	stop, err := agentInstance.RunTurn(runCtx, live.session, model.Message{Role: model.RoleUser, Content: content})
+	r.notifyTurnSettled(params.SessionID, stop, err)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"stop_reason": string(stop)}, nil
+}
+
+// notifyTurnSettled tells the GUI that a turn's automatic activity — retries,
+// compaction recoveries, steering — has ended and nothing more will run on its
+// own.
+func (r *Runtime) notifyTurnSettled(sessionID string, stop model.StopReason, err error) {
+	params := map[string]any{"session_id": sessionID}
+	if err != nil {
+		params["error"] = err.Error()
+	} else {
+		params["stop_reason"] = string(stop)
+	}
+	r.notify("session.turn_settled", params)
 }
 
 func parseSlashCommand(text string) (name, args string, ok bool) {

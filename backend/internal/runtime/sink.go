@@ -67,6 +67,13 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 	case agent.EventCompaction:
 		_, err := recorder.Append(ctx, hubclient.ActorSystem, "compaction", hubclient.CompactionPayload{Summary: event.Text})
 		return err
+	case agent.EventRetry:
+		_, err := recorder.Append(ctx, hubclient.ActorSystem, "retry", hubclient.RetryPayload{
+			Text:    event.Text,
+			Attempt: event.Attempt,
+			DelayMS: event.DelayMS,
+		})
+		return err
 	case agent.EventTurnUsage:
 		payload := hubclient.TurnUsagePayload{}
 		if event.Usage != nil {

@@ -96,6 +96,15 @@ type PermissionPayload struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+// RetryPayload records one automatic retry of a model call, or the recovery
+// from a context the model refused. The text explains what failed and what
+// happens next.
+type RetryPayload struct {
+	Text    string `json:"text"`
+	Attempt int    `json:"attempt"`
+	DelayMS int64  `json:"delay_ms,omitempty"`
+}
+
 type TurnUsagePayload struct {
 	Model            *string `json:"model"`
 	InputTokens      int     `json:"input_tokens"`
