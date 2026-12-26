@@ -188,7 +188,7 @@ func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Enviro
 	tool, ok := r.tools[call.Name]
 	r.mu.RUnlock()
 	if !ok {
-		return Result{Text: fmt.Sprintf("Unknown tool: %s", call.Name), IsError: true}, nil
+		return Result{Text: fmt.Sprintf("Unknown tool: %s. The tools you can call now are: %s.", call.Name, strings.Join(r.Names(), ", ")), IsError: true}, nil
 	}
 	if env == nil {
 		return Result{}, fmt.Errorf("tool environment is required")
@@ -225,17 +225,18 @@ func (s *ReadState) MarkRead(path string, content []byte) {
 }
 
 func (s *ReadState) Check(path string, current []byte, operation string) error {
+	unread := fmt.Errorf("The file has not been read in this session. Read it first with the read tool before %s it; seeing it through the shell does not count: %s", operation, path)
 	if s == nil {
-		return fmt.Errorf("file has not been read in this session. Read it first before %s: %s", operation, path)
+		return unread
 	}
 	s.mu.Lock()
 	record, ok := s.files[stateKey(path)]
 	s.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("file has not been read in this session. Read it first before %s: %s", operation, path)
+		return unread
 	}
 	if record.Hash != sha256Sum(current) || record.Size != int64(len(current)) {
-		return fmt.Errorf("file changed since it was last read. Read it again before %s: %s", operation, path)
+		return fmt.Errorf("The file changed since it was last read. Read it again before %s it, and keep the changes you did not make: %s", operation, path)
 	}
 	return nil
 }

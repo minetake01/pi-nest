@@ -101,7 +101,7 @@ func (a *Agent) refuseTruncatedCalls(ctx context.Context, session *Session, call
 			return err
 		}
 		result := toolAnswer{Result: tools.Result{
-			Text:    fmt.Sprintf("Tool call %q was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.", call.Name),
+			Text:    fmt.Sprintf("Tool call %q was not executed: the response hit the output token limit, so its arguments may be truncated. Make the call again with complete arguments; if they are long, split the work into several smaller calls.", call.Name),
 			IsError: true,
 		}}
 		if err := a.answerToolCall(ctx, session, call, result, "failed"); err != nil {

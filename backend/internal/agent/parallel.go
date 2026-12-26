@@ -85,7 +85,7 @@ func (a *Agent) spillResult(call model.ToolCall, environment *tools.Environment,
 		tail = tail[1:]
 	}
 	omitted := len(text) - len(head) - len(tail)
-	result.Text = head + fmt.Sprintf("\n\n[... %d bytes omitted. Full result: %s. Read the file to see the rest. ...]\n\n", omitted, spilled) + tail
+	result.Text = head + fmt.Sprintf("\n\n[... %d bytes omitted here. Full result: %s. Read or search that file for the part you need. ...]\n\n", omitted, spilled) + tail
 	return result
 }
 

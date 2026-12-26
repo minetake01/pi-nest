@@ -17,12 +17,12 @@ func (WriteTool) Name() string { return "write" }
 func (WriteTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "write",
-		Description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories. Read an existing file before writing it.",
+		Description: "Create a file, or replace the whole content of an existing one. Missing parent directories are created. An existing file must have been read with the read tool in this session.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "path": {"type": "string", "description": "Path to the file to write (relative or absolute)"},
-    "content": {"type": "string", "description": "Content to write to the file"}
+    "path": {"type": "string", "description": "Absolute, or relative to the working directory"},
+    "content": {"type": "string", "description": "The complete content of the file"}
   },
   "required": ["path", "content"],
   "additionalProperties": false

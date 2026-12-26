@@ -108,6 +108,28 @@ func TestReadOffsetAndLimit(t *testing.T) {
 	}
 }
 
+func TestReadContinuesWithoutLosingTextAtTheByteLimit(t *testing.T) {
+	env := testEnvironment(t)
+	line := strings.Repeat("x", 999)
+	content := strings.Repeat(line+"\n", 60)
+	if err := os.WriteFile(filepath.Join(env.Cwd, "long.txt"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := executeTool(t, ReadTool{}, env, `{"path":"long.txt"}`)
+	shown, note, _ := strings.Cut(result.Text, "\n\n[")
+	if shown != strings.TrimSuffix(strings.Repeat(line+"\n", 51), "\n") || !strings.Contains(note, "lines 1-51 of 60. Use offset=52") {
+		t.Fatalf("shown = %d bytes, note = %q", len(shown), note)
+	}
+
+	if err := os.WriteFile(filepath.Join(env.Cwd, "one.txt"), []byte(strings.Repeat("x", 60*1024)+"\nnext\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result = executeTool(t, ReadTool{}, env, `{"path":"one.txt"}`)
+	if !strings.Contains(result.Text, "Line 1 of 2 is longer than 50KB") || !strings.Contains(result.Text, "offset=2") {
+		t.Fatalf("note = %q", result.Text[len(result.Text)-200:])
+	}
+}
+
 func TestEditRequiresReadAndPreservesBOMAndCRLF(t *testing.T) {
 	env := testEnvironment(t)
 	path := filepath.Join(env.Cwd, "a.txt")
@@ -130,6 +152,11 @@ func TestEditRequiresReadAndPreservesBOMAndCRLF(t *testing.T) {
 	if string(content) != "\uFEFFline one\r\nchanged\r\n" {
 		t.Fatalf("edited content = %q", content)
 	}
+	result = executeTool(t, EditTool{}, env, `{"path":"a.txt","edits":[{"oldText":"changed","newText":"a\r\nb"}]}`)
+	content, _ = os.ReadFile(path)
+	if result.IsError || string(content) != "\uFEFFline one\r\na\r\nb\r\n" {
+		t.Fatalf("edited content = %q, result = %+v", content, result)
+	}
 }
 
 func TestEditRejectsAmbiguousOrOverlappingMatches(t *testing.T) {
@@ -143,6 +170,10 @@ func TestEditRejectsAmbiguousOrOverlappingMatches(t *testing.T) {
 	result := executeTool(t, EditTool{}, env, `{"path":"a.txt","edits":[{"oldText":"same","newText":"x"}]}`)
 	if !result.IsError || !strings.Contains(result.Text, "matched 2 times") {
 		t.Fatalf("ambiguous result = %+v", result)
+	}
+	result = executeTool(t, EditTool{}, env, `{"path":"a.txt","edits":[{"oldText":"same\nsame","newText":"same\nsame"}]}`)
+	if !result.IsError || !strings.Contains(result.Text, "No edit was applied") {
+		t.Fatalf("result without a change = %+v", result)
 	}
 	if err := os.WriteFile(filepath.Join(env.Cwd, "b.txt"), []byte("abcdef"), 0o600); err != nil {
 		t.Fatal(err)
@@ -170,7 +201,7 @@ func TestRegistryExecutesKnownAndUnknownTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.IsError || !strings.Contains(result.Text, "Unknown tool") {
+	if !result.IsError || !strings.Contains(result.Text, "Unknown tool") || !strings.Contains(result.Text, "read, write, edit") {
 		t.Fatalf("unknown result = %+v", result)
 	}
 }

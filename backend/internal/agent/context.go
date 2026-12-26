@@ -286,9 +286,11 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 	if err := a.record(ctx, session, Event{Kind: EventCompaction, Text: summary}); err != nil {
 		return err
 	}
-	text := "The conversation was compacted. Summary:\n\n" + summary
+	text := "The earlier conversation was replaced by the summary below to free up context. The file contents and tool results it covers are no longer visible to you: read again what you need. Do not comment on the summary.\n\n<summary>\n" + summary + "\n</summary>"
 	if len(kept) == 0 {
-		text += "\n\nIf work was in progress, continue it from here."
+		text += "\n\nIf work was in progress and no newer message says otherwise, continue it from here."
+	} else {
+		text += "\n\nThe messages after this one are the most recent part of the conversation, word for word. Where they differ from the summary, they are right."
 	}
 	session.ContextStart = len(session.Messages)
 	session.Messages = append(session.Messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}})
@@ -299,16 +301,16 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 
 // summaryInstruction asks for a summary in one shape, so the sections it
 // names are where the next context looks first.
-const summaryInstruction = `Summarize the conversation above so that the work can continue in a fresh context. Use this exact format:
+const summaryInstruction = `Summarize the conversation above. The summary replaces it: you will continue the work from the summary without seeing the conversation again. Use this exact format:
 
 ## Goal
 [What the user is trying to accomplish]
 
 ## Constraints
-[Any requirements the user set, or "(none)"]
+[Requirements, preferences and rejections the user stated, or "(none)"]
 
 ## Progress
-[What has been done, and what is in progress]
+[What has been done and verified, what is in progress, and what failed]
 
 ## Key Decisions
 [The decisions made, and why]
@@ -317,9 +319,9 @@ const summaryInstruction = `Summarize the conversation above so that the work ca
 [What should happen next, in order]
 
 ## Critical Context
-[File paths, findings, and any state the next context needs]
+[Findings, relevant file paths, running background jobs, and any other state needed to continue]
 
-Keep every section. Preserve exact file paths, and the exact words of requirements and error messages. If an earlier summary is part of the conversation, fold what it says into these sections instead of copying it forward. Answer with the summary only and do not call tools.`
+Keep every section. Preserve exact file paths, and the exact words of requirements and error messages. If an earlier summary is part of the conversation, fold what it says into these sections instead of copying it forward. Lists of the files read and modified are added automatically. Answer with the summary only and do not call tools.`
 
 // withoutThinking drops the thinking from messages. The summary reads what
 // was said and done; the reasoning would make the summary request larger

@@ -17,22 +17,22 @@ func (EditTool) Name() string { return "edit" }
 func (EditTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "edit",
-		Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. Read the file before editing it.",
+		Description: "Replace exact pieces of text in one file. The file must have been read with the read tool in this session. Put all changes to the file in one call: every edit is matched against the file as it is before the call.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "path": {"type": "string", "description": "Path to the file to edit (relative or absolute)"},
+    "path": {"type": "string", "description": "Absolute, or relative to the working directory"},
     "edits": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
-          "oldText": {"type": "string", "description": "Exact text for one targeted replacement"},
-          "newText": {"type": "string", "description": "Replacement text for this targeted edit"}
+          "oldText": {"type": "string", "description": "Text to replace, exactly as in the file including indentation. It must occur only once: include just enough surrounding text for that."},
+          "newText": {"type": "string", "description": "Text to put in its place; empty to delete"}
         },
         "required": ["oldText", "newText"]
       },
-      "description": "One or more targeted replacements matched against the original file"
+      "description": "The replacements. They must not overlap: merge changes to the same lines into one."
     }
   },
   "required": ["path", "edits"],
@@ -68,7 +68,7 @@ func (EditTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 		args.Edits = []editReplacement{{OldText: *args.OldText, NewText: *args.NewText}}
 	}
 	if len(args.Edits) == 0 {
-		return Result{Text: "Edit tool input is invalid. edits must contain at least one replacement.", IsError: true}, nil
+		return Result{Text: "Invalid edit arguments: edits must contain at least one replacement.", IsError: true}, nil
 	}
 	path, err := resolvePath(env.Cwd, args.Path)
 	if err != nil {
@@ -90,23 +90,23 @@ func (EditTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 	}
 	normalized := normalizeLineEndings(original)
 	ranges := make([]matchRange, 0, len(args.Edits))
-	for _, edit := range args.Edits {
+	for index, edit := range args.Edits {
 		oldText := normalizeLineEndings(edit.OldText)
 		if oldText == "" {
-			return Result{Text: "Edit tool input is invalid. oldText must not be empty.", IsError: true}, nil
+			return Result{Text: fmt.Sprintf("No edit was applied: edits[%d].oldText is empty. Give the text to replace.", index), IsError: true}, nil
 		}
 		count := strings.Count(normalized, oldText)
 		if count == 0 {
-			return Result{Text: fmt.Sprintf("Could not find oldText in %s. Read the file again and provide exact text.", args.Path), IsError: true}, nil
+			return Result{Text: fmt.Sprintf("No edit was applied: edits[%d].oldText was not found in %s. Read that part of the file again and copy the text exactly, including whitespace.", index, args.Path), IsError: true}, nil
 		}
 		if count > 1 {
-			return Result{Text: fmt.Sprintf("oldText matched %d times in %s. Provide a unique match with more surrounding context.", count, args.Path), IsError: true}, nil
+			return Result{Text: fmt.Sprintf("No edit was applied: edits[%d].oldText matched %d times in %s. Include more of the surrounding lines so that it matches once.", index, count, args.Path), IsError: true}, nil
 		}
 		start := strings.Index(normalized, oldText)
 		end := start + len(oldText)
 		for _, existing := range ranges {
 			if start < existing.end && existing.start < end {
-				return Result{Text: fmt.Sprintf("Edits overlap in %s. Merge overlapping changes into one edit.", args.Path), IsError: true}, nil
+				return Result{Text: fmt.Sprintf("No edit was applied: edits[%d] and an earlier edit overlap in %s. Merge them into one edit.", index, args.Path), IsError: true}, nil
 			}
 		}
 		ranges = append(ranges, matchRange{start: start, end: end, edit: edit})
@@ -115,7 +115,10 @@ func (EditTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 	result := normalized
 	for index := len(ranges) - 1; index >= 0; index-- {
 		change := ranges[index]
-		result = result[:change.start] + change.edit.NewText + result[change.end:]
+		result = result[:change.start] + normalizeLineEndings(change.edit.NewText) + result[change.end:]
+	}
+	if result == normalized {
+		return Result{Text: fmt.Sprintf("No edit was applied: the replacements leave %s as it is. Check whether the change is already there.", args.Path), IsError: true}, nil
 	}
 	if strings.Contains(original, "\r\n") {
 		result = strings.ReplaceAll(result, "\n", "\r\n")
