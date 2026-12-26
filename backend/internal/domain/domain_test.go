@@ -5,6 +5,28 @@ import (
 	"testing"
 )
 
+func TestAToolResultKeepsHowTheCallEnded(t *testing.T) {
+	const raw = `{"event_id":"e","session_id":"s","parent_session_id":null,"ts":"2026-01-01T00:00:00Z","actor":"agent",
+		"kind":"tool_result","payload":{"tool_call_id":"c","name":"pwsh","status":"failed","text":"Command exited with code 3","outcome":{"kind":"failed","exit_code":3}},
+		"meta":{"node_id":"n","host_os":"windows","project_id":null,"git_head":null}}`
+	value, err := Decode([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := ParseEvent(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := Marshal(event.Payload)
+	if !strings.Contains(string(stored), `"outcome":{"exit_code":3,"kind":"failed"}`) {
+		t.Fatalf("the outcome did not survive the parse: %s", stored)
+	}
+	value.(Object)["payload"].(Object)["outcome"].(Object)["kind"] = "made_up"
+	if _, err := ParseEvent(value); err == nil || !strings.Contains(err.Error(), "event.payload.outcome.kind") {
+		t.Fatalf("an unknown outcome kind was accepted: %v", err)
+	}
+}
+
 func TestEverySpellingOfARemoteIsTheSameProject(t *testing.T) {
 	for input, want := range map[string]string{
 		"git@github.com:Foo/Bar.git":                    "https://github.com/foo/bar",

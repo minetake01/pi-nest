@@ -130,6 +130,17 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.images()
 		p.string("tool_call_id")
 		p.enum("status", "completed", []string{"completed", "failed", "cancelled", "unknown"})
+		if outcome := Field(p.in, "outcome"); !IsMissing(outcome) && outcome != nil {
+			record := c.Object(outcome, payloadPath+".outcome")
+			stored := Object{"kind": c.Enum(Field(record, "kind"), payloadPath+".outcome.kind", []string{"completed", "timed_out", "aborted", "failed", "unknown"})}
+			if exit := Field(record, "exit_code"); !IsMissing(exit) && exit != nil {
+				stored["exit_code"] = c.Integer(exit, payloadPath+".outcome.exit_code", -1, maxSafeInteger)
+			}
+			if signal := Field(record, "signal"); !IsMissing(signal) && signal != nil {
+				stored["signal"] = c.String(signal, payloadPath+".outcome.signal")
+			}
+			p.out["outcome"] = stored
+		}
 		p.verbatim("text")
 	case "permission_requested":
 		p.optional("command")
