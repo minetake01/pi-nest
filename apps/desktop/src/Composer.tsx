@@ -94,6 +94,9 @@ export default function Composer(props: {
     }
   }
 
+  const hasContent = () => input().trim() !== "" || images().length > 0;
+  /** While the agent works, an untouched composer offers to stop it. */
+  const stoppable = () => props.running && !hasContent();
   const sendable = () =>
     !sending() && !props.blocked && (input().trim() !== "" || (images().length > 0 && !props.running));
 
@@ -236,14 +239,13 @@ export default function Composer(props: {
           />
         </Show>
         <span class="spacer" />
-        <Show when={props.running}>
-          <button class="btn danger sm" onClick={() => props.onStop()}>
-            <Icon name="stop" size={14} />
-            停止
-          </button>
-        </Show>
-        <button class="send" aria-label={props.running ? "介入として送る" : "送信"} disabled={!sendable()} onClick={() => void send()}>
-          <Icon name="arrow-up" size={18} />
+        <button
+          class="send"
+          aria-label={stoppable() ? "停止" : props.running ? "介入として送る" : "送信"}
+          disabled={!stoppable() && !sendable()}
+          onClick={() => (stoppable() ? props.onStop() : void send())}
+        >
+          <Icon name={stoppable() ? "stop" : "arrow-up"} size={18} />
         </button>
       </div>
     </div>
