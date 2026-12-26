@@ -292,6 +292,8 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
         />
         <Show when={summary().calls.length > 0} fallback={<Note>計測した呼び出しがまだありません</Note>}>
           <Chart
+            title="トークン数"
+            valuesBelow
             height={64}
             series={[
               { name: "キャッシュ", tone: "soft", shape: "area", values: mean((call) => call.cached) },

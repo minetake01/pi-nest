@@ -1106,6 +1106,17 @@
   white-space: nowrap;
 }
 
+/* Values that cannot share the title's line start the next one, whole. */
+.chart.below > figcaption {
+  flex-direction: column;
+  gap: 0;
+}
+
+.chart.below > figcaption > .reading {
+  margin-left: 0;
+  text-align: right;
+}
+
 .chart > svg {
   display: block;
 }
