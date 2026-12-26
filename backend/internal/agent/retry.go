@@ -75,10 +75,7 @@ func stoppedByContext(session *Session, request model.Request, response *model.R
 // be tried again. It says false when the context is already at its shortest.
 func (a *Agent) recoverOverflow(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities) (bool, error) {
 	messages := contextMessages(session)
-	keep := len(messages)
-	for keep > 0 && messages[keep-1].Role == model.RoleUser {
-		keep--
-	}
+	keep := a.keptWindow(messages)
 	// One message is already the shortest form there is, such as an earlier
 	// summary.
 	if keep < 2 {

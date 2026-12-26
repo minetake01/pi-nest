@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -11,15 +14,38 @@ import (
 )
 
 const (
-	// compactAt leaves room for the answer and for one more round of tool
-	// results before the model's limit.
-	compactAt = 0.8
+	// compactHeadroom is kept out of the compaction line, so the answer and
+	// one more round of tool results still fit before the model's limit.
+	compactHeadroom = 32768
+	// compactRatio is how full the context may get before the next call is
+	// preceded by a summary.
+	compactRatio = 0.9
+	// keepRecentTokens is how much of the end of the conversation may stay
+	// word for word past a summary. Recent work survives a summary poorly,
+	// so it is kept as it was written.
+	keepRecentTokens = 20000
 	// imageTokens is about what providers charge for a large image.
 	imageTokens = 1600
 	// clippedResult is how much of a tool result a summary request keeps when
 	// the whole context no longer fits into the model.
 	clippedResult = 2000
 )
+
+// compactionThreshold says at how many tokens the next call is preceded by
+// a summary. The headroom is subtracted before the ratio bites, so a model
+// whose window is not much bigger than the headroom falls back to eight
+// tenths of itself.
+func compactionThreshold(limits *model.Capabilities) int {
+	if limits == nil || limits.ContextWindow <= 0 {
+		return 0
+	}
+	window := limits.ContextWindow
+	threshold := int(math.Min(compactRatio*float64(window), float64(window-compactHeadroom)))
+	if threshold <= 0 {
+		threshold = int(0.8 * float64(window))
+	}
+	return threshold
+}
 
 func contextMessages(session *Session) []model.Message {
 	if session.ContextStart > 0 && session.ContextStart < len(session.Messages) {
@@ -156,22 +182,60 @@ func clipped(messages []model.Message) []model.Message {
 }
 
 // compactIfFull runs between two model calls, also in the middle of a turn.
-// What the person just said is kept word for word after the summary.
+// The end of the conversation is kept word for word after the summary.
 func (a *Agent) compactIfFull(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities) (bool, error) {
-	if limits == nil || limits.ContextWindow <= 0 ||
-		float64(session.contextTokens(request)) < compactAt*float64(limits.ContextWindow) {
+	threshold := compactionThreshold(limits)
+	if threshold <= 0 || float64(session.contextTokens(request)) < float64(threshold) {
 		return false, nil
 	}
 	messages := contextMessages(session)
-	keep := len(messages)
-	for keep > 0 && messages[keep-1].Role == model.RoleUser {
-		keep--
-	}
-	// One message is already the shortest form there is, such as an earlier summary.
+	keep := a.keptWindow(messages)
+	// One message is already the shortest form there is, such as an earlier
+	// summary.
 	if keep < 2 {
 		return false, nil
 	}
 	return true, a.compact(ctx, session, request, limits, slices.Clone(messages[keep:]))
+}
+
+// keptWindow says how much of the end of the context stays word for word
+// past a summary. The person's own latest words stay whatever they weigh;
+// beyond them a window of recent messages joins them, as long as what is
+// left for the summary does not shrink smaller than what was kept.
+func (a *Agent) keptWindow(messages []model.Message) int {
+	keep := len(messages)
+	for keep > 0 && messages[keep-1].Role == model.RoleUser {
+		keep--
+	}
+	kept := messageTokens(messages[keep:])
+	total := messageTokens(messages)
+	// A cut that already keeps nothing keeps still: the whole context goes
+	// into the summary.
+	if keep < len(messages) {
+		for keep > 0 {
+			weight := messageTokens(messages[keep-1 : keep])
+			if kept+weight > keepRecentTokens || kept+weight > total-kept-weight {
+				break
+			}
+			kept += weight
+			keep--
+		}
+	}
+	// A tool result answers its call: the cut moves back until it does not
+	// land between them.
+	for keep > 0 && keep < len(messages) && isToolResult(messages[keep]) {
+		keep--
+	}
+	return keep
+}
+
+func isToolResult(message model.Message) bool {
+	for _, part := range message.Content {
+		if part.ToolResult != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Compact summarizes the whole context at a person's request.
@@ -189,24 +253,32 @@ func (a *Agent) Compact(ctx context.Context, session *Session) error {
 // compact appends the summary as a new message and moves the start of the
 // context to it. Earlier messages and the context log stay as they are.
 func (a *Agent) compact(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities, kept []model.Message) error {
-	summarized := request.Messages[:len(request.Messages)-len(kept)]
+	summarized := withoutThinking(request.Messages[:len(request.Messages)-len(kept)])
 	if limits != nil && limits.ContextWindow > 0 && float64(session.contextTokens(request)) > 0.95*float64(limits.ContextWindow) {
 		summarized = clipped(summarized)
 	}
 	request.Messages = append(slices.Clone(summarized), model.Message{
-		Role: model.RoleUser,
-		Content: []model.Content{model.TextContent(
-			"Summarize the conversation so far so that the work can continue in a fresh context. Keep the user's intent and exact requirements, decisions, file paths, findings, and the state of unfinished work. Answer with the summary only and do not call tools.",
-		)},
+		Role:    model.RoleUser,
+		Content: []model.Content{model.TextContent(summaryInstruction)},
 	})
 	response, err := a.call(ctx, session, request, false)
 	if err != nil {
 		return fmt.Errorf("compact the context: %w", err)
 	}
+	if response.StopReason == model.StopMaxTokens {
+		return fmt.Errorf("compact the context: the summary was cut off at the token cap and is not a checkpoint to continue from")
+	}
+	for _, part := range response.Message.Content {
+		if part.ToolCall != nil {
+			return fmt.Errorf("compact the context: the summary attempted to call a tool")
+		}
+	}
 	summary := strings.TrimSpace(joinText(response.Message.Content))
 	if summary == "" {
 		return fmt.Errorf("compact the context: the summary was empty")
 	}
+	read, modified := fileLists(session.Messages)
+	summary += renderFileLists(read, modified)
 	if err := a.record(ctx, session, Event{Kind: EventCompaction, Text: summary}); err != nil {
 		return err
 	}
@@ -219,4 +291,96 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 	session.Messages = append(session.Messages, kept...)
 	session.MeasuredTokens, session.MeasuredMessages = 0, 0
 	return a.options.Sessions.Save(session)
+}
+
+// summaryInstruction asks for a summary in one shape, so the sections it
+// names are where the next context looks first.
+const summaryInstruction = `Summarize the conversation above so that the work can continue in a fresh context. Use this exact format:
+
+## Goal
+[What the user is trying to accomplish]
+
+## Constraints
+[Any requirements the user set, or "(none)"]
+
+## Progress
+[What has been done, and what is in progress]
+
+## Key Decisions
+[The decisions made, and why]
+
+## Next Steps
+[What should happen next, in order]
+
+## Critical Context
+[File paths, findings, and any state the next context needs]
+
+Keep every section. Preserve exact file paths, and the exact words of requirements and error messages. If an earlier summary is part of the conversation, fold what it says into these sections instead of copying it forward. Answer with the summary only and do not call tools.`
+
+// withoutThinking drops the thinking from messages. The summary reads what
+// was said and done; the reasoning would make the summary request larger
+// than what it summarizes.
+func withoutThinking(messages []model.Message) []model.Message {
+	result := make([]model.Message, 0, len(messages))
+	for _, message := range messages {
+		content := make([]model.Content, 0, len(message.Content))
+		for _, part := range message.Content {
+			if part.Type != model.ContentThinking {
+				content = append(content, part)
+			}
+		}
+		message.Content = content
+		result = append(result, message)
+	}
+	return result
+}
+
+// fileLists walks the session's tool calls and names the files that were
+// read and the ones that were written or edited. The walk spans the whole
+// session, so a summary carries the file work of the parts that came before
+// it too. The shell does not appear here: only the file tools know their
+// targets.
+func fileLists(messages []model.Message) (read, modified []string) {
+	seenRead, seenModified := map[string]bool{}, map[string]bool{}
+	for _, message := range messages {
+		for _, part := range message.Content {
+			if part.ToolCall == nil {
+				continue
+			}
+			var args struct {
+				Path string `json:"path"`
+			}
+			if json.Unmarshal(part.ToolCall.Arguments, &args) != nil || strings.TrimSpace(args.Path) == "" {
+				continue
+			}
+			switch part.ToolCall.Name {
+			case "read":
+				if !seenRead[args.Path] {
+					seenRead[args.Path] = true
+					read = append(read, args.Path)
+				}
+			case "write", "edit":
+				if !seenModified[args.Path] {
+					seenModified[args.Path] = true
+					modified = append(modified, args.Path)
+				}
+			}
+		}
+	}
+	sort.Strings(read)
+	sort.Strings(modified)
+	return read, modified
+}
+
+// renderFileLists puts the file lists after the summary in the shape the
+// next summary expects them in.
+func renderFileLists(read, modified []string) string {
+	var builder strings.Builder
+	if len(read) > 0 {
+		builder.WriteString("\n\n<read-files>\n" + strings.Join(read, "\n") + "\n</read-files>")
+	}
+	if len(modified) > 0 {
+		builder.WriteString("\n\n<modified-files>\n" + strings.Join(modified, "\n") + "\n</modified-files>")
+	}
+	return builder.String()
 }
