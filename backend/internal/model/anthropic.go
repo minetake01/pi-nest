@@ -36,6 +36,9 @@ func NewAnthropic(config AnthropicConfig) (*Anthropic, error) {
 		// credential this machine has to somebody else's endpoint.
 		option.WithoutEnvironmentDefaults(),
 		option.WithBaseURL(strings.TrimRight(baseURL, "/")),
+		// The retry belongs to the agent, which waits between the attempts
+		// and records each one; the SDK's own would retry in the dark.
+		option.WithMaxRetries(0),
 	}
 	if config.APIKey != "" {
 		options = append(options, option.WithAPIKey(config.APIKey))

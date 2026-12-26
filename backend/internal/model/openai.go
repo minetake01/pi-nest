@@ -46,6 +46,9 @@ func NewOpenAICompatible(config OpenAICompatibleConfig) (*OpenAICompatible, erro
 	options := []option.RequestOption{
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey(config.APIKey),
+		// The retry belongs to the agent, which waits between the attempts
+		// and records each one; the SDK's own would retry in the dark.
+		option.WithMaxRetries(0),
 	}
 	if config.HTTPClient != nil {
 		options = append(options, option.WithHTTPClient(config.HTTPClient))

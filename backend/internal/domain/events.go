@@ -138,8 +138,10 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.string("title")
 		p.verbatim("text")
 	case "retry":
-		p.optional("delay_ms")
 		p.count("attempt")
+		if !IsMissing(Field(p.in, "delay_ms")) {
+			p.count("delay_ms")
+		}
 		p.verbatim("text")
 	case "permission":
 		p.optional("command")

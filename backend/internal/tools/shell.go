@@ -106,7 +106,7 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	if err != nil {
 		return Result{Text: fmt.Sprintf("Could not find %s: %v", s.name, err), IsError: true}, nil
 	}
-	output, err := os.CreateTemp("", "pi-nest-shell-")
+	output, err := shellOutput(env)
 	if err != nil {
 		return Result{Text: fmt.Sprintf("Could not prepare the output file: %v", err), IsError: true}, nil
 	}
@@ -252,6 +252,16 @@ func truncateShellLines(text string) string {
 		return strings.Join(lines[len(lines)-defaultMaxShellLines:], "\n")
 	}
 	return text
+}
+
+// shellOutput makes the file the command writes to: in the session's spill
+// directory when there is one, so the finished file can be moved into place
+// by a rename, and in the system's temporary area when there is not.
+func shellOutput(env *Environment) (*os.File, error) {
+	if env.Spills != nil && env.SessionID != "" {
+		return env.Spills.TempFile(env.SessionID, "shell")
+	}
+	return os.CreateTemp("", "pi-nest-shell-")
 }
 
 func resolveShellTimeout(value *float64) (time.Duration, error) {
