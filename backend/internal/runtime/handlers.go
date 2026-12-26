@@ -49,6 +49,9 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 	case "agent.permission_respond":
 		return r.handlePermissionRespond(raw)
 	default:
+		if result, ok, err := r.handleVoice(ctx, method, raw); ok {
+			return result, err
+		}
 		for _, prefix := range []string{"agent.node_", "agent.sidecar_"} {
 			if !strings.HasPrefix(method, prefix) {
 				continue

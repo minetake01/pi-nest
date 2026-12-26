@@ -29,6 +29,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 	"github.com/minetake01/pi-nest/backend/internal/transport"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pi-nest/backend/internal/voice"
 )
 
 type liveSession struct {
@@ -74,6 +75,7 @@ type Runtime struct {
 	spills     *spill.Store
 	background *jobs.Registry
 	models     *modelhost.Host
+	voice      *voice.Local
 	toolbox    *tools.Registry
 	projects   *project.Resolver
 
@@ -141,6 +143,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return err
 	}
 
+	r.openVoice()
+
 	shellName := tools.ShellNameForOS(r.config.HostOS)
 	shell, err := tools.NewShellTool(shellName)
 	if err != nil {
@@ -199,6 +203,9 @@ func (r *Runtime) Stop() {
 	}
 	if r.models != nil {
 		r.models.Close()
+	}
+	if r.voice != nil {
+		r.voice.Close()
 	}
 	if r.transport != nil {
 		r.transport.Stop()

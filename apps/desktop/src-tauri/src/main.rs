@@ -8,6 +8,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, WindowEvent};
 
 use link::Link;
@@ -220,6 +221,12 @@ fn main() {
         .manage(LocalNode::new(!options.no_node))
         .manage(options)
         .setup(|app| Ok(add_tray(app)?))
+        // The page is this app's own and listens only after a press on its
+        // microphone button, so the webview need not ask once more.
+        .on_permission_request(|_, kind| match kind {
+            PermissionKind::Microphone => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
         .on_window_event(|window, event| {
             // Closing puts the window away in the tray; the node works on.
             if let WindowEvent::CloseRequested { api, .. } = event {

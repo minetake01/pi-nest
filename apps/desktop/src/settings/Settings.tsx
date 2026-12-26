@@ -9,6 +9,7 @@ import Devices from "./Devices";
 import Memory from "./Memory";
 import Models from "./Models";
 import Subscriptions from "./Subscriptions";
+import Voice from "./Voice";
 import { HUB } from "./node-settings";
 
 const SECTIONS = [
@@ -28,6 +29,14 @@ const SECTIONS = [
     perNode: true,
     hub: true,
     lead: "ChatGPT や Claude などの契約でモデルを使うための任意の部品（CLIProxyAPI）です。認証情報はログインした先の外に出ません。",
+  },
+  {
+    id: "voice",
+    icon: "mic",
+    label: "音声入力",
+    perNode: true,
+    hub: false,
+    lead: "話した内容を、入力欄に文字で入れます。声は手元の PC の設定で文字にし、手元の PC に設定がなければ、セッションを実行する PC の設定を使います。",
   },
   { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, hub: false, lead: "Hub に保存した定義は、すべての PC に配布されます。" },
   { id: "memory", icon: "memory", label: "記憶", perNode: false, hub: false, lead: "Hub が保持する記憶と、それを整理する仕組みです。" },
@@ -116,6 +125,9 @@ export default function Settings(props: {
                     </Match>
                     <Match when={sectionId() === "subscriptions"}>
                       <Subscriptions target={id} />
+                    </Match>
+                    <Match when={sectionId() === "voice"}>
+                      <Voice nodeId={id} onOpenModels={() => open("models", false)} />
                     </Match>
                   </Switch>
                 )}

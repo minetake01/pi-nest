@@ -1010,6 +1010,57 @@
   cursor: default;
 }
 
+.voice {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--s2);
+  height: var(--control);
+  padding: 0 3px;
+  border-radius: var(--r-round);
+  background: var(--layer-04);
+}
+
+.voice > .icon-btn,
+.voice > .btn {
+  border-radius: var(--r-round);
+}
+
+.voice > .icon {
+  margin-left: var(--s1);
+}
+
+.voice-level {
+  width: 56px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--r-round);
+  background: var(--button-neutral);
+}
+
+.voice-level > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transform-origin: left;
+  background: var(--accent);
+}
+
+.voice-time {
+  font: var(--small);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+
+.voice > .voice-time:last-child {
+  padding-right: var(--s3);
+}
+
+.voice > .voice-done {
+  color: var(--accent);
+}
+
 .under {
   display: flex;
   flex-wrap: wrap;

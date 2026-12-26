@@ -1,9 +1,6 @@
 package sidecar
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/fetch"
 )
 
 const (
@@ -184,14 +183,8 @@ func (m *Manager) Install(ctx context.Context, release Release) error {
 	if err := os.MkdirAll(extracted, 0o700); err != nil {
 		return err
 	}
-	if m.GOOS == "windows" {
-		if err := extractZip(archivePath, extracted); err != nil {
-			return err
-		}
-	} else {
-		if err := extractTarGz(archivePath, extracted); err != nil {
-			return err
-		}
+	if err := fetch.Unpack(archivePath, extracted); err != nil {
+		return fmt.Errorf("unpack CLIProxyAPI: %w", err)
 	}
 	binary, err := findBinary(extracted, m.GOOS)
 	if err != nil {
@@ -258,107 +251,6 @@ func (m *Manager) download(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("download %s exceeds the size limit", url)
 	}
 	return data, nil
-}
-
-func extractZip(path, destination string) error {
-	reader, err := zip.OpenReader(path)
-	if err != nil {
-		return fmt.Errorf("open CLIProxyAPI archive: %w", err)
-	}
-	defer reader.Close()
-	for _, file := range reader.File {
-		target, err := safeJoin(destination, file.Name)
-		if err != nil {
-			return err
-		}
-		if file.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o700); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return err
-		}
-		source, err := file.Open()
-		if err != nil {
-			return err
-		}
-		if err := copyFile(source, target, file.Mode()); err != nil {
-			_ = source.Close()
-			return err
-		}
-		_ = source.Close()
-	}
-	return nil
-}
-
-func extractTarGz(path, destination string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	gzipReader, err := gzip.NewReader(file)
-	if err != nil {
-		return fmt.Errorf("open CLIProxyAPI archive: %w", err)
-	}
-	defer gzipReader.Close()
-	reader := tar.NewReader(gzipReader)
-	for {
-		header, err := reader.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read CLIProxyAPI archive: %w", err)
-		}
-		target, err := safeJoin(destination, header.Name)
-		if err != nil {
-			return err
-		}
-		if header.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(target, 0o700); err != nil {
-				return err
-			}
-			continue
-		}
-		if header.Typeflag != tar.TypeReg {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return err
-		}
-		mode := os.FileMode(header.Mode) & 0o777
-		if err := copyFile(reader, target, mode); err != nil {
-			return err
-		}
-	}
-}
-
-func copyFile(source io.Reader, target string, mode os.FileMode) error {
-	file, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode|0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(file, io.LimitReader(source, maxAssetBytes)); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
-}
-
-func safeJoin(root, name string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(name))
-	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("archive entry escapes the install directory: %s", name)
-	}
-	target := filepath.Join(root, clean)
-	relative, err := filepath.Rel(root, target)
-	if err != nil || strings.HasPrefix(relative, "..") {
-		return "", fmt.Errorf("archive entry escapes the install directory: %s", name)
-	}
-	return target, nil
 }
 
 func findBinary(root, goos string) (string, error) {

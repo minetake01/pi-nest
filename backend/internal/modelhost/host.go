@@ -279,10 +279,28 @@ type Connection struct {
 
 // Connections lists what can be called now, for chat or for decision questions.
 func (h *Host) Connections(decision bool) []Connection {
-	usable := h.Usable
 	if decision {
-		usable = h.UsableDecision
+		return h.connections(h.UsableDecision)
 	}
+	return h.connections(h.Usable)
+}
+
+// TranscriptionConnections lists those that can turn speech into text now.
+func (h *Host) TranscriptionConnections() []Connection {
+	return h.connections(func(value string) (model.Reference, error) {
+		reference, err := model.ParseReference(value)
+		if err == nil {
+			_, err = h.Transcriber(context.Background(), reference)
+		}
+		return reference, err
+	})
+}
+
+func (h *Host) Transcriber(ctx context.Context, reference model.Reference) (model.Transcriber, error) {
+	return h.factory.Transcriber(ctx, reference)
+}
+
+func (h *Host) connections(usable func(string) (model.Reference, error)) []Connection {
 	connections := []Connection{}
 	add := func(backend model.Backend, provider, name string) {
 		if _, err := usable(model.Reference{Backend: backend, Provider: provider, Model: "any"}.ProtocolString()); err == nil {

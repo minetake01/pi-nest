@@ -3,6 +3,7 @@ import { Select } from "./design/components";
 import { Icon } from "./design/icons";
 import { modelRef, rpc, thinkingOptions, type ModelList, type SlashCommand } from "./hub";
 import ModelSelect from "./ModelSelect";
+import VoiceInput from "./VoiceInput";
 
 export type Attachment = { name: string; mime_type: string; data: string; size: number };
 export type RunConfig = { model: string; thinking: string };
@@ -30,8 +31,12 @@ export default function Composer(props: {
   /** Why nothing can be sent now; empty when it can. */
   blocked: string;
   nodeId: string;
+  /** Null until there is one. */
+  sessionId: string | null;
   cwd: string;
-  isNew: boolean;
+  /** The nodes that may turn speech into text, the preferred one first. */
+  voiceNodes: string[];
+  onVoiceSetUp: (nodeId: string) => void;
   models: ModelList | null;
   config: RunConfig;
   onConfig: (config: RunConfig) => void;
@@ -46,7 +51,10 @@ export default function Composer(props: {
   const [commands, setCommands] = createSignal<SlashCommand[]>([]);
   const [cursor, setCursor] = createSignal(0);
   const [dismissed, setDismissed] = createSignal(false);
+  /** Speech is on its way into the field, so what is there is not all of it. */
+  const [speaking, setSpeaking] = createSignal(false);
   let picker!: HTMLInputElement;
+  let field!: HTMLTextAreaElement;
 
   const typingCommand = createMemo(() => !props.running && !props.blocked && /^\/\S*$/.test(input()));
   const matches = createMemo(() => {
@@ -54,7 +62,7 @@ export default function Composer(props: {
     const typed = input().slice(1).toLowerCase();
     // A session that does not exist yet has nothing to compact.
     return commands().filter(
-      (command) => command.name.toLowerCase().startsWith(typed) && !(props.isNew && command.source === "builtin"),
+      (command) => command.name.toLowerCase().startsWith(typed) && !(props.sessionId === null && command.source === "builtin"),
     );
   });
 
@@ -98,7 +106,7 @@ export default function Composer(props: {
   /** While the agent works, an untouched composer offers to stop it. */
   const stoppable = () => props.running && !hasContent();
   const sendable = () =>
-    !sending() && !props.blocked && (input().trim() !== "" || (images().length > 0 && !props.running));
+    !sending() && !speaking() && !props.blocked && (input().trim() !== "" || (images().length > 0 && !props.running));
 
   async function send() {
     if (!sendable()) return;
@@ -118,6 +126,16 @@ export default function Composer(props: {
     } finally {
       setSending(false);
     }
+  }
+
+  function insert(text: string, replaced: string) {
+    const from = field.value.slice(field.selectionStart, field.selectionEnd) === replaced ? field.selectionStart : field.value.indexOf(replaced);
+    if (replaced && from >= 0) field.setSelectionRange(from, from + replaced.length);
+    field.focus();
+    const { value, selectionStart, selectionEnd } = field;
+    // The browser's own command, because it is what Ctrl+Z can take back.
+    if (document.execCommand(text ? "insertText" : "delete", false, text) && field.value !== value) return;
+    setInput(value.slice(0, selectionStart) + text + value.slice(selectionEnd));
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -184,6 +202,7 @@ export default function Composer(props: {
         </div>
       </Show>
       <textarea
+        ref={field}
         class="composer-input"
         aria-label="指示"
         rows={2}
@@ -239,6 +258,16 @@ export default function Composer(props: {
           />
         </Show>
         <span class="spacer" />
+        <VoiceInput
+          nodes={props.voiceNodes}
+          context={{ nodeId: props.nodeId, sessionId: props.sessionId, cwd: props.cwd }}
+          disabled={!!props.blocked}
+          written={() => ({ text: field.value, selected: field.value.slice(field.selectionStart, field.selectionEnd) })}
+          onText={insert}
+          onBusy={setSpeaking}
+          onSetUp={props.onVoiceSetUp}
+          onError={props.onError}
+        />
         <button
           class="send"
           aria-label={stoppable() ? "停止" : props.running ? "介入として送る" : "送信"}

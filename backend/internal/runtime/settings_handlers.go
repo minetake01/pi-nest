@@ -20,6 +20,7 @@ type nodeSettings struct {
 	ThinkingLevel  string              `json:"thinking_level"`
 	ApprovalMode   config.ApprovalMode `json:"approval_mode,omitempty"`
 	SessionMonitor *monitorSettings    `json:"session_monitor,omitempty"`
+	Voice          *voiceSettings      `json:"voice,omitempty"`
 }
 
 // monitorSettings has an empty Type while the monitor is off.

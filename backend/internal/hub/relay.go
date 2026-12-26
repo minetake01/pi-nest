@@ -24,6 +24,8 @@ const (
 	sidecarInstall    = 10 * time.Minute
 	sidecarStart      = time.Minute
 	sessionCreateTime = time.Minute
+	// A local model may have to load first, and work without a GPU.
+	transcribeTime = 5 * time.Minute
 )
 
 // client is one socket. Messages are queued and written by one goroutine, so

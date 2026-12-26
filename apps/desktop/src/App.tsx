@@ -119,6 +119,8 @@ export default function App() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [showSettings, setShowSettings] = createSignal<SectionId | null>(null);
+  /** The node the settings open with; empty for the one in use. */
+  const [settingsNode, setSettingsNode] = createSignal("");
   const [openProject, setOpenProject] = createSignal<string | null>(null);
   /** The session whose settings are open, which need not be the selected one. */
   const [managedSession, setManagedSession] = createSignal<string | null>(null);
@@ -173,6 +175,10 @@ export default function App() {
   /** With only this PC there is nothing to tell apart, so no screen names it. */
   const hasOtherNodes = createMemo(() => nodes().some((node) => node.node_id !== localNodeId()));
   const targetOnline = createMemo(() => onlineNodes().some((node) => node.node_id === targetNode()));
+  /** Speech is heard on this PC when it can be, and else where the session is. */
+  const voiceNodes = createMemo(() =>
+    [...new Set([localNodeId(), targetNode()])].filter((id): id is string => onlineNodes().some((node) => node.node_id === id)),
+  );
   /** A picked folder exists only on the node it was picked on. */
   const newFolder = () => {
     const picked = pickedFolder();
@@ -268,6 +274,7 @@ export default function App() {
 
   function closeSettings() {
     setShowSettings(null);
+    setSettingsNode("");
     setCodesPending(localStorage.getItem(CODES_PENDING) !== null);
   }
 
@@ -1062,7 +1069,12 @@ export default function App() {
                   blocked={blocked()}
                   nodeId={targetNode()}
                   cwd={targetFolder()}
-                  isNew={!selected()}
+                  sessionId={selected()}
+                  voiceNodes={voiceNodes()}
+                  onVoiceSetUp={(nodeId) => {
+                    setSettingsNode(nodeId);
+                    setShowSettings("voice");
+                  }}
                   models={models()}
                   config={config()}
                   onConfig={(next) => void changeConfig(next)}
@@ -1099,7 +1111,7 @@ export default function App() {
         {(section) => <Settings
           section={section}
           nodes={onlineNodes()}
-          initialNode={targetNode()}
+          initialNode={settingsNode() || targetNode()}
           projectName={projectName}
           onOpenEvent={(target: EventTarget) => {
             closeSettings();
