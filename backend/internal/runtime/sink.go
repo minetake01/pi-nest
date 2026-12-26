@@ -41,13 +41,17 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 		})
 		return err
 	case agent.EventToolResult:
-		_, err := recorder.Append(ctx, hubclient.ActorAgent, "tool_result", hubclient.ToolResultPayload{
+		payload := hubclient.ToolResultPayload{
 			ToolCallID: event.ToolCallID,
 			Name:       event.ToolName,
 			Status:     event.ToolStatus,
 			Text:       event.Text,
 			Images:     imagesOf(event),
-		})
+		}
+		if event.Outcome != nil {
+			payload.Outcome = &hubclient.OutcomePayload{Kind: string(event.Outcome.Kind), ExitCode: event.Outcome.ExitCode, Signal: event.Outcome.Signal}
+		}
+		_, err := recorder.Append(ctx, hubclient.ActorAgent, "tool_result", payload)
 		return err
 	case agent.EventPermission:
 		actor := hubclient.ActorGate

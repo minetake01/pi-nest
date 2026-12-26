@@ -84,6 +84,15 @@ type ToolResultPayload struct {
 	Text       string      `json:"text"`
 	Images     []Image     `json:"images,omitempty"`
 	Blob       *BlobDigest `json:"blob,omitempty"`
+	// Outcome says how the call came to its end: how it finished, its exit
+	// code, the signal that ended it.
+	Outcome *OutcomePayload `json:"outcome,omitempty"`
+}
+
+type OutcomePayload struct {
+	Kind     string `json:"kind"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Signal   string `json:"signal,omitempty"`
 }
 
 type PermissionPayload struct {

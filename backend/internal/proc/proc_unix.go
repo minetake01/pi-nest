@@ -1,17 +1,18 @@
 //go:build !windows
 
-package tools
+package proc
 
 import (
 	"os/exec"
 	"syscall"
 )
 
-func configureCommand(cmd *exec.Cmd) {
+func configure(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func killProcessTree(cmd *exec.Cmd) error {
+// KillTree ends the command and everything it left running.
+func KillTree(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}

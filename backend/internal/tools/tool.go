@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os/exec"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,18 +13,70 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/spill"
 )
 
 type Result struct {
 	Text    string
 	Images  []model.Image
 	IsError bool
+	// Outcome says how the call came to its end, for whoever wants the facts
+	// apart from the words. nil says nothing beyond the text is known.
+	Outcome *Outcome
+}
+
+// How a call came to its end. The kinds are one first cause each: a command
+// that timed out and was then killed reports the timeout, not the kill.
+const (
+	OutcomeCompleted OutcomeKind = "completed"
+	OutcomeTimedOut  OutcomeKind = "timed_out"
+	OutcomeAborted   OutcomeKind = "aborted"
+	OutcomeFailed    OutcomeKind = "failed"
+)
+
+type OutcomeKind string
+
+type Outcome struct {
+	Kind OutcomeKind
+	// ExitCode is what the command exited with, when one was reported.
+	ExitCode *int
+	// Signal is the signal that ended the command, when one was.
+	Signal string
 }
 
 type Environment struct {
 	Cwd       string
 	ReadState *ReadState
 	ProjectID *string
+	// SessionID names the conversation the call belongs to.
+	SessionID string
+	// Spills keeps oversized output on disk. nil says the node keeps none.
+	Spills *spill.Store
+	// Jobs answers for the commands that outlived their calls. nil says a
+	// timed-out command is killed instead of left running.
+	Jobs BackgroundJobs
+}
+
+// BackgroundJobs answers for the commands that outlived their calls.
+type BackgroundJobs interface {
+	// Promote hands a running command over to the background and names the
+	// job it became.
+	Promote(sessionID, command, outputPath string, cmd *exec.Cmd) (string, error)
+	// List says what the node keeps, oldest first.
+	List() []JobView
+	// Output reads the end of a job's output. The path is where the whole of
+	// it is kept.
+	Output(id string, tail int64) (text, outputPath, status string, err error)
+	// Stop ends a job and everything it left running. It says whether the
+	// job was still running.
+	Stop(id string) (stillRunning bool, err error)
+}
+
+// JobView says that a job exists, what it runs, and where it stands.
+type JobView struct {
+	ID      string
+	Command string
+	Status  string
 }
 
 type Tool interface {

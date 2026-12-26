@@ -10,6 +10,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
+	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -47,6 +48,9 @@ type Event struct {
 	// waited.
 	Attempt int
 	DelayMS int64
+	// Outcome is how the call came to its end, for the record that wants the
+	// facts apart from the words.
+	Outcome *tools.Outcome
 }
 
 type StreamNotification struct {
@@ -82,6 +86,12 @@ type Options struct {
 	Limits func(model.Reference) *model.Capabilities
 	// Retry paces the retries of one model call. nil means the defaults.
 	Retry *RetryPolicy
+	// Spills keeps oversized tool results on disk. nil says the node keeps
+	// none, and every result is answered in full.
+	Spills *spill.Store
+	// Jobs answers for the commands that outlived their calls. nil says a
+	// timed-out command is killed instead of left running.
+	Jobs tools.BackgroundJobs
 }
 
 type Agent struct {
@@ -169,6 +179,9 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		Cwd:       session.Cwd,
 		ReadState: tools.NewReadStateFromRecords(session.Reads),
 		ProjectID: session.ProjectID,
+		SessionID: session.SessionID,
+		Spills:    a.options.Spills,
+		Jobs:      a.options.Jobs,
 	}
 	recoveries := 0
 	for {
@@ -339,6 +352,15 @@ func (a *Agent) runCalls(ctx context.Context, session *Session, calls []model.To
 // answerToolCall appends a call's result to the session and records it. The
 // status is what the event and the live stream say the call came to.
 func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model.ToolCall, result tools.Result, status string) error {
+	event := Event{
+		Kind:       EventToolResult,
+		ToolCallID: call.ID,
+		ToolName:   call.Name,
+		ToolStatus: status,
+		Text:       result.Text,
+		Images:     result.Images,
+		Outcome:    result.Outcome,
+	}
 	session.Messages = append(session.Messages, model.Message{
 		Role: model.RoleTool,
 		Content: []model.Content{
@@ -356,14 +378,7 @@ func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model
 			return err
 		}
 	}
-	if err := a.record(ctx, session, Event{
-		Kind:       EventToolResult,
-		ToolCallID: call.ID,
-		ToolName:   call.Name,
-		ToolStatus: status,
-		Text:       result.Text,
-		Images:     result.Images,
-	}); err != nil {
+	if err := a.record(ctx, session, event); err != nil {
 		return err
 	}
 	if err := a.stream(ctx, session, StreamNotification{

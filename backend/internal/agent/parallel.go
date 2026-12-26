@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
@@ -10,6 +12,12 @@ import (
 
 // maxParallelToolCalls is how many promised-safe calls run side by side.
 const maxParallelToolCalls = 4
+
+// maxInlineTokens keeps a tool result out of the answer once its text alone
+// would cost this much of the context. The tools that cap their own output
+// stay under it; a tool that cannot know its size does not get to fill the
+// context with one answer.
+const maxInlineTokens = 16000
 
 // planRuns groups the calls a response made: the calls that promised they can
 // run beside their siblings and are allowed form runs that execute together;
@@ -43,6 +51,31 @@ func (a *Agent) executeCall(ctx context.Context, call model.ToolCall, environmen
 	if executeErr != nil {
 		result = tools.Result{Text: executeErr.Error(), IsError: true}
 	}
+	return a.spillResult(call, environment, result)
+}
+
+// spillResult hands an oversized result to the spill store and answers with a
+// bounded preview and the file's path instead. A save that fails changes
+// nothing: a call that answered keeps its answer.
+func (a *Agent) spillResult(call model.ToolCall, environment *tools.Environment, result tools.Result) tools.Result {
+	if a.options.Spills == nil || result.IsError || result.Text == "" || textTokens(result.Text) <= maxInlineTokens {
+		return result
+	}
+	spilled, err := a.options.Spills.Spill(environment.SessionID, call.Name+"-output", []byte(result.Text))
+	if err != nil {
+		return result
+	}
+	const keep = 12 * 1024
+	text := result.Text
+	head, tail := text[:keep], text[len(text)-keep:]
+	for len(head) > 0 && !utf8.ValidString(head) {
+		head = head[:len(head)-1]
+	}
+	for len(tail) > 0 && !utf8.ValidString(tail) {
+		tail = tail[1:]
+	}
+	omitted := len(text) - len(head) - len(tail)
+	result.Text = head + fmt.Sprintf("\n\n[... %d bytes omitted. Full result: %s. Read the file to see the rest. ...]\n\n", omitted, spilled) + tail
 	return result
 }
 

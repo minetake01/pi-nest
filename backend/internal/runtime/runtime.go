@@ -17,12 +17,14 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/identity"
+	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
 	"github.com/minetake01/pi-nest/backend/internal/project"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
+	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 	"github.com/minetake01/pi-nest/backend/internal/transport"
@@ -60,6 +62,8 @@ type Runtime struct {
 	failed    chan error
 	sessions  *agent.SessionStore
 	snapshots *snapshot.Store
+	spills    *spill.Store
+	background *jobs.Registry
 	models    *modelhost.Host
 	toolbox   *tools.Registry
 	projects  *project.Resolver
@@ -110,6 +114,11 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.snapshots.SetUploader(func(ctx context.Context, digest snapshot.Digest, data []byte) error {
 		return r.client.PutSnapshot(ctx, digest.String(), data)
 	})
+	r.spills, err = spill.Open(filepath.Join(r.config.StateDir, "spills"))
+	if err != nil {
+		return err
+	}
+	r.background = jobs.NewRegistry(r.spills)
 	r.sessions, err = agent.OpenSessionStore(filepath.Join(r.config.StateDir, "sessions"))
 	if err != nil {
 		return err
@@ -127,7 +136,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.toolbox = tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}, shell)
+	r.toolbox = tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}, shell, tools.JobsTool{})
 	for _, tool := range harness.NewTools(r.client) {
 		r.toolbox.Register(tool)
 	}
@@ -174,6 +183,9 @@ func (r *Runtime) Stop() {
 	r.mu.Unlock()
 	for _, connection := range r.mcpConns {
 		_ = connection.Close()
+	}
+	if r.background != nil {
+		r.background.StopAll()
 	}
 	if r.models != nil {
 		r.models.Close()
@@ -340,6 +352,8 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		ClientFor:    r.models.Client,
 		Limits:       r.models.Limits,
 		Approval:     r,
+		Spills:       r.spills,
+		Jobs:         r.background,
 		Sink:         &hubSink{runtime: r, live: live},
 		SystemPrompt: r.systemPrompt(live.session),
 		Supplements: func(*agent.Session) []string {

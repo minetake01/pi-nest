@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -67,6 +71,19 @@ func callsResponse(calls ...model.ToolCall) callOutcome {
 		Message:    model.Message{Role: model.RoleAssistant, Content: content},
 		StopReason: model.StopToolUse,
 	}}
+}
+
+// verboseTool answers with more text than the answer keeps inline.
+type verboseTool struct{}
+
+func (verboseTool) Name() string { return "verbose" }
+
+func (verboseTool) Definition() model.ToolDefinition {
+	return model.ToolDefinition{Name: "verbose", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+
+func (verboseTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.Environment) (tools.Result, error) {
+	return tools.Result{Text: strings.Repeat("word ", 40 * 1024)}, nil
 }
 
 func waitSignal(t *testing.T, signal chan struct{}, message string) {
@@ -155,5 +172,49 @@ func TestUnpromisedCallRunsAlone(t *testing.T) {
 	close(slow.release)
 	if err := <-done; err != nil {
 		t.Fatalf("RunTurn: %v", err)
+	}
+}
+
+func TestAnOversizedResultIsSpilled(t *testing.T) {
+	spills, err := spill.Open(filepath.Join(t.TempDir(), "spills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &scriptedCalls{outcomes: []callOutcome{
+		callsResponse(model.ToolCall{ID: "call-1", Name: "verbose", Arguments: []byte(`{}`)}),
+		says("done", model.StopEndTurn),
+	}}
+	agent, sessions, _ := newTestAgentWith(t, client, &recordingSink{}, tools.NewRegistry(verboseTool{}), nil)
+	agent.options.Spills = spills
+	session := newTestSession(t, sessions)
+	if _, err := agent.RunTurn(context.Background(), session, userTurn("hi")); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	var answer string
+	for _, message := range session.Messages {
+		for _, part := range message.Content {
+			if part.ToolResult != nil && part.ToolResult.ToolCallID == "call-1" {
+				answer = part.ToolResult.Text
+			}
+		}
+	}
+	marker := "Full result: "
+	at := strings.Index(answer, marker)
+	if at < 0 {
+		t.Fatalf("the spilled result keeps no locator: %d bytes", len(answer))
+	}
+	if len(answer) > 40*1024 {
+		t.Fatalf("the spilled result stays in the answer at %d bytes", len(answer))
+	}
+	locator := answer[at+len(marker):]
+	if end := strings.Index(locator, "."); end >= 0 {
+		locator = locator[:end]
+	}
+	spilled, err := os.ReadFile(strings.TrimSpace(locator))
+	if err != nil {
+		t.Fatalf("read the spill file: %v", err)
+	}
+	if len(spilled) != len(strings.Repeat("word ", 40*1024)) {
+		t.Fatalf("the spill file keeps %d bytes, want the whole result", len(spilled))
 	}
 }

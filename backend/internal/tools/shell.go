@@ -1,21 +1,21 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/proc"
 )
 
 const (
@@ -54,7 +54,7 @@ func (s *ShellTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name: s.name,
 		Description: fmt.Sprintf(
-			"Execute a %s command in the current working directory. Returns stdout and stderr. Output is truncated to the last %d lines or %dKB (whichever is hit first). Optionally provide a timeout in seconds.",
+			"Execute a %s command in the current working directory. Returns stdout and stderr. Output is truncated to the last %d lines or %dKB (whichever is hit first); when truncated, the full output is saved to a file whose path is reported. A command the timeout gives up on keeps running in the background. Optionally provide a timeout in seconds.",
 			s.name, defaultMaxShellLines, defaultMaxShellBytes/1024,
 		),
 		Parameters: json.RawMessage(`{
@@ -106,15 +106,20 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	if err != nil {
 		return Result{Text: fmt.Sprintf("Could not find %s: %v", s.name, err), IsError: true}, nil
 	}
-	argv := shellArgv(s.name, args.Command)
-	cmd := exec.Command(path, argv...)
+	output, err := os.CreateTemp("", "pi-nest-shell-")
+	if err != nil {
+		return Result{Text: fmt.Sprintf("Could not prepare the output file: %v", err), IsError: true}, nil
+	}
+	outputPath := output.Name()
+	cmd := exec.Command(path, shellArgv(s.name, args.Command)...)
 	cmd.Dir = env.Cwd
 	cmd.Env = os.Environ()
-	configureCommand(cmd)
-	output := &lockedBuffer{}
+	proc.Configure(cmd)
 	cmd.Stdout = output
 	cmd.Stderr = output
 	if err := cmd.Start(); err != nil {
+		output.Close()
+		os.Remove(outputPath)
 		return Result{Text: fmt.Sprintf("Could not start %s: %v", s.name, err), IsError: true}, nil
 	}
 
@@ -132,36 +137,121 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	var waitErr error
 	select {
 	case waitErr = <-done:
+		output.Close()
+		return s.finish(env, outputPath, waitErr)
 	case <-timeoutChannel:
-		_ = killProcessTree(cmd)
+		if env.Jobs != nil {
+			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd); promoteErr == nil {
+				output.Close()
+				// The job's own monitor waits for the end and keeps the
+				// output; this call only reports the handover.
+				return Result{
+					Text: fmt.Sprintf("Command timed out after %g seconds. It is still running as background job %s. The jobs tool can read its output or stop it.", timeout.Seconds(), jobID),
+					Outcome: &Outcome{Kind: OutcomeTimedOut},
+				}, nil
+			}
+		}
+		_ = proc.KillTree(cmd)
 		<-done
-		text := truncateShellOutput(output.String())
-		return Result{
-			Text:    appendStatus(text, fmt.Sprintf("Command timed out after %g seconds", timeout.Seconds())),
-			IsError: true,
-		}, nil
+		output.Close()
+		return s.finish(env, outputPath, fmt.Errorf("the command timed out after %g seconds", timeout.Seconds()))
 	case <-ctx.Done():
-		_ = killProcessTree(cmd)
+		_ = proc.KillTree(cmd)
 		<-done
-		text := truncateShellOutput(output.String())
-		return Result{Text: appendStatus(text, "Command aborted"), IsError: true}, nil
+		output.Close()
+		text, _ := s.collected(env, outputPath)
+		text = appendStatus(text, "Command aborted")
+		return Result{Text: text, IsError: true, Outcome: &Outcome{Kind: OutcomeAborted}}, nil
 	}
+}
 
-	text := truncateShellOutput(output.String())
+// finish answers a command that came to an end on its own. Whether it
+// succeeded says so in the outcome, not by guessing from the output.
+func (s *ShellTool) finish(env *Environment, outputPath string, waitErr error) (Result, error) {
+	text, outcome := s.collected(env, outputPath)
 	if waitErr == nil {
-		return Result{Text: text}, nil
+		return Result{Text: text, Outcome: outcome}, nil
 	}
 	var exitError *exec.ExitError
 	if errors.As(waitErr, &exitError) {
 		if exitError.ExitCode() == 0 {
-			return Result{Text: text}, nil
+			return Result{Text: text, Outcome: outcome}, nil
 		}
+		code := exitError.ExitCode()
 		return Result{
-			Text:    appendStatus(text, fmt.Sprintf("Command exited with code %d", exitError.ExitCode())),
+			Text:    appendStatus(text, fmt.Sprintf("Command exited with code %d", code)),
 			IsError: true,
+			Outcome: &Outcome{Kind: OutcomeFailed, ExitCode: &code},
 		}, nil
 	}
-	return Result{Text: appendStatus(text, waitErr.Error()), IsError: true}, nil
+	return Result{
+		Text:    appendStatus(text, waitErr.Error()),
+		IsError: true,
+		Outcome: &Outcome{Kind: OutcomeFailed},
+	}, nil
+}
+
+// collected returns the command's output: inline while it fits, and a tail
+// with the spill's path once it does not. The spill file is the whole output,
+// so nothing the command said is lost.
+func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Outcome) {
+	file, err := os.Open(outputPath)
+	if err != nil {
+		return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Sprintf("Could not size the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
+	}
+	size := info.Size()
+	if size > defaultMaxShellBytes {
+		// The output outgrew what the answer keeps: keep the tail of the
+		// bytes, and the whole of the file.
+		if env.Spills != nil {
+			if spilled, spillErr := env.Spills.Adopt(outputPath, env.SessionID, "shell-output"); spillErr == nil {
+				text := tailOf(file, size)
+				text = truncateShellLines(text)
+				return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB. Full output: %s]", defaultMaxShellLines, defaultMaxShellBytes/1024, spilled)), &Outcome{Kind: OutcomeCompleted}
+			}
+		}
+		text := tailOf(file, size)
+		text = truncateShellLines(text)
+		return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB.]", defaultMaxShellLines, defaultMaxShellBytes/1024)), &Outcome{Kind: OutcomeCompleted}
+	}
+	data := make([]byte, size)
+	if _, err := file.ReadAt(data, 0); err != nil && err != io.EOF {
+		return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
+	}
+	os.Remove(outputPath)
+	return strings.TrimRight(string(data), "\n"), &Outcome{Kind: OutcomeCompleted}
+}
+
+// tailOf reads the last maxShellBytes of an open file, minding the UTF-8
+// cut.
+func tailOf(file *os.File, size int64) string {
+	readFrom := size - defaultMaxShellBytes
+	if readFrom < 0 {
+		readFrom = 0
+	}
+	data := make([]byte, size-readFrom)
+	if _, err := file.ReadAt(data, readFrom); err != nil && err != io.EOF {
+		return ""
+	}
+	text := string(data)
+	for len(text) > 0 && !utf8.ValidString(text) {
+		text = text[1:]
+	}
+	return strings.TrimRight(text, "\n")
+}
+
+// truncateShellLines keeps the last lines of an already byte-limited tail.
+func truncateShellLines(text string) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) > defaultMaxShellLines {
+		return strings.Join(lines[len(lines)-defaultMaxShellLines:], "\n")
+	}
+	return text
 }
 
 func resolveShellTimeout(value *float64) (time.Duration, error) {
@@ -191,41 +281,4 @@ func appendStatus(text, status string) string {
 		return status
 	}
 	return text + "\n\n" + status
-}
-
-func truncateShellOutput(text string) string {
-	truncated := false
-	if len(text) > defaultMaxShellBytes {
-		text = text[len(text)-defaultMaxShellBytes:]
-		for len(text) > 0 && !utf8.ValidString(text) {
-			text = text[1:]
-		}
-		truncated = true
-	}
-	lines := strings.Split(text, "\n")
-	if len(lines) > defaultMaxShellLines {
-		text = strings.Join(lines[len(lines)-defaultMaxShellLines:], "\n")
-		truncated = true
-	}
-	if truncated {
-		return text + "\n\n[Output truncated to the last 2000 lines or 50KB.]"
-	}
-	return text
-}
-
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(data []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(data)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }
