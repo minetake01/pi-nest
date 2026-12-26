@@ -34,7 +34,10 @@ type Request struct {
 	Title       string
 	Description string
 	Command     string
-	Options     []Option
+	// Cwd is where the call would run. What a relative path in the command
+	// means depends on it.
+	Cwd     string
+	Options []Option
 }
 
 type Result struct {

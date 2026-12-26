@@ -21,6 +21,9 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	if e.Status == 0 {
+		return "The Hub could not be reached: " + e.Message
+	}
 	if e.Code != "" {
 		return fmt.Sprintf("Hub request failed (%d %s): %s", e.Status, e.Code, e.Message)
 	}

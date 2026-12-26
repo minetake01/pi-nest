@@ -134,7 +134,7 @@ func (c *Connection) call(ctx context.Context, originalName string, arguments js
 	}
 	result, err := c.session.CallTool(ctx, &mcp.CallToolParams{Name: originalName, Arguments: args})
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("call MCP tool %s on %s: %w", originalName, c.server, err)
+		return tools.Result{}, fmt.Errorf("The call to %s on MCP server %s failed: %w. If it could have changed anything, check the current state before you repeat it.", originalName, c.server, err)
 	}
 	return convertResult(result), nil
 }

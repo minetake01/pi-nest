@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
@@ -43,6 +44,14 @@ func TestRenderSupplementOnlyUsesVerifiedMemoryText(t *testing.T) {
 	}
 	if _, err := RenderSupplement([]Selection{{UnitID: "u1", Quote: "Use yarn."}}, candidates); err == nil {
 		t.Fatal("rendered an unverified quote")
+	}
+}
+
+func TestDecisionInputShowsTheLatestThinkingInWholeCharacters(t *testing.T) {
+	thought := strings.Repeat("考", 3000) + "latest"
+	input := BuildDecisionInput(ModelContext{UserRequest: strings.Repeat("a", 3999) + "求", Thought: &thought})
+	if !utf8.ValidString(input) || !strings.Contains(input, "考latest") {
+		t.Fatalf("input = %q", input)
 	}
 }
 

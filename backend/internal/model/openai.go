@@ -198,7 +198,12 @@ func openAIMessage(message Message, target Reference, reasoningReplay bool) ([]o
 			if content.Type != ContentToolResult || content.ToolResult == nil {
 				continue
 			}
-			result = append(result, openai.ToolMessage(content.ToolResult.Text, content.ToolResult.ToolCallID))
+			text := content.ToolResult.Text
+			if content.ToolResult.IsError {
+				// This format has no field for a failure, so the text says it.
+				text = "[The tool call failed]\n" + text
+			}
+			result = append(result, openai.ToolMessage(text, content.ToolResult.ToolCallID))
 		}
 		return result, nil
 	default:

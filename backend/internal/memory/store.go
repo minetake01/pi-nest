@@ -127,7 +127,7 @@ func (s *Store) Apply(ctx context.Context, patch domain.Patch, scopes []string) 
 				return PatchResult{}, err
 			}
 			if !bytes.Equal(before, encoded) {
-				return PatchResult{}, domain.Invalid("patch."+patch.PatchID, "was already applied with different operations")
+				return PatchResult{}, domain.Invalid("patch."+patch.PatchID, "was already applied with different operations; use a new patch_id")
 			}
 			return PatchResult{PatchID: patch.PatchID}, nil
 		}
@@ -168,7 +168,7 @@ func (s *Store) Apply(ctx context.Context, patch domain.Patch, scopes []string) 
 			return PatchResult{}, err
 		}
 		if target != nil && target != owner {
-			return PatchResult{}, domain.Invalid("patch", "a memory patch must target a single scope so it can be applied idempotently")
+			return PatchResult{}, domain.Invalid("patch", "all operations must target a single scope; send a separate patch for each scope")
 		}
 		target = owner
 	}
@@ -242,7 +242,7 @@ func (s *Store) verify(ctx context.Context, scope string, source domain.Evidence
 		return 0, evidenceError(source.EventID, "the event only repeats a memory, which cannot prove itself")
 	}
 	if !strings.Contains(event.Text(), source.Quote) {
-		return 0, evidenceError(source.EventID, "the quote is not present in the event")
+		return 0, evidenceError(source.EventID, "the quote is not present in the event; copy it word for word from the event's text")
 	}
 	project := domain.ProjectOfScope(scope)
 	if project == "" || (event.Meta.ProjectID != nil && *event.Meta.ProjectID == project) {
@@ -254,7 +254,7 @@ func (s *Store) verify(ctx context.Context, scope string, source domain.Evidence
 		return 0, err
 	}
 	if session == nil || session.ProjectID == nil || *session.ProjectID != project {
-		return 0, evidenceError(source.EventID, "the event does not belong to project "+project)
+		return 0, evidenceError(source.EventID, "the event does not belong to project "+project+"; cite an event of that project or use another scope")
 	}
 	return event.Seq, nil
 }
@@ -263,7 +263,7 @@ func checkPut(unit domain.MemoryUnit, states []*State, batch map[string]bool) (*
 	var owner *State
 	for _, state := range states {
 		if state.find(unit.ID) != nil || state.retired(unit.ID) {
-			return nil, domain.Invalid("unit."+unit.ID, "the unit id already exists in "+state.Scope)
+			return nil, domain.Invalid("unit."+unit.ID, "the unit id already exists or was retired in "+state.Scope+"; choose a new id, and to replace an existing unit name it in supersedes")
 		}
 		if state.Scope == unit.Scope {
 			owner = state

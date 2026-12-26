@@ -14,23 +14,23 @@ import (
 var definitions = []model.ToolDefinition{
 	{
 		Name:        "events_after",
-		Description: "Forward-scan canonical events across all sessions after a Hub seq.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"after_seq":{"type":"integer","minimum":0},"project_id":{"type":"string"},"kinds":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":500}},"required":["after_seq"]}`),
+		Description: "Read events of all sessions in the order they were recorded, starting after a seq. Event text is capped at 2000 characters; use event_get for one event's complete text.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"after_seq":{"type":"integer","minimum":0,"description":"The seq of the last event you have seen."},"project_id":{"type":"string","description":"Only events of this project's sessions."},"kinds":{"type":"array","items":{"type":"string"},"description":"Only these kinds, such as user_message, assistant_message, tool_call or tool_result."},"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Defaults to 200."}},"required":["after_seq"]}`),
 	},
 	{
 		Name:        "memory_apply_patch",
-		Description: "Change memory with one idempotent patch. A put adds a unit with verified source citations and may supersede older units of the same scope; a retire removes a unit. All operations of a patch must target the same scope.",
-		Parameters: json.RawMessage(`{"type":"object","properties":{"patch_id":{"type":"string"},"ops":{"type":"array","items":{"type":"object","properties":{
+		Description: "Change memory. A put adds a unit; to change an existing unit, put a new one that names it in supersedes. A retire removes a unit that no longer holds and has no replacement. All operations of one patch must target the same scope. Every quote is checked against its event, and if any check fails nothing is changed.",
+		Parameters: json.RawMessage(`{"type":"object","properties":{"patch_id":{"type":"string","description":"A new id for each patch. Repeating a patch with the same id and operations changes nothing."},"ops":{"type":"array","items":{"type":"object","properties":{
 			"op":{"type":"string","enum":["put","retire"]},
 			"unit":{"type":"object","description":"For put.","properties":{
-				"id":{"type":"string","description":"A new, stable, descriptive slug."},
+				"id":{"type":"string","description":"A descriptive slug that no unit has used before."},
 				"scope":{"type":"string","description":"global or project:<project_id>"},
-				"content":{"type":"string"},
-				"sources":{"type":"array","items":{"type":"object","properties":{"event_id":{"type":"string"},"stated_at":{"type":"string"},"quote":{"type":"string"}},"required":["event_id","stated_at","quote"]}},
-				"supersedes":{"type":"array","items":{"type":"string"},"description":"Ids of units this one replaces; empty when none."}
+				"content":{"type":"string","description":"The memory, understandable without the conversation it came from."},
+				"sources":{"type":"array","items":{"type":"object","properties":{"event_id":{"type":"string"},"stated_at":{"type":"string","description":"The event's ts, copied exactly."},"quote":{"type":"string","description":"Text copied word for word from the event."}},"required":["event_id","stated_at","quote"]}},
+				"supersedes":{"type":"array","items":{"type":"string"},"description":"Ids of units of the same scope that this one replaces; empty when none."}
 			},"required":["id","scope","content","sources","supersedes"]},
 			"id":{"type":"string","description":"For retire: the unit id."},
-			"reason":{"type":"string","description":"For retire."}
+			"reason":{"type":"string","description":"For retire: why the unit no longer holds."}
 		},"required":["op"]}}},"required":["patch_id","ops"]}`),
 	},
 }
