@@ -72,7 +72,7 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 				r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
 				return false
 			}
-			live.supplements = append(live.supplements, delivery.Content)
+			live.supplements = append(live.supplements, notTheUser+delivery.Content)
 			return true
 		},
 		Logger: r.logger,

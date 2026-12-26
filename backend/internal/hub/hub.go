@@ -61,8 +61,11 @@ type Hub struct {
 // Turns knows which sessions have a turn running and which wait for a person.
 // A session has one turn at a time: a second one is refused, never queued.
 type Turns struct {
-	mu          sync.Mutex
-	running     map[string]turn
+	mu      sync.Mutex
+	running map[string]turn
+	// resumed are the turns a node began by itself, because a job ended. They
+	// are kept apart: one can begin before the answer to the last prompt is in.
+	resumed     map[string]turn
 	permissions map[string][]permission
 }
 
@@ -74,14 +77,16 @@ type permission struct {
 }
 
 func NewTurns() *Turns {
-	return &Turns{running: map[string]turn{}, permissions: map[string][]permission{}}
+	return &Turns{running: map[string]turn{}, resumed: map[string]turn{}, permissions: map[string][]permission{}}
 }
 
 func (t *Turns) begin(sessionID, owner string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if current, ok := t.running[sessionID]; ok {
-		return domain.WriterLockConflict(sessionID, current.owner, current.startedAt)
+	for _, turns := range []map[string]turn{t.running, t.resumed} {
+		if current, ok := turns[sessionID]; ok {
+			return domain.WriterLockConflict(sessionID, current.owner, current.startedAt)
+		}
 	}
 	t.running[sessionID] = turn{owner: owner, startedAt: domain.Now()}
 	return nil
@@ -91,15 +96,52 @@ func (t *Turns) end(sessionID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.running, sessionID)
-	// A turn that ended is no longer waiting for anyone.
+	if _, ok := t.resumed[sessionID]; !ok {
+		// A turn that ended is no longer waiting for anyone.
+		delete(t.permissions, sessionID)
+	}
+}
+
+// resume notes a turn that a node began by itself over the given connection.
+func (t *Turns) resume(sessionID, connection string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.resumed[sessionID] = turn{owner: connection, startedAt: domain.Now()}
+}
+
+// settle ends such a turn, and reports whether there was one.
+func (t *Turns) settle(sessionID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.resumed[sessionID]; !ok {
+		return false
+	}
+	delete(t.resumed, sessionID)
 	delete(t.permissions, sessionID)
+	return true
+}
+
+// lose ends the turns whose connection is gone, and reports whether there were
+// any.
+func (t *Turns) lose(connection string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	lost := false
+	for sessionID, current := range t.resumed {
+		if current.owner == connection {
+			delete(t.resumed, sessionID)
+			delete(t.permissions, sessionID)
+			lost = true
+		}
+	}
+	return lost
 }
 
 // Idle reports whether no session has a turn running.
 func (t *Turns) Idle() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.running) == 0
+	return len(t.running) == 0 && len(t.resumed) == 0
 }
 
 func (t *Turns) status(sessionID string) string {
@@ -109,6 +151,9 @@ func (t *Turns) status(sessionID string) string {
 		return "awaiting_approval"
 	}
 	if _, ok := t.running[sessionID]; ok {
+		return "active"
+	}
+	if _, ok := t.resumed[sessionID]; ok {
 		return "active"
 	}
 	return "idle"

@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/proc"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
@@ -40,6 +42,56 @@ type Job struct {
 	// stopped records that the registry itself ended the command: the wait
 	// then reports a kill, but the cause was the stop.
 	stopped bool
+	// known says that the session the job belongs to has seen the end, or
+	// caused it, and need not be told.
+	known bool
+}
+
+// endedOutput is how much of a job's output the news of its end carries.
+const endedOutput = 4000
+
+// Ended is the news that a job came to its end.
+type Ended struct {
+	ID       string
+	Session  string
+	Command  string
+	Status   Status
+	ExitCode *int
+	// Text is what the model reads.
+	Text string
+	job  *Job
+}
+
+// Known says whether the session has learned of the end in another way since.
+func (e Ended) Known() bool {
+	e.job.mu.Lock()
+	defer e.job.mu.Unlock()
+	return e.job.known
+}
+
+func (j *Job) ended() Ended {
+	output, path, status, err := j.Text(endedOutput)
+	command, _, more := strings.Cut(strings.TrimSpace(j.Command), "\n")
+	if runes := []rune(command); len(runes) > 200 {
+		command, more = string(runes[:200]), true
+	}
+	if more {
+		command += "…"
+	}
+	text := fmt.Sprintf("Background job %s ended: %s.\nCommand: %s\n", j.ID, j.standing(), command)
+	output = strings.TrimRight(output, "\r\n")
+	switch {
+	case err != nil:
+		text += fmt.Sprintf("Its output is not available: %v", err)
+	case output == "":
+		text += "It wrote no output."
+	default:
+		text += "Output:\n" + output
+		if info, statErr := os.Stat(path); statErr == nil && info.Size() > endedOutput {
+			text += fmt.Sprintf("\n\n[Only the end of the output is shown. Full output: %s]", path)
+		}
+	}
+	return Ended{ID: j.ID, Session: j.Session, Command: j.Command, Status: status, ExitCode: j.exitCode, Text: text, job: j}
 }
 
 // Text returns the last bytes of the job's output, where the whole of it is
@@ -65,11 +117,18 @@ func (j *Job) Text(tail int64) (string, string, Status, error) {
 	if _, err := file.ReadAt(data, readFrom); err != nil && err != io.EOF {
 		return "", "", status, fmt.Errorf("read the job's output: %w", err)
 	}
+	// The tail may begin inside a character.
+	for cut := 0; readFrom > 0 && cut < utf8.UTFMax && len(data) > 0 && !utf8.RuneStart(data[0]); cut++ {
+		data = data[1:]
+	}
 	return string(data), outputPath, status, nil
 }
 
 // Registry owns the jobs of one node.
 type Registry struct {
+	// OnEnd hears of every job that ended without its session knowing. It is
+	// set before the first job.
+	OnEnd  func(Ended)
 	spills *spill.Store
 	mu     sync.Mutex
 	jobs   map[string]*Job
@@ -130,7 +189,11 @@ func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd,
 				job.outputPath = adopted
 			}
 		}
+		known := job.known
 		job.mu.Unlock()
+		if r.OnEnd != nil && !known {
+			r.OnEnd(job.ended())
+		}
 	}()
 	return job.ID, nil
 }
@@ -142,42 +205,53 @@ func (r *Registry) List() []tools.JobView {
 	ordered := make([]tools.JobView, 0, len(r.jobs))
 	for seq := 1; seq <= r.seq; seq++ {
 		if job, ok := r.jobs[fmt.Sprintf("job-%d", seq)]; ok {
-			ordered = append(ordered, tools.JobView{ID: job.ID, Command: job.Command, Status: string(job.readStatus())})
+			ordered = append(ordered, tools.JobView{ID: job.ID, Command: job.Command, Status: job.standing()})
 		}
 	}
 	return ordered
 }
 
-// Output reads the end of a job's output.
-func (r *Registry) Output(id string, tail int64) (string, string, string, error) {
+// Output reads the end of a job's output for a session.
+func (r *Registry) Output(sessionID, id string, tail int64) (string, string, string, error) {
 	r.mu.Lock()
 	job, ok := r.jobs[id]
 	r.mu.Unlock()
 	if !ok {
-		return "", "", "", fmt.Errorf("no background job %s", id)
+		return "", "", "", unknownJob(id)
 	}
-	text, path, status, err := job.Text(tail)
-	return text, path, string(status), err
+	// Where it stands comes first: an end that falls between the two is still
+	// news, while the other order would call half an output complete.
+	over, standing := job.ReadStatus() != StatusRunning, job.standing()
+	text, path, _, err := job.Text(tail)
+	if err == nil && over && sessionID == job.Session {
+		job.mu.Lock()
+		job.known = true
+		job.mu.Unlock()
+	}
+	return text, path, standing, err
 }
 
-// Stop ends a job and everything it left running. It says whether the job was
-// still running.
-func (r *Registry) Stop(id string) (bool, error) {
+// Stop ends a job and everything it left running, on behalf of a session. It
+// says whether the job was still running.
+func (r *Registry) Stop(sessionID, id string) (bool, error) {
 	r.mu.Lock()
 	job, ok := r.jobs[id]
 	r.mu.Unlock()
 	if !ok {
-		return false, fmt.Errorf("no background job %s", id)
+		return false, unknownJob(id)
 	}
 	job.mu.Lock()
-	cmd, status := job.cmd, job.status
-	job.mu.Unlock()
-	if status != StatusRunning {
+	if job.status != StatusRunning {
+		job.mu.Unlock()
 		return false, nil
 	}
 	// The stop decided the cause: the wait's report of the kill stands down.
-	job.stopped = true
-	if err := proc.KillTree(cmd); err != nil {
+	job.stopped, job.known = true, sessionID == job.Session
+	job.mu.Unlock()
+	if err := proc.KillTree(job.cmd); err != nil {
+		job.mu.Lock()
+		job.stopped, job.known = false, false
+		job.mu.Unlock()
 		return true, err
 	}
 	return true, nil
@@ -185,10 +259,16 @@ func (r *Registry) Stop(id string) (bool, error) {
 
 // StopAll ends every job still running. The node calls it when it stops: the
 // jobs are its children, and a process left running with no one to read it
-// is an orphan.
+// is an orphan. Nobody is told of these ends.
 func (r *Registry) StopAll() {
-	for _, job := range r.List() {
-		_, _ = r.Stop(job.ID)
+	r.mu.Lock()
+	all := make([]*Job, 0, len(r.jobs))
+	for _, job := range r.jobs {
+		all = append(all, job)
+	}
+	r.mu.Unlock()
+	for _, job := range all {
+		_, _ = r.Stop(job.Session, job.ID)
 	}
 }
 
@@ -199,6 +279,17 @@ func (j *Job) ReadStatus() Status {
 	return j.status
 }
 
-func (j *Job) readStatus() Status {
-	return j.ReadStatus()
+// standing is the status in words, with the exit code of a command that
+// failed.
+func (j *Job) standing() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.exitCode != nil {
+		return fmt.Sprintf("%s with exit code %d", j.status, *j.exitCode)
+	}
+	return string(j.status)
+}
+
+func unknownJob(id string) error {
+	return fmt.Errorf("There is no background job %s. Use list to see the ids; jobs do not survive a restart of PiNest.", id)
 }

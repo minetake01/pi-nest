@@ -23,9 +23,18 @@ import (
 )
 
 func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
+	var said []string
 	hubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/events" && r.Method == http.MethodPost:
+			var event struct {
+				Kind    string
+				Payload struct{ Text string }
+			}
+			_ = json.NewDecoder(r.Body).Decode(&event)
+			if event.Kind == "user_message" {
+				said = append(said, event.Payload.Text)
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
@@ -105,12 +114,13 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("model requests = %d, want 1", len(requests))
 	}
-	raw, _ := json.Marshal(requests[0])
-	text := string(raw)
-	if !strings.Contains(text, "/review focus on auth") {
-		t.Fatalf("original command missing from request: %s", text)
+	text := fmt.Sprint(requests[0]...)
+	command := strings.Index(text, "/review focus on auth")
+	body := strings.Index(text, "<skill name=\"review\" path=\""+filepath.Join(skillDir, "SKILL.md")+"\">\nInspect the diff and report issues.\n</skill>")
+	if command < 0 || body < command {
+		t.Fatalf("the command and then the skill are not in the request: %s", text)
 	}
-	if !strings.Contains(text, "Inspect the diff and report issues.") {
-		t.Fatalf("expanded skill body missing from request: %s", text)
+	if len(said) != 1 || said[0] != "/review focus on auth" {
+		t.Fatalf("recorded as said by the user: %q", said)
 	}
 }

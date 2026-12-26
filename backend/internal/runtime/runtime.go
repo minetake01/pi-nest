@@ -38,10 +38,19 @@ type liveSession struct {
 	running  bool
 	cancel   context.CancelFunc
 	steer    []string
-	// supplements are the monitor's notes. They ride along with the next step
-	// but never cause one.
+	// supplements are the monitor's notes and the skill a command loaded. They
+	// ride along with the next step but never cause one.
 	supplements []string
 	steerable   bool
+	// ended are the jobs whose end the model has not read of. They cause a step,
+	// and a turn when none is running.
+	ended []jobs.Ended
+	// woken says that the running turn began with such an end, until the model
+	// is told.
+	woken bool
+	// quiet says that the last turn was stopped or failed, so that nothing but
+	// the user starts the next.
+	quiet bool
 
 	// The monitor lives for one turn, so a changed setting applies to the next.
 	monitor        *sessionmonitor.Monitor
@@ -119,6 +128,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return err
 	}
 	r.background = jobs.NewRegistry(r.spills)
+	r.background.OnEnd = r.jobEnded
 	r.sessions, err = agent.OpenSessionStore(filepath.Join(r.config.StateDir, "sessions"))
 	if err != nil {
 		return err
@@ -357,19 +367,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Jobs:         r.background,
 		Sink:         &hubSink{runtime: r, live: live},
 		SystemPrompt: r.systemPrompt(live.session),
-		Supplements: func(*agent.Session) []string {
-			live.mu.Lock()
-			defer live.mu.Unlock()
-			texts := live.supplements
-			live.supplements = nil
-			labeled := make([]string, 0, len(texts))
-			for _, text := range texts {
-				// The note rides as a message, but nobody said it: the model
-				// reads whose words it is looking at.
-				labeled = append(labeled, "A note from the Session Monitor; nobody said this:\n"+text)
-			}
-			return labeled
-		},
+		Supplements:  func(*agent.Session) []string { return live.takeSupplements() },
 		Steer: func(*agent.Session) []model.Message {
 			live.mu.Lock()
 			defer live.mu.Unlock()
@@ -386,7 +384,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 			defer live.mu.Unlock()
 			// Nothing waiting means the turn is ending: refuse later messages
 			// rather than accept one nobody will read.
-			live.steerable = len(live.steer) > 0
+			live.steerable = len(live.steer) > 0 || len(live.news()) > 0
 			return live.steerable
 		},
 	})
@@ -406,18 +404,27 @@ func (r *Runtime) projectSkills(cwd string) []skills.Skill {
 func (r *Runtime) systemPrompt(session *agent.Session) func(*agent.Session) (string, error) {
 	return func(*agent.Session) (string, error) {
 		parts := []string{
-			"You are PiNest's coding agent. Work in the current workspace and use the available tools to complete the user's request.",
-			"Tools: read files with read before writing or editing existing files; use write only for new files or complete rewrites; use edit for targeted exact replacements. Use the shell tool for listing, searching, and running commands.",
+			"You are PiNest's coding agent. Complete the user's request with the available tools. When you change something, check that it works before you report it as done.",
+			"Use the shell to list and search files, edit to change part of a file, and write for new files and complete rewrites.",
+			"When a tool call fails, its result says why. Correct the cause before you try again, and do not report a failed step as done.",
 			"To show the user an image file (PNG, JPEG, GIF, WebP, SVG), write it in your answer as Markdown: ![description](path). The path is absolute or relative to the working directory, uses forward slashes, and stands in <angle brackets> if it contains spaces. The file must exist when you answer. Images on the web appear only as links.",
-			"Treat tool errors as guidance: read the message and correct your action instead of assuming success.",
+			// What differs between sessions follows what does not, so that
+			// providers can reuse the beginning.
+			fmt.Sprintf("You are powered by the model %s.\nWorking directory: %s\nOperating system: %s", session.Model.Model, session.Cwd, r.config.HostOS),
 		}
+		instructions := make([]string, 0)
 		for _, agentFile := range findAgentFiles(session.Cwd) {
 			if data, err := os.ReadFile(agentFile); err == nil {
-				parts = append(parts, "# AGENTS.md instructions\n"+string(data))
+				// A tag, because the files have Markdown headings of their own.
+				instructions = append(instructions, "<project_instructions path=\""+agentFile+"\">\n"+strings.TrimSpace(string(data))+"\n</project_instructions>")
 			}
 		}
+		if len(instructions) > 0 {
+			parts = append(parts, "Follow the AGENTS.md instructions below. Where they conflict, a later file overrides an earlier one, and what the user says in the conversation overrides them all.")
+			parts = append(parts, instructions...)
+		}
 		if section := skills.AvailableSection(r.projectSkills(session.Cwd)); section != "" {
-			parts = append(parts, "You can read a skill's SKILL.md when its description is relevant.\n"+section)
+			parts = append(parts, "Skills are instructions for particular kinds of work. When a description below matches the task, read that SKILL.md before you start and follow it. Relative paths in it start from its own directory.\n"+section)
 		}
 		return strings.Join(parts, "\n\n"), nil
 	}

@@ -373,6 +373,48 @@ func TestASessionHasOneTurnAtATimeAndItMayOutlastTheTimeout(t *testing.T) {
 	}
 }
 
+func TestATurnTheNodeBeganHoldsTheSessionUntilItSettles(t *testing.T) {
+	h := startHub(t)
+	h.session("s", "node-a")
+	node, ui := h.node("node-a"), h.connect("ui")
+	prompt := func() any { return h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`) }
+	tell := func(method string, params map[string]any) {
+		t.Helper()
+		params["session_id"] = "s"
+		if err := node.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		// What the node sends is handled in order, so this answer comes after.
+		node.call("node.heartbeat", map[string]any{"node_id": "node-a", "epoch": 1})
+	}
+	// It can begin before the answer to the last prompt arrives.
+	running := ui.start("nodes.instruct", prompt())
+	request := node.method("agent.instruct")
+	tell("session.turn_settled", map[string]any{"stop_reason": "end_turn"})
+	tell("session.turn_started", map[string]any{})
+	node.reply(request, h.signedAnswer("node-a", request, map[string]any{"stop_reason": "end_turn"}))
+	ui.answer(running)
+	if h.hub.turns.status("s") != "active" || h.hub.turns.Idle() {
+		t.Fatal("the node's turn ended with the prompt's")
+	}
+	if got := code(ui.call("nodes.instruct", prompt())); got != float64(domain.RPCWriterLockConflict) {
+		t.Fatalf("prompt during the node's turn = %v", got)
+	}
+	ui.call("sessions.subscribe", map[string]any{"session_id": "s"})
+	tell("session.turn_settled", map[string]any{"error": "no credit"})
+	if settled := ui.method("session.turn_settled"); settled["params"].(map[string]any)["error"] != "no credit" || !h.hub.turns.Idle() {
+		t.Fatalf("settled = %v", settled)
+	}
+
+	tell("session.turn_started", map[string]any{})
+	_ = node.ws.Close()
+	for deadline := time.Now().Add(3 * time.Second); !h.hub.turns.Idle(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the lost node still holds the session")
+		}
+	}
+}
+
 func TestAnArchivedSessionStaysReadableAndComesBackWhenContinued(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")

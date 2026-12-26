@@ -54,14 +54,14 @@ func (s *ShellTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name: s.name,
 		Description: fmt.Sprintf(
-			"Execute a %s command in the current working directory. Returns stdout and stderr. Output is truncated to the last %d lines or %dKB (whichever is hit first); when truncated, the full output is saved to a file whose path is reported. A command the timeout gives up on keeps running in the background. Optionally provide a timeout in seconds.",
-			s.name, defaultMaxShellLines, defaultMaxShellBytes/1024,
+			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Of output over %dKB only the end is returned, with the path of a file that holds all of it. A command still running at its timeout moves to the background: you are told when it ends, and the jobs tool can read its output or stop it. Before you delete or move something by a computed path, check what the path resolves to.",
+			s.name, defaultMaxShellBytes/1024,
 		),
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "command": {"type": "string", "description": "Shell command to execute"},
-    "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"}
+    "command": {"type": "string", "description": "The command to run"},
+    "timeout": {"type": "number", "description": "Seconds to wait before the command moves to the background. Without it the call waits until the command ends, so set it for anything that takes long or may not end on its own, such as a server or a watcher."}
   },
   "required": ["command"],
   "additionalProperties": false
@@ -142,24 +142,30 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	case <-timeoutChannel:
 		output.Close()
 		if env.Jobs != nil {
+			// Read before the handover: the job moves the file when it ends.
+			soFar := outputSoFar(outputPath)
 			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd, done); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
+				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends; use the jobs tool to read its output before that or to stop it.", timeout.Seconds(), jobID)
+				if soFar != "" {
+					status = "[Above is the end of the output so far.]\n" + status
+				}
 				return Result{
-					Text:    fmt.Sprintf("Command timed out after %g seconds. It is still running as background job %s. The jobs tool can read its output or stop it.", timeout.Seconds(), jobID),
+					Text:    appendStatus(soFar, status),
 					Outcome: &Outcome{Kind: OutcomeTimedOut},
 				}, nil
 			}
 		}
 		_ = proc.KillTree(cmd)
 		<-done
-		return s.finish(env, outputPath, fmt.Errorf("the command timed out after %g seconds", timeout.Seconds()))
+		return s.finish(env, outputPath, fmt.Errorf("Command timed out after %g seconds and was stopped. What it did until then remains.", timeout.Seconds()))
 	case <-ctx.Done():
 		_ = proc.KillTree(cmd)
 		<-done
 		output.Close()
 		text, _ := s.collected(env, outputPath)
-		text = appendStatus(text, "Command aborted")
+		text = appendStatus(text, "Command stopped because the turn was cancelled. What it did until then remains.")
 		return Result{Text: text, IsError: true, Outcome: &Outcome{Kind: OutcomeAborted}}, nil
 	}
 }
@@ -168,14 +174,15 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 // succeeded says so in the outcome, not by guessing from the output.
 func (s *ShellTool) finish(env *Environment, outputPath string, waitErr error) (Result, error) {
 	text, outcome := s.collected(env, outputPath)
-	if waitErr == nil {
+	var exitError *exec.ExitError
+	isExit := errors.As(waitErr, &exitError)
+	if waitErr == nil || (isExit && exitError.ExitCode() == 0) {
+		if text == "" {
+			text = "(the command succeeded without output)"
+		}
 		return Result{Text: text, Outcome: outcome}, nil
 	}
-	var exitError *exec.ExitError
-	if errors.As(waitErr, &exitError) {
-		if exitError.ExitCode() == 0 {
-			return Result{Text: text, Outcome: outcome}, nil
-		}
+	if isExit {
 		code := exitError.ExitCode()
 		return Result{
 			Text:    appendStatus(text, fmt.Sprintf("Command exited with code %d", code)),
@@ -217,9 +224,9 @@ func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Out
 		text := tailOf(file, size)
 		text = truncateShellLines(text)
 		if spilled != "" {
-			return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB. Full output: %s]", defaultMaxShellLines, defaultMaxShellBytes/1024, spilled)), &Outcome{Kind: OutcomeCompleted}
+			return appendStatus(text, fmt.Sprintf("[Only the end of the output is shown. Full output: %s]", spilled)), &Outcome{Kind: OutcomeCompleted}
 		}
-		return appendStatus(text, fmt.Sprintf("[Output truncated to the last %d lines or %dKB.]", defaultMaxShellLines, defaultMaxShellBytes/1024)), &Outcome{Kind: OutcomeCompleted}
+		return appendStatus(text, "[Only the end of the output is shown, and the rest was not kept. Narrow the command to see more.]"), &Outcome{Kind: OutcomeCompleted}
 	}
 	file, err := os.Open(outputPath)
 	if err != nil {
@@ -234,6 +241,21 @@ func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Out
 	}
 	os.Remove(outputPath)
 	return strings.TrimRight(string(data), "\n"), &Outcome{Kind: OutcomeCompleted}
+}
+
+// outputSoFar reads the end of what a running command has written. It is empty
+// when there is nothing to show: the job still has the whole output.
+func outputSoFar(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
+	return truncateShellLines(tailOf(file, info.Size()))
 }
 
 // tailOf reads the last maxShellBytes of an open file, minding the UTF-8
@@ -278,7 +300,7 @@ func resolveShellTimeout(value *float64) (time.Duration, error) {
 		return 0, nil
 	}
 	if math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 {
-		return 0, fmt.Errorf("Invalid timeout: must be a finite number of seconds")
+		return 0, fmt.Errorf("Invalid timeout: must be a number of seconds greater than 0")
 	}
 	if *value > maxShellTimeoutSecs {
 		return 0, fmt.Errorf("Invalid timeout: maximum is %g seconds", maxShellTimeoutSecs)

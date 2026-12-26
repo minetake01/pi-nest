@@ -157,6 +157,16 @@ type CompactionPayload struct {
 	Summary string `json:"summary"`
 }
 
+// JobEndedPayload records the end of a background job that its session was told
+// of. The text is what the model reads.
+type JobEndedPayload struct {
+	JobID    string `json:"job_id"`
+	Command  string `json:"command"`
+	Status   string `json:"status"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Text     string `json:"text"`
+}
+
 // SessionMonitorNotePayload records a supplement the Session Monitor offered
 // to a running turn. The text is already verified against the memory source;
 // the event keeps the evidence so the transcript shows what was injected.

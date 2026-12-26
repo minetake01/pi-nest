@@ -187,6 +187,9 @@ func (r *relay) drop(c *client) {
 	for _, unsubscribe := range subs {
 		unsubscribe()
 	}
+	if r.hub.turns.lose(c.id) {
+		r.sessionsChanged()
+	}
 	if wasNode {
 		r.hub.nodes.markOffline(nodeID, epoch)
 		r.nodesChanged()
@@ -447,6 +450,22 @@ func (r *relay) nodeNotification(c *client, message *protocol.Message) error {
 	switch message.Method {
 	case "session.stream":
 		r.notify(func(c *client) bool { return c.subs[sessionID] != nil }, message.Method, message.Params)
+	case "session.turn_started":
+		r.hub.turns.resume(sessionID, c.id)
+		r.mu.Lock()
+		gone := !r.clients[c]
+		r.mu.Unlock()
+		if gone {
+			// It was dropped before this message was read.
+			r.hub.turns.lose(c.id)
+		}
+		r.sessionsChanged()
+	case "session.turn_settled":
+		// A prompt's turn ends with its answer, which also carries its error.
+		if r.hub.turns.settle(sessionID) {
+			r.notify(func(c *client) bool { return c.subs[sessionID] != nil }, message.Method, message.Params)
+			r.sessionsChanged()
+		}
 	case "session.permission_requested":
 		check := &domain.Check{}
 		requestID := check.String(domain.Field(params, "request_id"), "params.request_id")

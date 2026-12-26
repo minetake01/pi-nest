@@ -88,6 +88,7 @@ const SEARCHED_KINDS = new Set([
   "compaction",
   "session_monitor_note",
   "permission",
+  "job_ended",
 ]);
 
 const titleOf = (session: SessionSummary) => session.title || session.session_id;
@@ -527,6 +528,10 @@ export default function App() {
             if (message.params.session_id !== selected()) break;
             if (message.params.kind === "text") setStreaming((current) => current + message.params.text);
             if (message.params.kind === "thought") setThinking((current) => current + message.params.text);
+            break;
+          case "session.turn_settled":
+            // Only of a turn that a finished job began: no request of this GUI waits for its error.
+            if (message.params.session_id === selected() && message.params.error) setError(message.params.error);
         }
       });
       await listen("hub-closed", () => {

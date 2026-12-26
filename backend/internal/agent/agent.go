@@ -100,8 +100,9 @@ type Options struct {
 	// them.
 	Supplements func(session *Session) []string
 	Steer       func(session *Session) []model.Message
-	// SteerPending reports whether the person said something the final answer
-	// has not seen; the turn then takes another step instead of ending.
+	// SteerPending reports whether something waits that the final answer has not
+	// seen and that needs one, such as the person's words; the turn then takes
+	// another step instead of ending.
 	SteerPending func() bool
 	// Limits says what a model can take; nil means that nothing is known.
 	Limits func(model.Reference) *model.Capabilities
@@ -150,18 +151,33 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 	if limits := a.limits(session); limits != nil && !limits.Images && slices.ContainsFunc(input.Content, func(part model.Content) bool { return part.Type == model.ContentImage }) {
 		return "", fmt.Errorf("model %s cannot see images", session.Model.ProtocolString())
 	}
+	return a.turn(ctx, session, &input)
+}
+
+// Resume goes on without a word from the person: what Supplements offers is
+// what the model answers.
+func (a *Agent) Resume(ctx context.Context, session *Session) (model.StopReason, error) {
+	if session == nil {
+		return "", fmt.Errorf("session is required")
+	}
+	return a.turn(ctx, session, nil)
+}
+
+func (a *Agent) turn(ctx context.Context, session *Session, input *model.Message) (model.StopReason, error) {
 	if session.Reads == nil {
 		session.Reads = map[string]tools.ReadRecord{}
 	}
 	if err := a.repairOpenCalls(ctx, session); err != nil {
 		return "", err
 	}
-	session.Turn++
 	session.Status = "active"
 	session.UpdatedAt = time.Now().UTC()
-	if err := a.addUserMessage(ctx, session, input); err != nil {
-		a.finishSession(session)
-		return "", err
+	if input != nil {
+		session.Turn++
+		if err := a.addUserMessage(ctx, session, *input); err != nil {
+			a.finishSession(session)
+			return "", err
+		}
 	}
 	if err := a.options.Sessions.Save(session); err != nil {
 		a.finishSession(session)
@@ -205,32 +221,13 @@ func (a *Agent) repairOpenCalls(ctx context.Context, session *Session) error {
 	}
 	for _, call := range open {
 		if err := a.answerToolCall(ctx, session, call, toolAnswer{Result: tools.Result{
-			Text:    "The node was stopped before this call's result was recorded, so its outcome is unknown. Retry it only if it is read-only or idempotent; if it may have had side effects, check the state first.",
+			Text:    "PiNest was stopped before this call's result was recorded, so its outcome is unknown. If it could have changed anything, check the current state before you repeat it.",
 			IsError: true,
 		}}, "unknown"); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// AppendUserMessage adds a user message to the session without calling the
-// model. A slash command uses this for the original command text so the
-// injected skill body and the command enter the same model request.
-func (a *Agent) AppendUserMessage(ctx context.Context, session *Session, input model.Message) error {
-	if session == nil {
-		return fmt.Errorf("session is required")
-	}
-	if input.Role == "" {
-		input.Role = model.RoleUser
-	}
-	if input.Role != model.RoleUser {
-		return fmt.Errorf("turn input must be a user message, got %q", input.Role)
-	}
-	if err := a.addUserMessage(ctx, session, input); err != nil {
-		return err
-	}
-	return a.options.Sessions.Save(session)
 }
 
 func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, error) {
@@ -349,9 +346,10 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 					if needsApproval {
 						permission.RequestID = call.ID
 						permission.SessionID = session.SessionID
+						permission.Cwd = session.Cwd
 						authorization, authorizeErr := a.authorize(ctx, permission)
 						if authorizeErr != nil {
-							results[index].Result = tools.Result{Text: authorizeErr.Error(), IsError: true}
+							results[index].Result = tools.Result{Text: fmt.Sprintf("The call was not run, because asking for approval failed: %v", authorizeErr), IsError: true}
 							allowed[index] = false
 							continue
 						}
@@ -359,8 +357,12 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 							return "", err
 						}
 						if authorization.Decision != approval.DecisionAllowOnce {
-							results[index].Result = tools.Result{Text: "Rejected by approval gate", IsError: true}
 							allowed[index] = false
+							// A turn cancelled while the question was open is no
+							// rejection; runCalls answers it as cancelled.
+							if ctx.Err() == nil {
+								results[index].Result = tools.Result{Text: refusal(authorization), IsError: true}
+							}
 						}
 					}
 				}
@@ -395,7 +397,11 @@ func (a *Agent) runCalls(ctx context.Context, session *Session, calls []model.To
 				// so a stopped turn still answers every call it made.
 				status = "cancelled"
 				if results[index].Text == "" {
-					results[index].Result = tools.Result{Text: "Cancelled by the user", IsError: true}
+					text := "The turn was cancelled before this call ran."
+					if results[index].Ran != nil {
+						text = "The turn was cancelled while this call ran, so it may have taken effect."
+					}
+					results[index].Result = tools.Result{Text: text, IsError: true}
 				}
 			} else if results[index].IsError {
 				status = "failed"
@@ -535,6 +541,19 @@ func (a *Agent) authorize(ctx context.Context, request approval.Request) (approv
 		}, nil
 	}
 	return a.options.Approval.Authorize(ctx, request)
+}
+
+// refusal tells the model who refused a call, because that decides what it
+// does next: a person's no is about the effect, not about the wording.
+func refusal(result approval.Result) string {
+	if result.DecidedBy == "user" && result.Decision == approval.DecisionRejectOnce {
+		return "Rejected by the user, so the call was not run. Do not try to reach the same effect another way. Continue with what does not need it, or explain why you need it and ask."
+	}
+	reason := result.Reason
+	if reason == "" {
+		reason = "no approval was given"
+	}
+	return fmt.Sprintf("Rejected without an answer from the user, so the call was not run: %s. Continue with what does not need it, and say what is left undone.", reason)
 }
 
 func (a *Agent) recordPermission(ctx context.Context, session *Session, request approval.Request, result approval.Result) error {

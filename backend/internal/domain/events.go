@@ -14,7 +14,7 @@ var (
 	EventKinds      = []string{
 		"user_message", "thought", "assistant_message", "tool_call", "tool_result",
 		"permission", "permission_requested", "retry", "session_monitor_note",
-		"turn_usage", "compaction", "session_meta",
+		"turn_usage", "compaction", "session_meta", "job_ended",
 	}
 	toolKinds = []string{"read", "edit", "execute", "search", "fetch", "think", "other"}
 )
@@ -199,6 +199,14 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.optional("account")
 	case "compaction":
 		p.verbatim("summary")
+	case "job_ended":
+		p.string("job_id")
+		p.verbatim("command")
+		p.enum("status", "", []string{"completed", "failed", "stopped"})
+		if exit := Field(p.in, "exit_code"); !IsMissing(exit) {
+			p.out["exit_code"] = c.Integer(exit, payloadPath+".exit_code", -1, maxSafeInteger)
+		}
+		p.verbatim("text")
 	case "session_meta":
 		p.string("cwd")
 		for _, key := range []string{"model", "git_branch"} {
@@ -345,7 +353,7 @@ func (e Event) Text() string {
 		return parts("\n", "title", "command", "reason")
 	case "permission_requested":
 		return parts("\n", "title", "command")
-	case "retry":
+	case "retry", "job_ended":
 		return parts("", "text")
 	case "compaction":
 		return parts("", "summary")

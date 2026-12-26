@@ -263,28 +263,26 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	live.mu.Lock()
-	if live.running {
-		live.mu.Unlock()
+	runCtx, ok := live.begin()
+	live.mu.Unlock()
+	if !ok {
 		return nil, fmt.Errorf("Session %s already has a running turn", params.SessionID)
 	}
-	live.running = true
-	live.steerable = true
-	runCtx, cancel := context.WithCancel(context.Background())
-	live.cancel = cancel
-	live.mu.Unlock()
-	defer func() {
-		cancel()
-		live.mu.Lock()
-		live.running = false
-		live.steerable = false
-		live.steer, live.supplements = nil, nil
-		live.cancel = nil
-		live.mu.Unlock()
-	}()
+	stop, err := r.prompt(runCtx, live, params.Blocks)
+	live.end(err == nil && stop != model.StopCancelled)
+	r.wake(live)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"stop_reason": string(stop)}, nil
+}
 
+// prompt runs the turn that answers what the user sent.
+func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []promptBlock) (model.StopReason, error) {
+	sessionID := live.session.SessionID
 	texts := make([]string, 0)
 	content := make([]model.Content, 0)
-	for _, block := range params.Blocks {
+	for _, block := range blocks {
 		switch block.Type {
 		case "text":
 			texts = append(texts, block.Text)
@@ -292,7 +290,7 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		case "image":
 			data, err := base64.StdEncoding.DecodeString(block.Data)
 			if err != nil {
-				return nil, fmt.Errorf("decode prompt image: %w", err)
+				return "", fmt.Errorf("decode prompt image: %w", err)
 			}
 			content = append(content, model.ImageContent(model.Image{Name: block.Name, MIMEType: block.MIMEType, Data: data}))
 		}
@@ -300,7 +298,7 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 	text := strings.Join(texts, "\n")
 	monitor, err := r.startMonitor(live, text)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if monitor != nil {
 		defer monitor.Close()
@@ -308,7 +306,7 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 	commandName, _, isCommand := parseSlashCommand(text)
 	if isCommand {
 		if len(content) != len(texts) {
-			return nil, fmt.Errorf("/%s does not take attachments", commandName)
+			return "", fmt.Errorf("/%s does not take attachments", commandName)
 		}
 		if commandName == "compact" {
 			live.mu.Lock()
@@ -316,50 +314,37 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 			live.mu.Unlock()
 			agentInstance, err := r.newAgent(live)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
-			if err := agentInstance.Compact(runCtx, live.session); err != nil {
-				if runCtx.Err() != nil {
-					r.notifyTurnSettled(params.SessionID, model.StopCancelled, nil)
-					return map[string]any{"stop_reason": string(model.StopCancelled)}, nil
+			if err := agentInstance.Compact(ctx, live.session); err != nil {
+				if ctx.Err() != nil {
+					r.notifyTurnSettled(sessionID, model.StopCancelled, nil)
+					return model.StopCancelled, nil
 				}
-				r.notifyTurnSettled(params.SessionID, "", err)
-				return nil, err
+				r.notifyTurnSettled(sessionID, "", err)
+				return "", err
 			}
-			r.notifyTurnSettled(params.SessionID, model.StopEndTurn, nil)
-			return map[string]any{"stop_reason": "end_turn"}, nil
+			r.notifyTurnSettled(sessionID, model.StopEndTurn, nil)
+			return model.StopEndTurn, nil
 		}
 		skill, ok := skills.Find(r.projectSkills(live.session.Cwd), commandName)
 		if !ok || !skill.UserInvocable {
-			return nil, fmt.Errorf("Unknown command: /%s", commandName)
+			return "", fmt.Errorf("Unknown command: /%s", commandName)
 		}
-		agentInstance, err := r.newAgent(live)
-		if err != nil {
-			return nil, err
-		}
-		commandMessage := model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}}
-		if err := agentInstance.AppendUserMessage(runCtx, live.session, commandMessage); err != nil {
-			return nil, err
-		}
-		injected := model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(skill.Expand())}}
-		stop, err := agentInstance.RunTurn(runCtx, live.session, injected)
-		r.notifyTurnSettled(params.SessionID, stop, err)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"stop_reason": string(stop)}, nil
+		// The user said the command, not the skill: the skill follows it as a
+		// supplement, so the log does not hold it as the user's words.
+		live.mu.Lock()
+		live.supplements = append([]string{skill.Invoked()}, live.supplements...)
+		live.mu.Unlock()
 	}
 
 	agentInstance, err := r.newAgent(live)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	stop, err := agentInstance.RunTurn(runCtx, live.session, model.Message{Role: model.RoleUser, Content: content})
-	r.notifyTurnSettled(params.SessionID, stop, err)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"stop_reason": string(stop)}, nil
+	stop, err := agentInstance.RunTurn(ctx, live.session, model.Message{Role: model.RoleUser, Content: content})
+	r.notifyTurnSettled(sessionID, stop, err)
+	return stop, err
 }
 
 // notifyTurnSettled tells the GUI that a turn's automatic activity — retries,

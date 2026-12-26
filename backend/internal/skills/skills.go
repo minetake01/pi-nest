@@ -140,6 +140,13 @@ func (s Skill) Expand() string {
 	return strings.ReplaceAll(s.Body, "${CLAUDE_SKILL_DIR}", s.Dir)
 }
 
+// Invoked is what the model reads after the message in which the user ran the
+// skill as a command. The tag keeps the file's words apart from the user's.
+func (s Skill) Invoked() string {
+	return fmt.Sprintf("The user loaded the skill below with /%s. Follow its instructions for what the user wrote with the command. Relative paths in it start from %s.\n\n<skill name=\"%s\" path=\"%s\">\n%s\n</skill>",
+		s.Name, s.Dir, s.Name, filepath.Join(s.Dir, "SKILL.md"), strings.TrimSpace(s.Expand()))
+}
+
 // AvailableSection lists only skills the model is allowed to invoke.
 func AvailableSection(skills []Skill) string {
 	lines := make([]string, 0)

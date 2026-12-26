@@ -88,6 +88,35 @@ function ToolLine(props: { item: ToolItem; opened: Opened }) {
   );
 }
 
+/** The end of a command that had moved to the background. */
+function JobLine(props: { event: CanonicalEvent; opened: Opened }) {
+  const open = () => props.opened.has(props.event.event_id);
+  const p = () => props.event.payload;
+  const failed = () => p().status === "failed";
+  return (
+    <div class="tool">
+      <button
+        class={`tool-line${failed() ? " failed" : ""}`}
+        aria-expanded={open() ? "true" : "false"}
+        onClick={() => props.opened.set(props.event.event_id, !open())}
+      >
+        <Disclosure />
+        <span class="tool-name">{p().job_id} 終了</span>
+        <span class="tool-summary">{p().command}</span>
+        <Show when={failed()}>
+          <Badge tone="error">失敗</Badge>
+        </Show>
+        <Show when={p().status === "stopped"}>
+          <Badge>停止</Badge>
+        </Show>
+      </button>
+      <Show when={open()}>
+        <pre class="tool-detail output">{p().text}</pre>
+      </Show>
+    </div>
+  );
+}
+
 function Thought(props: { event: CanonicalEvent; opened: Opened }) {
   const open = () => props.opened.has(props.event.event_id);
   const setOpen = (value: boolean) => props.opened.set(props.event.event_id, value);
@@ -109,6 +138,9 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
   const p = () => props.event.payload;
   return (
     <Switch fallback={<div class="system-line">{String(p().text ?? props.event.kind)}</div>}>
+      <Match when={props.event.kind === "job_ended"}>
+        <JobLine event={props.event} opened={props.opened} />
+      </Match>
       <Match when={props.event.kind === "user_message"}>
         <div class="user-row">
           <div class="user-bubble">

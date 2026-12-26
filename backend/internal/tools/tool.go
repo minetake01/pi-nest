@@ -66,11 +66,12 @@ type BackgroundJobs interface {
 	// List says what the node keeps, oldest first.
 	List() []JobView
 	// Output reads the end of a job's output. The path is where the whole of
-	// it is kept.
-	Output(id string, tail int64) (text, outputPath, status string, err error)
+	// it is kept. A session that has read a finished job is not told of its
+	// end any more.
+	Output(sessionID, id string, tail int64) (text, outputPath, status string, err error)
 	// Stop ends a job and everything it left running. It says whether the
 	// job was still running.
-	Stop(id string) (stillRunning bool, err error)
+	Stop(sessionID, id string) (stillRunning bool, err error)
 }
 
 // JobView says that a job exists, what it runs, and where it stands.
