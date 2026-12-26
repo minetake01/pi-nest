@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -157,4 +158,42 @@ func TestAFailedCallIsRecordedAndNotRepeatedByTheNext(t *testing.T) {
 		ContextMessage, ContextCall, ContextResponse,
 	)
 	assertCallsAreRecorded(t, client.requests, recordedCalls(t, sessions, snapshots, "s"))
+}
+
+func TestEveryCallCanBeRebuiltThroughRetriesAndParallelRuns(t *testing.T) {
+	client := &scriptedCalls{outcomes: []callOutcome{
+		fails(errors.New("the provider is overloaded")),
+		callsResponse(
+			model.ToolCall{ID: "call-1", Name: "peek", Arguments: json.RawMessage(`{}`)},
+			model.ToolCall{ID: "call-2", Name: "peek", Arguments: []byte(`{}`)},
+		),
+		says("done", model.StopEndTurn),
+	}}
+	agent, sessions, snapshots := newTestAgentWith(t, client, nil, tools.NewRegistry(peekTool{}), nil)
+	agent.options.Retry = fastRetry()
+	session := NewSession("s", "n", t.TempDir(), nil, testModel)
+	if _, err := agent.RunTurn(context.Background(), session, say("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.requests) != 3 {
+		t.Fatalf("model calls = %d, want 3 (a failed try, the retried batch, the answer)", len(client.requests))
+	}
+	// A retried call was given what the failed try was given: the log records
+	// it once, so the rebuild is checked from the try that answered.
+	assertCallsAreRecorded(t, client.requests[1:], recordedCalls(t, sessions, snapshots, "s"))
+}
+
+// peekTool promises its reads may run side by side.
+type peekTool struct{}
+
+func (peekTool) Name() string { return "peek" }
+
+func (peekTool) Definition() model.ToolDefinition {
+	return model.ToolDefinition{Name: "peek", Parameters: json.RawMessage(`{}`)}
+}
+
+func (peekTool) ConcurrencySafe(json.RawMessage) bool { return true }
+
+func (peekTool) Execute(context.Context, json.RawMessage, *tools.Environment) (tools.Result, error) {
+	return tools.Result{Text: "a peek"}, nil
 }

@@ -361,7 +361,13 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 			defer live.mu.Unlock()
 			texts := live.supplements
 			live.supplements = nil
-			return texts
+			labeled := make([]string, 0, len(texts))
+			for _, text := range texts {
+				// The note rides as a message, but nobody said it: the model
+				// reads whose words it is looking at.
+				labeled = append(labeled, "A note from the Session Monitor; nobody said this:\n"+text)
+			}
+			return labeled
 		},
 		Steer: func(*agent.Session) []model.Message {
 			live.mu.Lock()
