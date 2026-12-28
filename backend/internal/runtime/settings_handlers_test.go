@@ -44,11 +44,11 @@ func mustRequest(t *testing.T, rt *Runtime, method, params string) string {
 
 func TestStoredCredentialsAreNeverReturnedAndSurviveAnEditThatOmitsThem(t *testing.T) {
 	rt := settingsRuntime(t, t.TempDir())
-	view := mustRequest(t, rt, "agent.node_set_provider",
+	view := mustRequest(t, rt, "nodes.set_provider",
 		`{"provider":"openai-compatible","api_key":"sk-secret","base_url":"https://old.example.test/v1","headers":{"X-Team":"team-secret"}}`)
-	view += mustRequest(t, rt, "agent.node_set_provider",
+	view += mustRequest(t, rt, "nodes.set_provider",
 		`{"provider":"openai-compatible","base_url":"https://proxy.example.test/v1"}`)
-	view += mustRequest(t, rt, "agent.node_settings", `{}`)
+	view += mustRequest(t, rt, "nodes.settings", `{}`)
 	if strings.Contains(view, "secret") {
 		t.Fatalf("settings leak a credential: %s", view)
 	}
@@ -70,41 +70,41 @@ func TestOnlyACustomEndpointTakesMoreThanAnAPIKey(t *testing.T) {
 		`{"provider":"anthropic","api_key":"k","headers":{"X-Team":"a"}}`,
 		`{"provider":"anthropic-compatible","api_key":"k"}`,
 	} {
-		if _, err := request(t, rt, "agent.node_set_provider", params); err == nil {
+		if _, err := request(t, rt, "nodes.set_provider", params); err == nil {
 			t.Fatalf("accepted %s", params)
 		}
 	}
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"opencode-go","api_key":"k"}`)
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"anthropic-compatible","base_url":"http://127.0.0.1:1"}`)
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"opencode-go","api_key":"k"}`)
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"anthropic-compatible","base_url":"http://127.0.0.1:1"}`)
 }
 
 func TestAChangedProviderAppliesWithoutARestart(t *testing.T) {
 	rt := settingsRuntime(t, t.TempDir())
 	const setDefault = `{"model":"direct:openai-compatible/local"}`
-	if _, err := request(t, rt, "agent.node_set_defaults", setDefault); err == nil {
+	if _, err := request(t, rt, "nodes.set_defaults", setDefault); err == nil {
 		t.Fatal("an unknown model became the default")
 	}
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"openai-compatible","base_url":"http://127.0.0.1:1/v1"}`)
-	mustRequest(t, rt, "agent.node_set_manual_model",
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"openai-compatible","base_url":"http://127.0.0.1:1/v1"}`)
+	mustRequest(t, rt, "nodes.set_manual_model",
 		`{"provider":"openai-compatible","model":"local","capabilities":{"tools":true}}`)
-	mustRequest(t, rt, "agent.node_set_defaults", setDefault)
-	mustRequest(t, rt, "agent.node_remove_provider", `{"provider":"openai-compatible"}`)
-	if _, err := request(t, rt, "agent.node_set_defaults", setDefault); err == nil {
+	mustRequest(t, rt, "nodes.set_defaults", setDefault)
+	mustRequest(t, rt, "nodes.remove_provider", `{"provider":"openai-compatible"}`)
+	if _, err := request(t, rt, "nodes.set_defaults", setDefault); err == nil {
 		t.Fatal("a removed provider is still usable")
 	}
 }
 
 func TestAModelNobodyListsCanBeUsedOnceItsProviderIsSetUp(t *testing.T) {
 	rt := settingsRuntime(t, t.TempDir())
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"anthropic","api_key":"k"}`)
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"openai-compatible","base_url":"http://127.0.0.1:1/v1"}`)
-	mustRequest(t, rt, "agent.node_set_defaults", `{"model":"direct:anthropic/unlisted"}`)
-	mustRequest(t, rt, "agent.node_update_settings", `{"judge_model":"direct:openai-compatible/unlisted"}`)
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"anthropic","api_key":"k"}`)
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"openai-compatible","base_url":"http://127.0.0.1:1/v1"}`)
+	mustRequest(t, rt, "nodes.set_defaults", `{"model":"direct:anthropic/unlisted"}`)
+	mustRequest(t, rt, "nodes.update_settings", `{"judge_model":"direct:openai-compatible/unlisted"}`)
 	for params, want := range map[string]string{
 		`{}`:                  `"connections":[{"id":"direct:anthropic","name":"Anthropic"},{"id":"direct:openai-compatible","name":"OpenAI-compatible"}]`,
 		`{"kind":"decision"}`: `"connections":[{"id":"direct:openai-compatible","name":"OpenAI-compatible"}]`,
 	} {
-		if got := mustRequest(t, rt, "agent.node_models", params); !strings.Contains(got, want) {
+		if got := mustRequest(t, rt, "nodes.models", params); !strings.Contains(got, want) {
 			t.Errorf("%s: %s", params, got)
 		}
 	}
@@ -113,7 +113,7 @@ func TestAModelNobodyListsCanBeUsedOnceItsProviderIsSetUp(t *testing.T) {
 func TestSavedNodeSettingsWinOverTheEnvironmentAfterARestart(t *testing.T) {
 	stateDir := t.TempDir()
 	rt := settingsRuntime(t, stateDir)
-	mustRequest(t, rt, "agent.node_update_settings", `{"approval_mode":"supervised"}`)
+	mustRequest(t, rt, "nodes.update_settings", `{"approval_mode":"supervised"}`)
 	restarted := settingsRuntime(t, stateDir)
 	if got := restarted.approvalMode(); got != config.ApprovalSupervised {
 		t.Fatalf("approval mode = %q", got)
@@ -127,7 +127,7 @@ func TestInvalidSettingsChangeNothing(t *testing.T) {
 		`{"approval_mode":"allow_all","session_monitor":{"type":"magic"}}`,
 		`{"approval_mode":"allow_all","judge_model":"direct:openai/unknown"}`,
 	} {
-		if _, err := request(t, rt, "agent.node_update_settings", params); err == nil {
+		if _, err := request(t, rt, "nodes.update_settings", params); err == nil {
 			t.Fatalf("accepted %s", params)
 		}
 		if got := rt.approvalMode(); got != config.ApprovalAutoSafe {

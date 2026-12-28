@@ -10,6 +10,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -38,22 +39,6 @@ func (r *Runtime) openTrust() error {
 
 var errRevoked = errors.New("このノードの登録は取り消されています")
 
-// obey carries out what a GUI signed and signs the answer. It is the only way in.
-func (r *Runtime) obey(ctx context.Context, instruction trust.Signed) (trust.Signed, error) {
-	operation, arguments, err := r.inbox.Accept(r.devices.Registry(), instruction)
-	if errors.Is(err, trust.ErrBehind) {
-		if err := r.syncDevices(ctx); err != nil {
-			return trust.Signed{}, err
-		}
-		operation, arguments, err = r.inbox.Accept(r.devices.Registry(), instruction)
-	}
-	var result any
-	if err == nil {
-		result, err = r.handleRequest(ctx, operation, arguments)
-	}
-	return r.key.SignAnswer(instruction, result, err)
-}
-
 func (r *Runtime) syncDevices(ctx context.Context) error {
 	log, err := r.client.Devices(ctx)
 	if err != nil {
@@ -68,7 +53,8 @@ func (r *Runtime) followDevices(log []trust.Signed) error {
 		return err
 	}
 	if changed {
-		r.record.DevicesChanged()
+		r.sockets.Notify(serve.IsGUI, "devices.changed", map[string]any{"log": r.devices.Registry().Log()})
+		r.sockets.CutRevoked()
 	}
 	if _, ok := r.devices.Registry().Active(r.key.ID()); !ok {
 		r.fail(errRevoked)

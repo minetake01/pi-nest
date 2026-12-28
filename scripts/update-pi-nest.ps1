@@ -56,7 +56,7 @@ try {
     $env:GOARCH = 'arm64'
     Invoke-Checked 'go' @(
         'build', '-C', (Join-Path $Repo 'backend'), '-trimpath', '-ldflags',
-        "-s -w -X github.com/minetake01/pi-nest/backend/internal/hub.Version=$Version",
+        "-s -w -X github.com/minetake01/pi-nest/backend/internal/version.Version=$Version",
         '-o', $Binary, './cmd/pi-nest-hub'
     )
 } finally {

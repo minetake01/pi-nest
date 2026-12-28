@@ -11,7 +11,7 @@ import (
 // eventLog takes the events of a session. It is the node's own record, which
 // brings them to the Hub later, so a failure here is one of this PC's disk.
 type eventLog interface {
-	AppendEvent(ctx context.Context, event domain.Event) error
+	Append(ctx context.Context, event domain.Event, nodeID string) error
 }
 
 // recorder writes what happens in one session, in order.
@@ -31,7 +31,7 @@ func (r *recorder) append(ctx context.Context, actor, kind string, payload any) 
 	}
 	event := domain.Event{EventID: id, SessionID: r.sessionID, Ts: domain.Now(), Actor: actor, Kind: kind, Meta: r.meta}
 	if event.Payload, err = domain.NewPayload(kind, payload); err == nil {
-		err = r.log.AppendEvent(ctx, event)
+		err = r.log.Append(ctx, event, r.meta.NodeID)
 	}
 	if err != nil {
 		return fmt.Errorf("append %s event: %w", kind, err)

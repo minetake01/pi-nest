@@ -2,15 +2,14 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
@@ -111,7 +110,7 @@ func (r *Runtime) deliveredMemories(sessionID string) map[string]bool {
 	if r.recordDB == nil {
 		return delivered
 	}
-	events, err := r.recordDB.ReadEvents(context.Background(), hubdb.EventQuery{
+	events, err := r.recordDB.ReadEvents(context.Background(), recorddb.EventQuery{
 		SessionID: &sessionID, Kinds: []string{"session_monitor_note"}, Limit: 5000,
 	})
 	if err != nil {
@@ -132,25 +131,16 @@ func (r *Runtime) deliveredMemories(sessionID string) map[string]bool {
 // queryMonitorMemory searches memory for a session's monitor. Memories written
 // from that session's own messages are left out: it already knows them.
 func (r *Runtime) queryMonitorMemory(ctx context.Context, sessionID string, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
-	result, err := r.HarnessTool(ctx, "memory_search", map[string]any{
-		"query": query, "limit": limit, "exclude_session_id": sessionID,
-	}, projectID)
+	if !r.online() {
+		return nil, errHubAway
+	}
+	found, err := r.client.SearchMemory(ctx, sessionID, projectID, query, limit)
 	if err != nil {
 		return nil, err
 	}
-	var parsed struct {
-		Units []struct {
-			ID       string `json:"id"`
-			Content  string `json:"content"`
-			StatedAt string `json:"stated_at"`
-		} `json:"units"`
-	}
-	if err := json.Unmarshal(result, &parsed); err != nil {
-		return nil, fmt.Errorf("decode memory search result: %w", err)
-	}
-	candidates := make([]sessionmonitor.Candidate, 0, len(parsed.Units))
-	for _, unit := range parsed.Units {
-		candidates = append(candidates, sessionmonitor.Candidate{UnitID: unit.ID, StatedAt: unit.StatedAt, Content: unit.Content})
+	candidates := make([]sessionmonitor.Candidate, 0, len(found))
+	for _, memory := range found {
+		candidates = append(candidates, sessionmonitor.Candidate{UnitID: memory.ID, StatedAt: memory.StatedAt, Content: memory.Content})
 	}
 	return candidates, nil
 }

@@ -16,3 +16,9 @@ type NodeProject struct {
 	ProjectID string  `json:"project_id"`
 	LocalPath *string `json:"local_path"`
 }
+
+// ListedNode is a node in a list.
+type ListedNode struct {
+	NodeStatus
+	Online bool `json:"online"`
+}

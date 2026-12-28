@@ -10,7 +10,7 @@ import (
 
 type kept struct{ events []domain.Event }
 
-func (k *kept) AppendEvent(_ context.Context, event domain.Event) error {
+func (k *kept) Append(_ context.Context, event domain.Event, _ string) error {
 	k.events = append(k.events, event)
 	return nil
 }

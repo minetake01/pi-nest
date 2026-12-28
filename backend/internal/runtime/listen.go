@@ -56,7 +56,7 @@ func (r *Runtime) serve() error {
 	// A WebSocket needs HTTP/1.
 	var http1 http.Protocols
 	http1.SetHTTP1(true)
-	r.server = &http.Server{Handler: r.record.NodeHandler(), ReadHeaderTimeout: 30 * time.Second, TLSConfig: tlsConfig, Protocols: &http1}
+	r.server = &http.Server{Handler: r.guiHandler(), ReadHeaderTimeout: 30 * time.Second, TLSConfig: tlsConfig, Protocols: &http1}
 	listeners := []net.Listener{r.ownListener, r.tunnels}
 	if r.listener != nil {
 		listeners = append(listeners, r.listener)
@@ -112,7 +112,7 @@ func (r *Runtime) followAddresses(ctx context.Context) {
 		}
 		if now := r.addresses(); !slices.Equal(now, known) {
 			known = now
-			if err := r.publishStatus(ctx); err != nil {
+			if err := r.publishStatus(); err != nil {
 				r.logger(fmt.Sprintf("[node] publish addresses: %v", err))
 			}
 		}

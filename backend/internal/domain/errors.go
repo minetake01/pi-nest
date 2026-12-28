@@ -20,7 +20,6 @@ const (
 	RPCHubError             = -32000
 	RPCSessionNotFound      = -32002
 	RPCForbidden            = -32003
-	RPCWriterLockConflict   = -32010
 	RPCNodeOffline          = -32011
 	RPCInvalidCursor        = -32012
 	RPCNodeConflict         = -32013
@@ -161,13 +160,7 @@ func SessionBindingConflict(sessionID, existing, requested string) *Error {
 
 func SessionNotFound(id string) *Error {
 	return &Error{Code: "session_not_found", RPC: RPCSessionNotFound, HTTP: http.StatusNotFound,
-		Message: fmt.Sprintf("Session %s is not known to the Hub", id), Data: map[string]any{"session_id": id}}
-}
-
-func WriterLockConflict(sessionID, lockedBy, acquiredAt string) *Error {
-	return &Error{Code: "writer_lock_conflict", RPC: RPCWriterLockConflict, HTTP: http.StatusConflict,
-		Message: fmt.Sprintf("Session %s already has an active writer (%s) since %s", sessionID, lockedBy, acquiredAt),
-		Data:    map[string]any{"session_id": sessionID, "locked_by": lockedBy, "acquired_at": acquiredAt}}
+		Message: fmt.Sprintf("Session %s does not exist", id), Data: map[string]any{"session_id": id}}
 }
 
 func AlreadySubscribed(sessionID string) *Error {

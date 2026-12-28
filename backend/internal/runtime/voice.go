@@ -99,21 +99,21 @@ func (r *Runtime) handleVoice(ctx context.Context, method string, raw json.RawMe
 	}
 	var err error
 	switch method {
-	case "agent.node_voice":
+	case "nodes.voice":
 		return view(nil)
-	case "agent.node_voice_save":
+	case "nodes.voice_save":
 		return view(r.saveVoice(ctx, raw))
-	case "agent.node_voice_install":
+	case "nodes.voice_install":
 		if err = decodeParams(raw, &params); err == nil {
 			err = r.voice.Install(params.Model)
 		}
 		return view(err)
-	case "agent.node_voice_cancel":
+	case "nodes.voice_cancel":
 		r.voice.Cancel()
 		return view(nil)
-	case "agent.node_voice_check_update":
+	case "nodes.voice_check_update":
 		return view(r.voice.CheckUpdate(ctx))
-	case "agent.node_voice_remove":
+	case "nodes.voice_remove":
 		if err = decodeParams(raw, &params); err == nil {
 			err = r.voice.Remove(params.Model)
 		}
@@ -121,13 +121,13 @@ func (r *Runtime) handleVoice(ctx context.Context, method string, raw json.RawMe
 			err = r.changeVoice(func(settings *voiceSettings) { settings.Model = "" })
 		}
 		return view(err)
-	case "agent.node_voice_prepare":
+	case "nodes.voice_prepare":
 		result, err := r.prepareVoice(ctx)
 		return result, true, err
-	case "agent.node_voice_terms":
+	case "nodes.voice_terms":
 		result, err := r.voiceTerms(ctx, raw)
 		return result, true, err
-	case "agent.node_voice_transcribe":
+	case "nodes.voice_transcribe":
 		result, err := r.transcribe(ctx, raw)
 		return result, true, err
 	}

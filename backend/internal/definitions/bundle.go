@@ -1,9 +1,7 @@
 package definitions
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -11,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -63,10 +62,7 @@ type Bundle struct {
 	Items    map[string]string `json:"items"`
 }
 
-func digest(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
-}
+func digestOf(text string) string { return digest.Of([]byte(text)) }
 
 // Open returns the manifest if a registered GUI signed it and every item is
 // there and unaltered.
@@ -82,7 +78,7 @@ func (b Bundle) Open(registry *trust.Registry) (Manifest, error) {
 		return manifest, fmt.Errorf("スキルと MCP の定義に署名した GUI は登録されていません")
 	}
 	for _, item := range manifest.Items {
-		if text, ok := b.Items[item.Digest]; !ok || digest(text) != item.Digest {
+		if text, ok := b.Items[item.Digest]; !ok || digestOf(text) != item.Digest {
 			return manifest, fmt.Errorf("the definition %s is missing or altered", item.ID)
 		}
 	}
@@ -288,8 +284,8 @@ func (b Bundle) Put(key *trust.Key, manifest Manifest, kind, id string, raw json
 	if err != nil {
 		return Bundle{}, err
 	}
-	items := append(manifest.without(kind, id), Item{Kind: kind, ID: id, Digest: digest(text)})
-	return manifest.sign(key, items, map[string]string{digest(text): text})
+	items := append(manifest.without(kind, id), Item{Kind: kind, ID: id, Digest: digestOf(text)})
+	return manifest.sign(key, items, map[string]string{digestOf(text): text})
 }
 
 // Replace signs a manifest in which the named definitions are rewritten in one
@@ -319,9 +315,9 @@ func (b Bundle) Replace(key *trust.Key, manifest Manifest, values map[Ref]json.R
 		if err != nil {
 			return Bundle{}, err
 		}
-		digest := digest(text)
-		items = append(items, Item{Kind: item.Kind, ID: item.ID, Digest: digest})
-		texts[digest] = text
+		name := digestOf(text)
+		items = append(items, Item{Kind: item.Kind, ID: item.ID, Digest: name})
+		texts[name] = text
 	}
 	for ref := range values {
 		if !seen[ref] {
@@ -369,7 +365,7 @@ func checkDefinition(id, archive string, files []File) error {
 		return fmt.Errorf("ファイル数が多すぎます（%d まで）", MaxArchiveFiles)
 	}
 	if archive != "" {
-		if !IsArchiveDigest(archive) {
+		if !digest.Valid(archive) {
 			return fmt.Errorf("archive digest is invalid: %q", archive)
 		}
 		for _, file := range files {

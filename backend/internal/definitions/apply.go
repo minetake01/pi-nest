@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 )
 
@@ -109,29 +110,29 @@ type archiveCache struct {
 	fetch Fetch
 }
 
-func (c *archiveCache) get(ctx context.Context, digest string) ([]byte, error) {
-	if !IsArchiveDigest(digest) {
-		return nil, fmt.Errorf("invalid archive digest %q", digest)
+func (c *archiveCache) get(ctx context.Context, name string) ([]byte, error) {
+	if !digest.Valid(name) {
+		return nil, fmt.Errorf("invalid archive digest %q", name)
 	}
-	path := filepath.Join(c.dir, digest)
+	path := filepath.Join(c.dir, name)
 	if data, err := os.ReadFile(path); err == nil {
-		if ArchiveDigest(data) == digest {
+		if digest.Of(data) == name {
 			return data, nil
 		}
 		_ = os.Remove(path)
 	}
 	if c.fetch == nil {
-		return nil, fmt.Errorf("archive %s has not been downloaded", digest)
+		return nil, fmt.Errorf("archive %s has not been downloaded", name)
 	}
-	data, err := c.fetch(ctx, digest)
+	data, err := c.fetch(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > MaxArchiveBytes {
-		return nil, fmt.Errorf("archive %s is too large", digest)
+		return nil, fmt.Errorf("archive %s is too large", name)
 	}
-	if ArchiveDigest(data) != digest {
-		return nil, fmt.Errorf("archive %s does not match its digest", digest)
+	if digest.Of(data) != name {
+		return nil, fmt.Errorf("archive %s does not match its digest", name)
 	}
 	if err := os.MkdirAll(c.dir, 0o700); err == nil {
 		_ = os.WriteFile(path, data, 0o600)

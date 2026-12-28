@@ -20,10 +20,10 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
@@ -59,7 +59,7 @@ type Status struct {
 type Config struct {
 	// Dir holds the settings and the runner's own sessions.
 	Dir    string
-	DB     *hubdb.DB
+	DB     *recorddb.DB
 	Memory *memory.Store
 	Models *modelhost.Host
 	// Idle reports whether no session has a turn running.
@@ -186,7 +186,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	if cursor != nil {
 		after, expected = cursor.Seq, &cursor.LastProcessedEventID
 	}
-	events, err := r.config.DB.ReadEvents(ctx, hubdb.EventQuery{AfterSeq: &after, Kinds: []string{"user_message"}, Limit: batchSize})
+	events, err := r.config.DB.ReadEvents(ctx, recorddb.EventQuery{AfterSeq: &after, Kinds: []string{"user_message"}, Limit: batchSize})
 	if err != nil || len(events) == 0 {
 		return err
 	}

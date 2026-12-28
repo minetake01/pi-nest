@@ -78,8 +78,11 @@ func TestGetRejectsTamperedSnapshot(t *testing.T) {
 	if _, err := store.Get(digest); err == nil {
 		t.Fatal("Get accepted tampered snapshot")
 	}
-	if _, err := store.Put([]byte("hello")); err == nil {
-		t.Fatal("Put replaced a corrupt snapshot")
+	if _, err := store.Put([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.Get(digest); err != nil || string(data) != "hello" {
+		t.Fatalf("after storing it again: %q, %v", data, err)
 	}
 }
 

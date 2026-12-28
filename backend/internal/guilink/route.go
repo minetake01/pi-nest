@@ -69,6 +69,7 @@ func (l *Link) lost(s *session) {
 
 // reconnect tries until the Hub is back, or until the person connects anew.
 func (l *Link) reconnect(attempt int) {
+	told := false
 	for delay := minRetry; ; delay = min(2*delay, maxRetry) {
 		select {
 		case <-l.life.Done():
@@ -90,6 +91,10 @@ func (l *Link) reconnect(attempt int) {
 		if reason := refusal(err); reason != "" {
 			l.emit("hub-closed", reason)
 			return
+		}
+		if problem := mismatch(""); errors.As(err, &problem) && !told {
+			told = true
+			l.emit("problem", problem.Error())
 		}
 	}
 }
@@ -178,12 +183,12 @@ func (l *Link) sides() []*session {
 
 // gather reads a list from all given sides at once, and keeps their order. One
 // that goes away meanwhile has nothing to add; its end is told separately.
-func gather(sides []*session, field string, read func(*session) (json.RawMessage, error)) ([]item, error) {
+func gather[T any](sides []*session, field string, read func(*session) (json.RawMessage, error)) ([]T, error) {
 	if len(sides) == 0 {
 		return nil, errNoHub
 	}
 	type answer struct {
-		items []item
+		items []T
 		err   error
 	}
 	answers := make([]chan answer, len(sides))
@@ -192,7 +197,7 @@ func gather(sides []*session, field string, read func(*session) (json.RawMessage
 		answers[index] = done
 		go func() {
 			raw, err := read(s)
-			var body map[string][]item
+			var body map[string][]T
 			if err == nil {
 				err = json.Unmarshal(raw, &body)
 			} else if s.life.Err() != nil {
@@ -201,7 +206,7 @@ func gather(sides []*session, field string, read func(*session) (json.RawMessage
 			done <- answer{body[field], err}
 		}()
 	}
-	result := []item{}
+	result := []T{}
 	var failed error
 	for _, done := range answers {
 		answer := <-done
@@ -236,7 +241,7 @@ func (l *Link) list(ctx context.Context, method string, params json.RawMessage) 
 	read := func(s *session) (json.RawMessage, error) { return l.ask(ctx, s, method, params) }
 	switch method {
 	case "nodes.list":
-		nodes, err := gather(l.sides(), "nodes", read)
+		nodes, err := gather[item](l.sides(), "nodes", read)
 		nodes = unique(nodes, "node_id")
 		for _, entry := range nodes {
 			// Online means here that this GUI can use it.
@@ -246,7 +251,7 @@ func (l *Link) list(ctx context.Context, method string, params json.RawMessage) 
 		}
 		return map[string]any{"nodes": nodes}, err
 	case "sessions.list":
-		sessions, err := gather(l.sides(), "sessions", read)
+		sessions, err := gather[item](l.sides(), "sessions", read)
 		sessions = unique(sessions, "session_id")
 		newestFirst(sessions, "updated_at")
 		return map[string]any{"sessions": sessions}, err
@@ -256,7 +261,7 @@ func (l *Link) list(ctx context.Context, method string, params json.RawMessage) 
 	if len(nodes) == 0 {
 		return l.permissions(nil)
 	}
-	asked, err := gather(nodes, "permissions", read)
+	asked, err := gather[trust.Signed](nodes, "permissions", read)
 	if err != nil {
 		return nil, err
 	}
@@ -294,10 +299,10 @@ func (l *Link) get(ctx context.Context, path string) (any, error) {
 		sides := l.sides()
 		// The Hub has the present names.
 		slices.Reverse(sides)
-		projects, err := gather(sides, "projects", read)
+		projects, err := gather[item](sides, "projects", read)
 		return map[string]any{"projects": unique(projects, "project_id")}, err
 	case address.Path == "/api/events/search":
-		events, err := gather(l.sides(), "events", read)
+		events, err := gather[item](l.sides(), "events", read)
 		events = unique(events, "event_id")
 		newestFirst(events, "ts")
 		return map[string]any{"events": events}, err

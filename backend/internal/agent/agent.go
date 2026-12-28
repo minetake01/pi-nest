@@ -170,7 +170,6 @@ func (a *Agent) turn(ctx context.Context, session *Session, input *model.Message
 	if err := a.repairOpenCalls(ctx, session); err != nil {
 		return "", err
 	}
-	session.Status = "active"
 	session.UpdatedAt = time.Now().UTC()
 	if input != nil {
 		session.Turn++
@@ -706,7 +705,6 @@ func (a *Agent) stream(ctx context.Context, session *Session, notification Strea
 }
 
 func (a *Agent) finishSession(session *Session) {
-	session.Status = "idle"
 	session.UpdatedAt = time.Now().UTC()
 }
 

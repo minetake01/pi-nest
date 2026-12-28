@@ -29,7 +29,7 @@ export default function Devices() {
     const reload = () => void load().catch((cause) => void joining.run(() => Promise.reject(cause)));
     const listening = [
       listen<HubEvent>("hub-event", ({ payload }) => {
-        if (payload.method === "hub.pairings_changed" || payload.method === "devices.changed") reload();
+        if (payload.method === "pairings.changed" || payload.method === "devices.changed") reload();
       }),
       listen("links", reload),
     ];

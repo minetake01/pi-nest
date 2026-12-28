@@ -2,10 +2,8 @@ package hub
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,54 +17,10 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 )
-
-// roleTool is an external program with an access token. It only reads.
-const roleTool = "tool"
-
-var (
-	anyone  = []string{trust.RoleGUI, trust.RoleNode, roleTool}
-	devices = []string{trust.RoleGUI, trust.RoleNode}
-	guiOnly = []string{trust.RoleGUI}
-	// nodeOnly also covers every record: a GUI has nothing to write, and a tool
-	// could put words into the user's mouth.
-	nodeOnly = []string{trust.RoleNode}
-)
-
-// principal is who makes a request. key is empty for a tool.
-type principal struct {
-	role, key, nodeID string
-}
-
-func (p principal) require(roles []string) error {
-	if !slices.Contains(roles, p.role) {
-		return domain.Forbidden("This is not available to a " + p.role)
-	}
-	return nil
-}
-
-// device recognizes a registered device by the key its connection proved.
-func (h *Hub) device(r *http.Request) (principal, error) {
-	key, ok := trust.PeerKey(r.TLS)
-	if !ok {
-		return principal{}, domain.Unauthorized("A PiNest device has to identify itself")
-	}
-	registry := h.Devices.Registry()
-	if registry == nil {
-		return principal{}, domain.Unauthorized("この Hub はまだセットアップされていません")
-	}
-	member, ok := registry.Active(key)
-	if !ok {
-		return principal{}, domain.Unauthorized("この機器は Hub に登録されていません")
-	}
-	who := principal{role: member.Role, key: key}
-	if member.Role == trust.RoleNode {
-		who.nodeID = member.Name
-	}
-	return who, nil
-}
 
 // accessToken is a stored token. Its value was shown once and is not kept.
 type accessToken struct {
@@ -121,11 +75,6 @@ func (s *tokenStore) list() []map[string]any {
 	return result
 }
 
-func digestOf(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
-}
-
 func (s *tokenStore) create(name string, days int64) (id, value string, err error) {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
@@ -137,7 +86,7 @@ func (s *tokenStore) create(name string, days int64) (id, value string, err erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return id, value, s.change(append(slices.Clone(s.tokens), accessToken{
-		ID: id, Name: name, Digest: digestOf(value), CreatedAt: now, ExpiresAt: now.AddDate(0, 0, int(days)),
+		ID: id, Name: name, Digest: digest.Of([]byte(value)), CreatedAt: now, ExpiresAt: now.AddDate(0, 0, int(days)),
 	}))
 }
 
@@ -155,12 +104,12 @@ var bearer = regexp.MustCompile(`(?i)^Bearer[ \t]+(\S+)$`)
 
 // authenticate compares every digest in constant time, so timing does not
 // reveal which tokens exist.
-func (s *tokenStore) authenticate(r *http.Request) (principal, error) {
+func (s *tokenStore) authenticate(r *http.Request) (serve.Principal, error) {
 	match := bearer.FindStringSubmatch(strings.TrimSpace(r.Header.Get("Authorization")))
 	if match == nil {
-		return principal{}, domain.Unauthorized("Missing or malformed bearer token")
+		return serve.Principal{}, domain.Unauthorized("Missing or malformed bearer token")
 	}
-	presented := []byte(digestOf(match[1]))
+	presented := []byte(digest.Of([]byte(match[1])))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	valid := false
@@ -170,9 +119,9 @@ func (s *tokenStore) authenticate(r *http.Request) (principal, error) {
 		}
 	}
 	if !valid {
-		return principal{}, domain.Unauthorized("The access token is unknown or expired")
+		return serve.Principal{}, domain.Unauthorized("The access token is unknown or expired")
 	}
-	return principal{role: roleTool}, nil
+	return serve.Principal{Role: serve.RoleTool}, nil
 }
 
 // handleTokens answers the GUI's requests about access tokens.

@@ -11,9 +11,9 @@ import (
 
 type pendingPermission struct {
 	sessionID string
-	// ask is what the GUIs were told.
-	ask     map[string]any
-	digest  string
+	requestID string
+	// request is what a person is shown.
+	request trust.Signed
 	decided chan approval.Result
 }
 
@@ -68,19 +68,21 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 	key := request.SessionID + ":" + request.RequestID
 	channel := make(chan approval.Result, 1)
 	r.mu.Lock()
-	ask := map[string]any{"session_id": request.SessionID, "request_id": request.RequestID, "request": signed}
-	r.pending[key] = pendingPermission{sessionID: request.SessionID, ask: ask, digest: signed.Digest(), decided: channel}
+	pending := pendingPermission{sessionID: request.SessionID, requestID: request.RequestID, request: signed, decided: channel}
+	r.pending[key] = pending
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
 		delete(r.pending, key)
 		r.mu.Unlock()
+		r.record.SessionsChanged()
 	}()
 	if r.approvalMode() == config.ApprovalAllowAll {
 		// The mode changed before allowPending could see this request.
 		return approval.AllowedAll, nil
 	}
-	r.notify("session.permission_requested", ask)
+	r.record.SessionsChanged()
+	r.tellAsk(pending)
 
 	select {
 	case result := <-channel:
@@ -110,7 +112,7 @@ func (r *Runtime) respondPermission(sessionID, requestID, digest, decision strin
 	r.mu.Lock()
 	pending, ok := r.pending[key]
 	r.mu.Unlock()
-	if !ok || pending.digest != digest {
+	if !ok || pending.request.Digest() != digest {
 		return false
 	}
 	switch decision {
@@ -123,4 +125,20 @@ func (r *Runtime) respondPermission(sessionID, requestID, digest, decision strin
 	default:
 		return false
 	}
+}
+
+// tellAsk lets the Hub show that a session waits. What it asks is between the
+// node and the GUIs.
+func (r *Runtime) tellAsk(pending pendingPermission) {
+	r.tellHub("session.permission_requested", map[string]any{"session_id": pending.sessionID, "request_id": pending.requestID})
+}
+
+func (r *Runtime) waitingPermissions() []trust.Signed {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	waiting := []trust.Signed{}
+	for _, pending := range r.pending {
+		waiting = append(waiting, pending.request)
+	}
+	return waiting
 }

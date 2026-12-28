@@ -17,12 +17,13 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/hub"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pi-nest/backend/internal/version"
 )
 
 type config struct {
@@ -39,7 +40,7 @@ type config struct {
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println(hub.Version)
+		fmt.Println(version.Version)
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,7 +61,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	db, err := hubdb.Open(ctx, cfg.databasePath)
+	db, err := recorddb.Open(ctx, cfg.databasePath)
 	if err != nil {
 		return err
 	}
@@ -101,19 +102,19 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer models.Close()
-	turns := hub.NewTurns()
+	activity := hub.NewActivity()
 	memories := memory.NewStore(blobs, db)
 	runner, err := memoryrunner.New(memoryrunner.Config{
-		Dir: filepath.Join(cfg.dataDir, "memory-runner"), DB: db, Memory: memories, Models: models, Idle: turns.Idle, Logger: logger,
+		Dir: filepath.Join(cfg.dataDir, "memory-runner"), DB: db, Memory: memories, Models: models, Idle: activity.Idle, Logger: logger,
 	})
 	if err != nil {
 		return err
 	}
 	service, err := hub.New(hub.Options{
-		DB: db, Blobs: blobs, Dir: cfg.dataDir, Key: key, Devices: devices, SetupCode: cfg.setupCode, Models: models, Runner: runner, Memory: memories,
+		DB: db, Blobs: blobs, Dir: cfg.dataDir, Key: key, Devices: devices, SetupCode: cfg.setupCode, Models: models, Runner: runner, Memory: memories, Activity: activity,
 		HeartbeatInterval: cfg.heartbeatInterval, HeartbeatTimeout: cfg.heartbeatTimeout,
 		Logger: logger,
-	}, turns)
+	})
 	if err != nil {
 		return err
 	}
@@ -132,7 +133,7 @@ func run(ctx context.Context) error {
 	failed := make(chan error, 2)
 	go func() { failed <- server.ServeTLS(listener, "", "") }()
 	go func() { failed <- cfg.tools.serve(tools, toolsListener) }()
-	logger(fmt.Sprintf("PiNest Hub %s listening on %s, for external tools on %s", hub.Version, listener.Addr(), toolsListener.Addr()))
+	logger(fmt.Sprintf("PiNest Hub %s listening on %s, for external tools on %s", version.Version, listener.Addr(), toolsListener.Addr()))
 	if devices.Registry() == nil {
 		logger("この Hub はまだセットアップされていません。GUI で接続し、次の登録コードを入力してください: " + cfg.setupCode)
 	}

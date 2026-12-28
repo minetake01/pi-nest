@@ -20,33 +20,24 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 type testHub struct {
 	*testing.T
-	hub *Hub
-	url string
-	// holder is the key that answers at the url.
-	holder   string
+	hub      *Hub
+	url      string
 	keys     map[string]*trust.Key
 	registry *trust.Registry
 }
 
-func startHub(t *testing.T) *testHub { return start(t, nil) }
-
-// start runs the Hub or, with own, the record of node-a.
-func start(t *testing.T, own *OwnNode) *testHub {
+func startHub(t *testing.T) *testHub {
 	t.Helper()
 	dir := t.TempDir()
-	open, holder := hubdb.Open, "hub"
-	if own != nil {
-		open, holder = hubdb.OpenNode, "node-a"
-	}
-	db, err := open(context.Background(), filepath.Join(dir, "hub.sqlite"))
+	db, err := recorddb.Open(context.Background(), filepath.Join(dir, "hub.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,29 +80,25 @@ func start(t *testing.T, own *OwnNode) *testHub {
 		t.Fatal(err)
 	}
 	hub, err := New(Options{
-		Node: own, DB: db, Blobs: blobs, Memory: memory.NewStore(blobs, db), Logger: func(string) {},
-		Dir: dir, Key: keys[holder], Devices: devices, SetupCode: trust.NewCode(),
+		DB: db, Blobs: blobs, Memory: memory.NewStore(blobs, db), Logger: func(string) {},
+		Dir: dir, Key: keys["hub"], Activity: NewActivity(), Devices: devices, SetupCode: trust.NewCode(),
 		HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
-	}, NewTurns())
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := hub.Handler()
-	if own != nil {
-		handler = hub.NodeHandler()
-	}
-	server := httptest.NewUnstartedServer(handler)
-	if server.TLS, err = keys[holder].ServerTLS(); err != nil {
+	server := httptest.NewUnstartedServer(hub.Handler())
+	if server.TLS, err = keys["hub"].ServerTLS(); err != nil {
 		t.Fatal(err)
 	}
 	server.StartTLS()
 	t.Cleanup(func() { hub.Close(); server.Close(); _ = db.Close() })
-	return &testHub{T: t, hub: hub, url: server.URL, holder: keys[holder].ID(), keys: keys, registry: registry}
+	return &testHub{T: t, hub: hub, url: server.URL, keys: keys, registry: registry}
 }
 
 func (h *testHub) client(name string) *hubclient.Client {
 	h.Helper()
-	client, err := hubclient.Dial(h.keys[name], h.url, h.holder)
+	client, err := hubclient.Dial(h.keys[name], h.url, h.keys["hub"].ID())
 	if err != nil {
 		h.Fatal(err)
 	}
@@ -125,7 +112,7 @@ func (h *testHub) request(name, method, path string, body []byte) (int, string) 
 	if err != nil {
 		h.Fatal(err)
 	}
-	config, err := h.keys[name].ClientTLS(h.holder)
+	config, err := h.keys[name].ClientTLS(h.keys["hub"].ID())
 	if err != nil {
 		h.Fatal(err)
 	}
@@ -169,7 +156,7 @@ func (h *testHub) connect(name string) *peer {
 func (h *testHub) node(id string) *peer {
 	h.Helper()
 	node := h.connect(id)
-	if answer := node.call("node.register", map[string]any{"node_id": id, "host_os": "linux", "run": "run", "epoch": 1, "projects": []any{}}); answer["error"] != nil {
+	if answer := node.call("node.register", map[string]any{"node_id": id, "host_os": "linux", "run": "run", "epoch": 1, "projects": []any{}, "addresses": []any{}}); answer["error"] != nil {
 		h.Fatal(answer)
 	}
 	return node
@@ -220,19 +207,16 @@ func (p *peer) call(method string, params any) map[string]any {
 	return p.answer(p.start(method, params))
 }
 
+func (p *peer) tell(method string, params any) {
+	p.Helper()
+	if err := p.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": method, "params": params}); err != nil {
+		p.Fatal(err)
+	}
+}
+
 func code(message map[string]any) any {
 	failure, _ := message["error"].(map[string]any)
 	return failure["code"]
-}
-
-func (h *testHub) instruction(signer, node, method, params string) any {
-	h.Helper()
-	member, _ := h.registry.Node(node)
-	signed, err := h.keys[signer].SignInstruction(h.registry, member, "run", method, json.RawMessage(params), false)
-	if err != nil {
-		h.Fatal(err)
-	}
-	return map[string]any{"instruction": signed}
 }
 
 func (h *testHub) session(id, node string) {
@@ -346,26 +330,22 @@ func TestAMemoryAddedInASessionIsNotOfferedToThatSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	search := func(args map[string]any) string {
-		body, _ := json.Marshal(map[string]any{"name": "memory_search", "args": args})
-		_, found := h.request("node-a", "POST", "/api/harness-tools", body)
+	search := func(more string) string {
+		status, found := h.request("node-a", "GET", "/api/memory/search?q=Use+tabs+never+spaces+Build+for+arm64&limit="+more, nil)
+		if status != 200 {
+			t.Fatalf("%d: %s", status, found)
+		}
 		return found
 	}
-	query := "Use tabs never spaces Build for arm64"
-	if found := search(map[string]any{"query": query}); !strings.Contains(found, "Use tabs") || !strings.Contains(found, "Build for arm64") {
-		t.Fatalf("found = %s", found)
-	}
-	own := search(map[string]any{"query": query, "exclude_session_id": "s-own"})
-	if strings.Contains(own, "Use tabs") || !strings.Contains(own, "Build for arm64") {
-		t.Fatalf("excluding its own session = %s", own)
-	}
-	other := search(map[string]any{"query": query, "exclude_session_id": "s-other"})
-	if !strings.Contains(other, "Use tabs") || strings.Contains(other, "Build for arm64") {
-		t.Fatalf("excluding another session = %s", other)
-	}
-	limited := search(map[string]any{"query": query, "exclude_session_id": "s-own", "limit": 1})
-	if strings.Contains(limited, "Use tabs") || !strings.Contains(limited, "Build for arm64") {
-		t.Fatalf("limited = %s", limited)
+	for more, want := range map[string][2]bool{
+		"10":                            {true, true},
+		"10&exclude_session_id=s-own":   {false, true},
+		"10&exclude_session_id=s-other": {true, false},
+		"1&exclude_session_id=s-own":    {false, true},
+	} {
+		if found := search(more); strings.Contains(found, "Use tabs") != want[0] || strings.Contains(found, "Build for arm64") != want[1] {
+			t.Errorf("limit=%s found %s", more, found)
+		}
 	}
 }
 
@@ -393,7 +373,11 @@ func TestASubscriberGetsEveryEventOnceAndInOrder(t *testing.T) {
 	ctx := context.Background()
 	add := func(index int) {
 		value, _ := domain.Decode(event(fmt.Sprint("e", index), "s", "node-a", "hi"))
-		if _, err := h.hub.appendEvent(ctx, value, ""); err != nil {
+		said, err := domain.ParseEvent(value)
+		if err == nil {
+			err = h.hub.record.Append(ctx, said, "node-a")
+		}
+		if err != nil {
 			t.Error(err)
 		}
 	}
@@ -411,7 +395,7 @@ func TestASubscriberGetsEveryEventOnceAndInOrder(t *testing.T) {
 	ui := h.connect("ui")
 	ui.call("sessions.subscribe", map[string]any{"session_id": "s", "after_event_id": "e9"})
 	for index := 10; index < before+during; index++ {
-		message := ui.method("hub.event")
+		message := ui.method("session.event")
 		got := message["params"].(map[string]any)["event"].(map[string]any)["event_id"]
 		if got != fmt.Sprint("e", index) {
 			t.Fatalf("event %d = %v", index, got)
@@ -424,11 +408,11 @@ func TestTheFirstMessageAnnouncesTheNameItGivesTheSession(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")
 	ui := h.connect("ui")
-	ui.call("hub.hello", map[string]any{})
+	ui.call("hello", map[string]any{})
 	if status, body := h.request("node-a", "POST", "/api/events", event("e1", "s", "node-a", "Fix the login")); status != 201 {
 		t.Fatalf("status = %d: %s", status, body)
 	}
-	ui.method("hub.sessions_changed")
+	ui.method("sessions.changed")
 	listed := ui.call("sessions.list", map[string]any{})["result"].(map[string]any)["sessions"].([]any)
 	if title := listed[0].(map[string]any)["title"]; title != "Fix the login" {
 		t.Fatalf("title = %v", title)
@@ -470,13 +454,13 @@ func TestANodeActsOnlyForItself(t *testing.T) {
 	if got := code(a.call("node.heartbeat", map[string]any{"node_id": "node-b", "epoch": 1})); got != float64(domain.RPCForbidden) {
 		t.Fatalf("heartbeat = %v", got)
 	}
-	if got := code(h.connect("node-a").call("node.register", map[string]any{"node_id": "node-a", "host_os": "linux", "run": "run", "epoch": 0, "projects": []any{}})); got != float64(domain.RPCNodeConflict) {
+	if got := code(h.connect("node-a").call("node.register", map[string]any{"node_id": "node-a", "host_os": "linux", "run": "run", "epoch": 0, "projects": []any{}, "addresses": []any{}})); got != float64(domain.RPCNodeConflict) {
 		t.Fatalf("stale registration = %v", got)
 	}
-	_ = a.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": "session.permission_requested", "params": map[string]any{"session_id": "of-b", "request_id": "forged"}})
+	a.tell("session.turn_started", map[string]any{"session_id": "of-b"})
 	a.call("node.heartbeat", map[string]any{"node_id": "node-a", "epoch": 1})
-	if len(h.hub.turns.waiting()) != 0 {
-		t.Fatal("a node asked for approval in another node's session")
+	if !h.hub.Activity.Idle() {
+		t.Fatal("a node told of a turn in another node's session")
 	}
 }
 

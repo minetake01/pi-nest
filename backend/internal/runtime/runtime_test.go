@@ -3,40 +3,18 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
-	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
-	"github.com/minetake01/pi-nest/backend/internal/project"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
-
-// openRecord gives the runtime its own record, as Start does.
-func openRecord(t *testing.T, rt *Runtime) {
-	t.Helper()
-	var err error
-	if rt.snapshots, err = snapshot.Open(filepath.Join(rt.config.StateDir, "snapshots")); err != nil {
-		t.Fatal(err)
-	}
-	if err := rt.openRecord(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(rt.closeRecord)
-}
 
 func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	var modelRequests sync.Map
@@ -46,54 +24,13 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		if messages, ok := payload["messages"].([]any); ok {
 			modelRequests.Store("messages", messages)
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		chunks := []string{
-			`{"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}`,
-			`{"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
-			`{"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`,
-		}
-		for _, chunk := range chunks {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
-		}
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		answerText(w, "hello")
 	}))
 	defer modelServer.Close()
 
-	stateDir := t.TempDir()
-	cfg := config.Config{
-		NodeID:            "node-1",
-		HostOS:            domain.HostOS(runtime.GOOS),
-		StateDir:          stateDir,
-		ApprovalMode:      config.ApprovalAllowAll,
-		ModelSettingsPath: filepath.Join(stateDir, "models.json"),
-		ModelsDevURL:      "https://models.dev/api.json",
-	}
-	rt := New(cfg, nil)
-	openRecord(t, rt)
-	var err error
-	rt.sessions, err = agent.OpenSessionStore(filepath.Join(stateDir, "sessions"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt.models = openModels(t, stateDir, &model.Settings{
-		Providers: map[string]model.ProviderCredential{
-			"openai-compatible": {APIKey: "sk-test", BaseURL: modelServer.URL + "/v1"},
-		},
-		ManualModels: []model.ManualModel{{
-			Backend: model.BackendDirect, Provider: model.ProviderOpenAICompatible, Model: "gpt-test", Name: "GPT Test",
-			Capabilities: model.Capabilities{Tools: true, Thinking: true, ContextWindow: 128000},
-		}},
-	})
-	shell, err := tools.NewShellTool(tools.ShellNameForOS(domain.HostOS(runtime.GOOS)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt.toolbox = tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}, shell)
-	rt.projects = project.NewResolver(projectDirectory{rt}, filepath.Join(stateDir, "projects.json"))
-	rt.nodeCfg = nodeSettings{ThinkingLevel: "medium"}
+	rt := newNode(t, modelServer.URL)
 
-	defaults, err := rt.handleRequest(context.Background(), "agent.node_set_defaults", json.RawMessage(`{"model":"direct:openai-compatible/gpt-test","thinking_level":"high"}`))
+	defaults, err := rt.handleRequest(context.Background(), "nodes.set_defaults", json.RawMessage(`{"model":"direct:openai-compatible/gpt-test","thinking_level":"high"}`))
 	if err != nil {
 		t.Fatalf("set defaults: %v", err)
 	}
@@ -102,7 +39,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		t.Fatalf("defaults = %+v", defaultsMap)
 	}
 
-	listed, err := rt.handleRequest(context.Background(), "agent.node_models", nil)
+	listed, err := rt.handleRequest(context.Background(), "nodes.models", nil)
 	if err != nil {
 		t.Fatalf("node models: %v", err)
 	}
@@ -115,7 +52,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	}
 
 	cwd := t.TempDir()
-	created, err := rt.handleRequest(context.Background(), "agent.session_create", json.RawMessage(mustJSON(t, map[string]any{"local_path": cwd})))
+	created, err := rt.handleRequest(context.Background(), "sessions.create", json.RawMessage(mustJSON(t, map[string]any{"local_path": cwd})))
 	if err != nil {
 		t.Fatalf("session create: %v", err)
 	}
@@ -129,7 +66,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		t.Fatal("no slash commands returned")
 	}
 
-	result, err := rt.handleRequest(context.Background(), "agent.session_prompt", json.RawMessage(mustJSON(t, map[string]any{
+	result, err := rt.handleRequest(context.Background(), "sessions.prompt", json.RawMessage(mustJSON(t, map[string]any{
 		"session_id": sessionID,
 		"blocks":     []map[string]string{{"type": "text", "text": "hello"}},
 	})))
@@ -144,14 +81,14 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Messages) != 2 || loaded.Status != "idle" {
+	if len(loaded.Messages) != 2 || rt.sessionStatus(sessionID) != domain.SessionIdle {
 		t.Fatalf("session = %+v", loaded)
 	}
 	if loaded.Messages[1].Content[0].Text != "hello" {
 		t.Fatalf("assistant message = %+v", loaded.Messages[1])
 	}
 
-	events, err := rt.recordDB.ReadEvents(context.Background(), hubdb.EventQuery{SessionID: &sessionID})
+	events, err := rt.recordDB.ReadEvents(context.Background(), recorddb.EventQuery{SessionID: &sessionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +117,7 @@ func TestSlashCommandParsing(t *testing.T) {
 func TestSidecarStatusReportsNotInstalled(t *testing.T) {
 	rt := New(config.Config{StateDir: t.TempDir()}, nil)
 	rt.models = openModels(t, rt.config.StateDir, nil)
-	result, err := rt.handleRequest(context.Background(), "agent.sidecar_status", nil)
+	result, err := rt.handleRequest(context.Background(), "nodes.sidecar_status", nil)
 	if err != nil {
 		t.Fatalf("sidecar_status: %v", err)
 	}
@@ -188,7 +125,7 @@ func TestSidecarStatusReportsNotInstalled(t *testing.T) {
 	if status.Installed || status.Running {
 		t.Fatalf("status = %+v", status)
 	}
-	if _, err := rt.handleRequest(context.Background(), "agent.sidecar_oauth_start", json.RawMessage(`{"provider":"codex"}`)); err == nil {
+	if _, err := rt.handleRequest(context.Background(), "nodes.sidecar_oauth_start", json.RawMessage(`{"provider":"codex"}`)); err == nil {
 		t.Fatal("OAuth start succeeded without a running sidecar")
 	}
 }
@@ -201,5 +138,3 @@ func mustJSON(t *testing.T, value any) string {
 	}
 	return string(data)
 }
-
-var _ = os.Getenv

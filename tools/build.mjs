@@ -20,7 +20,7 @@ export function build(program, { os = process.platform === "win32" ? "windows" :
   const path = join(out, os === "windows" ? `${program}.exe` : program);
   run("go", [
     "build", "-C", join(repo, "backend"), "-trimpath",
-    "-ldflags", `-s -w -X github.com/minetake01/pi-nest/backend/internal/hub.Version=${version}`,
+    "-ldflags", `-s -w -X github.com/minetake01/pi-nest/backend/internal/version.Version=${version}`,
     "-o", path, `./cmd/${program}`,
   ], { env: { ...process.env, CGO_ENABLED: "0", GOOS: os, ...(arch ? { GOARCH: arch } : {}) } });
   return path;

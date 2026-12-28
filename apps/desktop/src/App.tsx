@@ -315,8 +315,8 @@ export default function App() {
   };
 
   async function greetHub() {
-    const [hello] = await Promise.all([rpc<{ hub_version: string }>("hub.hello"), readPairings()]);
-    setHubVersion(hello.hub_version);
+    const [hello] = await Promise.all([rpc<{ version: string }>("hello"), readPairings()]);
+    setHubVersion(hello.version);
   }
 
   /** Goes on where the connections that are left, or came back, allow it. */
@@ -582,16 +582,16 @@ export default function App() {
     void (async () => {
       await listen<HubEvent>("hub-event", ({ payload: message }) => {
         switch (message.method) {
-          case "hub.event":
+          case "session.event":
             applyEvent(message.params.event);
             break;
-          case "hub.nodes_changed":
-          case "hub.sessions_changed":
-          case "hub.projects_changed":
+          case "nodes.changed":
+          case "sessions.changed":
+          case "projects.changed":
           case "node_record.changed":
             queueRefresh();
             break;
-          case "hub.pairings_changed":
+          case "pairings.changed":
             readPairings().catch(fail);
             break;
           case "session.stream":

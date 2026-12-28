@@ -14,9 +14,9 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 )
 
 type call struct {
@@ -26,7 +26,7 @@ type call struct {
 
 type fixture struct {
 	runner  *Runner
-	db      *hubdb.DB
+	db      *recorddb.DB
 	store   *memory.Store
 	prompts []string
 	// answers are the tool calls of the coming model calls; after them the model
@@ -74,7 +74,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.db, err = hubdb.Open(context.Background(), filepath.Join(dir, "hub.sqlite")); err != nil {
+	if f.db, err = recorddb.Open(context.Background(), filepath.Join(dir, "hub.sqlite")); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Close() })

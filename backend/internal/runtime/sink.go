@@ -125,6 +125,6 @@ func (s *recordSink) Stream(_ context.Context, session *agent.Session, notificat
 	if notification.ToolStatus != "" {
 		params["tool_status"] = notification.ToolStatus
 	}
-	s.runtime.tellOwn("session.stream", params)
+	s.runtime.record.Tell(session.SessionID, "session.stream", params)
 	return nil
 }

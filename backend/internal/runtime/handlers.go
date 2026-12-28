@@ -4,64 +4,77 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/operation"
 	"github.com/minetake01/pi-nest/backend/internal/project"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
 )
 
 func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if operation.All[method].Session {
+		var about struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := decodeParams(raw, &about); err != nil {
+			return nil, err
+		}
+		if about.SessionID == "" {
+			return nil, domain.Invalid("params.session_id", "it is missing")
+		}
+		if err := r.ensureRecorded(ctx, about.SessionID); err != nil {
+			return nil, err
+		}
+	}
 	switch method {
-	case "agent.node_models":
+	case "nodes.models":
 		return r.handleModels(ctx, raw)
-	case "agent.node_settings":
+	case "nodes.settings":
 		return r.settingsView(), nil
-	case "agent.node_update_settings":
+	case "nodes.update_settings":
 		return r.handleUpdateSettings(raw)
-	case "agent.node_set_project_folder":
+	case "nodes.set_project_folder":
 		return r.handleSetProjectFolder(ctx, raw)
-	case "agent.node_list_folders":
+	case "nodes.list_folders":
 		return r.handleListFolders(raw)
-	case "agent.node_commands":
+	case "nodes.commands":
 		return r.handleCommands(raw)
-	case "agent.node_set_defaults":
+	case "nodes.set_defaults":
 		return r.handleSetDefaults(raw)
-	case "agent.session_create":
+	case "sessions.create":
 		return r.handleSessionCreate(ctx, raw)
-	case "agent.session_prompt":
+	case "sessions.prompt":
 		return r.handleSessionPrompt(ctx, raw)
-	case "agent.session_steer":
+	case "sessions.steer":
 		return r.handleSessionSteer(raw)
-	case "agent.session_cancel":
+	case "sessions.cancel":
 		return r.handleSessionCancel(raw)
-	case "agent.session_set_config":
+	case "sessions.set_config":
 		return r.handleSessionSetConfig(raw)
-	case "agent.session_get_config":
+	case "sessions.get_config":
 		return r.handleSessionGetConfig(raw)
-	case "agent.session_context":
+	case "sessions.context":
 		return r.handleSessionContext(raw)
-	case "agent.permission_respond":
+	case "permissions.respond":
 		return r.handlePermissionRespond(raw)
 	default:
 		if result, ok, err := r.handleVoice(ctx, method, raw); ok {
 			return result, err
 		}
-		for _, prefix := range []string{"agent.node_", "agent.sidecar_"} {
-			if !strings.HasPrefix(method, prefix) {
-				continue
-			}
-			operation := strings.TrimPrefix(strings.TrimPrefix(method, "agent."), "node_")
-			if result, ok, err := r.models.Handle(ctx, operation, raw); ok {
+		if name, ok := strings.CutPrefix(method, "nodes."); ok {
+			if result, ok, err := r.models.Handle(ctx, name, raw); ok {
 				return result, err
 			}
 		}
-		return nil, fmt.Errorf("Unknown node RPC method: %s", method)
+		return nil, serve.Unknown(method)
 	}
 }
 
@@ -142,7 +155,7 @@ func (r *Runtime) handleSetProjectFolder(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	if err := r.publishStatus(ctx); err != nil {
+	if err := r.publishStatus(); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
@@ -203,7 +216,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		}
 		projectID = resolved
 		// The project is offered for the next session.
-		if err := r.publishStatus(ctx); err != nil {
+		if err := r.publishStatus(); err != nil {
 			return nil, err
 		}
 	}
@@ -265,13 +278,19 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	live.mu.Lock()
-	runCtx, ok := r.begin(live, true)
+	runCtx, ok := r.begin(live)
 	live.mu.Unlock()
 	if !ok {
-		return nil, fmt.Errorf("Session %s already has a running turn", params.SessionID)
+		return nil, errors.New("このセッションでは、すでにターンが動いています")
 	}
-	stop, err := r.prompt(runCtx, live, params.Blocks)
-	r.end(live, stop, err)
+	// Whoever continues a session wants it back among the others.
+	err = r.recordDB.SetSessionArchived(ctx, params.SessionID, false)
+	r.record.SessionsChanged()
+	var stop model.StopReason
+	if err == nil {
+		stop, err = r.prompt(runCtx, live, params.Blocks)
+	}
+	r.end(live, true, stop, err)
 	r.wake(live)
 	if err != nil {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -352,11 +353,11 @@ func (l *Link) currentDefinitions(ctx context.Context, s *session, registry *tru
 func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle definitions.Bundle, manifest definitions.Manifest) (map[definitions.Ref]json.RawMessage, error) {
 	replacements := map[definitions.Ref]json.RawMessage{}
 	upload := func(data []byte) (string, error) {
-		digest := definitions.ArchiveDigest(data)
-		if err := s.atHub().PutDefinitionArchive(ctx, digest, data); err != nil {
+		name := digest.Of(data)
+		if err := s.atHub().PutDefinitionArchive(ctx, name, data); err != nil {
 			return "", err
 		}
-		return digest, nil
+		return name, nil
 	}
 	skills, err := bundle.Skills(manifest)
 	if err != nil {
@@ -370,11 +371,11 @@ func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle defini
 		if err != nil {
 			return nil, fmt.Errorf("skill %q: %w", skill.ID, err)
 		}
-		digest, err := upload(data)
+		name, err := upload(data)
 		if err != nil {
 			return nil, err
 		}
-		skill.Archive, skill.Files = digest, files
+		skill.Archive, skill.Files = name, files
 		raw, err := json.Marshal(skill)
 		if err != nil {
 			return nil, err
@@ -393,11 +394,11 @@ func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle defini
 		if err != nil {
 			return nil, fmt.Errorf("MCP server %q: %w", server.ID, err)
 		}
-		digest, err := upload(data)
+		name, err := upload(data)
 		if err != nil {
 			return nil, err
 		}
-		server.Archive, server.Files = digest, files
+		server.Archive, server.Files = name, files
 		raw, err := json.Marshal(server)
 		if err != nil {
 			return nil, err
@@ -470,11 +471,11 @@ func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id strin
 		return nil, err
 	}
 	if len(data) > 0 {
-		digest := definitions.ArchiveDigest(data)
-		if err := s.atHub().PutDefinitionArchive(ctx, digest, data); err != nil {
+		name := digest.Of(data)
+		if err := s.atHub().PutDefinitionArchive(ctx, name, data); err != nil {
 			return nil, err
 		}
-		if fields["archive"], err = json.Marshal(digest); err != nil {
+		if fields["archive"], err = json.Marshal(name); err != nil {
 			return nil, err
 		}
 		if fields["files"], err = json.Marshal(files); err != nil {

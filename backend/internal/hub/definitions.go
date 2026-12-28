@@ -9,18 +9,23 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/record"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 )
 
-const (
-	definitionsKey           = "definitions/signed.json"
-	definitionsArchivePrefix = "definitions/archives/"
-)
+const definitionsKey = "definitions/signed.json"
 
 // definitionStore keeps the skills and MCP servers every node gets, as a GUI
 // signed them. Edits are serialized so that none is lost.
 type definitionStore struct {
 	blobs blob.Store
-	mu    sync.Mutex
+	// archives are the files of the definitions.
+	archives blob.Addressed
+	mu       sync.Mutex
+}
+
+func newDefinitionStore(blobs blob.Store) *definitionStore {
+	return &definitionStore{blobs: blobs, archives: blob.Addressed{Store: blobs, Prefix: "definitions/archives/", ContentType: "application/zip"}}
 }
 
 func (s *definitionStore) read(ctx context.Context) (definitions.Bundle, error) {
@@ -39,23 +44,19 @@ func (s *definitionStore) read(ctx context.Context) (definitions.Bundle, error) 
 	return bundle, nil
 }
 
-func (h *Hub) getDefinitions(c *call) error {
+func (h *Hub) getDefinitions(c *serve.Call) error {
 	bundle, err := h.definitions.read(c.Context())
 	if err != nil {
 		return err
 	}
-	return c.send(200, bundle)
+	return c.Send(200, bundle)
 }
 
 // putDefinitions takes the next manifest and the items the Hub does not have.
-func (h *Hub) putDefinitions(c *call) error {
-	data, err := c.body(maxBodyBytes)
-	if err != nil {
-		return err
-	}
+func (h *Hub) putDefinitions(c *serve.Call) error {
 	var update definitions.Bundle
-	if err := json.Unmarshal(data, &update); err != nil {
-		return domain.HTTPError(400, "invalid_json", "Request body is not valid JSON")
+	if err := c.Into(&update, maxBodyBytes); err != nil {
+		return err
 	}
 	s := h.definitions
 	s.mu.Lock()
@@ -76,63 +77,53 @@ func (h *Hub) putDefinitions(c *call) error {
 	if err != nil {
 		return domain.HTTPError(400, "invalid_definitions", err.Error())
 	}
-	for _, digest := range archives {
-		metadata, err := s.blobs.Head(c.Context(), definitionsArchivePrefix+digest)
+	for _, name := range archives {
+		stored, err := s.archives.Has(c.Context(), name)
 		if err != nil {
 			return err
 		}
-		if metadata == nil {
+		if !stored {
 			return domain.HTTPError(400, "archive_missing", "定義のファイルが Hub にありません")
 		}
 	}
-	if data, err = domain.Marshal(next); err != nil {
+	data, err := domain.Marshal(next)
+	if err != nil {
 		return err
 	}
 	if _, err := s.blobs.Put(c.Context(), definitionsKey, data, "application/json; charset=utf-8"); err != nil {
 		return err
 	}
-	h.relay.definitionsChanged()
-	return c.send(200, next)
+	h.sockets.Notify(isNode, "definitions.changed", map[string]any{})
+	return c.Send(200, next)
 }
 
-func (h *Hub) putDefinitionArchive(c *call) error {
-	digest := c.PathValue("digest")
-	if !definitions.IsArchiveDigest(digest) {
-		return domain.HTTPError(400, "invalid_digest", "Archive digest is invalid")
-	}
-	data, err := c.body(definitions.MaxArchiveBytes)
+func (h *Hub) putDefinitionArchive(c *serve.Call) error {
+	name, err := record.Digest(c)
 	if err != nil {
 		return err
 	}
-	if err := definitions.CheckArchive(data, digest); err != nil {
+	data, err := c.Bytes(definitions.MaxArchiveBytes)
+	if err != nil {
+		return err
+	}
+	if err := definitions.CheckArchive(data, name); err != nil {
 		return domain.HTTPError(400, "invalid_archive", err.Error())
 	}
-	key := definitionsArchivePrefix + digest
-	existing, err := h.Blobs.Head(c.Context(), key)
+	existed, err := h.definitions.archives.Put(c.Context(), name, data)
 	if err != nil {
 		return err
 	}
-	if existing != nil {
-		return c.send(200, map[string]any{"digest": digest, "existed": true})
-	}
-	if _, err := h.Blobs.Put(c.Context(), key, data, "application/zip"); err != nil {
-		return err
-	}
-	return c.send(201, map[string]any{"digest": digest, "existed": false})
+	return sendPut(c, name, existed)
 }
 
-func (h *Hub) getDefinitionArchive(c *call) error {
-	digest := c.PathValue("digest")
-	if !definitions.IsArchiveDigest(digest) {
-		return domain.HTTPError(400, "invalid_digest", "Archive digest is invalid")
-	}
-	object, err := h.Blobs.Get(c.Context(), definitionsArchivePrefix+digest)
+func (h *Hub) getDefinitionArchive(c *serve.Call) error {
+	name, err := record.Digest(c)
 	if err != nil {
 		return err
 	}
-	header := c.w.Header()
-	header.Set("Content-Type", "application/zip")
-	header.Set("Content-Length", fmt.Sprintf("%d", len(object.Data)))
-	_, _ = c.w.Write(object.Data)
-	return nil
+	data, err := h.definitions.archives.Get(c.Context(), name)
+	if err != nil {
+		return err
+	}
+	return c.SendBytes("application/zip", data)
 }

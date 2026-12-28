@@ -7,9 +7,15 @@ import (
 	"strings"
 )
 
+const (
+	SessionIdle             = "idle"
+	SessionActive           = "active"
+	SessionAwaitingApproval = "awaiting_approval"
+)
+
 var (
 	Actors          = []string{ActorUser, ActorAgent, ActorMonitor, ActorGate, ActorSystem}
-	SessionStatuses = []string{"idle", "active", "awaiting_approval"}
+	SessionStatuses = []string{SessionIdle, SessionActive, SessionAwaitingApproval}
 	EventKinds      = []string{
 		"user_message", "thought", "assistant_message", "tool_call", "tool_result",
 		"permission", "permission_requested", "retry", "session_monitor_note",

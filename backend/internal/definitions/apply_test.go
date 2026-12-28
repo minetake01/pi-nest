@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
@@ -34,7 +35,7 @@ func pack(t *testing.T, files ...File) archiveData {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return archiveData{digest: ArchiveDigest(data), files: metadata, data: data}
+	return archiveData{digest: digest.Of(data), files: metadata, data: data}
 }
 
 func fetcher(archives ...archiveData) Fetch {
@@ -135,9 +136,9 @@ func TestInstallRefusesAnArchiveThatEscapesItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := buffer.Bytes()
-	digest := ArchiveDigest(data)
+	name := digest.Of(data)
 	stateDir := t.TempDir()
-	skill := Skill{ID: "bad", Name: "bad", Source: "folder", Archive: digest, Files: []File{{Path: "SKILL.md", Size: 3}}}
+	skill := Skill{ID: "bad", Name: "bad", Source: "folder", Archive: name, Files: []File{{Path: "SKILL.md", Size: 3}}}
 	logs := ""
 	err = Install(context.Background(), []Skill{skill}, nil, stateDir, func(context.Context, string) ([]byte, error) { return data, nil }, func(line string) { logs += line })
 	if err != nil {
@@ -223,12 +224,11 @@ func TestFolderIsPackedDeterministicallyAndUnpacked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ArchiveDigest(data) != ArchiveDigest(again) {
+	if digest.Of(data) != digest.Of(again) {
 		t.Fatal("the same folder made a different archive")
 	}
-	digest := ArchiveDigest(data)
 	target := t.TempDir()
-	if err := ExtractArchive(data, digest, target); err != nil {
+	if err := ExtractArchive(data, digest.Of(data), target); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(target, "scripts", "run.sh"))
@@ -291,8 +291,8 @@ func TestOnlyWhatARegisteredGUISignedIsTaken(t *testing.T) {
 	if _, err := two.Apply(late, registry); err == nil {
 		t.Error("an edit of an older state replaced a newer one")
 	}
-	for digest := range two.Items {
-		two.Items[digest] += " "
+	for name := range two.Items {
+		two.Items[name] += " "
 		break
 	}
 	if _, err := two.Open(registry); err == nil {

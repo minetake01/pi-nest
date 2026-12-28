@@ -14,27 +14,23 @@ import (
 // not say it: the model reads whose words it is looking at.
 const notTheUser = "Added automatically by PiNest, not written by the user:\n"
 
-// begin claims the session for one turn. It says false while another runs. asked
-// says that a GUI sent a prompt. The caller holds live.mu.
-func (r *Runtime) begin(live *liveSession, asked bool) (context.Context, bool) {
+// begin claims the session for one turn. It says false while another runs. The
+// caller holds live.mu.
+func (r *Runtime) begin(live *liveSession) (context.Context, bool) {
 	if live.running {
 		return nil, false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	live.running, live.steerable, live.cancel = true, true, cancel
 	r.turns.Add(1)
-	started := map[string]any{"session_id": live.session.SessionID}
-	// The record knows of a prompt already, as it passed it on.
-	if !asked {
-		r.tellOwn("session.turn_started", started)
-	}
-	r.tellHub("session.turn_started", started)
+	r.tellHub("session.turn_started", map[string]any{"session_id": live.session.SessionID})
+	r.record.SessionsChanged()
 	return ctx, true
 }
 
-// end releases the session and tells that nothing more will run on its own.
-// What jobs reported stays: the next turn reads it.
-func (r *Runtime) end(live *liveSession, stop model.StopReason, err error) {
+// end releases the session. What jobs reported stays: the next turn reads it.
+// asked says that a GUI waits for the answer to its prompt.
+func (r *Runtime) end(live *liveSession, asked bool, stop model.StopReason, err error) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	defer r.turns.Done()
@@ -49,7 +45,11 @@ func (r *Runtime) end(live *liveSession, stop model.StopReason, err error) {
 		params["stop_reason"] = string(stop)
 	}
 	// Under the lock, so that it is told before the next turn begins.
-	r.notify("session.turn_settled", params)
+	r.tellHub("session.turn_settled", params)
+	if !asked {
+		r.record.Tell(live.session.SessionID, "session.turn_settled", params)
+	}
+	r.record.SessionsChanged()
 }
 
 // news drops what the session has learned by itself and returns the rest. The
@@ -110,7 +110,7 @@ func (r *Runtime) wake(live *liveSession) {
 	if live.quiet || len(live.news()) == 0 {
 		return
 	}
-	ctx, ok := r.begin(live, false)
+	ctx, ok := r.begin(live)
 	if !ok {
 		return
 	}
@@ -120,7 +120,7 @@ func (r *Runtime) wake(live *liveSession) {
 		if err != nil {
 			r.logger(fmt.Sprintf("[jobs] continue session %s: %v", live.session.SessionID, err))
 		}
-		r.end(live, stop, err)
+		r.end(live, false, stop, err)
 		r.wake(live)
 	}()
 }
@@ -138,4 +138,26 @@ func (r *Runtime) resume(ctx context.Context, live *liveSession) (model.StopReas
 		return "", err
 	}
 	return agentInstance.Resume(ctx, live.session)
+}
+
+// sessionStatus is what the session is doing now.
+func (r *Runtime) sessionStatus(sessionID string) string {
+	r.mu.Lock()
+	live := r.live[sessionID]
+	asking := false
+	for _, pending := range r.pending {
+		asking = asking || pending.sessionID == sessionID
+	}
+	r.mu.Unlock()
+	if asking {
+		return domain.SessionAwaitingApproval
+	}
+	if live != nil {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		if live.running {
+			return domain.SessionActive
+		}
+	}
+	return domain.SessionIdle
 }

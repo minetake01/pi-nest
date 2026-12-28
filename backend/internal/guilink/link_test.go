@@ -24,8 +24,8 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
 	"github.com/minetake01/pi-nest/backend/internal/guilink"
 	"github.com/minetake01/pi-nest/backend/internal/hub"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/runtime"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
@@ -59,13 +59,13 @@ func newWorld(t *testing.T) *world {
 	address := "127.0.0.1:0"
 	w.start = func() {
 		t.Helper()
-		db, err := hubdb.Open(context.Background(), filepath.Join(w.dir, "hub.sqlite"))
+		db, err := recorddb.Open(context.Background(), filepath.Join(w.dir, "hub.sqlite"))
 		must(err)
 		service, err := hub.New(hub.Options{
-			DB: db, Blobs: w.blobs, Memory: memory.NewStore(w.blobs, db), Logger: func(string) {},
+			DB: db, Blobs: w.blobs, Memory: memory.NewStore(w.blobs, db), Activity: hub.NewActivity(), Logger: func(string) {},
 			Dir: w.dir, Key: key, Devices: w.devices, SetupCode: w.code,
 			HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
-		}, hub.NewTurns())
+		})
 		must(err)
 		server := httptest.NewUnstartedServer(service.Handler())
 		server.TLS, err = key.ServerTLS()

@@ -7,17 +7,13 @@ import (
 	"testing"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
 
 func TestTheMonitorDoesNotGiveASessionTheSameMemoryTwice(t *testing.T) {
-	rt := New(config.Config{
-		NodeID: "node-1", HostOS: domain.HostOS(runtime.GOOS), StateDir: t.TempDir(),
-	}, nil)
-	openRecord(t, rt)
+	rt := newNode(t, "")
 	live := &liveSession{
 		session:   &agent.Session{SessionID: "s1"},
 		recorder:  &recorder{log: rt.record, sessionID: "s1", meta: domain.EventMeta{NodeID: "node-1", HostOS: domain.HostOS(runtime.GOOS)}},
@@ -34,7 +30,7 @@ func TestTheMonitorDoesNotGiveASessionTheSameMemoryTwice(t *testing.T) {
 	if !live.delivered["u1"] || len(live.supplements) != 1 || !strings.Contains(live.supplements[0], "Use tabs.") {
 		t.Fatalf("live = %+v", live)
 	}
-	events, err := rt.recordDB.ReadEvents(context.Background(), hubdb.EventQuery{
+	events, err := rt.recordDB.ReadEvents(context.Background(), recorddb.EventQuery{
 		SessionID: &live.session.SessionID, Kinds: []string{"session_monitor_note"},
 	})
 	if err != nil || len(events) != 1 {

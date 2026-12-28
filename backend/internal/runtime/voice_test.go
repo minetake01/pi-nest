@@ -32,16 +32,16 @@ func TestSpeechReachesTheChosenModelWithTheWordsOfThePersonFirst(t *testing.T) {
 	}))
 	defer server.Close()
 	rt := voiceRuntime(t)
-	if got := mustRequest(t, rt, "agent.node_voice_prepare", `{}`); !strings.Contains(got, `"ready":false`) {
+	if got := mustRequest(t, rt, "nodes.voice_prepare", `{}`); !strings.Contains(got, `"ready":false`) {
 		t.Fatalf("prepare without a model = %s", got)
 	}
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"openai-compatible","base_url":"`+server.URL+`"}`)
-	mustRequest(t, rt, "agent.node_voice_save", `{"model":"direct:openai-compatible/whisper","language":"ja","smart":true,"terms":[{"text":" PiNest "},{"text":" "}]}`)
-	if got := mustRequest(t, rt, "agent.node_voice_prepare", `{}`); got != `{"edits":false,"ready":true}` {
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"openai-compatible","base_url":"`+server.URL+`"}`)
+	mustRequest(t, rt, "nodes.voice_save", `{"model":"direct:openai-compatible/whisper","language":"ja","smart":true,"terms":[{"text":" PiNest "},{"text":" "}]}`)
+	if got := mustRequest(t, rt, "nodes.voice_prepare", `{}`); got != `{"edits":false,"ready":true}` {
 		t.Fatalf("prepare = %s", got)
 	}
 	wav := base64.StdEncoding.EncodeToString(append([]byte("RIFF"), make([]byte, 60)...))
-	got := mustRequest(t, rt, "agent.node_voice_transcribe", `{"audio":"`+wav+`","terms":[{"text":"pinest"},{"text":"Hub"}]}`)
+	got := mustRequest(t, rt, "nodes.voice_transcribe", `{"audio":"`+wav+`","terms":[{"text":"pinest"},{"text":"Hub"}]}`)
 	if got != `{"text":"heard"}` || prompt != "PiNest, Hub." {
 		t.Fatalf("answer = %s, prompt = %q", got, prompt)
 	}
@@ -49,15 +49,15 @@ func TestSpeechReachesTheChosenModelWithTheWordsOfThePersonFirst(t *testing.T) {
 
 func TestOnlyAModelThatCanHearIsTaken(t *testing.T) {
 	rt := voiceRuntime(t)
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"anthropic","api_key":"k"}`)
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"anthropic","api_key":"k"}`)
 	for _, name := range []string{"direct:anthropic/claude", "direct:google/gemini-transcribe-1", "local/qwen3-asr-0.6b", "local/other"} {
-		if _, err := request(t, rt, "agent.node_voice_save", `{"model":"`+name+`"}`); err == nil {
+		if _, err := request(t, rt, "nodes.voice_save", `{"model":"`+name+`"}`); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
-	mustRequest(t, rt, "agent.node_set_provider", `{"provider":"google","api_key":"k"}`)
-	mustRequest(t, rt, "agent.node_voice_save", `{"model":"direct:google/gemini-transcribe-1","smart":true}`)
-	if got := mustRequest(t, rt, "agent.node_voice_prepare", `{}`); got != `{"edits":true,"ready":true}` {
+	mustRequest(t, rt, "nodes.set_provider", `{"provider":"google","api_key":"k"}`)
+	mustRequest(t, rt, "nodes.voice_save", `{"model":"direct:google/gemini-transcribe-1","smart":true}`)
+	if got := mustRequest(t, rt, "nodes.voice_prepare", `{}`); got != `{"edits":true,"ready":true}` {
 		t.Fatalf("prepare = %s", got)
 	}
 }
@@ -80,7 +80,7 @@ func TestTheWordsOfASessionComeFromItsTalkAndItsFolder(t *testing.T) {
 	if err := rt.sessions.Save(session); err != nil {
 		t.Fatal(err)
 	}
-	raw := mustRequest(t, rt, "agent.node_voice_terms", `{"session_id":"s1","text":"WebView2 は"}`)
+	raw := mustRequest(t, rt, "nodes.voice_terms", `{"session_id":"s1","text":"WebView2 は"}`)
 	var result struct{ Terms []model.Term }
 	if err := json.Unmarshal([]byte(raw), &result); err != nil {
 		t.Fatal(err)

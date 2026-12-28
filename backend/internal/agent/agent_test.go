@@ -145,7 +145,7 @@ func TestAgentRunsATextTurn(t *testing.T) {
 	if stop != model.StopEndTurn {
 		t.Fatalf("stop = %q", stop)
 	}
-	if session.Status != "idle" || session.Turn != 1 || len(session.Messages) != 2 {
+	if session.Turn != 1 || len(session.Messages) != 2 {
 		t.Fatalf("session = %+v", session)
 	}
 	if len(client.requests) != 1 {

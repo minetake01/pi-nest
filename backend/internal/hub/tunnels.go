@@ -11,6 +11,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -108,8 +109,8 @@ func (t *tunnels) carry(tunnel *tunnel, belongs func(key string) bool) {
 	t.mu.Unlock()
 }
 
-func (c *call) becomeTunnel() (*tunnelEnd, error) {
-	raw, buffered, err := http.NewResponseController(c.w).Hijack()
+func becomeTunnel(c *serve.Call) (*tunnelEnd, error) {
+	raw, buffered, err := http.NewResponseController(c.W).Hijack()
 	if err != nil {
 		return nil, err
 	}
@@ -120,9 +121,9 @@ func (c *call) becomeTunnel() (*tunnelEnd, error) {
 	return &tunnelEnd{Conn: raw, reader: buffered.Reader}, nil
 }
 
-func (c *call) wantsTunnel() error {
+func wantsTunnel(c *serve.Call) error {
 	if c.Header.Get("Upgrade") != conn.TunnelProtocol {
-		return badQuery("this route needs Upgrade: %s", conn.TunnelProtocol)
+		return serve.BadQuery("this route needs Upgrade: %s", conn.TunnelProtocol)
 	}
 	return nil
 }
@@ -133,23 +134,23 @@ func (h *Hub) belongs(key string) bool {
 }
 
 // getTunnel answers a GUI once the node has come too.
-func (h *Hub) getTunnel(c *call) error {
-	if err := c.wantsTunnel(); err != nil {
+func (h *Hub) getTunnel(c *serve.Call) error {
+	if err := wantsTunnel(c); err != nil {
 		return err
 	}
-	member, ok := h.Devices.Registry().Active(c.query.Get("node"))
+	member, ok := h.Devices.Registry().Active(c.Query("node"))
 	if !ok || member.Role != trust.RoleNode {
-		return badQuery("node is not the key of a registered node")
+		return serve.BadQuery("node is not the key of a registered node")
 	}
 	id, err := domain.NewUUIDv7()
 	if err != nil {
 		return err
 	}
-	made := &tunnel{gui: c.who.key, node: member.Key, attached: make(chan *tunnelEnd, 1)}
+	made := &tunnel{gui: c.Who.Key, node: member.Key, attached: make(chan *tunnelEnd, 1)}
 	h.tunnels.mu.Lock()
 	h.tunnels.waiting[id] = made
 	h.tunnels.mu.Unlock()
-	if !h.relay.tellNode(member.Name, "tunnel.open", map[string]any{"id": id}) {
+	if !h.tellNode(member.Name, "tunnel.open", map[string]any{"id": id}) {
 		h.tunnels.take(id, member.Key)
 		return domain.NodeNotFound(member.Name)
 	}
@@ -167,7 +168,7 @@ func (h *Hub) getTunnel(c *call) error {
 	if end == nil {
 		return domain.NodeDisconnected(member.Name)
 	}
-	own, err := c.becomeTunnel()
+	own, err := becomeTunnel(c)
 	if err != nil {
 		_ = end.Close()
 		return err
@@ -177,15 +178,15 @@ func (h *Hub) getTunnel(c *call) error {
 	return nil
 }
 
-func (h *Hub) attachTunnel(c *call) error {
-	if err := c.wantsTunnel(); err != nil {
+func (h *Hub) attachTunnel(c *serve.Call) error {
+	if err := wantsTunnel(c); err != nil {
 		return err
 	}
-	waiting := h.tunnels.take(c.PathValue("id"), c.who.key)
+	waiting := h.tunnels.take(c.PathValue("id"), c.Who.Key)
 	if waiting == nil {
 		return domain.HTTPError(404, "tunnel_not_found", "Nobody waits for this tunnel")
 	}
-	end, err := c.becomeTunnel()
+	end, err := becomeTunnel(c)
 	waiting.attached <- end
 	return err
 }

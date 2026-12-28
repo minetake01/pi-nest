@@ -166,3 +166,22 @@ func (c *Client) HarnessTool(ctx context.Context, name string, args map[string]a
 	err := c.JSON(ctx, http.MethodPost, "/api/harness-tools", body, &envelope)
 	return envelope.Result, err
 }
+
+// FoundMemory is a memory that a search returned.
+type FoundMemory struct {
+	ID       string `json:"id"`
+	Content  string `json:"content"`
+	StatedAt string `json:"stated_at"`
+}
+
+// SearchMemory looks for what a session does not know: memories written from its
+// own messages are left out.
+func (c *Client) SearchMemory(ctx context.Context, sessionID string, projectID *string, query string, limit int) ([]FoundMemory, error) {
+	values := url.Values{"q": {query}, "limit": {fmt.Sprint(limit)}, "exclude_session_id": {sessionID}}
+	if projectID != nil {
+		values.Set("project_id", *projectID)
+	}
+	var body struct{ Units []FoundMemory }
+	err := c.JSON(ctx, http.MethodGet, "/api/memory/search?"+values.Encode(), nil, &body)
+	return body.Units, err
+}

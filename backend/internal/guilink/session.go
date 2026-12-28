@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -13,13 +12,21 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/operation"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pi-nest/backend/internal/version"
 )
 
 var (
 	errClosed = errors.New("Hub との接続が切れました")
 )
+
+// mismatch means that the Hub is another version. It is told, and passes when
+// either side is updated.
+type mismatch string
+
+func (m mismatch) Error() string { return string(m) }
 
 // session is one connection, to the Hub or to a node.
 type session struct {
@@ -100,7 +107,7 @@ func (s *session) ping(ctx context.Context) error {
 	}
 	count(1)
 	defer count(-1)
-	_, err := s.call(ctx, "hub.hello", nil)
+	_, err := s.call(ctx, "hello", nil)
 	return err
 }
 
@@ -116,6 +123,13 @@ func (l *Link) open(ctx context.Context, address string, registry *trust.Registr
 	}
 	if _, err := l.store.Follow(log); err != nil {
 		return err
+	}
+	protocol, err := client.Protocol(ctx)
+	if err != nil {
+		return err
+	}
+	if problem := version.Mismatch(protocol, "この GUI"); problem != "" {
+		return mismatch(problem)
 	}
 	ws, err := client.WebSocket(ctx)
 	if err != nil {
@@ -198,7 +212,7 @@ func (l *Link) read(s *session) {
 }
 
 func (l *Link) notified(s *session, message *protocol.Message) {
-	if s.node != "" && message.Method == "hub.pairings_changed" {
+	if s.node != "" && message.Method == "pairings.changed" {
 		// Only the Hub has pairings.
 		return
 	}
@@ -227,11 +241,8 @@ func (l *Link) notified(s *session, message *protocol.Message) {
 			}
 		}
 		payload = nil
-	case "hub.nodes_changed":
+	case "nodes.changed":
 		l.learnNodes(s, message.Params)
-	case "session.permission_requested":
-		// The list is read again, and checked there.
-		payload = nil
 	}
 	l.emit("hub-event", map[string]any{"method": message.Method, "params": payload})
 }
@@ -316,30 +327,9 @@ func (s *session) call(ctx context.Context, method string, params any) (json.Raw
 	}
 }
 
-// instructionOf names what the node does for a request of the screens; empty
-// when the keeper of the records answers it.
-func instructionOf(method string) string {
-	switch method {
-	case "nodes.list", "sessions.list", "sessions.subscribe", "sessions.unsubscribe", "sessions.set_title", "sessions.set_archived":
-		return ""
-	case "permissions.respond":
-		return "agent.permission_respond"
-	}
-	if operation, ok := strings.CutPrefix(method, "nodes."); ok {
-		if strings.HasPrefix(operation, "sidecar_") {
-			return "agent." + operation
-		}
-		return "agent.node_" + operation
-	}
-	if operation, ok := strings.CutPrefix(method, "sessions."); ok {
-		return "agent.session_" + operation
-	}
-	return ""
-}
-
 func (l *Link) rpc(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	if instruction := instructionOf(method); instruction != "" {
-		return l.instruct(ctx, instruction, raw)
+	if about, ok := operation.All[method]; ok {
+		return l.instruct(ctx, about, method, raw)
 	}
 	var about struct {
 		SessionID string `json:"session_id"`
@@ -377,16 +367,14 @@ func (l *Link) rpc(ctx context.Context, method string, raw json.RawMessage) (any
 
 // permissions shows each request as its node signed it. One that a node did not
 // sign is reported, never shown: approving it would approve something else.
-func (l *Link) permissions(items []item) (any, error) {
+func (l *Link) permissions(waiting []trust.Signed) (any, error) {
 	registry := l.store.Registry()
 	asked := map[string]askedPermission{}
 	result := []map[string]any{}
-	for _, entry := range items {
-		var signed trust.Signed
+	for _, signed := range waiting {
 		var request map[string]any
-		err := json.Unmarshal(entry["request"], &signed)
 		member, ok := registry.Active(signed.Signer)
-		if err != nil || !ok || member.Role != trust.RoleNode || signed.Open(trust.PurposePermission, &request) != nil {
+		if !ok || member.Role != trust.RoleNode || signed.Open(trust.PurposePermission, &request) != nil {
 			return nil, errors.New("届いた承認の依頼は、登録済みのノードが出したものと確認できません")
 		}
 		asked[fmt.Sprint(request["session_id"], ":", request["request_id"])] = askedPermission{node: member.Name, digest: signed.Digest()}
@@ -398,7 +386,7 @@ func (l *Link) permissions(items []item) (any, error) {
 	return map[string]any{"permissions": result}, nil
 }
 
-func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+func (l *Link) instruct(ctx context.Context, about operation.Operation, method string, raw json.RawMessage) (any, error) {
 	params := map[string]json.RawMessage{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &params); err != nil {
@@ -410,9 +398,8 @@ func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage)
 		return value
 	}
 	var name string
-	aboutSession := strings.HasPrefix(method, "agent.session_") && method != "agent.session_create"
 	switch {
-	case method == "agent.permission_respond":
+	case method == "permissions.respond":
 		l.mu.Lock()
 		asked, ok := l.asked[text("session_id")+":"+text("request_id")]
 		l.mu.Unlock()
@@ -421,7 +408,7 @@ func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage)
 		}
 		name = asked.node
 		params["request"], _ = json.Marshal(asked.digest)
-	case aboutSession:
+	case about.Session:
 		owner, err := l.ownerOf(ctx, text("session_id"))
 		if err != nil {
 			return nil, err
@@ -447,10 +434,7 @@ func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	// Only the node reads what is sealed, not even the part of it that keeps the
-	// record. That part has to know of sessions and approvals.
-	private := !strings.HasPrefix(method, "agent.session_") && method != "agent.permission_respond"
-	signed, err := l.ownKey().SignInstruction(registry, node, run, method, data, private)
+	signed, err := l.ownKey().SignInstruction(registry, node, run, method, data, !about.Open)
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +450,7 @@ func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	if method == "agent.session_create" {
+	if method == "sessions.create" {
 		var created struct {
 			SessionID string `json:"session_id"`
 		}

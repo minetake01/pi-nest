@@ -21,14 +21,15 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/epoch"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
-	"github.com/minetake01/pi-nest/backend/internal/hub"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
 	"github.com/minetake01/pi-nest/backend/internal/project"
+	"github.com/minetake01/pi-nest/backend/internal/record"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
@@ -97,8 +98,9 @@ type Runtime struct {
 	settingsMu   sync.Mutex
 
 	// The node's own record of its sessions, and what brings it to the Hub.
-	record   *hub.Hub
-	recordDB *hubdb.DB
+	record   *record.Record
+	sockets  *serve.Sockets
+	recordDB *recorddb.DB
 	server   *http.Server
 	// listener is nil when other PCs cannot connect directly.
 	ownListener, listener net.Listener
@@ -204,7 +206,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.listen(); err != nil {
 		return err
 	}
-	if err := r.publishStatus(ctx); err != nil {
+	if err := r.publishStatus(); err != nil {
 		return err
 	}
 	if err := r.serve(); err != nil {
@@ -578,19 +580,7 @@ func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
 	}
 }
 
-// notify tells the GUIs that are connected, and the Hub, which shows what runs
-// to the others.
-func (r *Runtime) notify(method string, params any) {
-	r.tellOwn(method, params)
-	r.tellHub(method, params)
-}
-
-func (r *Runtime) tellOwn(method string, params any) {
-	if err := r.record.NodeNotify(method, params); err != nil {
-		r.logger(fmt.Sprintf("[node] %s: %v", method, err))
-	}
-}
-
+// tellHub lets the Hub show the others what runs here.
 func (r *Runtime) tellHub(method string, params any) {
 	if r.online() {
 		_ = r.transport.Notify(method, params)

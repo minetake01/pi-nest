@@ -3,9 +3,7 @@ package definitions
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,22 +11,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 )
-
-var archivePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// IsArchiveDigest reports whether text names an archive.
-func IsArchiveDigest(text string) bool { return archivePattern.MatchString(text) }
-
-// ArchiveDigest is the SHA-256 of an archive, written in hex.
-func ArchiveDigest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
 
 // validateFilePath accepts only a relative path with its own segments. It is
 // stricter than the host file system so that a definition written on one
@@ -290,11 +278,11 @@ func PackInlineFiles(files []File) ([]byte, []File, error) {
 	return buildArchive(entries)
 }
 
-func checkArchive(data []byte, digest string) ([]*zip.File, error) {
+func checkArchive(data []byte, name string) ([]*zip.File, error) {
 	if len(data) > MaxArchiveBytes {
 		return nil, fmt.Errorf("アーカイブが大きすぎます（%dMB まで）", MaxArchiveBytes>>20)
 	}
-	if ArchiveDigest(data) != digest {
+	if digest.Of(data) != name {
 		return nil, fmt.Errorf("アーカイブの内容が digest と一致しません")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -327,15 +315,15 @@ func checkArchive(data []byte, digest string) ([]*zip.File, error) {
 	return files, nil
 }
 
-// CheckArchive checks that data is a valid archive for digest.
-func CheckArchive(data []byte, digest string) error {
-	_, err := checkArchive(data, digest)
+// CheckArchive checks that data is a valid archive of that digest.
+func CheckArchive(data []byte, name string) error {
+	_, err := checkArchive(data, name)
 	return err
 }
 
 // ExtractArchive verifies the archive and writes its files under root.
-func ExtractArchive(data []byte, digest, root string) error {
-	files, err := checkArchive(data, digest)
+func ExtractArchive(data []byte, name, root string) error {
+	files, err := checkArchive(data, name)
 	if err != nil {
 		return err
 	}

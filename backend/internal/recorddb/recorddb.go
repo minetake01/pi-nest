@@ -1,6 +1,6 @@
-// Package hubdb is the Hub's SQLite database: the append-only event log and
-// the records around it.
-package hubdb
+// Package recorddb is the SQLite database of a record: the append-only event log
+// and what belongs to it. The Hub has one for all nodes, a node one for itself.
+package recorddb
 
 import (
 	"context"
@@ -150,12 +150,12 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The Hub is the only writer; one connection keeps every statement in order.
+	// This process is the only writer; one connection keeps every statement in order.
 	handle.SetMaxOpenConns(1)
 	db := &DB{sql: handle}
 	if err := db.initialize(ctx); err != nil {
 		_ = handle.Close()
-		return nil, fmt.Errorf("open Hub database %s: %w", path, err)
+		return nil, fmt.Errorf("open the record %s: %w", path, err)
 	}
 	return db, nil
 }

@@ -32,7 +32,7 @@ type Instruction struct {
 	Entries int             `json:"entries"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
-	// Sealed replaces Params where the Hub has no need to read them.
+	// Sealed replaces Params for what only the node may read.
 	Sealed []byte `json:"sealed,omitempty"`
 }
 
@@ -54,13 +54,6 @@ func (k *Key) SignInstruction(registry *Registry, node Member, run, method strin
 		instruction.Params = params
 	}
 	return k.Sign(instructionPurpose, instruction)
-}
-
-// PeekInstruction reads an instruction for routing. It proves nothing.
-func PeekInstruction(signed Signed) (Instruction, error) {
-	var instruction Instruction
-	err := json.Unmarshal([]byte(signed.Payload), &instruction)
-	return instruction, err
 }
 
 const answerPurpose = "answer"

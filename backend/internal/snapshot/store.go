@@ -2,8 +2,6 @@ package snapshot
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/packed"
 )
 
@@ -19,14 +19,11 @@ type Digest string
 
 func (d Digest) String() string { return string(d) }
 
-func DigestOf(data []byte) Digest {
-	sum := sha256.Sum256(data)
-	return Digest(hex.EncodeToString(sum[:]))
-}
+func DigestOf(data []byte) Digest { return Digest(digest.Of(data)) }
 
 // Store is a content-addressed, write-once snapshot store. A snapshot's key is
-// the hash of its content before compression, so the same bytes are written once and a different value
-// can never replace an existing snapshot.
+// the hash of its content before compression, so the same bytes are written once
+// and a different value can never replace an existing snapshot.
 type Store struct {
 	root   string
 	stored func(context.Context, Digest) error
@@ -43,55 +40,19 @@ func Open(root string) (*Store, error) {
 }
 
 func (s *Store) Put(data []byte) (Digest, error) {
-	digest := DigestOf(data)
-	path := s.path(digest)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("create snapshot directory: %w", err)
-	}
-
-	if _, err := os.Stat(path); err == nil {
-		if _, err := read(path, digest); err != nil {
-			return "", err
+	name := DigestOf(data)
+	path := s.path(name)
+	if _, err := read(path, name); err != nil {
+		// It is new, or damaged: then this repairs it.
+		stored, err := packed.Pack(data)
+		if err != nil {
+			return "", fmt.Errorf("compress snapshot: %w", err)
 		}
-		return s.finish(digest)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("stat snapshot: %w", err)
-	}
-
-	stored, err := packed.Pack(data)
-	if err != nil {
-		return "", fmt.Errorf("compress snapshot: %w", err)
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), ".snapshot-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create snapshot temporary file: %w", err)
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return "", fmt.Errorf("set snapshot permissions: %w", err)
-	}
-	if _, err := temp.Write(stored); err != nil {
-		_ = temp.Close()
-		return "", fmt.Errorf("write snapshot: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return "", fmt.Errorf("close snapshot: %w", err)
-	}
-
-	// A hard link publishes the complete temp file only if the digest path does
-	// not exist. Unlike rename, it cannot replace an existing snapshot.
-	if err := os.Link(tempPath, path); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			if _, verifyErr := read(path, digest); verifyErr != nil {
-				return "", verifyErr
-			}
-			return s.finish(digest)
+		if err := atomicfile.Write(path, stored, atomicfile.Private); err != nil {
+			return "", fmt.Errorf("write snapshot: %w", err)
 		}
-		return "", fmt.Errorf("publish snapshot: %w", err)
 	}
-	return s.finish(digest)
+	return s.finish(name)
 }
 
 // OnStored is told of every snapshot once it is safely here. When it fails, so
@@ -115,14 +76,6 @@ func (s *Store) Get(digest Digest) ([]byte, error) {
 		return nil, fmt.Errorf("invalid snapshot digest %q", digest)
 	}
 	return read(s.path(digest), digest)
-}
-
-// Packed returns the stored form of a snapshot, which is compressed.
-func (s *Store) Packed(digest Digest) ([]byte, error) {
-	if !validDigest(digest) {
-		return nil, fmt.Errorf("invalid snapshot digest %q", digest)
-	}
-	return os.ReadFile(s.path(digest))
 }
 
 func read(path string, digest Digest) ([]byte, error) {
@@ -164,10 +117,4 @@ func (s *Store) path(digest Digest) string {
 	return filepath.Join(s.root, value[:2], value+".gz")
 }
 
-func validDigest(digest Digest) bool {
-	if len(digest) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(string(digest))
-	return err == nil && strings.ToLower(string(digest)) == string(digest)
-}
+func validDigest(name Digest) bool { return digest.Valid(string(name)) }

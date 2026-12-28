@@ -5,79 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/record"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
+	"github.com/minetake01/pi-nest/backend/internal/version"
 )
-
-type eventSummary struct {
-	EventID   string  `json:"event_id"`
-	Seq       int64   `json:"seq"`
-	SessionID string  `json:"session_id"`
-	Ts        string  `json:"ts"`
-	Actor     string  `json:"actor"`
-	Kind      string  `json:"kind"`
-	ProjectID *string `json:"project_id"`
-	Text      string  `json:"text"`
-}
-
-func summarize(events []domain.Event) []eventSummary {
-	summaries := make([]eventSummary, 0, len(events))
-	for _, event := range events {
-		text := []rune(event.Text())
-		summaries = append(summaries, eventSummary{
-			EventID: event.EventID, Seq: event.Seq, SessionID: event.SessionID, Ts: event.Ts, Actor: event.Actor,
-			Kind: event.Kind, ProjectID: event.Meta.ProjectID, Text: string(text[:min(len(text), 2000)]),
-		})
-	}
-	return summaries
-}
-
-func badArgument(message string) error {
-	return domain.HTTPError(400, "invalid_request", message)
-}
-
-type toolArgs struct {
-	domain.Object
-	err error
-}
-
-func (a *toolArgs) required(name string) string {
-	value, _ := a.Object[name].(string)
-	if value == "" && a.err == nil {
-		a.err = badArgument(name + " is required")
-	}
-	return value
-}
-
-func (a *toolArgs) optional(name string) *string {
-	if value, ok := a.Object[name].(string); ok && value != "" {
-		return &value
-	}
-	return nil
-}
-
-func (a *toolArgs) integer(name string, fallback, minimum, maximum int) int {
-	value, ok := a.Object[name]
-	if !ok {
-		return fallback
-	}
-	number, ok := value.(json.Number)
-	if ok {
-		if result, err := number.Int64(); err == nil && result >= int64(minimum) && result <= int64(maximum) {
-			return int(result)
-		}
-	}
-	if a.err == nil {
-		a.err = badArgument(fmt.Sprintf("%s must be an integer between %d and %d", name, minimum, maximum))
-	}
-	return fallback
-}
 
 // foundMemory is a memory as an agent reads it.
 type foundMemory struct {
@@ -108,115 +45,87 @@ func (h *Hub) memoryWrittenInSession(ctx context.Context, unit memory.StoredUnit
 	return false, nil
 }
 
-func (h *Hub) readTool(ctx context.Context, project *string, name string, object domain.Object) (any, error) {
-	args := &toolArgs{Object: object}
-	if named := args.optional("project_id"); named != nil {
-		project = named
+type memoryQuery struct {
+	project *string
+	text    string
+	limit   int
+	// exclude leaves out what was written from the messages of that session.
+	exclude *string
+}
+
+func scopesOf(project *string) []string {
+	if project == nil {
+		return []string{domain.GlobalScope}
 	}
-	scopes := []string{domain.GlobalScope}
-	if project != nil {
-		scopes = domain.ScopesForProject(*project)
+	return domain.ScopesForProject(*project)
+}
+
+func (h *Hub) findMemory(ctx context.Context, query memoryQuery) (any, error) {
+	var keep func(memory.StoredUnit) (bool, error)
+	if query.exclude != nil {
+		keep = func(unit memory.StoredUnit) (bool, error) {
+			written, err := h.memoryWrittenInSession(ctx, unit, *query.exclude)
+			return !written, err
+		}
+	}
+	scopes := scopesOf(query.project)
+	matches, err := h.Memory.Search(ctx, scopes, query.text, query.limit, keep)
+	units := []foundMemory{}
+	for _, match := range matches {
+		units = append(units, found(match))
+	}
+	return map[string]any{"scopes": scopes, "units": units}, err
+}
+
+const maxFoundMemories = 50
+
+// searchMemory is for the Session Monitor, which knows the session it is in.
+func (h *Hub) searchMemory(c *serve.Call) error {
+	query := memoryQuery{text: c.Query("q")}
+	var failures [3]error
+	query.project, failures[0] = c.Text("project_id")
+	query.exclude, failures[1] = c.Text("exclude_session_id")
+	query.limit, failures[2] = c.Limit(maxFoundMemories)
+	if err := errors.Join(failures[:]...); err != nil {
+		return err
+	}
+	if query.text == "" || query.limit == 0 {
+		return serve.BadQuery("q and limit are required")
+	}
+	result, err := h.findMemory(c.Context(), query)
+	if err != nil {
+		return err
+	}
+	return c.Send(200, result)
+}
+
+// readTool runs one of the harness tools.
+func (h *Hub) readTool(ctx context.Context, project *string, name string, object domain.Object) (any, error) {
+	args := record.NewArgs(object, project)
+	if result, ok, err := h.record.Tool(ctx, name, args); ok {
+		return result, err
 	}
 	switch name {
 	case "memory_search":
-		query, limit := args.required("query"), args.integer("limit", 10, 1, 50)
-		if args.err != nil {
-			return nil, args.err
+		text, limit := args.Required("query"), args.Integer("limit", 10, 1, maxFoundMemories)
+		if args.Err != nil {
+			return nil, args.Err
 		}
-		var keep func(memory.StoredUnit) (bool, error)
-		if sessionID := args.optional("exclude_session_id"); sessionID != nil {
-			keep = func(unit memory.StoredUnit) (bool, error) {
-				written, err := h.memoryWrittenInSession(ctx, unit, *sessionID)
-				return !written, err
-			}
-		}
-		matches, err := h.Memory.Search(ctx, scopes, query, limit, keep)
-		units := []foundMemory{}
-		for _, match := range matches {
-			units = append(units, found(match))
-		}
-		return map[string]any{"scopes": scopes, "units": units}, err
+		return h.findMemory(ctx, memoryQuery{project: args.Project, text: text, limit: limit})
 	case "memory_get":
-		id := args.required("id")
-		if args.err != nil {
-			return nil, args.err
+		id := args.Required("id")
+		if args.Err != nil {
+			return nil, args.Err
 		}
-		stored, err := h.Memory.Unit(ctx, scopes, id)
+		stored, err := h.Memory.Unit(ctx, scopesOf(args.Project), id)
 		if err != nil || stored == nil {
 			return map[string]any{"unit": nil}, err
 		}
 		unit := found(*stored)
 		unit.Sources = stored.Unit.Sources
 		return map[string]any{"unit": unit}, nil
-	case "event_get":
-		id := args.required("event_id")
-		if args.err != nil {
-			return nil, args.err
-		}
-		event, err := h.DB.Event(ctx, id)
-		if err != nil || event == nil {
-			return map[string]any{"event": nil}, err
-		}
-		return map[string]any{"event": struct {
-			domain.Event
-			Text string `json:"text"`
-		}{*event, event.Text()}}, nil
-	case "session_context":
-		id, before, after := args.required("event_id"), args.integer("before", 3, 0, 20), args.integer("after", 3, 0, 20)
-		if args.err != nil {
-			return nil, args.err
-		}
-		return h.eventWindow(ctx, id, before, after)
-	case "session_list":
-		limit := args.integer("limit", 30, 1, 200)
-		if args.err != nil {
-			return nil, args.err
-		}
-		sessions, err := h.sessions(ctx, sessionQuery{project: project, hasProject: project != nil, limit: limit})
-		return map[string]any{"sessions": sessions}, err
-	case "session_search":
-		query, limit := args.required("query"), args.integer("limit", 20, 1, 100)
-		if args.err != nil {
-			return nil, args.err
-		}
-		events, err := h.DB.SearchEvents(ctx, hubdb.SearchQuery{Query: query, ProjectID: project, SessionID: args.optional("session_id"), Limit: limit})
-		return map[string]any{"events": summarize(events)}, err
-	case "session_read":
-		session, limit := args.required("session_id"), args.integer("limit", 100, 1, 500)
-		if args.err != nil {
-			return nil, args.err
-		}
-		events, err := h.DB.ReadEvents(ctx, hubdb.EventQuery{SessionID: &session, AfterEventID: args.optional("after_event_id"), Limit: limit})
-		return map[string]any{"events": summarize(events)}, err
-	default:
-		return nil, badArgument("Unknown harness read tool: " + name)
 	}
-}
-
-func (h *Hub) eventWindow(ctx context.Context, id string, before, after int) (any, error) {
-	target, err := h.DB.Event(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if target == nil {
-		return nil, badArgument("Event not found: " + id)
-	}
-	window := []domain.Event{*target}
-	if before > 0 {
-		events, err := h.DB.ReadEvents(ctx, hubdb.EventQuery{SessionID: &target.SessionID, BeforeSeq: &target.Seq, Limit: before})
-		if err != nil {
-			return nil, err
-		}
-		window = append(events, window...)
-	}
-	if after > 0 {
-		events, err := h.DB.ReadEvents(ctx, hubdb.EventQuery{SessionID: &target.SessionID, AfterSeq: &target.Seq, Limit: after})
-		if err != nil {
-			return nil, err
-		}
-		window = append(window, events...)
-	}
-	return map[string]any{"event_id": target.EventID, "session_id": target.SessionID, "events": summarize(window)}, nil
+	return nil, record.BadArgument("Unknown harness read tool: " + name)
 }
 
 // mcp answers the Streamable HTTP MCP requests of external clients. A nil
@@ -237,7 +146,7 @@ func (h *Hub) mcp(ctx context.Context, body any, project *string) (int, any) {
 		return answer("result", map[string]any{
 			"protocolVersion": "2025-03-26",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "pi-nest-hub-mcp", "version": Version},
+			"serverInfo":      map[string]any{"name": "pi-nest-hub-mcp", "version": version.Version},
 		})
 	case "tools/list":
 		tools := make([]map[string]any, 0, len(harness.Definitions))

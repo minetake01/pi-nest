@@ -5,9 +5,7 @@ package conn
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -175,19 +174,19 @@ func (c *Client) Bytes(ctx context.Context, method, path string, body []byte, co
 
 // Addressed reads an object that is named by the SHA-256 of its content, and
 // checks that it is the one asked for.
-func (c *Client) Addressed(ctx context.Context, path, digest string) ([]byte, error) {
-	data, err := c.Bytes(ctx, http.MethodGet, path+url.PathEscape(digest), nil, "")
+func (c *Client) Addressed(ctx context.Context, path, name string) ([]byte, error) {
+	data, err := c.Bytes(ctx, http.MethodGet, path+url.PathEscape(name), nil, "")
 	if err != nil {
 		return nil, err
 	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != digest {
-		return nil, fmt.Errorf("%s%s does not match its digest", path, digest)
+	if digest.Of(data) != name {
+		return nil, fmt.Errorf("%s%s does not match its digest", path, name)
 	}
 	return data, nil
 }
 
 // Snapshot reads one object of the write-once store, which the Hub and the nodes
 // have.
-func (c *Client) Snapshot(ctx context.Context, digest string) ([]byte, error) {
-	return c.Addressed(ctx, "/api/snapshots/", digest)
+func (c *Client) Snapshot(ctx context.Context, name string) ([]byte, error) {
+	return c.Addressed(ctx, "/api/snapshots/", name)
 }

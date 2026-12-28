@@ -12,8 +12,11 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
+	"github.com/minetake01/pi-nest/backend/internal/record"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
+	"github.com/minetake01/pi-nest/backend/internal/version"
 )
 
 const (
@@ -22,8 +25,6 @@ const (
 	// hubTransfer bounds one parcel, which can be a large image.
 	hubTransfer = 2 * time.Minute
 	resendAfter = 5 * time.Second
-	// hubProtocol is the first one that takes a session kept by its node.
-	hubProtocol = 5
 )
 
 func raise(signal chan struct{}) {
@@ -77,7 +78,7 @@ func (r *Runtime) setHubProblem(problem string) {
 		if problem != "" {
 			r.logger("[sync] " + problem)
 		}
-		r.record.Tell("node_record.changed", map[string]any{})
+		r.sockets.Notify(serve.IsGUI, "node_record.changed", map[string]any{})
 	}
 }
 
@@ -118,11 +119,11 @@ func (r *Runtime) hubReady(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	if protocol < hubProtocol {
-		r.setHubProblem("Hub の版が古いため、記録を送れません。Hub を更新してください")
+	problem := version.Mismatch(protocol, "このノード")
+	r.setHubProblem(problem)
+	if problem != "" {
 		return false
 	}
-	r.setHubProblem("")
 	r.mu.Lock()
 	r.readyEpoch = epoch
 	r.mu.Unlock()
@@ -142,7 +143,7 @@ func (r *Runtime) deliverWaiting(ctx context.Context) {
 		if !r.deliverOne(ctx, *parcel) {
 			return
 		}
-		if parcel.Kind == hubdb.ParcelSession {
+		if parcel.Kind == recorddb.ParcelSession {
 			// The Hub ignores what it is told of a session it does not know.
 			r.announce(parcel.Ref)
 		}
@@ -150,8 +151,8 @@ func (r *Runtime) deliverWaiting(ctx context.Context) {
 }
 
 // deliverOne says whether the next one can follow.
-func (r *Runtime) deliverOne(ctx context.Context, parcel hubdb.Parcel) bool {
-	if parcel.Kind == hubdb.ParcelSession {
+func (r *Runtime) deliverOne(ctx context.Context, parcel recorddb.Parcel) bool {
+	if parcel.Kind == recorddb.ParcelSession {
 		r.exchanging.Lock()
 		defer r.exchanging.Unlock()
 	}
@@ -164,7 +165,7 @@ func (r *Runtime) deliverOne(ctx context.Context, parcel hubdb.Parcel) bool {
 	if err != nil {
 		r.logger(fmt.Sprintf("[sync] the Hub refused %s %s: %v", parcel.Kind, parcel.Ref, err))
 		err = r.recordDB.Refuse(ctx, parcel, err.Error())
-		r.record.Tell("node_record.changed", map[string]any{})
+		r.sockets.Notify(serve.IsGUI, "node_record.changed", map[string]any{})
 	} else {
 		err = r.recordDB.Delivered(ctx, parcel)
 	}
@@ -174,11 +175,11 @@ func (r *Runtime) deliverOne(ctx context.Context, parcel hubdb.Parcel) bool {
 	return err == nil
 }
 
-func (r *Runtime) send(ctx context.Context, parcel hubdb.Parcel) error {
+func (r *Runtime) send(ctx context.Context, parcel recorddb.Parcel) error {
 	ctx, cancel := context.WithTimeout(ctx, hubTransfer)
 	defer cancel()
 	switch parcel.Kind {
-	case hubdb.ParcelEvent:
+	case recorddb.ParcelEvent:
 		event, err := r.recordDB.Event(ctx, parcel.Ref)
 		if err != nil {
 			return err
@@ -189,7 +190,7 @@ func (r *Runtime) send(ctx context.Context, parcel hubdb.Parcel) error {
 		// The Hub numbers the events of all nodes itself.
 		event.Seq = 0
 		return r.client.AppendEvent(ctx, *event)
-	case hubdb.ParcelSession:
+	case recorddb.ParcelSession:
 		session, err := r.recordDB.Session(ctx, parcel.Ref)
 		if err != nil {
 			return err
@@ -198,7 +199,7 @@ func (r *Runtime) send(ctx context.Context, parcel hubdb.Parcel) error {
 			return fmt.Errorf("session %s is missing", parcel.Ref)
 		}
 		return r.client.PutSession(ctx, *session)
-	case hubdb.ParcelProject:
+	case recorddb.ParcelProject:
 		project, err := r.recordDB.Project(ctx, parcel.Ref)
 		if err != nil {
 			return err
@@ -207,7 +208,7 @@ func (r *Runtime) send(ctx context.Context, parcel hubdb.Parcel) error {
 			return fmt.Errorf("project %s is missing", parcel.Ref)
 		}
 		return r.client.EnsureProject(ctx, *project)
-	case hubdb.ParcelSnapshot:
+	case recorddb.ParcelSnapshot:
 		data, err := r.snapshots.Get(snapshot.Digest(parcel.Ref))
 		if err != nil {
 			return err
@@ -240,7 +241,7 @@ func (r *Runtime) announce(sessionID string) {
 	defer r.mu.Unlock()
 	for _, pending := range r.pending {
 		if sessionID == "" || sessionID == pending.sessionID {
-			r.tellHub("session.permission_requested", pending.ask)
+			r.tellAsk(pending)
 		}
 	}
 }
@@ -268,7 +269,7 @@ func (r *Runtime) adoptProjects(ctx context.Context) error {
 	if err := r.recordDB.AdoptProjects(ctx, projects); err != nil {
 		return err
 	}
-	r.record.Tell("hub.projects_changed", map[string]any{})
+	r.sockets.Notify(serve.IsGUI, "projects.changed", map[string]any{})
 	return nil
 }
 
@@ -385,10 +386,12 @@ func (r *Runtime) recordSession(ctx context.Context, id string, projectID *strin
 	return err
 }
 
+var errHubAway = errors.New("the Hub cannot be reached")
+
 // HarnessTool asks the Hub, which knows the memory and the sessions of all PCs.
 // Without it the node's own sessions can still be read.
 func (r *Runtime) HarnessTool(ctx context.Context, name string, args map[string]any, projectID *string) (json.RawMessage, error) {
-	away := error(errors.New("the Hub cannot be reached"))
+	away := errHubAway
 	if r.online() {
 		query, cancel := context.WithTimeout(ctx, 3*hubQuery)
 		result, err := r.client.HarnessTool(query, name, args, projectID)
@@ -402,14 +405,24 @@ func (r *Runtime) HarnessTool(ctx context.Context, name string, args map[string]
 	if strings.HasPrefix(name, "memory_") {
 		return nil, fmt.Errorf("memory is kept by the Hub, and %w. Go on without it", away)
 	}
-	result, err := r.record.HarnessTool(ctx, name, args, projectID)
+	data, err := json.Marshal(args)
 	if err != nil {
 		return nil, err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(result, &fields); err != nil {
+	value, err := domain.Decode(data)
+	if err != nil {
 		return nil, err
 	}
-	fields["note"] = json.RawMessage(`"The Hub cannot be reached: this covers only the sessions of this node."`)
-	return json.Marshal(fields)
+	object, _ := value.(domain.Object)
+	result, known, err := r.record.Tool(ctx, name, record.NewArgs(object, projectID))
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		return nil, away
+	}
+	return domain.Marshal(struct {
+		Note   string `json:"note"`
+		Result any    `json:"result"`
+	}{"The Hub cannot be reached: this covers only the sessions of this node.", result})
 }

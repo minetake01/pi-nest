@@ -7,6 +7,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
+	"github.com/minetake01/pi-nest/backend/internal/serve"
 )
 
 type sourceView struct {
@@ -59,7 +60,7 @@ func (h *Hub) memoryScopes(ctx context.Context) ([]string, error) {
 	return append([]string{domain.GlobalScope}, scopes...), nil
 }
 
-func (h *Hub) getMemory(c *call) error {
+func (h *Hub) getMemory(c *serve.Call) error {
 	ctx := c.Context()
 	scopes, err := h.memoryScopes(ctx)
 	if err != nil {
@@ -102,11 +103,11 @@ func (h *Hub) getMemory(c *call) error {
 		}
 		views = append(views, view)
 	}
-	return c.send(200, map[string]any{"scopes": views})
+	return c.Send(200, map[string]any{"scopes": views})
 }
 
-func (h *Hub) getMemoryRuns(c *call) error {
-	limit, err := c.limit(500)
+func (h *Hub) getMemoryRuns(c *serve.Call) error {
+	limit, err := c.Limit(500)
 	if err != nil {
 		return err
 	}
@@ -117,7 +118,7 @@ func (h *Hub) getMemoryRuns(c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.send(200, map[string]any{"runs": runs})
+	return c.Send(200, map[string]any{"runs": runs})
 }
 
 type changeView struct {
@@ -127,7 +128,7 @@ type changeView struct {
 
 // getMemoryChanges reads what a run changed from the memory history, which
 // already owns it; the run's own record does not repeat it.
-func (h *Hub) getMemoryChanges(c *call) error {
+func (h *Hub) getMemoryChanges(c *serve.Call) error {
 	ctx, id := c.Context(), c.PathValue("id")
 	run, err := h.DB.MemoryRun(ctx, id)
 	if err != nil {
@@ -152,7 +153,7 @@ func (h *Hub) getMemoryChanges(c *call) error {
 			}
 		}
 	}
-	return c.send(200, map[string]any{"changes": changes})
+	return c.Send(200, map[string]any{"changes": changes})
 }
 
 // handleMemory answers what the user does to a memory in the GUI. Only a GUI

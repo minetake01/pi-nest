@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -26,7 +26,7 @@ const (
 // Nothing is saved before it was compared with the existing memories.
 type desk struct {
 	store    *memory.Store
-	db       *hubdb.DB
+	db       *recorddb.DB
 	runID    string
 	projects []domain.Project
 	// messages are the ids of the run's messages, in order; done says which are
@@ -46,7 +46,7 @@ type draft struct {
 	reviewed bool
 }
 
-func newDesk(store *memory.Store, db *hubdb.DB, runID string, projects []domain.Project, events []domain.Event) *desk {
+func newDesk(store *memory.Store, db *recorddb.DB, runID string, projects []domain.Project, events []domain.Event) *desk {
 	d := &desk{store: store, db: db, runID: runID, projects: projects, done: map[string]bool{}}
 	for _, event := range events {
 		d.messages = append(d.messages, event.EventID)
@@ -164,7 +164,7 @@ func (d *desk) read(ctx context.Context, args readArgs) (any, error) {
 	}
 	events := []domain.Event{}
 	if before > 0 {
-		if events, err = d.db.ReadEvents(ctx, hubdb.EventQuery{
+		if events, err = d.db.ReadEvents(ctx, recorddb.EventQuery{
 			SessionID: &target.SessionID, BeforeSeq: &target.Seq, Kinds: []string{"user_message", "assistant_message"}, Limit: min(before, 20),
 		}); err != nil {
 			return nil, err
