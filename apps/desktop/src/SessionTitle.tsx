@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import { StatusBadge, TabStrip, TitleBar } from "./design/components";
 import { Icon } from "./design/icons";
 import { rpc, titleOf, type SessionSummary } from "./hub";
@@ -14,8 +14,10 @@ export default function SessionTitle(props: {
   onError: (cause: unknown) => void;
 }) {
   const [renaming, setRenaming] = createSignal<string | null>(null);
+  // Every re-read of the lists brings a new object for the same session.
+  const sessionId = createMemo(() => props.session.session_id);
   createEffect(
-    () => props.session.session_id,
+    () => sessionId(),
     () => {
       setRenaming(null);
     },
