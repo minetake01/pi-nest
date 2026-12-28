@@ -8,7 +8,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/guilink"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
+	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -22,7 +22,7 @@ func runJoin(args []string) error {
 	if err != nil {
 		return err
 	}
-	address, err := hubconn.NormalizeURL(args[0])
+	address, err := hubclient.NormalizeURL(args[0])
 	if err != nil {
 		return err
 	}
@@ -37,8 +37,8 @@ func runJoin(args []string) error {
 		if err != nil {
 			return err
 		}
-		if known, err := hubconn.Dial(key, address, registry.Hub()); err == nil {
-			if log, err := hubconn.Registered(ctx, known); err == nil && log != nil {
+		if known, err := hubclient.Dial(key, address, registry.Hub()); err == nil {
+			if log, err := hubclient.Registered(ctx, known); err == nil && log != nil {
 				if _, err := store.Follow(log); err != nil {
 					return err
 				}
@@ -53,13 +53,13 @@ func runJoin(args []string) error {
 	if err != nil {
 		return err
 	}
-	client, _, err := hubconn.Probe(ctx, key, address)
+	client, _, err := hubclient.Probe(ctx, key, address)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("%s として登録します。登録済みの GUI で、設定 → 機器 を開いて確認を始めてください\n", cfg.NodeID)
 	device := trust.Device{Key: key.ID(), Role: trust.RoleNode, Name: cfg.NodeID, SealKey: key.SealID()}
-	registry, err := hubconn.Pair(ctx, client, device, func(number string) {
+	registry, err := hubclient.Pair(ctx, client, device, func(number string) {
 		fmt.Printf("\n    確認番号: %s\n\nGUI に同じ番号が出ていれば、GUI で「登録する」を押してください\n", number)
 	})
 	if err != nil {

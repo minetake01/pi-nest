@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -96,10 +96,10 @@ func (l *Link) reconnect(attempt int) {
 
 // refusal says why trying again would not help; empty while the Hub is only away.
 func refusal(err error) string {
-	var refused *hubconn.Error
+	var refused *conn.Error
 	var log trust.LogRefused
 	switch {
-	case errors.Is(err, trust.ErrOtherHub):
+	case errors.Is(err, trust.ErrOtherPeer):
 		return "この場所にあるのは、いままで使っていた Hub ではありません。Hub を入れ替えた覚えがなければ、登録せずに接続先を確かめてください"
 	case errors.As(err, &refused) && refused.Status == http.StatusUnauthorized:
 		return "この GUI の登録は取り消されています"

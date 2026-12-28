@@ -11,7 +11,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
+	"github.com/minetake01/pi-nest/backend/internal/conn"
+	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
@@ -29,7 +30,7 @@ type session struct {
 	// life ends with the connection.
 	life    context.Context
 	end     context.CancelFunc
-	client  *hubconn.Client
+	client  *conn.Client
 	ws      *websocket.Conn
 	writing sync.Mutex
 
@@ -50,7 +51,7 @@ type session struct {
 // askedPermission is an approval request as its node signed it.
 type askedPermission struct{ node, digest string }
 
-func newSession(client *hubconn.Client, ws *websocket.Conn) *session {
+func newSession(client *conn.Client, ws *websocket.Conn) *session {
 	life, end := context.WithCancel(context.Background())
 	return &session{
 		life: life, end: end, client: client, ws: ws, pending: map[int64]chan *protocol.Message{},
@@ -73,6 +74,9 @@ func (s *session) within(ctx context.Context) (context.Context, context.CancelFu
 		s.mu.Unlock()
 	}
 }
+
+// atHub is for the connection to the Hub.
+func (s *session) atHub() *hubclient.Client { return &hubclient.Client{Client: s.client} }
 
 func (s *session) lostError() error {
 	if s.node != "" {
@@ -102,7 +106,7 @@ func (s *session) ping(ctx context.Context) error {
 
 // open connects to the Hub, unless the person has begun another attempt.
 func (l *Link) open(ctx context.Context, address string, registry *trust.Registry, attempt int) error {
-	client, err := hubconn.Dial(l.ownKey(), address, registry.Hub())
+	client, err := hubclient.Dial(l.ownKey(), address, registry.Hub())
 	if err != nil {
 		return err
 	}
@@ -123,7 +127,7 @@ func (l *Link) open(ctx context.Context, address string, registry *trust.Registr
 			return err
 		}
 	}
-	s := newSession(client, ws)
+	s := newSession(client.Client, ws)
 	l.mu.Lock()
 	if l.attempt != attempt {
 		l.mu.Unlock()
@@ -189,7 +193,7 @@ func (l *Link) read(s *session) {
 		s.mu.Unlock()
 	}
 	s.close()
-	s.client.HTTP().CloseIdleConnections()
+	s.client.CloseIdle()
 	l.lost(s)
 }
 

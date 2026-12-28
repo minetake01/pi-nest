@@ -10,15 +10,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
 const changeAttempts = 3
 
 func isConflict(err error) bool {
-	var refused *hubconn.Error
+	var refused *conn.Error
 	return errors.As(err, &refused) && refused.Status == http.StatusConflict
 }
 
@@ -37,9 +37,9 @@ func (l *Link) change(ctx context.Context, s *session, make func(*trust.Registry
 		if _, err := registry.Append(entry); err != nil {
 			return err
 		}
-		log, err := s.client.AddEntry(ctx, entry)
+		log, err := s.atHub().AddEntry(ctx, entry)
 		if isConflict(err) && attempt < changeAttempts {
-			log, err = s.client.Devices(ctx)
+			log, err = s.atHub().Devices(ctx)
 			if err == nil {
 				if _, err = l.store.Follow(log); err == nil {
 					continue
@@ -353,7 +353,7 @@ func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle defini
 	replacements := map[definitions.Ref]json.RawMessage{}
 	upload := func(data []byte) (string, error) {
 		digest := definitions.ArchiveDigest(data)
-		if err := s.client.PutDefinitionArchive(ctx, digest, data); err != nil {
+		if err := s.atHub().PutDefinitionArchive(ctx, digest, data); err != nil {
 			return "", err
 		}
 		return digest, nil
@@ -471,7 +471,7 @@ func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id strin
 	}
 	if len(data) > 0 {
 		digest := definitions.ArchiveDigest(data)
-		if err := s.client.PutDefinitionArchive(ctx, digest, data); err != nil {
+		if err := s.atHub().PutDefinitionArchive(ctx, digest, data); err != nil {
 			return nil, err
 		}
 		if fields["archive"], err = json.Marshal(digest); err != nil {

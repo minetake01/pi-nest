@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -109,20 +109,20 @@ func (t *tunnels) carry(tunnel *tunnel, belongs func(key string) bool) {
 }
 
 func (c *call) becomeTunnel() (*tunnelEnd, error) {
-	conn, buffered, err := http.NewResponseController(c.w).Hijack()
+	raw, buffered, err := http.NewResponseController(c.w).Hijack()
 	if err != nil {
 		return nil, err
 	}
-	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+hubconn.TunnelProtocol+"\r\n\r\n"); err != nil {
-		_ = conn.Close()
+	if _, err := io.WriteString(raw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+conn.TunnelProtocol+"\r\n\r\n"); err != nil {
+		_ = raw.Close()
 		return nil, err
 	}
-	return &tunnelEnd{Conn: conn, reader: buffered.Reader}, nil
+	return &tunnelEnd{Conn: raw, reader: buffered.Reader}, nil
 }
 
 func (c *call) wantsTunnel() error {
-	if c.Header.Get("Upgrade") != hubconn.TunnelProtocol {
-		return badQuery("this route needs Upgrade: %s", hubconn.TunnelProtocol)
+	if c.Header.Get("Upgrade") != conn.TunnelProtocol {
+		return badQuery("this route needs Upgrade: %s", conn.TunnelProtocol)
 	}
 	return nil
 }

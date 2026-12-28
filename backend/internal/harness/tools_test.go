@@ -3,58 +3,35 @@ package harness
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"slices"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
-func TestHarnessToolsCallHubEndpointWithProject(t *testing.T) {
-	var received map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/harness-tools" {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"units":[]}}`))
-	}))
-	defer server.Close()
+type asked struct {
+	name    string
+	args    map[string]any
+	project *string
+}
 
-	client := hubclient.NewClient(server.URL, server.Client())
-	native := NewTools(client)
-	if len(native) != 7 {
+func (a *asked) HarnessTool(_ context.Context, name string, args map[string]any, project *string) (json.RawMessage, error) {
+	a.name, a.args, a.project = name, args, project
+	return json.RawMessage(`{"units":[]}`), nil
+}
+
+func TestAToolAsksForItsProject(t *testing.T) {
+	caller, project := &asked{}, "project-1"
+	native := NewTools(caller)
+	if len(native) != len(Definitions) {
 		t.Fatalf("tools = %d", len(native))
 	}
-	projectID := "project-1"
-	env := &tools.Environment{Cwd: t.TempDir(), ProjectID: &projectID}
-	var search tools.Tool
-	for _, tool := range native {
-		if tool.Name() == "memory_search" {
-			search = tool
-		}
+	at := slices.IndexFunc(native, func(tool tools.Tool) bool { return tool.Name() == "memory_search" })
+	result, err := native[at].Execute(context.Background(), json.RawMessage(`{"query":"build steps"}`), &tools.Environment{ProjectID: &project})
+	if err != nil || result.IsError || result.Text != `{"units":[]}` {
+		t.Fatalf("result = %+v, %v", result, err)
 	}
-	if search == nil {
-		t.Fatal("memory_search not found")
-	}
-	result, err := search.Execute(context.Background(), json.RawMessage(`{"query":"build steps","limit":5}`), env)
-	if err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	if result.IsError || result.Text != `{"units":[]}` {
-		t.Fatalf("result = %+v", result)
-	}
-	if received["name"] != "memory_search" || received["project_id"] != "project-1" {
-		t.Fatalf("received = %+v", received)
-	}
-	args, _ := received["args"].(map[string]any)
-	if args["query"] != "build steps" {
-		t.Fatalf("args = %+v", args)
+	if caller.name != "memory_search" || caller.args["query"] != "build steps" || caller.project != &project {
+		t.Fatalf("asked = %+v", caller)
 	}
 }

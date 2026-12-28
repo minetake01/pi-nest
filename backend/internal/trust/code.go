@@ -110,7 +110,7 @@ func (r *Recovery) SignAdd(registry *Registry, hub string, device Device) (Signe
 		return Signed{}, fmt.Errorf("このバックアップコードは使えません")
 	}
 	if registry.hub != hub {
-		return Signed{}, ErrOtherHub
+		return Signed{}, ErrOtherPeer
 	}
 	e := registry.next()
 	e.Add = &device

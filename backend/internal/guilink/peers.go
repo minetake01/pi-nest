@@ -14,7 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -279,7 +279,7 @@ func (l *Link) reach(p *peer, key *trust.Key, own bool) (*session, error) {
 		if err != nil {
 			return nil, err
 		}
-		client, err := hubconn.Dial(key, address, p.node.Key)
+		client, err := conn.Dial(key, address, p.node.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -294,12 +294,12 @@ func (l *Link) reach(p *peer, key *trust.Key, own bool) (*session, error) {
 	if !online {
 		return nil, errAway
 	}
-	client, err := hubconn.Through(key, p.node.Key, func(ctx context.Context) (net.Conn, error) {
+	client, err := conn.Through(key, p.node.Key, func(ctx context.Context) (net.Conn, error) {
 		hub, err := l.connected()
 		if err != nil {
 			return nil, err
 		}
-		return hub.client.Tunnel(ctx, p.node.Key)
+		return hub.atHub().Tunnel(ctx, p.node.Key)
 	})
 	if err != nil {
 		return nil, err
@@ -319,20 +319,20 @@ func (l *Link) reachDirectly(p *peer, key *trust.Key, timeout time.Duration) (*s
 	ctx, cancel := context.WithTimeout(p.life, timeout)
 	defer cancel()
 	type answer struct {
-		client *hubconn.Client
+		client *conn.Client
 		ws     *websocket.Conn
 	}
 	answers := make(chan answer, len(addresses))
 	for _, address := range addresses {
 		go func() {
-			client, err := hubconn.Dial(key, "https://"+address, p.node.Key)
+			client, err := conn.Dial(key, "https://"+address, p.node.Key)
 			if err != nil {
 				answers <- answer{}
 				return
 			}
 			ws, err := client.WebSocket(ctx)
 			if err != nil {
-				client.HTTP().CloseIdleConnections()
+				client.CloseIdle()
 				answers <- answer{}
 				return
 			}
@@ -356,19 +356,19 @@ func (l *Link) reachDirectly(p *peer, key *trust.Key, timeout time.Duration) (*s
 	return nil, errAway
 }
 
-func (l *Link) greet(p *peer, client *hubconn.Client, tunnel bool) (*session, error) {
+func (l *Link) greet(p *peer, client *conn.Client, tunnel bool) (*session, error) {
 	ctx, cancel := context.WithTimeout(p.life, pingTimeout)
 	defer cancel()
 	ws, err := client.WebSocket(ctx)
 	if err != nil {
-		client.HTTP().CloseIdleConnections()
+		client.CloseIdle()
 		return nil, err
 	}
 	return l.meet(p, client, ws, tunnel)
 }
 
 // meet reads what the node has before others use the connection.
-func (l *Link) meet(p *peer, client *hubconn.Client, ws *websocket.Conn, tunnel bool) (*session, error) {
+func (l *Link) meet(p *peer, client *conn.Client, ws *websocket.Conn, tunnel bool) (*session, error) {
 	ctx, cancel := context.WithTimeout(p.life, pingTimeout)
 	defer cancel()
 	s := newSession(client, ws)

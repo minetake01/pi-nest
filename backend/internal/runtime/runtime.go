@@ -17,12 +17,12 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/epoch"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hub"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
@@ -74,7 +74,6 @@ type Runtime struct {
 	logger     func(string)
 	client     *hubclient.Client
 	transport  *transport.Transport
-	conn       *hubconn.Client
 	key        *trust.Key
 	devices    *trust.Store
 	inbox      *trust.Inbox
@@ -143,10 +142,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r.conn, err = hubconn.Dial(r.key, r.config.HubURL, r.devices.Registry().Hub()); err != nil {
+	if r.client, err = hubclient.Dial(r.key, r.config.HubURL, r.devices.Registry().Hub()); err != nil {
 		return err
 	}
-	r.client = hubclient.NewClient(r.config.HubURL, r.conn.HTTP())
 
 	r.snapshots, err = snapshot.Open(filepath.Join(r.config.StateDir, "snapshots"))
 	if err != nil {
@@ -222,7 +220,7 @@ func (r *Runtime) meetHub(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	err := r.syncDevices(ctx)
-	var refused *hubconn.Error
+	var refused *conn.Error
 	if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
 		return errRevoked
 	}

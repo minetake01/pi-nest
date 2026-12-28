@@ -200,21 +200,21 @@ func (k *Key) ServerTLS() (*tls.Config, error) {
 	}, nil
 }
 
-// ErrOtherHub means that whoever answered is not the Hub this device knows.
-var ErrOtherHub = errors.New("接続先は、この機器が登録されている Hub ではありません")
+// ErrOtherPeer means that whoever answered is not the device that was called.
+var ErrOtherPeer = errors.New("接続先が、登録されている機器と違います")
 
-// ClientTLS accepts only the given Hub.
-func (k *Key) ClientTLS(hub string) (*tls.Config, error) {
+// ClientTLS accepts only the device with the given key.
+func (k *Key) ClientTLS(peer string) (*tls.Config, error) {
 	return k.clientTLS(func(key string) error {
-		if key != hub {
-			return ErrOtherHub
+		if key != peer {
+			return ErrOtherPeer
 		}
 		return nil
 	})
 }
 
-// ProbeTLS accepts any Hub and tells its key, which nothing vouches for yet.
-func (k *Key) ProbeTLS(seen func(hub string)) (*tls.Config, error) {
+// ProbeTLS accepts any device and tells its key, which nothing vouches for yet.
+func (k *Key) ProbeTLS(seen func(peer string)) (*tls.Config, error) {
 	return k.clientTLS(func(key string) error { seen(key); return nil })
 }
 
@@ -225,12 +225,12 @@ func (k *Key) clientTLS(check func(string) error) (*tls.Config, error) {
 	}
 	return &tls.Config{
 		Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13,
-		// No authority vouches for a Hub; its key is compared instead.
+		// No authority vouches for a device; its key is compared instead.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			key, ok := PeerKey(&state)
 			if !ok {
-				return ErrOtherHub
+				return ErrOtherPeer
 			}
 			return check(key)
 		},

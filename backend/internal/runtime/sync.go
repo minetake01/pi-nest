@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 )
@@ -155,8 +156,9 @@ func (r *Runtime) deliverOne(ctx context.Context, parcel hubdb.Parcel) bool {
 		defer r.exchanging.Unlock()
 	}
 	err := r.send(ctx, parcel)
-	var failure *hubclient.APIError
-	if ctx.Err() != nil || (errors.As(err, &failure) && (failure.Retryable || failure.Status == 401)) {
+	var away *conn.Unreachable
+	var refused *conn.Error
+	if ctx.Err() != nil || errors.As(err, &away) || (errors.As(err, &refused) && (refused.Temporary() || refused.Status == http.StatusUnauthorized)) {
 		return false
 	}
 	if err != nil {
@@ -350,8 +352,8 @@ func (r *Runtime) ensureRecorded(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, hubTransfer)
 	defer cancel()
 	session, err := r.client.Session(ctx, id)
-	var failure *hubclient.APIError
-	if errors.As(err, &failure) && failure.Code == "session_not_found" {
+	var refused *conn.Error
+	if errors.As(err, &refused) && refused.Code == "session_not_found" {
 		stored, err := r.sessions.Load(id)
 		if err != nil {
 			return err
@@ -391,11 +393,11 @@ func (r *Runtime) HarnessTool(ctx context.Context, name string, args map[string]
 		query, cancel := context.WithTimeout(ctx, 3*hubQuery)
 		result, err := r.client.HarnessTool(query, name, args, projectID)
 		cancel()
-		var failure *hubclient.APIError
-		if !errors.As(err, &failure) || failure.Status != 0 || ctx.Err() != nil {
+		var unreachable *conn.Unreachable
+		if !errors.As(err, &unreachable) || ctx.Err() != nil {
 			return result, err
 		}
-		away = err
+		away = fmt.Errorf("%w: %w", away, err)
 	}
 	if strings.HasPrefix(name, "memory_") {
 		return nil, fmt.Errorf("memory is kept by the Hub, and %w. Go on without it", away)

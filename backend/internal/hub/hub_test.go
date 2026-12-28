@@ -19,7 +19,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
+	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
@@ -109,13 +109,13 @@ func start(t *testing.T, own *OwnNode) *testHub {
 	return &testHub{T: t, hub: hub, url: server.URL, holder: keys[holder].ID(), keys: keys, registry: registry}
 }
 
-func (h *testHub) client(name string) *hubconn.Client {
+func (h *testHub) client(name string) *hubclient.Client {
 	h.Helper()
-	client, err := hubconn.Dial(h.keys[name], h.url, h.holder)
+	client, err := hubclient.Dial(h.keys[name], h.url, h.holder)
 	if err != nil {
 		h.Fatal(err)
 	}
-	h.Cleanup(client.HTTP().CloseIdleConnections)
+	h.Cleanup(client.CloseIdle)
 	return client
 }
 
@@ -125,7 +125,13 @@ func (h *testHub) request(name, method, path string, body []byte) (int, string) 
 	if err != nil {
 		h.Fatal(err)
 	}
-	response, err := h.client(name).HTTP().Do(request)
+	config, err := h.keys[name].ClientTLS(h.holder)
+	if err != nil {
+		h.Fatal(err)
+	}
+	plain := &http.Client{Transport: &http.Transport{TLSClientConfig: config}}
+	defer plain.CloseIdleConnections()
+	response, err := plain.Do(request)
 	if err != nil {
 		h.Fatal(err)
 	}

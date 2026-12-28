@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/hubconn"
+	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -232,7 +232,7 @@ func (l *Link) ownKey() *trust.Key {
 // a new Hub, "join" for one that does not know this GUI. While the known Hub is
 // away it also succeeds if there may be nodes, and connects when that is back.
 func (l *Link) connect(ctx context.Context, address string, withNode bool) (any, error) {
-	address, err := hubconn.NormalizeURL(address)
+	address, err := hubclient.NormalizeURL(address)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +268,7 @@ func (l *Link) connect(ctx context.Context, address string, withNode bool) (any,
 	if err != nil {
 		return nil, err
 	}
-	_, status, err := hubconn.Probe(ctx, key, address)
+	_, status, err := hubclient.Probe(ctx, key, address)
 	if err != nil {
 		return nil, explain(err)
 	}
@@ -291,8 +291,8 @@ func explain(err error) error {
 
 // enroll runs one way of becoming registered. The new key replaces the old one
 // only when it worked, so a failed attempt leaves the present registration.
-func (l *Link) enroll(ctx context.Context, address string, way func(*hubconn.Client, hubconn.Status, *trust.Key) (*trust.Registry, error)) error {
-	address, err := hubconn.NormalizeURL(address)
+func (l *Link) enroll(ctx context.Context, address string, way func(*hubclient.Client, hubclient.Status, *trust.Key) (*trust.Registry, error)) error {
+	address, err := hubclient.NormalizeURL(address)
 	if err != nil {
 		return err
 	}
@@ -300,11 +300,11 @@ func (l *Link) enroll(ctx context.Context, address string, way func(*hubconn.Cli
 	if err != nil {
 		return err
 	}
-	client, status, err := hubconn.Probe(ctx, key, address)
+	client, status, err := hubclient.Probe(ctx, key, address)
 	if err != nil {
 		return explain(err)
 	}
-	defer client.HTTP().CloseIdleConnections()
+	defer client.CloseIdle()
 	registry, err := way(client, status, key)
 	if err != nil {
 		return err
@@ -338,16 +338,16 @@ func (l *Link) enroll(ctx context.Context, address string, way func(*hubconn.Cli
 
 func (l *Link) setUp(ctx context.Context, address, code string) (any, error) {
 	var codes []string
-	err := l.enroll(ctx, address, func(client *hubconn.Client, _ hubconn.Status, key *trust.Key) (registry *trust.Registry, err error) {
-		codes, registry, err = hubconn.SetUp(ctx, client, key, l.Name, code)
+	err := l.enroll(ctx, address, func(client *hubclient.Client, _ hubclient.Status, key *trust.Key) (registry *trust.Registry, err error) {
+		codes, registry, err = hubclient.SetUp(ctx, client, key, l.Name, code)
 		return registry, err
 	})
 	return map[string]any{"codes": codes}, err
 }
 
 func (l *Link) recover(ctx context.Context, address, code string) (any, error) {
-	return nil, l.enroll(ctx, address, func(client *hubconn.Client, status hubconn.Status, key *trust.Key) (*trust.Registry, error) {
-		return hubconn.Recover(ctx, client, status, key, l.Name, code)
+	return nil, l.enroll(ctx, address, func(client *hubclient.Client, status hubclient.Status, key *trust.Key) (*trust.Registry, error) {
+		return hubclient.Recover(ctx, client, status, key, l.Name, code)
 	})
 }
 
@@ -360,9 +360,9 @@ func (l *Link) pair(ctx context.Context, address string) (any, error) {
 	}
 	l.pairing = cancel
 	l.mu.Unlock()
-	err := l.enroll(ctx, address, func(client *hubconn.Client, _ hubconn.Status, key *trust.Key) (*trust.Registry, error) {
+	err := l.enroll(ctx, address, func(client *hubclient.Client, _ hubclient.Status, key *trust.Key) (*trust.Registry, error) {
 		device := trust.Device{Key: key.ID(), Role: trust.RoleGUI, Name: l.Name}
-		return hubconn.Pair(ctx, client, device, func(number string) { l.emit("pairing-number", number) })
+		return hubclient.Pair(ctx, client, device, func(number string) { l.emit("pairing-number", number) })
 	})
 	if errors.Is(err, context.Canceled) {
 		err = errors.New("登録を取りやめました")

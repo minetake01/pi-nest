@@ -129,7 +129,7 @@ func (r *Runtime) openTunnel(raw json.RawMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), tunnelTimeout)
 	defer cancel()
-	conn, err := r.conn.Attach(ctx, body.ID)
+	conn, err := r.client.Attach(ctx, body.ID)
 	if err != nil {
 		r.logger(fmt.Sprintf("[node] tunnel: %v", err))
 		return
