@@ -40,24 +40,18 @@ type Transcriber interface {
 	Transcribe(ctx context.Context, request TranscriptionRequest) (string, error)
 }
 
-// Transcriber returns the client of a provider that turns speech into text.
-func (f *Factory) Transcriber(ctx context.Context, reference Reference) (Transcriber, error) {
-	if reference.Backend == BackendDirect {
-		switch reference.Provider {
-		case ProviderGoogle, ProviderOpenAI, ProviderOpenAICompatible:
-			client, err := f.Client(ctx, reference)
-			if err != nil {
-				return nil, err
-			}
-			return client.(Transcriber), nil
-		}
+// Transcriber returns the client of a provider that turns speech into text, and
+// how that provider does it.
+func (f *Factory) Transcriber(ctx context.Context, reference Reference) (Transcriber, Transcription, error) {
+	provider, ok := reference.provider()
+	if !ok || provider.Transcription == nil {
+		return nil, Transcription{}, fmt.Errorf("model %s cannot transcribe speech", reference)
 	}
-	return nil, fmt.Errorf("model %s cannot transcribe speech", reference)
-}
-
-// EditsBySpeech says whether spoken instructions can change a text.
-func EditsBySpeech(reference Reference) bool {
-	return reference.Backend == BackendDirect && reference.Provider == ProviderGoogle
+	client, err := f.Client(ctx, reference)
+	if err != nil {
+		return nil, Transcription{}, err
+	}
+	return client.(Transcriber), *provider.Transcription, nil
 }
 
 const (

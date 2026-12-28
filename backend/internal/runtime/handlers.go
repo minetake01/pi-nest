@@ -102,11 +102,11 @@ func (r *Runtime) handleSetDefaults(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if params.ThinkingLevel != nil && !validThinkingLevel(*params.ThinkingLevel) {
+	if params.ThinkingLevel != nil && !model.IsThinkingLevel(*params.ThinkingLevel) {
 		return nil, fmt.Errorf("unsupported thinking level %q", *params.ThinkingLevel)
 	}
 	if err := r.changeNodeSettings(func(settings *nodeSettings) {
-		settings.DefaultModel = reference.ProtocolString()
+		settings.DefaultModel = reference.String()
 		if params.ThinkingLevel != nil {
 			settings.ThinkingLevel = *params.ThinkingLevel
 		}
@@ -114,7 +114,7 @@ func (r *Runtime) handleSetDefaults(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"provider":       string(reference.Backend) + ":" + reference.Provider,
+		"provider":       reference.Connection(),
 		"model":          reference.Model,
 		"thinking_level": r.nodeConfig().ThinkingLevel,
 	}, nil
@@ -221,7 +221,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	session := agent.NewSession(sessionID, r.config.NodeID, cwd, projectID, reference)
 	session.ThinkingLevel = nodeCfg.ThinkingLevel
 	if params.ThinkingLevel != "" {
-		if !validThinkingLevel(params.ThinkingLevel) {
+		if !model.IsThinkingLevel(params.ThinkingLevel) {
 			return nil, fmt.Errorf("unsupported thinking level %q", params.ThinkingLevel)
 		}
 		session.ThinkingLevel = params.ThinkingLevel
@@ -422,7 +422,7 @@ func (r *Runtime) handleSessionSetConfig(raw json.RawMessage) (any, error) {
 		}
 		live.session.Model = reference
 	case "thought_level":
-		if !validThinkingLevel(params.Value) {
+		if !model.IsThinkingLevel(params.Value) {
 			return nil, fmt.Errorf("unsupported thinking level %q", params.Value)
 		}
 		live.session.ThinkingLevel = params.Value

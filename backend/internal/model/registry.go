@@ -54,7 +54,7 @@ func (r *Registry) Resolve(ref Reference) (Model, error) {
 	if r.catalog == nil {
 		return Model{}, fmt.Errorf("model %s is not manually configured and no models.dev catalog is loaded", key)
 	}
-	providerID, ok := CatalogProviderID(ref.Provider)
+	providerID, ok := ref.catalogID()
 	if !ok {
 		return Model{}, fmt.Errorf("provider %q has no models.dev mapping; add a manual model for %s", ref.Provider, key)
 	}
@@ -63,16 +63,6 @@ func (r *Registry) Resolve(ref Reference) (Model, error) {
 		return Model{}, fmt.Errorf("model %s is absent from models.dev; add a manual model", key)
 	}
 	return Model{Reference: ref, Info: info}, nil
-}
-
-func (r *Registry) ManualModels() []Model {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	result := make([]Model, 0, len(r.manual))
-	for _, model := range r.manual {
-		result = append(result, model)
-	}
-	return result
 }
 
 // ModelsFor lists the catalog entries for a models.dev provider id.

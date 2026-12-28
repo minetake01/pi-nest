@@ -81,8 +81,8 @@ func (r *Runtime) transcriber(ctx context.Context, value string) (client model.T
 	if err != nil {
 		return nil, "", false, err
 	}
-	client, err = r.models.Transcriber(ctx, reference)
-	return client, reference.Model, model.EditsBySpeech(reference), err
+	client, how, err := r.models.Transcriber(ctx, reference)
+	return client, reference.Model, how.Smart, err
 }
 
 // handleVoice runs what a person asks about speech. It reports false for an
@@ -134,10 +134,10 @@ func (r *Runtime) handleVoice(ctx context.Context, method string, raw json.RawMe
 	return nil, false, nil
 }
 
-// transcriptionModels are the ones known to do it; another can be entered.
-var transcriptionModels = map[string]modelhost.Entry{
-	"direct:" + model.ProviderGoogle: {ID: "gemini-transcribe-1", Name: "Gemini Transcribe 1"},
-	"direct:" + model.ProviderOpenAI: {ID: "gpt-transcribe", Name: "GPT-Transcribe"},
+// voiceConnection says also whether its models know the Smart mode.
+type voiceConnection struct {
+	modelhost.Connection
+	Smart bool `json:"smart"`
 }
 
 func (r *Runtime) voiceView() map[string]any {
@@ -148,11 +148,14 @@ func (r *Runtime) voiceView() map[string]any {
 			models = append(models, modelhost.Entry{Provider: localVoice, ID: item.ID, Name: item.Name, ThinkingLevels: []string{}})
 		}
 	}
-	connections := r.models.TranscriptionConnections()
-	for _, connection := range connections {
-		if entry, ok := transcriptionModels[connection.ID]; ok {
-			entry.Provider, entry.ThinkingLevels = connection.ID, []string{}
-			models = append(models, entry)
+	connections := []voiceConnection{}
+	for _, connection := range r.models.TranscriptionConnections() {
+		_, id, _ := strings.Cut(connection.ID, ":")
+		provider, _ := model.FindProvider(id)
+		how := *provider.Transcription
+		connections = append(connections, voiceConnection{connection, how.Smart})
+		if how.Model != "" {
+			models = append(models, modelhost.Entry{Provider: connection.ID, ID: how.Model, Name: how.Name, ThinkingLevels: []string{}})
 		}
 	}
 	return map[string]any{"settings": r.voiceConfig(), "models": models, "connections": connections, "local": status}

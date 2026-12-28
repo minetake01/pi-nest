@@ -51,22 +51,12 @@ func anthropicThinkingOf(model string) anthropicThinking {
 	return thinkingAlways
 }
 
-// CanStopThinking reports whether the level "off" is more than the least
-// thinking the model does.
-func CanStopThinking(reference Reference) bool {
-	if reference.Backend != BackendDirect ||
-		reference.Provider != ProviderAnthropic && reference.Provider != ProviderAnthropicCompatible {
-		return true
-	}
-	return anthropicThinkingOf(reference.Model) != thinkingAlways
-}
-
 func applyAnthropicThinking(params *anthropic.MessageNewParams, request Request) {
 	if request.ThinkingLevel == "" {
 		return
 	}
 	mode := anthropicThinkingOf(request.Model.Model)
-	off := request.ThinkingLevel == "off"
+	off := request.ThinkingLevel == ThinkingOff
 	switch {
 	case mode == thinkingBudget:
 		if !off {
@@ -109,7 +99,7 @@ func applyAnthropicBudget(params *anthropic.MessageNewParams, request Request) {
 
 func anthropicEffort(level string) anthropic.OutputConfigEffort {
 	switch level {
-	case "off", "minimal":
+	case ThinkingOff, "minimal":
 		return anthropic.OutputConfigEffortLow
 	default:
 		return anthropic.OutputConfigEffort(level)

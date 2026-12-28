@@ -172,7 +172,7 @@ func openAIParams(request Request, reasoningReplay bool) (openai.ChatCompletionN
 	}
 	if request.ThinkingLevel != "" {
 		effort := request.ThinkingLevel
-		if effort == "off" {
+		if effort == ThinkingOff {
 			effort = "none"
 		}
 		params.ReasoningEffort = shared.ReasoningEffort(effort)

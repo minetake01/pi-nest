@@ -123,9 +123,7 @@ func (a *Agent) request(session *Session) (model.Request, *model.Capabilities, e
 	if !limits.Tools {
 		request.Tools = nil
 	}
-	if !limits.Thinking {
-		request.ThinkingLevel = ""
-	}
+	request.ThinkingLevel = limits.FitThinking(session.Model, request.ThinkingLevel)
 	if !limits.Images {
 		request.Messages = withoutImages(request.Messages)
 	}

@@ -66,6 +66,9 @@ func TestOnlyAModelThatAlwaysThinksDoesNotOfferOff(t *testing.T) {
 		{BackendDirect, ProviderAnthropicCompatible, "claude-fable-5-2"}: false,
 		{BackendDirect, ProviderAnthropic, "claude-haiku-5-5"}:           true,
 		{BackendDirect, ProviderOpenCodeGo, "claude-opus-5-6"}:           true,
+		{BackendDirect, ProviderGoogle, "gemini-3.8-flash"}:              false,
+		{BackendDirect, ProviderGoogle, "gemini-2.5-pro"}:                false,
+		{BackendDirect, ProviderGoogle, "gemini-2.5-flash-lite"}:         true,
 	} {
 		if got := CanStopThinking(reference); got != want {
 			t.Errorf("%s = %v", reference, got)

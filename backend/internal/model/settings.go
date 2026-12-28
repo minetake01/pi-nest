@@ -19,7 +19,7 @@ type ProviderCredential struct {
 // Configured reports whether the node can call the provider with this
 // credential. A custom endpoint needs its address and may run without a key.
 func (c ProviderCredential) Configured(provider string) bool {
-	if CustomEndpoint(provider) {
+	if known, ok := FindProvider(provider); ok && known.Custom() {
 		return c.BaseURL != ""
 	}
 	return c.APIKey != ""

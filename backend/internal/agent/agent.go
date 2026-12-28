@@ -149,7 +149,7 @@ func (a *Agent) RunTurn(ctx context.Context, session *Session, input model.Messa
 		return "", fmt.Errorf("turn input must be a user message, got %q", input.Role)
 	}
 	if limits := a.limits(session); limits != nil && !limits.Images && slices.ContainsFunc(input.Content, func(part model.Content) bool { return part.Type == model.ContentImage }) {
-		return "", fmt.Errorf("model %s cannot see images", session.Model.ProtocolString())
+		return "", fmt.Errorf("model %s cannot see images", session.Model.String())
 	}
 	return a.turn(ctx, session, &input)
 }

@@ -11,30 +11,30 @@ import (
 )
 
 func TestParseReference(t *testing.T) {
-	ref, err := ParseReference("direct:openai:gpt-4o")
+	ref, err := ParseReference("direct:openai/gpt-4o")
 	if err != nil {
 		t.Fatalf("ParseReference: %v", err)
 	}
 	if ref.Backend != BackendDirect || ref.Provider != ProviderOpenAI || ref.Model != "gpt-4o" {
 		t.Fatalf("reference = %+v", ref)
 	}
-	if ref.String() != "direct:openai:gpt-4o" {
+	if ref.String() != "direct:openai/gpt-4o" {
 		t.Fatalf("String = %q", ref.String())
 	}
 }
 
 func TestParseReferenceKeepsColonsInModelID(t *testing.T) {
-	ref, err := ParseReference("sidecar:codex:gpt-5:thinking")
+	ref, err := ParseReference("sidecar:codex/vendor/gpt-5:thinking")
 	if err != nil {
 		t.Fatalf("ParseReference: %v", err)
 	}
-	if ref.Model != "gpt-5:thinking" {
+	if ref.Model != "vendor/gpt-5:thinking" {
 		t.Fatalf("Model = %q", ref.Model)
 	}
 }
 
 func TestParseReferenceRejectsInvalidValues(t *testing.T) {
-	for _, value := range []string{"", "openai:gpt-4o", "other:openai:gpt-4o", "direct::gpt-4o", "direct:openai:"} {
+	for _, value := range []string{"", "openai/gpt-4o", "direct:openai:gpt-4o", "other:openai/gpt-4o", "direct:/gpt-4o", "direct:openai/"} {
 		if _, err := ParseReference(value); err == nil {
 			t.Fatalf("ParseReference(%q) succeeded", value)
 		}

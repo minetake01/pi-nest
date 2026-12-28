@@ -49,15 +49,8 @@ func LoadCatalogWithCache(ctx context.Context, cachePath, url string, client *ht
 }
 
 func saveCatalog(path string, catalog *Catalog) error {
-	// The catalog is a map of raw provider data; fetch/parse already proved it
-	// valid. Keep the exact models.dev shape in a small, stable cache envelope.
-	// Re-marshaling the typed subset would drop fields the next parse ignores
-	// but that future versions may need, so write the provider map directly.
-	providers := make(map[string]any, len(catalog.providers))
-	for providerID, provider := range catalog.providers {
-		providers[providerID] = provider
-	}
-	data, err := json.Marshal(providers)
+	// Only what PiNest reads of it, in the shape of models.dev.
+	data, err := json.Marshal(catalog.providers)
 	if err != nil {
 		return fmt.Errorf("encode models.dev cache: %w", err)
 	}

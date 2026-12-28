@@ -449,7 +449,7 @@ func (r *Runtime) judge() approval.Judge {
 	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
 		answer, err := r.models.Choose(ctx, reference, question)
 		if err != nil {
-			r.logger(fmt.Sprintf("[approval] %s: %v", reference.ProtocolString(), err))
+			r.logger(fmt.Sprintf("[approval] %s: %v", reference.String(), err))
 		}
 		return answer, err
 	}}
@@ -555,21 +555,12 @@ func findAgentFiles(cwd string) []string {
 	return found
 }
 
-func validThinkingLevel(value string) bool {
-	switch value {
-	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
-		return true
-	default:
-		return false
-	}
-}
-
 func (r *Runtime) nodeModels() map[string]any {
 	nodeCfg := r.nodeConfig()
 	defaults := map[string]any{"provider": nil, "model": nil, "thinking_level": nodeCfg.ThinkingLevel}
 	if nodeCfg.DefaultModel != "" {
 		if reference, err := model.ParseReference(nodeCfg.DefaultModel); err == nil {
-			defaults["provider"] = string(reference.Backend) + ":" + reference.Provider
+			defaults["provider"] = reference.Connection()
 			defaults["model"] = reference.Model
 		}
 	}
@@ -595,7 +586,7 @@ func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
 		thinking = r.nodeConfig().ThinkingLevel
 	}
 	return []map[string]any{
-		{"id": "model", "category": "model", "name": "Model", "current_value": session.Model.ProtocolString(), "options": modelOptions},
+		{"id": "model", "category": "model", "name": "Model", "current_value": session.Model.String(), "options": modelOptions},
 		{"id": "thought_level", "category": "thought_level", "name": "Thinking", "current_value": thinking, "options": thinkingOptions},
 	}
 }

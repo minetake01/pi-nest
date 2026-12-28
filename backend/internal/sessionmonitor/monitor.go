@@ -198,7 +198,7 @@ func (m *Monitor) run(t *turn, phase Phase) {
 	if !m.options.Deliver(Delivery{
 		Phase:      phase,
 		ModelType:  m.options.Config.Type,
-		Model:      m.options.Config.Model.ProtocolString(),
+		Model:      m.options.Config.Model.String(),
 		Content:    plan.Content,
 		UnitIDs:    plan.Sources,
 		DurationMS: time.Since(started).Milliseconds(),

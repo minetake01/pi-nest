@@ -22,6 +22,8 @@ type Capabilities struct {
 	// back. nil means it does, for the model that made it. The catalog says
 	// nothing about it; a model defined by hand can refuse it.
 	ReasoningReplay *bool `json:"reasoning_replay,omitempty"`
+	// ThinkingLevels are those the catalog names; empty when it names none.
+	ThinkingLevels []string `json:"-"`
 }
 
 type ModelInfo struct {
@@ -54,8 +56,10 @@ type catalogModel struct {
 	Description string `json:"description"`
 	Attachment  bool   `json:"attachment"`
 	Reasoning   bool   `json:"reasoning"`
-	ToolCall    bool   `json:"tool_call"`
-	Modalities  struct {
+	// ReasoningOptions say how the model can be told to think.
+	ReasoningOptions []reasoningOption `json:"reasoning_options,omitempty"`
+	ToolCall         bool              `json:"tool_call"`
+	Modalities       struct {
 		Input  []string `json:"input"`
 		Output []string `json:"output"`
 	} `json:"modalities"`
@@ -144,15 +148,6 @@ func (c *Catalog) Models(providerID string) []ModelInfo {
 	return result
 }
 
-func (c *Catalog) ProviderIDs() []string {
-	result := make([]string, 0, len(c.providers))
-	for providerID := range c.providers {
-		result = append(result, providerID)
-	}
-	slices.Sort(result)
-	return result
-}
-
 func modelInfo(model catalogModel) ModelInfo {
 	name := model.Name
 	if name == "" {
@@ -169,6 +164,7 @@ func modelInfo(model catalogModel) ModelInfo {
 			Thinking:        model.Reasoning,
 			ContextWindow:   model.Limit.Context,
 			MaxOutputTokens: model.Limit.Output,
+			ThinkingLevels:  thinkingLevels(model.ReasoningOptions),
 		},
 	}
 }

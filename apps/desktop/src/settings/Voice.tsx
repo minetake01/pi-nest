@@ -6,7 +6,9 @@ import ModelSelect from "../ModelSelect";
 type Term = { text: string; reading?: string };
 type VoiceSettings = { model: string; language: string; smart: boolean; terms: Term[] };
 type LocalModel = { id: string; name: string; size: number; installed: boolean };
-type VoiceView = ModelList & {
+type VoiceView = Omit<ModelList, "connections"> & {
+  /** Smart says that the models of the connection can tidy up what was said. */
+  connections: { id: string; name: string; smart: boolean }[];
   settings: VoiceSettings;
   local: {
     supported: boolean;
@@ -92,7 +94,7 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
   });
 
   const local = () => view()!.local;
-  const smartModel = () => draft()!.model.startsWith("direct:google/");
+  const smartModel = () => view()!.connections.some((connection) => connection.smart && draft()!.model.startsWith(`${connection.id}/`));
   const progress = () => {
     const job = local().job!;
     return job.total > 0 ? `${size(job.done)} / ${size(job.total)}` : "準備しています";

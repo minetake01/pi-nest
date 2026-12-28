@@ -54,7 +54,7 @@ func (r *Registry) Price(ref Reference) *Price {
 	if ref.Backend != BackendDirect || r.catalog == nil {
 		return nil
 	}
-	providerID, ok := CatalogProviderID(ref.Provider)
+	providerID, ok := ref.catalogID()
 	if !ok {
 		return nil
 	}

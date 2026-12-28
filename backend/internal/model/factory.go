@@ -90,12 +90,12 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 		return client, nil
 	}
 
-	credential, err := connection(settings, reference.Provider)
+	provider, credential, err := connection(settings, reference.Provider)
 	if err != nil {
 		return nil, err
 	}
-	switch reference.Provider {
-	case ProviderAnthropic, ProviderAnthropicCompatible:
+	switch provider.wire {
+	case wireAnthropic:
 		client, err := NewAnthropic(AnthropicConfig{
 			BaseURL:    credential.BaseURL,
 			APIKey:     credential.APIKey,
@@ -106,7 +106,7 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 			return nil, err
 		}
 		return client, nil
-	case ProviderGoogle:
+	case wireGoogle:
 		client, err := NewGoogle(ctx, GoogleConfig{
 			APIKey:     credential.APIKey,
 			BaseURL:    credential.BaseURL,
@@ -117,17 +117,14 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 		}
 		return client, nil
 	default:
-		config := OpenAICompatibleConfig{
+		client, err := NewOpenAICompatible(OpenAICompatibleConfig{
 			BaseURL:         credential.BaseURL,
 			APIKey:          credential.APIKey,
 			HTTPClient:      f.client,
 			Headers:         credential.Headers,
+			SessionHeader:   provider.sessionHeader,
 			ReasoningReplay: f.replaysReasoning(settings, reference),
-		}
-		if reference.Provider == ProviderOpenCodeGo {
-			config.SessionHeader = "x-opencode-session"
-		}
-		client, err := NewOpenAICompatible(config)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -149,46 +146,33 @@ func (f *Factory) replaysReasoning(settings *Settings, reference Reference) *boo
 	return nil
 }
 
-var fixedBaseURLs = map[string]string{
-	ProviderOpenAI:     "https://api.openai.com/v1",
-	ProviderAnthropic:  "https://api.anthropic.com",
-	ProviderGoogle:     "https://generativelanguage.googleapis.com/",
-	ProviderOpenRouter: "https://openrouter.ai/api/v1",
-	ProviderOpenCodeGo: "https://opencode.ai/inference/go/openai/v1",
-	ProviderFireworks:  "https://api.fireworks.ai/inference/v1",
-}
-
 // connection returns what it takes to call a direct provider, with the base URL
 // always filled in.
-func connection(settings *Settings, provider string) (ProviderCredential, error) {
+func connection(settings *Settings, id string) (Provider, ProviderCredential, error) {
+	provider, ok := FindProvider(id)
+	if !ok {
+		return provider, ProviderCredential{}, fmt.Errorf("provider %q is not a direct model provider", id)
+	}
 	credential := ProviderCredential{}
 	if settings != nil {
-		credential = settings.Providers[provider]
+		credential = settings.Providers[id]
 	}
-	if CustomEndpoint(provider) {
+	if provider.Custom() {
 		if credential.BaseURL == "" {
-			return ProviderCredential{}, fmt.Errorf("provider %q needs a base URL", provider)
+			return provider, ProviderCredential{}, fmt.Errorf("provider %q needs a base URL", id)
 		}
-		return credential, nil
-	}
-	baseURL, ok := fixedBaseURLs[provider]
-	if !ok {
-		return ProviderCredential{}, fmt.Errorf("provider %q is not a direct model provider", provider)
+		return provider, credential, nil
 	}
 	if credential.BaseURL != "" || len(credential.Headers) > 0 {
 		// The key may belong to that other address, so it is not sent to the
 		// provider's own one.
-		return ProviderCredential{}, fmt.Errorf("provider %q takes only an API key; save the key again, or use a compatible provider for another endpoint", provider)
+		return provider, ProviderCredential{}, fmt.Errorf("provider %q takes only an API key; save the key again, or use a compatible provider for another endpoint", id)
 	}
 	if strings.TrimSpace(credential.APIKey) == "" {
-		return ProviderCredential{}, fmt.Errorf("provider %q has no API key", provider)
+		return provider, ProviderCredential{}, fmt.Errorf("provider %q has no API key", id)
 	}
-	credential.BaseURL = baseURL
-	if provider == ProviderOpenCodeGo {
-		// OpenCode Go asks clients not to call under an SDK's name.
-		credential.Headers = map[string]string{"User-Agent": "pi-nest"}
-	}
-	return credential, nil
+	credential.BaseURL, credential.Headers = provider.BaseURL, provider.headers
+	return provider, credential, nil
 }
 
 func firstHTTPClient(values ...*http.Client) *http.Client {

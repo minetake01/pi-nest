@@ -103,7 +103,7 @@ func (r *Runtime) settingsView() map[string]any {
 	view := r.models.View()
 	judge := ""
 	if reference := r.models.Settings().JudgeModel; reference != nil {
-		judge = reference.ProtocolString()
+		judge = reference.String()
 	}
 	return map[string]any{
 		"approval_mode":   r.approvalMode(),

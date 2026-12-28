@@ -116,15 +116,12 @@ func googleParams(request Request) ([]*genai.Content, *genai.GenerateContentConf
 		value := float32(*request.Temperature)
 		config.Temperature = &value
 	}
-	if request.ThinkingLevel != "" && request.ThinkingLevel != "off" {
-		level, ok := googleThinkingLevel(request.ThinkingLevel)
-		if !ok {
-			return nil, nil, fmt.Errorf("unsupported Google thinking level %q", request.ThinkingLevel)
+	if request.ThinkingLevel != "" {
+		thinking, err := googleThinking(request.Model.Model, request.ThinkingLevel)
+		if err != nil {
+			return nil, nil, err
 		}
-		config.ThinkingConfig = &genai.ThinkingConfig{
-			IncludeThoughts: true,
-			ThinkingLevel:   level,
-		}
+		config.ThinkingConfig = thinking
 	}
 	return contents, config, nil
 }
@@ -231,20 +228,59 @@ func googleContent(message Message) (*genai.Content, error) {
 	return &genai.Content{Role: role, Parts: parts}, nil
 }
 
-func googleThinkingLevel(level string) (genai.ThinkingLevel, bool) {
+type googleBudget int
+
+const (
+	// googleNoBudget models take a level and cannot be told not to think.
+	googleNoBudget googleBudget = iota
+	// googleBudgetOnly models take a number of tokens, which cannot be zero.
+	googleBudgetOnly
+	// googleBudgetOrNone models can also be told not to think.
+	googleBudgetOrNone
+)
+
+// googleBudgetOf goes by the name: only the finished 2.5 generation counts
+// tokens instead of taking a level.
+func googleBudgetOf(model string) googleBudget {
+	switch {
+	case strings.Contains(model, "gemini-2.5-flash"):
+		return googleBudgetOrNone
+	case strings.Contains(model, "gemini-2.5"):
+		return googleBudgetOnly
+	}
+	return googleNoBudget
+}
+
+func googleThinking(model, level string) (*genai.ThinkingConfig, error) {
+	if !IsThinkingLevel(level) {
+		return nil, fmt.Errorf("unsupported Google thinking level %q", level)
+	}
+	budget := googleBudgetOf(model)
+	if budget == googleNoBudget {
+		return &genai.ThinkingConfig{IncludeThoughts: level != ThinkingOff, ThinkingLevel: googleThinkingLevel(level)}, nil
+	}
+	// The Flash models take no more than 24576.
+	tokens := map[string]int32{ThinkingOff: 0, "minimal": 512, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 20480, "max": 24576}[level]
+	if tokens == 0 && budget == googleBudgetOnly {
+		tokens = 128
+	}
+	return &genai.ThinkingConfig{IncludeThoughts: level != ThinkingOff, ThinkingBudget: &tokens}, nil
+}
+
+// googleThinkingLevel gets what the model is known to take. For one that the
+// catalog lacks, "off" is the least that all of them take.
+func googleThinkingLevel(level string) genai.ThinkingLevel {
 	switch level {
+	case ThinkingOff, "low":
+		return genai.ThinkingLevelLow
 	case "minimal":
-		return genai.ThinkingLevelMinimal, true
-	case "low":
-		return genai.ThinkingLevelLow, true
+		return genai.ThinkingLevelMinimal
 	case "medium":
-		return genai.ThinkingLevelMedium, true
-	case "high", "max":
-		return genai.ThinkingLevelHigh, true
-	case "xhigh":
-		return genai.ThinkingLevelXhigh, true
+		return genai.ThinkingLevelMedium
+	case "high":
+		return genai.ThinkingLevelHigh
 	default:
-		return "", false
+		return genai.ThinkingLevelXhigh
 	}
 }
 

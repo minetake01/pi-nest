@@ -47,17 +47,6 @@ type Host struct {
 	starting sync.Mutex
 }
 
-var providers = []struct{ id, name string }{
-	{model.ProviderOpenAI, "OpenAI"},
-	{model.ProviderAnthropic, "Anthropic"},
-	{model.ProviderGoogle, "Google Gemini"},
-	{model.ProviderOpenRouter, "OpenRouter"},
-	{model.ProviderOpenCodeGo, "OpenCode Go"},
-	{model.ProviderFireworks, "Fireworks"},
-	{model.ProviderOpenAICompatible, "OpenAI-compatible"},
-	{model.ProviderAnthropicCompatible, "Anthropic-compatible"},
-}
-
 // Open loads the settings and starts an installed sidecar. A missing catalog
 // or a sidecar that does not start leaves the other models usable.
 func Open(ctx context.Context, config Config) (*Host, error) {
@@ -203,16 +192,9 @@ type Entry struct {
 }
 
 func entry(reference model.Reference, name string, capabilities model.Capabilities) Entry {
-	levels := []string{"off"}
-	if capabilities.Thinking {
-		levels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-		if !model.CanStopThinking(reference) {
-			levels = levels[1:]
-		}
-	}
 	return Entry{
-		Provider: string(reference.Backend) + ":" + reference.Provider,
-		ID:       reference.Model, Name: name, Images: capabilities.Images, ThinkingLevels: levels,
+		Provider: reference.Connection(), ID: reference.Model, Name: name,
+		Images: capabilities.Images, ThinkingLevels: capabilities.ThinkingLevelsOf(reference),
 	}
 }
 
@@ -230,13 +212,12 @@ func (h *Host) Models() []Entry {
 		manual[reference] = true
 		entries = append(entries, entry(reference, item.Name, item.Capabilities))
 	}
-	for _, provider := range providers {
-		catalogID, ok := model.CatalogProviderID(provider.id)
-		if !ok || !settings.Providers[provider.id].Configured(provider.id) {
+	for _, provider := range model.Providers {
+		if provider.CatalogID == "" || !settings.Providers[provider.ID].Configured(provider.ID) {
 			continue
 		}
-		for _, info := range registry.ModelsFor(catalogID) {
-			reference := model.Reference{Backend: model.BackendDirect, Provider: provider.id, Model: info.ID}
+		for _, info := range registry.ModelsFor(provider.CatalogID) {
+			reference := model.Reference{Backend: model.BackendDirect, Provider: provider.ID, Model: info.ID}
 			if !manual[reference] {
 				entries = append(entries, entry(reference, info.Name, info.Capabilities))
 			}
@@ -290,25 +271,26 @@ func (h *Host) TranscriptionConnections() []Connection {
 	return h.connections(func(value string) (model.Reference, error) {
 		reference, err := model.ParseReference(value)
 		if err == nil {
-			_, err = h.Transcriber(context.Background(), reference)
+			_, _, err = h.Transcriber(context.Background(), reference)
 		}
 		return reference, err
 	})
 }
 
-func (h *Host) Transcriber(ctx context.Context, reference model.Reference) (model.Transcriber, error) {
+func (h *Host) Transcriber(ctx context.Context, reference model.Reference) (model.Transcriber, model.Transcription, error) {
 	return h.factory.Transcriber(ctx, reference)
 }
 
 func (h *Host) connections(usable func(string) (model.Reference, error)) []Connection {
 	connections := []Connection{}
 	add := func(backend model.Backend, provider, name string) {
-		if _, err := usable(model.Reference{Backend: backend, Provider: provider, Model: "any"}.ProtocolString()); err == nil {
-			connections = append(connections, Connection{ID: string(backend) + ":" + provider, Name: name})
+		reference := model.Reference{Backend: backend, Provider: provider, Model: "any"}
+		if _, err := usable(reference.String()); err == nil {
+			connections = append(connections, Connection{ID: reference.Connection(), Name: name})
 		}
 	}
-	for _, provider := range providers {
-		add(model.BackendDirect, provider.id, provider.name)
+	for _, provider := range model.Providers {
+		add(model.BackendDirect, provider.ID, provider.Name)
 	}
 	add(model.BackendSidecar, sidecarProvider(sidecar.Model{}), "CLIProxyAPI")
 	return connections
@@ -364,29 +346,20 @@ type View struct {
 func (h *Host) View() View {
 	settings := h.Settings()
 	view := View{ManualModels: append([]model.ManualModel{}, settings.ManualModels...)}
-	for _, provider := range providers {
-		credential := settings.Providers[provider.id]
+	for _, provider := range model.Providers {
+		credential := settings.Providers[provider.ID]
 		headers := []string{}
 		for name := range credential.Headers {
 			headers = append(headers, name)
 		}
 		sort.Strings(headers)
 		view.Providers = append(view.Providers, ProviderView{
-			ID: provider.id, Name: provider.name, Configured: credential.Configured(provider.id),
-			HasAPIKey: credential.APIKey != "", CustomEndpoint: model.CustomEndpoint(provider.id),
+			ID: provider.ID, Name: provider.Name, Configured: credential.Configured(provider.ID),
+			HasAPIKey: credential.APIKey != "", CustomEndpoint: provider.Custom(),
 			BaseURL: credential.BaseURL, HeaderNames: headers,
 		})
 	}
 	return view
-}
-
-func isProvider(id string) bool {
-	for _, provider := range providers {
-		if provider.id == id {
-			return true
-		}
-	}
-	return false
 }
 
 // Handle runs one management operation a person asked for. It reports false
@@ -431,10 +404,11 @@ func (h *Host) setProvider(raw json.RawMessage) (any, error) {
 	if err := decode(raw, &params); err != nil {
 		return nil, err
 	}
-	if !isProvider(params.Provider) {
+	provider, ok := model.FindProvider(params.Provider)
+	if !ok {
 		return nil, fmt.Errorf("provider %q is not a direct model provider", params.Provider)
 	}
-	custom := model.CustomEndpoint(params.Provider)
+	custom := provider.Custom()
 	baseURL := strings.TrimSpace(params.BaseURL)
 	if !custom && (baseURL != "" || params.Headers != nil) {
 		return nil, fmt.Errorf("provider %q takes only an API key", params.Provider)
@@ -498,7 +472,7 @@ func (h *Host) setManualModel(raw json.RawMessage) (any, error) {
 	}
 	manual.Backend = model.BackendDirect
 	manual.Model = strings.TrimSpace(manual.Model)
-	if !isProvider(manual.Provider) {
+	if _, ok := model.FindProvider(manual.Provider); !ok {
 		return nil, fmt.Errorf("provider %q is not a direct model provider", manual.Provider)
 	}
 	if manual.Model == "" {

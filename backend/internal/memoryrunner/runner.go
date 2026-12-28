@@ -233,7 +233,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		_, err = r.config.DB.SetCursor(ctx, cursorName, last.EventID, expected)
 	}
 	run.FinishedAt = domain.Now()
-	run.Turn = &domain.MemoryRunTurn{Model: reference.ProtocolString(), TotalTokens: used.tokens, Tools: used.tools}
+	run.Turn = &domain.MemoryRunTurn{Model: reference.String(), TotalTokens: used.tokens, Tools: used.tools}
 	run.LeftOut = desk.leftOut
 	if err != nil {
 		run.Status, run.Error = "failed", err.Error()

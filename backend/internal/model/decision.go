@@ -61,70 +61,60 @@ func (f *Factory) DecisionClient(reference Reference) (*DecisionClient, error) {
 			Headers: sidecar.Headers,
 		}, nil
 	}
-	switch reference.Provider {
-	case ProviderOpenAI, ProviderOpenRouter, ProviderOpenCodeGo, ProviderFireworks, ProviderOpenAICompatible:
-		credential, err := connection(settings, reference.Provider)
-		if err != nil {
-			return nil, err
-		}
-		return &DecisionClient{
-			BaseURL:   strings.TrimRight(credential.BaseURL, "/"),
-			APIKey:    credential.APIKey,
-			Model:     reference.Model,
-			HTTP:      f.client,
-			Headers:   credential.Headers,
-			SystemOne: reference.Provider == ProviderOpenRouter,
-		}, nil
-	default:
+	if provider, ok := reference.provider(); !ok || provider.decisions == nil {
 		return nil, fmt.Errorf("provider %q does not expose the decisions interface", reference.Provider)
 	}
-}
-
-// documentedDecisionModels are of providers whose model list does not tell which
-// ones decide. Their documentation names one each.
-var documentedDecisionModels = map[string]struct{ ID, Name string }{
-	ProviderOpenAI:    {"gpt-6-luna", "GPT-6 Luna"},
-	ProviderFireworks: {"accounts/fireworks/models/rune", "Rune"},
+	provider, credential, err := connection(settings, reference.Provider)
+	if err != nil {
+		return nil, err
+	}
+	return &DecisionClient{
+		BaseURL:   strings.TrimRight(credential.BaseURL, "/"),
+		APIKey:    credential.APIKey,
+		Model:     reference.Model,
+		HTTP:      f.client,
+		Headers:   credential.Headers,
+		SystemOne: provider.decisions.systemOne,
+	}, nil
 }
 
 // DecisionModels asks the configured providers for their decision models, which
-// models.dev does not list. A custom endpoint cannot say which ones it has. An
-// error comes with the models of the providers that did answer.
+// models.dev does not list. An error comes with the models of the providers that
+// did answer.
 func (f *Factory) DecisionModels(ctx context.Context) ([]DecisionModel, error) {
 	settings, _ := f.current()
 	result, problems := []DecisionModel{}, []error{}
-	for _, provider := range []string{ProviderOpenAI, ProviderOpenRouter, ProviderOpenCodeGo, ProviderFireworks} {
-		if settings == nil || !settings.Providers[provider].Configured(provider) {
+	for _, provider := range Providers {
+		source := provider.decisions
+		if source == nil || settings == nil || !settings.Providers[provider.ID].Configured(provider.ID) {
 			continue
 		}
-		if documented, ok := documentedDecisionModels[provider]; ok {
-			result = append(result, DecisionModel{Reference{BackendDirect, provider, documented.ID}, documented.Name})
+		if known := source.documented; known.id != "" {
+			result = append(result, DecisionModel{Reference{BackendDirect, provider.ID, known.id}, known.name})
+		}
+		if source.list == "" {
 			continue
 		}
-		client, err := f.DecisionClient(Reference{BackendDirect, provider, "list"})
+		client, err := f.DecisionClient(Reference{BackendDirect, provider.ID, "list"})
 		if err != nil {
 			problems = append(problems, err)
 			continue
 		}
-		path := "/models"
-		if provider == ProviderOpenRouter {
-			path += "?output_modalities=decisions"
-		}
 		var listed struct {
 			Data []struct{ ID, Name, Type string }
 		}
-		if err := client.call(ctx, http.MethodGet, path, nil, &listed); err != nil {
-			problems = append(problems, fmt.Errorf("list the decision models of %s: %w", provider, err))
+		if err := client.call(ctx, http.MethodGet, source.list, nil, &listed); err != nil {
+			problems = append(problems, fmt.Errorf("list the decision models of %s: %w", provider.ID, err))
 			continue
 		}
 		for _, item := range listed.Data {
-			if provider == ProviderOpenCodeGo && item.Type != "decision" {
+			if source.only != "" && item.Type != source.only {
 				continue
 			}
 			if item.Name == "" {
 				item.Name = item.ID
 			}
-			result = append(result, DecisionModel{Reference{BackendDirect, provider, item.ID}, item.Name})
+			result = append(result, DecisionModel{Reference{BackendDirect, provider.ID, item.ID}, item.Name})
 		}
 	}
 	return result, errors.Join(problems...)
