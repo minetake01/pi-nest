@@ -46,7 +46,7 @@ func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 	if code := Run([]string{"list"}, env, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("list code=%d stderr=%s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "openai-compatible") || !strings.Contains(stdout.String(), "configured") {
+	if !strings.Contains(stdout.String(), "openai-compatible") {
 		t.Fatalf("list output = %q", stdout.String())
 	}
 
@@ -63,7 +63,7 @@ func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 	}
 }
 
-func TestAuthSetRejectsEmptyKey(t *testing.T) {
+func TestAuthTakesOnlyWhatItCanUse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	env := func(key string) string {
 		if key == "PI_NEST_MODEL_SETTINGS" {
@@ -72,7 +72,21 @@ func TestAuthSetRejectsEmptyKey(t *testing.T) {
 		return ""
 	}
 	var stdout, stderr bytes.Buffer
+	for _, args := range [][]string{{}, {"set"}, {"list", "openai"}, {"show", "openai"}, {"set", "openai", "sk-argument"}, {"set", "unknown"}, {"remove", "openai"}} {
+		if code := Run(args, env, strings.NewReader("sk-test\n"), &stdout, &stderr); code == 0 {
+			t.Errorf("%q succeeded", args)
+		}
+	}
 	if code := Run([]string{"set", "openai"}, env, strings.NewReader("\n"), &stdout, &stderr); code == 0 {
 		t.Fatal("empty key was accepted")
+	}
+	if code := Run([]string{"set", "openai"}, env, strings.NewReader("sk-test"), &stdout, &stderr); code != 0 {
+		t.Fatal(stderr.String())
+	}
+	if code := Run([]string{"remove", "openai"}, env, nil, &stdout, &stderr); code != 0 {
+		t.Fatal(stderr.String())
+	}
+	if settings, err := model.LoadSettings(path); err != nil || len(settings.Providers) != 0 {
+		t.Fatalf("left behind: %+v, %v", settings, err)
 	}
 }

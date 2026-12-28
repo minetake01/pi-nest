@@ -49,7 +49,7 @@ func File(ctx context.Context, client *http.Client, url, path, digest string, go
 	if have == 0 || !matches() {
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		timer := time.AfterFunc(stalled, func() { cancel(fmt.Errorf("download %s: nothing arrived for %s", url, stalled)) })
+		timer := time.AfterFunc(stalled, func() { cancel(fmt.Errorf("%s のダウンロードが %s 止まったままです", url, stalled)) })
 		defer timer.Stop()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -76,10 +76,10 @@ func File(ctx context.Context, client *http.Client, url, path, digest string, go
 				return err
 			}
 			if response.StatusCode != http.StatusOK {
-				return fmt.Errorf("download %s: the partial file did not fit; try again", url)
+				return fmt.Errorf("%s のダウンロードを続きから再開できません。もう一度実行してください", url)
 			}
 		default:
-			return fmt.Errorf("download %s: HTTP %d", url, response.StatusCode)
+			return fmt.Errorf("%s をダウンロードできません: HTTP %d", url, response.StatusCode)
 		}
 		buffer := make([]byte, 1<<20)
 		for {
@@ -108,7 +108,7 @@ func File(ctx context.Context, client *http.Client, url, path, digest string, go
 	}
 	if !matches() {
 		_ = os.Remove(part)
-		return fmt.Errorf("download %s: checksum mismatch", url)
+		return fmt.Errorf("%s の内容が、公開されている検証値と一致しません", url)
 	}
 	return os.Rename(part, path)
 }
@@ -117,7 +117,7 @@ func failure(ctx context.Context, url string, err error) error {
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause
 	}
-	return fmt.Errorf("download %s: %w", url, err)
+	return fmt.Errorf("%s をダウンロードできません: %w", url, err)
 }
 
 // Unpack extracts a .zip or .tar.gz. Nothing in it can land outside the

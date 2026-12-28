@@ -1,163 +1,99 @@
+// Package authcli stores API keys on a node without a GUI.
 package authcli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
-func usage(w io.Writer) {
-	fmt.Fprint(w, strings.Join([]string{
-		"Usage:",
-		"  pi-nest-node auth list                 — providers with stored credentials",
-		"  pi-nest-node auth set <provider>       — read an API key from stdin",
-		"  pi-nest-node auth remove <provider>    — delete the stored credential",
-		"",
-		"Credentials live in the node model settings (PI_NEST_MODEL_SETTINGS or the node state directory).",
-		"",
-	}, "\n"))
-}
+const usage = `使い方:
+  pi-nest-node auth list                 API キーを保存してあるプロバイダーを表示する
+  pi-nest-node auth set <プロバイダー>    標準入力から読んだ API キーを保存する
+  pi-nest-node auth remove <プロバイダー> 保存した API キーを消す
 
-// Run manages the API keys the Go node reads from its model settings. Keys
-// travel on stdin, never argv or the environment, and the settings file is
-// replaced atomically with owner-only permissions.
+保存先はノードのモデル設定（PI_NEST_MODEL_SETTINGS、またはノードの状態フォルダー）です。
+`
+
+// Run returns the exit code. A key travels on stdin, never in the arguments or the
+// environment, where other programs could read it.
 func Run(args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
-	sub := ""
-	provider := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	if len(args) > 1 {
-		provider = args[1]
-	}
-	settingsPath := resolveSettingsPath(getenv)
-	switch sub {
-	case "list":
-		if len(args) > 1 {
-			usage(stderr)
-			return 2
-		}
-		settings, err := model.LoadSettings(settingsPath)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		names := make([]string, 0, len(settings.Providers))
-		for name, credential := range settings.Providers {
-			if credential.APIKey != "" {
-				names = append(names, name)
-			}
-		}
-		sort.Strings(names)
-		if len(names) == 0 {
-			fmt.Fprintln(stdout, "no stored credentials")
-			return 0
-		}
-		for _, name := range names {
-			fmt.Fprintf(stdout, "%s\tapi_key\tconfigured\tstored\n", name)
-		}
-		return 0
-	case "set":
-		if len(args) != 2 || provider == "" {
-			usage(stderr)
-			return 2
-		}
-		key, err := readKey(stdin)
-		if err != nil || strings.TrimSpace(key) == "" {
-			fmt.Fprintln(stderr, "auth: no key on stdin")
-			return 1
-		}
-		settings, err := loadForWrite(settingsPath)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		name := providerName(provider)
-		credential := settings.Providers[name]
-		credential.APIKey = strings.TrimSpace(key)
-		settings.Providers[name] = credential
-		if err := settings.Save(settingsPath); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "stored credential for %s\n", name)
-		return 0
-	case "remove":
-		if len(args) != 2 || provider == "" {
-			usage(stderr)
-			return 2
-		}
-		settings, err := loadForWrite(settingsPath)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		name := providerName(provider)
-		credential, exists := settings.Providers[name]
-		if exists {
-			credential.APIKey = ""
-			if credential.BaseURL == "" && len(credential.Headers) == 0 {
-				delete(settings.Providers, name)
-			} else {
-				settings.Providers[name] = credential
-			}
-		}
-		if err := settings.Save(settingsPath); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "removed credential for %s\n", name)
-		return 0
-	default:
-		usage(stderr)
-		if sub == "" {
-			return 0
-		}
+	run, ok := map[string]func(path, provider string, stdin io.Reader, stdout io.Writer) error{"set": set, "remove": remove, "list": list}[first(args)]
+	if !ok || (len(args) == 2) != (args[0] != "list") {
+		fmt.Fprint(stderr, usage)
 		return 2
 	}
-}
-
-func providerName(value string) string {
-	return strings.TrimPrefix(strings.TrimSpace(value), "direct:")
-}
-
-func resolveSettingsPath(getenv func(string) string) string {
-	if value := strings.TrimSpace(getenv("PI_NEST_MODEL_SETTINGS")); value != "" {
-		return value
+	cfg, err := config.LoadFrom(getenv)
+	if err == nil {
+		err = run(cfg.ModelSettingsPath, strings.TrimPrefix(args[len(args)-1], "direct:"), stdin, stdout)
 	}
-	stateDir := strings.TrimSpace(getenv("PI_NEST_NODE_STATE_DIR"))
-	if stateDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			home = "."
-		}
-		stateDir = filepath.Join(home, ".pi-nest", "node")
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
-	return filepath.Join(stateDir, "models.json")
+	return 0
 }
 
-func loadForWrite(path string) (*model.Settings, error) {
+func first(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
+func list(path, _ string, _ io.Reader, stdout io.Writer) error {
 	settings, err := model.LoadSettings(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if settings.Providers == nil {
-		settings.Providers = map[string]model.ProviderCredential{}
+	stored := []string{}
+	for id, credential := range settings.Providers {
+		if credential.APIKey != "" {
+			stored = append(stored, id)
+		}
 	}
-	return settings, nil
+	sort.Strings(stored)
+	if len(stored) == 0 {
+		stored = []string{"保存してある API キーはありません"}
+	}
+	_, err = fmt.Fprintln(stdout, strings.Join(stored, "\n"))
+	return err
 }
 
-func readKey(stdin io.Reader) (string, error) {
-	reader := bufio.NewReader(stdin)
-	line, err := reader.ReadString('\n')
+func set(path, provider string, stdin io.Reader, stdout io.Writer) error {
+	key, err := bufio.NewReader(stdin).ReadString('\n')
 	if err != nil && err != io.EOF {
-		return "", err
+		return err
 	}
-	return line, nil
+	if strings.TrimSpace(key) == "" {
+		return errors.New("標準入力に API キーがありません")
+	}
+	if err := model.ChangeSettings(path, func(settings *model.Settings) error {
+		return settings.SetProvider(provider, model.ProviderChange{APIKey: &key})
+	}); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "%s の API キーを保存しました\n", provider)
+	return err
+}
+
+func remove(path, provider string, _ io.Reader, stdout io.Writer) error {
+	if err := model.ChangeSettings(path, func(settings *model.Settings) error {
+		if settings.Providers[provider].BaseURL != "" {
+			// The endpoint may be one that needs no key.
+			none := ""
+			return settings.SetProvider(provider, model.ProviderChange{APIKey: &none})
+		}
+		return settings.RemoveProvider(provider)
+	}); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(stdout, "%s の API キーを消しました\n", provider)
+	return err
 }

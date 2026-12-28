@@ -14,25 +14,20 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "auth" {
-		os.Exit(authcli.Run(os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "sidecar" {
-		if err := runSidecarCLI(os.Args[2:]); err != nil {
+	if len(os.Args) > 1 {
+		if os.Args[1] == "auth" {
+			os.Exit(authcli.Run(os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
+		}
+		run, ok := map[string]func([]string) error{"join": runJoin, "gui-link": runGUILink, "sidecar": runSidecar}[os.Args[1]]
+		err := fmt.Errorf("使い方: pi-nest-node [join|auth|sidecar]")
+		if ok {
+			err = run(os.Args[2:])
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
-	}
-
-	for name, run := range map[string]func([]string) error{"join": runJoin, "gui-link": runGUILink} {
-		if len(os.Args) > 1 && os.Args[1] == name {
-			if err := run(os.Args[2:]); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			return
-		}
 	}
 
 	cfg, err := config.Load()

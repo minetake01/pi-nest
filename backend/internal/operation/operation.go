@@ -51,7 +51,6 @@ var All = map[string]Operation{
 	"nodes.sidecar_status":            {},
 	"nodes.sidecar_check_update":      {},
 	"nodes.sidecar_install":           {Timeout: install},
-	"nodes.sidecar_update":            {Timeout: install},
 	"nodes.sidecar_start":             {Timeout: start},
 	"nodes.sidecar_credentials":       {},
 	"nodes.sidecar_quotas":            {},

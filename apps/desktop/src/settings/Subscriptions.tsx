@@ -4,7 +4,8 @@ import { Badge, ConfirmButton, Field, Kv, Note, Section, Select, TaskNote } from
 import { createTask } from "../hub";
 import { callHost } from "./node-settings";
 
-type Status = { installed: boolean; version: string; running: boolean; latest: string; update_available: boolean };
+/** The version is empty while it is not installed. */
+type Status = { supported: boolean; version: string; running: boolean; latest: string; update_available: boolean };
 type Credential = {
   name: string;
   provider: string;
@@ -97,10 +98,10 @@ export default function Subscriptions(props: { target: string }) {
               value: status()!.running ? (
                 <Badge tone="ok">稼働中</Badge>
               ) : (
-                <Badge>{status()!.installed ? "停止" : "未インストール"}</Badge>
+                <Badge>{status()!.version ? "停止" : "未インストール"}</Badge>
               ),
             },
-            ...(status()!.installed
+            ...(status()!.version
               ? [
                   { key: "バージョン", value: status()!.version },
                   {
@@ -112,27 +113,30 @@ export default function Subscriptions(props: { target: string }) {
           ]}
         />
         <div class="actions start">
-          <Show when={!status()!.installed}>
+          <Show when={!status()!.version && status()!.supported}>
             <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install", "インストールしました")}>
               インストール
             </button>
           </Show>
-          <Show when={status()!.installed && !status()!.running}>
+          <Show when={status()!.version && !status()!.running}>
             <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_start", "起動しました")}>
               起動
             </button>
           </Show>
-          <Show when={status()!.running && status()!.update_available}>
-            <button class="btn" disabled={task.busy()} onClick={() => void applyStatus("sidecar_update", "更新しました")}>
+          <Show when={status()!.update_available}>
+            <button class="btn" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install", "更新しました")}>
               更新を適用
             </button>
           </Show>
-          <Show when={status()!.installed && !status()!.update_available}>
+          <Show when={status()!.version && !status()!.update_available}>
             <button class="btn ghost muted" disabled={task.busy()} onClick={() => void applyStatus("sidecar_check_update", "更新を確認しました")}>
               更新を確認
             </button>
           </Show>
         </div>
+      </Show>
+      <Show when={status() && !status()!.supported}>
+        <Note>このノードの OS と CPU に対応する版がありません。</Note>
       </Show>
       <Show when={task.busy()}>
         <Note>処理しています…</Note>

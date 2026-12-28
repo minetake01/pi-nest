@@ -43,19 +43,19 @@ func status(t *testing.T, host *Host, operation string) SidecarStatus {
 
 func TestACrashedSidecarIsShownAsStoppedAndCanBeStartedAgain(t *testing.T) {
 	dir := t.TempDir()
-	manager := sidecar.NewManager(filepath.Join(dir, "sidecar"))
+	installed := sidecar.Open(filepath.Join(dir, "sidecar"))
 	self, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary := manager.InstalledBinary("1.0.0")
+	binary := installed.Path("1.0.0")
 	if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(binary, self, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.SaveVersion("1.0.0"); err != nil {
+	if err := installed.Use("1.0.0", func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "models.dev.json"), []byte(`{"x":{}}`), 0o600); err != nil {

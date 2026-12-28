@@ -3,47 +3,40 @@ package sidecar
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-// TestRealCLIProxyAPIStarts exercises the real sidecar binary when
-// PI_NEST_CLIPROXYAPI_REAL points at a locally built CLIProxyAPI executable.
-// It is skipped otherwise because the binary is a large external download.
-func TestRealCLIProxyAPIStarts(t *testing.T) {
-	source := os.Getenv("PI_NEST_CLIPROXYAPI_REAL")
-	if source == "" {
-		t.Skip("set PI_NEST_CLIPROXYAPI_REAL to run the real sidecar")
+// TestRealCLIProxyAPI downloads CLIProxyAPI into the folder that
+// PI_NEST_CLIPROXYAPI_REAL names, unless it is there, and runs it. It is skipped
+// otherwise.
+func TestRealCLIProxyAPI(t *testing.T) {
+	folder := os.Getenv("PI_NEST_CLIPROXYAPI_REAL")
+	if folder == "" {
+		t.Skip("set PI_NEST_CLIPROXYAPI_REAL to use the real sidecar")
 	}
-	const version = "8.1.33"
-	manager := NewManager(t.TempDir())
-	target := manager.InstalledBinary(version)
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, data, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := manager.SaveVersion(version); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	process, err := manager.Start(ctx, version)
-	if err != nil {
-		t.Fatalf("Start: %v", err)
+	installed := Open(folder)
+	release, err := installed.Check(ctx)
+	if err == nil {
+		err = installed.Get(ctx, release, nil)
 	}
-	defer func() {
-		_ = process.Stop()
-		// Give Windows a moment to release the inherited log handle after the
-		// process exits before the temporary directory is removed.
-		time.Sleep(500 * time.Millisecond)
-	}()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var process *Process
+	run := func() (err error) {
+		process, err = installed.Start(ctx, release.Version)
+		return err
+	}
+	if err := installed.Use(release.Version, run); err != nil {
+		t.Fatal(err)
+	}
+	if process == nil && run() != nil {
+		t.Fatal("it does not start again")
+	}
+	defer process.Stop()
 	models, err := process.ListModels(ctx)
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)

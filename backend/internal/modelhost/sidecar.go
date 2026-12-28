@@ -3,19 +3,17 @@ package modelhost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/program"
 	"github.com/minetake01/pi-nest/backend/internal/sidecar"
 )
 
 type SidecarStatus struct {
-	Installed       bool   `json:"installed"`
-	Version         string `json:"version"`
-	Running         bool   `json:"running"`
-	Latest          string `json:"latest"`
-	UpdateAvailable bool   `json:"update_available"`
+	program.Status
+	Running bool `json:"running"`
 }
 
 func (h *Host) sidecarProcess() *sidecar.Process {
@@ -47,77 +45,32 @@ func (h *Host) adopt(process *sidecar.Process) {
 	}()
 }
 
+// startInstalled leaves the other models usable when the sidecar does not start.
 func (h *Host) startInstalled(ctx context.Context) {
-	state, err := h.manager.CurrentState()
-	if err != nil {
-		h.config.Logger(fmt.Sprintf("[models] read sidecar state: %v", err))
+	if h.sidecar.Version() == "" {
 		return
 	}
-	if state.Version == "" {
-		return
+	if err := h.startSidecar(ctx); err != nil {
+		h.config.Logger(fmt.Sprintf("[models] %v", err))
 	}
-	process, err := h.manager.Start(ctx, state.Version)
-	if err != nil {
-		h.config.Logger(fmt.Sprintf("[models] sidecar start failed: %v", err))
-		return
-	}
-	h.adopt(process)
-	h.config.Logger(fmt.Sprintf("[models] sidecar %s ready on loopback port %d", process.Version, process.Port))
-	// Only the check is automatic. Applying an update stays a person's action so
-	// that a working login is never swapped underneath.
-	go func() {
-		checkCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := h.checkUpdate(checkCtx); err != nil {
-			h.config.Logger(fmt.Sprintf("[models] sidecar update check failed: %v", err))
-		}
-	}()
+	h.sidecar.CheckSoon(func(line string) { h.config.Logger("[models] " + line) })
 }
 
-func (h *Host) checkUpdate(ctx context.Context) error {
-	release, err := h.manager.Latest(ctx)
-	if err != nil {
-		return err
-	}
-	h.setLatest(release.Version)
-	return nil
-}
-
-func (h *Host) setLatest(version string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.latest = version
-}
-
-func (h *Host) sidecarStatus() (SidecarStatus, error) {
-	state, err := h.manager.CurrentState()
-	if err != nil {
-		return SidecarStatus{}, err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return SidecarStatus{
-		Installed:       state.Version != "" && h.manager.Installed(state.Version),
-		Version:         state.Version,
-		Running:         h.process != nil,
-		Latest:          h.latest,
-		UpdateAvailable: state.Version != "" && h.latest != "" && h.latest != state.Version,
-	}, nil
+func (h *Host) sidecarStatus() SidecarStatus {
+	return SidecarStatus{Status: h.sidecar.Status(), Running: h.sidecarProcess() != nil}
 }
 
 func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.RawMessage) (any, bool, error) {
 	switch operation {
 	case "sidecar_status":
-		status, err := h.sidecarStatus()
-		return status, true, err
+		return h.sidecarStatus(), true, nil
 	case "sidecar_check_update":
-		return h.afterSidecar(h.checkUpdate(ctx))
+		_, err := h.sidecar.Check(ctx)
+		return h.afterSidecar(err)
 	case "sidecar_install":
 		return h.afterSidecar(h.installSidecar(ctx))
 	case "sidecar_start":
 		return h.afterSidecar(h.startSidecar(ctx))
-	case "sidecar_update":
-		return h.afterSidecar(h.updateSidecar(ctx))
 	}
 
 	var params struct {
@@ -136,7 +89,7 @@ func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.Raw
 		call = func(m *sidecar.Management) (any, error) { return credentials(ctx, m) }
 	case "sidecar_quotas":
 		if params.Model == "" {
-			return nil, true, fmt.Errorf("model id is required")
+			return nil, true, errors.New("モデルが指定されていません")
 		}
 		call = func(m *sidecar.Management) (any, error) {
 			quotas, err := m.Quotas(ctx, params.Model)
@@ -144,7 +97,7 @@ func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.Raw
 		}
 	case "sidecar_delete_credential":
 		if params.Name == "" {
-			return nil, true, fmt.Errorf("credential name is required")
+			return nil, true, errors.New("アカウントが指定されていません")
 		}
 		call = func(m *sidecar.Management) (any, error) {
 			if err := m.DeleteCredential(ctx, params.Name); err != nil {
@@ -170,7 +123,7 @@ func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.Raw
 	}
 	process := h.sidecarProcess()
 	if process == nil {
-		return nil, true, fmt.Errorf("CLIProxyAPI is not running")
+		return nil, true, errors.New("CLIProxyAPI が起動していません")
 	}
 	result, err := call(&sidecar.Management{Process: process})
 	return result, true, err
@@ -185,62 +138,55 @@ func (h *Host) afterSidecar(err error) (any, bool, error) {
 	if err != nil {
 		return nil, true, err
 	}
-	status, err := h.sidecarStatus()
-	return status, true, err
+	return h.sidecarStatus(), true, nil
 }
 
+// installSidecar brings the sidecar to its newest version and starts it. The one
+// that ran goes on when the new one does not.
 func (h *Host) installSidecar(ctx context.Context) error {
-	h.starting.Lock()
-	defer h.starting.Unlock()
-	release, err := h.manager.Latest(ctx)
+	release, err := h.sidecar.Check(ctx)
 	if err != nil {
 		return err
 	}
-	h.setLatest(release.Version)
-	if err := h.manager.Install(ctx, release); err != nil {
+	if err := h.sidecar.Get(ctx, release, nil); err != nil {
 		return err
 	}
-	if err := h.manager.SaveVersion(release.Version); err != nil {
+	h.starting.Lock()
+	err = h.sidecar.Use(release.Version, func() error {
+		current := h.sidecarProcess()
+		if current != nil {
+			current.Stop()
+		}
+		err := h.launch(ctx, release.Version)
+		if err != nil && current != nil {
+			if err := h.launch(ctx, current.Version); err != nil {
+				h.config.Logger(fmt.Sprintf("[models] %v", err))
+			}
+		}
+		return err
+	})
+	h.starting.Unlock()
+	if err != nil {
 		return err
 	}
-	return h.launch(ctx, release.Version)
+	return h.startSidecar(ctx)
 }
 
 func (h *Host) startSidecar(ctx context.Context) error {
 	h.starting.Lock()
 	defer h.starting.Unlock()
-	state, err := h.manager.CurrentState()
-	if err != nil {
-		return err
-	}
-	if state.Version == "" {
-		return fmt.Errorf("CLIProxyAPI is not installed")
-	}
-	return h.launch(ctx, state.Version)
-}
-
-func (h *Host) launch(ctx context.Context, version string) error {
 	if h.sidecarProcess() != nil {
 		return nil
 	}
-	process, err := h.manager.Start(ctx, version)
+	return h.sidecar.Run(func(version string) error { return h.launch(ctx, version) })
+}
+
+func (h *Host) launch(ctx context.Context, version string) error {
+	process, err := h.sidecar.Start(ctx, version)
 	if err != nil {
 		return err
 	}
 	h.adopt(process)
+	h.config.Logger(fmt.Sprintf("[models] sidecar %s ready at %s", version, process.BaseURL))
 	return nil
-}
-
-func (h *Host) updateSidecar(ctx context.Context) error {
-	h.starting.Lock()
-	defer h.starting.Unlock()
-	current := h.sidecarProcess()
-	if current == nil {
-		return fmt.Errorf("CLIProxyAPI is not running")
-	}
-	next, _, err := h.manager.Update(ctx, current.Version, current)
-	if next != nil && next != current {
-		h.adopt(next)
-	}
-	return err
 }

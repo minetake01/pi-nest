@@ -2,77 +2,56 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
+	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/sidecar"
 )
 
-// runSidecarCLI is the opt-in entry point for installing and updating
-// CLIProxyAPI. The node never downloads the sidecar on its own.
-func runSidecarCLI(args []string) error {
-	stateDir := os.Getenv("PI_NEST_NODE_STATE_DIR")
-	if stateDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		stateDir = filepath.Join(home, ".pi-nest", "node")
-	}
-	manager := sidecar.NewManager(filepath.Join(stateDir, "sidecar"))
-	ctx := context.Background()
-
+// runSidecar installs and updates CLIProxyAPI on a node without a GUI.
+func runSidecar(args []string) error {
 	command := "status"
 	if len(args) > 0 {
 		command = args[0]
 	}
-	switch command {
-	case "status":
-		state, err := manager.CurrentState()
-		if err != nil {
-			return err
-		}
-		if state.Version == "" {
-			fmt.Println("sidecar: not installed")
-			return nil
-		}
-		fmt.Printf("sidecar: version %s installed=%v\n", state.Version, manager.Installed(state.Version))
-		release, available, err := manager.CheckForUpdate(ctx, state.Version)
-		if err != nil {
-			fmt.Printf("update check failed: %v\n", err)
-			return nil
-		}
-		if available {
-			fmt.Printf("update available: %s\n", release.Version)
-		} else {
-			fmt.Println("sidecar: up to date")
-		}
-		return nil
-	case "install", "update":
-		release, err := manager.Latest(ctx)
-		if err != nil {
-			return err
-		}
-		if command == "update" {
-			state, err := manager.CurrentState()
-			if err != nil {
-				return err
-			}
-			if state.Version == release.Version {
-				fmt.Println("sidecar: up to date")
-				return nil
-			}
-		}
-		if err := manager.Install(ctx, release); err != nil {
-			return err
-		}
-		if err := manager.SaveVersion(release.Version); err != nil {
-			return err
-		}
-		fmt.Printf("sidecar %s installed; it starts with the next node launch\n", release.Version)
-		return nil
-	default:
-		return fmt.Errorf("usage: pi-nest-node sidecar [status|install|update]")
+	if len(args) > 1 || (command != "status" && command != "install" && command != "update") {
+		return errors.New("使い方: pi-nest-node sidecar [status|install|update]")
 	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	installed, ctx := sidecar.Open(filepath.Join(cfg.StateDir, "sidecar")), context.Background()
+	release, err := installed.Check(ctx)
+	status := installed.Status()
+	if command == "status" {
+		if status.Version == "" {
+			fmt.Println("CLIProxyAPI はインストールされていません")
+		} else {
+			fmt.Println("CLIProxyAPI", status.Version)
+		}
+		if status.UpdateAvailable {
+			fmt.Printf("新しい版 %s があります\n", status.Latest)
+		}
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if status.Version == release.Version {
+		fmt.Printf("CLIProxyAPI %s は最新です\n", release.Version)
+		return nil
+	}
+	if err := installed.Get(ctx, release, nil); err != nil {
+		return err
+	}
+	// A node may be running the present version. It tries the new one at its next
+	// start, and goes back when that does not work.
+	if err := installed.Use(release.Version, func() error { return nil }); err != nil {
+		return err
+	}
+	fmt.Printf("CLIProxyAPI %s をインストールしました。次にノードを起動したときから使います\n", release.Version)
+	return nil
 }

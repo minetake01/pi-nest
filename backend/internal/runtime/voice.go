@@ -56,17 +56,7 @@ func (r *Runtime) openVoice() {
 			r.logger(fmt.Sprintf("[voice] %v", err))
 		}
 	}
-	if r.voice.Status().Version == "" {
-		return
-	}
-	// As with the sidecar, only the check is automatic.
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := r.voice.CheckUpdate(ctx); err != nil {
-			r.logger(fmt.Sprintf("[voice] update check failed: %v", err))
-		}
-	}()
+	r.voice.CheckSoon()
 }
 
 // transcriber returns what the reference names, with the id the model has there.
@@ -109,7 +99,7 @@ func (r *Runtime) handleVoice(ctx context.Context, method string, raw json.RawMe
 		r.voice.Cancel()
 		return view(nil)
 	case "nodes.voice_check_update":
-		return view(r.voice.CheckUpdate(ctx))
+		return view(r.voice.Check(ctx))
 	case "nodes.voice_remove":
 		if err = decodeParams(raw, &params); err == nil {
 			err = r.voice.Remove(params.Model)
@@ -213,7 +203,7 @@ func (r *Runtime) transcribe(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	if len(params.Audio) < 44 || string(params.Audio[:4]) != "RIFF" {
-		return nil, errors.New("the recording is not a WAV file")
+		return nil, errors.New("録音が WAV 形式ではありません")
 	}
 	settings := r.voiceConfig()
 	client, id, smart, err := r.transcriber(ctx, settings.Model)

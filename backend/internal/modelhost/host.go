@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -32,17 +31,15 @@ type Host struct {
 	config  Config
 	factory *model.Factory
 	catalog *model.Catalog
-	manager *sidecar.Manager
+	sidecar *sidecar.Sidecar
 
 	mu       sync.Mutex
 	settings *model.Settings
 	registry *model.Registry
 	process  *sidecar.Process
-	// latest is the newest sidecar release the last check found.
-	latest string
 
 	// changing serializes edits of the settings file, starting those of the
-	// sidecar, which can take minutes.
+	// running sidecar.
 	changing sync.Mutex
 	starting sync.Mutex
 }
@@ -71,7 +68,7 @@ func Open(ctx context.Context, config Config) (*Host, error) {
 	host := &Host{
 		config: config, catalog: catalog, settings: settings, registry: registry,
 		factory: model.NewFactory(model.FactoryConfig{Settings: settings}),
-		manager: sidecar.NewManager(filepath.Join(config.Dir, "sidecar")),
+		sidecar: sidecar.Open(filepath.Join(config.Dir, "sidecar")),
 	}
 	host.startInstalled(ctx)
 	return host, nil
@@ -82,7 +79,7 @@ func (h *Host) Close() {
 	process := h.process
 	h.mu.Unlock()
 	if process != nil {
-		_ = process.Stop()
+		process.Stop()
 	}
 }
 
@@ -196,18 +193,15 @@ func (h *Host) UsableDecision(value string) (model.Reference, error) {
 func (h *Host) Change(edit func(*model.Settings) error) error {
 	h.changing.Lock()
 	defer h.changing.Unlock()
-	settings, err := model.LoadSettings(h.config.SettingsPath)
-	if err != nil {
+	var settings *model.Settings
+	var registry *model.Registry
+	if err := model.ChangeSettings(h.config.SettingsPath, func(saved *model.Settings) (err error) {
+		if err = edit(saved); err == nil {
+			settings = saved
+			registry, err = saved.BuildRegistry(h.catalog)
+		}
 		return err
-	}
-	if err := edit(settings); err != nil {
-		return err
-	}
-	registry, err := settings.BuildRegistry(h.catalog)
-	if err != nil {
-		return err
-	}
-	if err := settings.Save(h.config.SettingsPath); err != nil {
+	}); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -438,40 +432,8 @@ func (h *Host) setProvider(raw json.RawMessage) (any, error) {
 	if err := decode(raw, &params); err != nil {
 		return nil, err
 	}
-	provider, ok := model.FindProvider(params.Provider)
-	if !ok {
-		return nil, fmt.Errorf("provider %q is not a direct model provider", params.Provider)
-	}
-	custom := provider.Custom()
-	baseURL := strings.TrimSpace(params.BaseURL)
-	if !custom && (baseURL != "" || params.Headers != nil) {
-		return nil, fmt.Errorf("provider %q takes only an API key", params.Provider)
-	}
-	if baseURL != "" {
-		parsed, err := url.Parse(baseURL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return nil, fmt.Errorf("base URL must be an http or https URL, got %q", baseURL)
-		}
-	}
 	err := h.Change(func(settings *model.Settings) error {
-		credential := settings.Providers[params.Provider]
-		credential.BaseURL = baseURL
-		if params.APIKey != nil {
-			credential.APIKey = strings.TrimSpace(*params.APIKey)
-		}
-		if !custom {
-			credential.Headers = nil
-		} else if params.Headers != nil {
-			credential.Headers = *params.Headers
-		}
-		if !credential.Configured(params.Provider) {
-			if custom {
-				return fmt.Errorf("provider %q needs a base URL", params.Provider)
-			}
-			return fmt.Errorf("provider %q needs an API key", params.Provider)
-		}
-		settings.Providers[params.Provider] = credential
-		return nil
+		return settings.SetProvider(params.Provider, model.ProviderChange{APIKey: params.APIKey, BaseURL: &params.BaseURL, Headers: params.Headers})
 	})
 	return h.View(), err
 }
@@ -483,13 +445,7 @@ func (h *Host) removeProvider(raw json.RawMessage) (any, error) {
 	if err := decode(raw, &params); err != nil {
 		return nil, err
 	}
-	err := h.Change(func(settings *model.Settings) error {
-		if _, ok := settings.Providers[params.Provider]; !ok {
-			return fmt.Errorf("provider %q has no stored credential", params.Provider)
-		}
-		delete(settings.Providers, params.Provider)
-		return nil
-	})
+	err := h.Change(func(settings *model.Settings) error { return settings.RemoveProvider(params.Provider) })
 	return h.View(), err
 }
 
@@ -507,10 +463,10 @@ func (h *Host) setManualModel(raw json.RawMessage) (any, error) {
 	manual.Backend = model.BackendDirect
 	manual.Model = strings.TrimSpace(manual.Model)
 	if _, ok := model.FindProvider(manual.Provider); !ok {
-		return nil, fmt.Errorf("provider %q is not a direct model provider", manual.Provider)
+		return nil, fmt.Errorf("API を直接呼べるプロバイダーに %q はありません", manual.Provider)
 	}
 	if manual.Model == "" {
-		return nil, fmt.Errorf("model id is required")
+		return nil, errors.New("モデル ID を入力してください")
 	}
 	if manual.Name == "" {
 		manual.Name = manual.Model
@@ -537,7 +493,7 @@ func (h *Host) removeManualModel(raw json.RawMessage) (any, error) {
 	err := h.Change(func(settings *model.Settings) error {
 		index := slices.IndexFunc(settings.ManualModels, sameModel(params.Provider, params.Model))
 		if index < 0 {
-			return fmt.Errorf("model %s/%s is not manually configured", params.Provider, params.Model)
+			return fmt.Errorf("%s/%s は手動で登録されていません", params.Provider, params.Model)
 		}
 		settings.ManualModels = slices.Delete(settings.ManualModels, index, index+1)
 		return nil

@@ -48,7 +48,7 @@ func TestAFileWithAnotherChecksumIsNotKept(t *testing.T) {
 	defer server.Close()
 	folder := t.TempDir()
 	err := File(context.Background(), server.Client(), server.URL, filepath.Join(folder, "a"), digestOf("wanted"), nil)
-	if err == nil || !strings.Contains(err.Error(), "checksum") {
+	if err == nil || !strings.Contains(err.Error(), "検証値") {
 		t.Fatalf("error = %v", err)
 	}
 	if left, _ := os.ReadDir(folder); len(left) != 0 {

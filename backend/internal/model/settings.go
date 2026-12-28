@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 )
@@ -23,6 +25,64 @@ func (c ProviderCredential) Configured(provider string) bool {
 		return c.BaseURL != ""
 	}
 	return c.APIKey != ""
+}
+
+// ProviderChange sets what is not nil. What a person was never shown stays that
+// way.
+type ProviderChange struct {
+	APIKey, BaseURL *string
+	Headers         *map[string]string
+}
+
+// SetProvider changes what is stored of a provider, if it can be called then.
+func (s *Settings) SetProvider(id string, change ProviderChange) error {
+	provider, ok := FindProvider(id)
+	if !ok {
+		return unknownProvider(id)
+	}
+	credential := s.Providers[id]
+	if change.APIKey != nil {
+		credential.APIKey = strings.TrimSpace(*change.APIKey)
+	}
+	if change.BaseURL != nil {
+		credential.BaseURL = strings.TrimSpace(*change.BaseURL)
+	}
+	if change.Headers != nil {
+		credential.Headers = *change.Headers
+	}
+	if !provider.Custom() {
+		if (change.BaseURL != nil && credential.BaseURL != "") || change.Headers != nil {
+			return fmt.Errorf("%s に設定できるのは API キーだけです", provider.Name)
+		}
+		// What an older version stored there.
+		credential.BaseURL, credential.Headers = "", nil
+	}
+	if credential.BaseURL != "" {
+		parsed, err := url.Parse(credential.BaseURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("ベース URL は http か https で指定してください: %q", credential.BaseURL)
+		}
+	}
+	if !credential.Configured(id) {
+		if provider.Custom() {
+			return fmt.Errorf("%s にはベース URL が必要です", provider.Name)
+		}
+		return fmt.Errorf("%s には API キーが必要です", provider.Name)
+	}
+	s.Providers[id] = credential
+	return nil
+}
+
+func (s *Settings) RemoveProvider(id string) error {
+	if _, ok := s.Providers[id]; !ok {
+		return fmt.Errorf("%q の設定は保存されていません", id)
+	}
+	delete(s.Providers, id)
+	return nil
+}
+
+func unknownProvider(id string) error {
+	return fmt.Errorf("API を直接呼べるプロバイダーに %q はありません", id)
 }
 
 type ManualModel struct {
@@ -59,6 +119,18 @@ func LoadSettings(path string) (*Settings, error) {
 
 // Save replaces the settings file as a whole, readable by its owner only.
 func (s *Settings) Save(path string) error { return atomicfile.WriteJSON(path, s) }
+
+// ChangeSettings edits the file, which more than one program can do.
+func ChangeSettings(path string, edit func(*Settings) error) error {
+	settings, err := LoadSettings(path)
+	if err != nil {
+		return err
+	}
+	if err := edit(settings); err != nil {
+		return err
+	}
+	return settings.Save(path)
+}
 
 func (s *Settings) BuildRegistry(catalog *Catalog) (*Registry, error) {
 	registry := NewRegistry(catalog)

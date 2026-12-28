@@ -133,7 +133,7 @@ func TestSidecarStatusReportsNotInstalled(t *testing.T) {
 		t.Fatalf("sidecar_status: %v", err)
 	}
 	status := result.(modelhost.SidecarStatus)
-	if status.Installed || status.Running {
+	if status.Version != "" || status.Running {
 		t.Fatalf("status = %+v", status)
 	}
 	if _, err := rt.handleRequest(context.Background(), "nodes.sidecar_oauth_start", json.RawMessage(`{"provider":"codex"}`)); err == nil {

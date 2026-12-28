@@ -5,16 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"fmt"
-	"net"
-	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/program"
 )
 
 const (
@@ -28,19 +24,10 @@ const (
 
 // server is a running llama-server with one model.
 type server struct {
+	*program.Running
 	model  string
 	client *model.OpenAICompatible
-	cmd    *exec.Cmd
-	exited chan struct{}
 	used   time.Time
-}
-
-func (s *server) stop() {
-	_ = s.cmd.Process.Kill()
-	select {
-	case <-s.exited:
-	case <-time.After(5 * time.Second):
-	}
 }
 
 // running is nil also for a server that ended by itself.
@@ -51,7 +38,7 @@ func (l *Local) running() *server {
 		return nil
 	}
 	select {
-	case <-l.server.exited:
+	case <-l.server.Exited():
 		l.server = nil
 	default:
 	}
@@ -60,90 +47,46 @@ func (l *Local) running() *server {
 
 func (l *Local) stopServer() {
 	if running := l.running(); running != nil {
-		running.stop()
+		running.Stop()
 	}
 }
 
-func (l *Local) start(ctx context.Context, build string, item localModel) (*server, error) {
-	port, err := freePort()
-	if err != nil {
-		return nil, err
-	}
-	key := rand.Text()
-	address := "http://127.0.0.1:" + strconv.Itoa(port)
-	client, err := model.NewOpenAICompatible(model.OpenAICompatibleConfig{BaseURL: address + "/v1", APIKey: key})
-	if err != nil {
-		return nil, err
-	}
-	logPath := filepath.Join(l.dir, "server.log")
-	log, err := os.Create(logPath)
-	if err != nil {
-		return nil, err
-	}
-	// The child has its own copy of the handle.
-	defer log.Close()
-	command := exec.Command(l.binary(build),
-		"--model", l.modelPath(item.files[0]), "--mmproj", l.modelPath(item.files[1]),
-		"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--no-ui", "--offline",
-		"--ctx-size", strconv.Itoa(contextTokens), "--parallel", "1",
-		"--sleep-idle-seconds", strconv.Itoa(int(idle.Seconds())))
-	// Not an argument: every program of this user could read it there.
-	command.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
-	command.Stdout, command.Stderr = log, log
-	if err := command.Start(); err != nil {
-		return nil, fmt.Errorf("start llama.cpp: %w", err)
-	}
-	started := &server{model: item.id, client: client, cmd: command, exited: make(chan struct{})}
-	go func() {
-		_ = command.Wait()
-		close(started.exited)
-	}()
-	l.mu.Lock()
-	l.server = started
-	closed := l.life.Err() != nil
-	l.mu.Unlock()
-	if closed {
-		started.stop()
-		return nil, l.life.Err()
-	}
-	if err := started.ready(ctx, address); err != nil {
-		started.stop()
-		return nil, fmt.Errorf("%w（記録: %s）", err, logPath)
-	}
-	return started, nil
-}
-
-func (s *server) ready(ctx context.Context, address string) error {
-	ctx, cancel := context.WithTimeout(ctx, startTime)
+func (l *Local) start(ctx context.Context, version string, item localModel) (*server, error) {
+	// The end of this node ends also a server that is still starting.
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	for {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address+"/health", nil)
-		if err != nil {
-			return err
-		}
-		if response, err := http.DefaultClient.Do(request); err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return nil
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("llama.cpp did not become ready: %w", ctx.Err())
-		case <-s.exited:
-			return fmt.Errorf("llama.cpp exited while starting")
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
-func freePort() (int, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	defer context.AfterFunc(l.life, cancel)()
+	key := rand.Text()
+	running, err := l.program.Start(ctx, version, program.Launch{
+		Args: func(port int) ([]string, error) {
+			return []string{
+				"--model", l.modelPath(item.files[0]), "--mmproj", l.modelPath(item.files[1]),
+				"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--no-ui", "--offline",
+				"--ctx-size", strconv.Itoa(contextTokens), "--parallel", "1",
+				"--sleep-idle-seconds", strconv.Itoa(int(idle.Seconds())),
+			}, nil
+		},
+		// Not an argument: every program of this user could read it there.
+		Env: []string{"LLAMA_API_KEY=" + key},
+		Log: filepath.Join(l.dir, "server.log"), Ready: "/health", Key: key, Within: startTime,
+	})
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port, nil
+	client, err := model.NewOpenAICompatible(model.OpenAICompatibleConfig{BaseURL: running.URL + "/v1", APIKey: key})
+	if err != nil {
+		running.Stop()
+		return nil, err
+	}
+	started := &server{Running: running, model: item.id, client: client}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.life.Err(); err != nil {
+		running.Stop()
+		return nil, err
+	}
+	l.server = started
+	return started, nil
 }
 
 // silence is one second of it as a WAV file.

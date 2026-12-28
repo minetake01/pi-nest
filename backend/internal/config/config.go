@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
 // ApprovalMode is the node's shell and MCP tool approval policy.
@@ -96,7 +97,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	}
 	modelsDevURL := strings.TrimSpace(getenv("PI_NEST_MODELS_DEV_URL"))
 	if modelsDevURL == "" {
-		modelsDevURL = "https://models.dev/api.json"
+		modelsDevURL = model.ModelsDevURL
 	}
 	monitorType := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_TYPE"))
 	monitorModel := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_MODEL"))

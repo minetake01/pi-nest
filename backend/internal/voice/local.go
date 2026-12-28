@@ -5,18 +5,18 @@ package voice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/fetch"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/program"
 )
 
 type file struct {
@@ -58,14 +58,15 @@ func findModel(id string) (localModel, error) {
 			return item, nil
 		}
 	}
-	return localModel{}, fmt.Errorf("unknown local speech model %q", id)
+	return localModel{}, fmt.Errorf("ローカルモデル %q はありません", id)
 }
 
 // Local owns the downloaded program and models, and the running server.
 type Local struct {
-	dir, api, platform string
-	client             *http.Client
-	log                func(string)
+	dir     string
+	program *program.Program
+	client  *http.Client
+	log     func(string)
 	// Installed is told of a model that became usable.
 	Installed func(id string)
 
@@ -73,7 +74,6 @@ type Local struct {
 	end  context.CancelFunc
 
 	mu      sync.Mutex
-	latest  string
 	job     *job
 	problem string
 	server  *server
@@ -92,8 +92,7 @@ type job struct {
 func Open(dir string, log func(string)) *Local {
 	life, end := context.WithCancel(context.Background())
 	return &Local{
-		dir: dir, api: "https://api.github.com", platform: runtime.GOOS + "/" + runtime.GOARCH,
-		client: &http.Client{}, log: log, life: life, end: end,
+		dir: dir, program: program.Open(llama, dir), client: &http.Client{}, log: log, life: life, end: end,
 	}
 }
 
@@ -103,8 +102,19 @@ func (l *Local) Close() {
 	running := l.server
 	l.mu.Unlock()
 	if running != nil {
-		running.stop()
+		running.Stop()
 	}
+}
+
+// Check looks for a newer version of the program, and CheckSoon does so without
+// being waited for.
+func (l *Local) Check(ctx context.Context) error {
+	_, err := l.program.Check(ctx)
+	return err
+}
+
+func (l *Local) CheckSoon() {
+	l.program.CheckSoon(func(line string) { l.log("[voice] " + line) })
 }
 
 type ModelStatus struct {
@@ -123,26 +133,21 @@ type JobStatus struct {
 }
 
 type Status struct {
-	Supported       bool          `json:"supported"`
-	Version         string        `json:"version"`
-	Latest          string        `json:"latest"`
-	UpdateAvailable bool          `json:"update_available"`
-	Models          []ModelStatus `json:"models"`
-	Job             *JobStatus    `json:"job"`
+	program.Status
+	Models []ModelStatus `json:"models"`
+	Job    *JobStatus    `json:"job"`
 	// Problem is why the last download ended without a result.
 	Problem string `json:"problem"`
 }
 
 func (l *Local) Status() Status {
-	_, supported := platforms[l.platform]
-	status := Status{Supported: supported, Version: l.version(), Models: []ModelStatus{}}
+	status := Status{Status: l.program.Status(), Models: []ModelStatus{}}
 	for _, item := range localModels {
 		status.Models = append(status.Models, ModelStatus{ID: item.id, Name: item.name, Size: item.size(), Installed: l.has(item)})
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	status.Latest, status.Problem = l.latest, l.problem
-	status.UpdateAvailable = status.Version != "" && l.latest != "" && l.latest != status.Version
+	status.Problem = l.problem
 	if l.job != nil {
 		status.Job = &JobStatus{Model: l.job.model, Done: l.job.done, Total: l.job.total}
 	}
@@ -155,39 +160,10 @@ func (l *Local) Usable(id string) error {
 	if err != nil {
 		return err
 	}
-	if l.version() == "" || !l.has(item) {
+	if l.program.Version() == "" || !l.has(item) {
 		return fmt.Errorf("%s は、まだダウンロードされていません", item.name)
 	}
 	return nil
-}
-
-func (l *Local) statePath() string { return filepath.Join(l.dir, "state.json") }
-
-// version is the build in use, empty while there is none.
-func (l *Local) version() string {
-	var state struct {
-		Version string `json:"version"`
-	}
-	raw, err := os.ReadFile(l.statePath())
-	if err != nil || json.Unmarshal(raw, &state) != nil || state.Version == "" {
-		return ""
-	}
-	if _, err := os.Stat(l.binary(state.Version)); err != nil {
-		return ""
-	}
-	return state.Version
-}
-
-func (l *Local) saveVersion(build string) error {
-	data, err := json.Marshal(map[string]string{"version": build})
-	if err != nil {
-		return err
-	}
-	temp := l.statePath() + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(temp, l.statePath())
 }
 
 func (l *Local) modelPath(item file) string { return filepath.Join(l.dir, "models", item.name) }
@@ -202,24 +178,10 @@ func (l *Local) has(item localModel) bool {
 	return true
 }
 
-func (l *Local) CheckUpdate(ctx context.Context) error {
-	build, err := l.latestBuild(ctx)
-	if err != nil {
-		return err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.latest = build
-	return nil
-}
-
 // Install downloads a model, and the program when there is none yet. Without a
 // model it brings the program to its latest version. It returns at once;
 // Status tells how far it is.
 func (l *Local) Install(id string) error {
-	if _, ok := platforms[l.platform]; !ok {
-		return fmt.Errorf("llama.cpp has no build for %s", l.platform)
-	}
 	var item localModel
 	if id != "" {
 		var err error
@@ -262,21 +224,14 @@ func (l *Local) Cancel() {
 }
 
 func (l *Local) install(ctx context.Context, item localModel, current *job) error {
-	build := l.version()
-	var program *asset
-	if build == "" || item.id == "" {
-		if err := l.CheckUpdate(ctx); err != nil {
+	var release *program.Release
+	if version := l.program.Version(); version == "" || item.id == "" {
+		newest, err := l.program.Check(ctx)
+		if err != nil {
 			return err
 		}
-		l.mu.Lock()
-		latest := l.latest
-		l.mu.Unlock()
-		if latest != build {
-			found, err := l.assetOf(ctx, latest)
-			if err != nil {
-				return err
-			}
-			build, program = latest, &found
+		if newest.Version != version {
+			release = &newest
 		}
 	}
 	missing := []file{}
@@ -289,74 +244,52 @@ func (l *Local) install(ctx context.Context, item localModel, current *job) erro
 			}
 		}
 	}
-	if program != nil {
-		total += program.Size
+	if release != nil {
+		total += release.Size
 	}
 	l.mu.Lock()
 	current.total = total
 	l.mu.Unlock()
 
 	before := int64(0)
-	download := func(url, path, digest string, size int64) error {
-		err := fetch.File(ctx, l.client, url, path, digest, func(got int64) {
-			l.mu.Lock()
-			current.done = before + got
-			l.mu.Unlock()
-		})
-		before += size
-		return err
+	got := func(size int64) {
+		l.mu.Lock()
+		current.done = before + size
+		l.mu.Unlock()
 	}
-	if program != nil {
-		archive := filepath.Join(l.dir, program.Name)
-		if err := download(program.URL, archive, program.Digest[len("sha256:"):], program.Size); err != nil {
+	if release != nil {
+		if err := l.program.Get(ctx, *release, got); err != nil {
 			return err
 		}
-		defer os.Remove(archive)
-		if err := l.unpack(archive, build); err != nil {
-			return err
-		}
-		if err := l.adopt(ctx, build); err != nil {
+		before += release.Size
+		if err := l.adopt(ctx, release.Version); err != nil {
 			return err
 		}
 	}
 	for _, part := range missing {
-		if err := download(item.source+part.name, l.modelPath(part), part.sha256, part.size); err != nil {
+		if err := fetch.File(ctx, l.client, item.source+part.name, l.modelPath(part), part.sha256, got); err != nil {
 			return err
 		}
+		before += part.size
 	}
 	return nil
 }
 
-// adopt goes over to a build once it has shown that it can serve a model that
-// is here. The build before stays in use when it cannot.
-func (l *Local) adopt(ctx context.Context, build string) error {
+// adopt goes over to a version once it has shown that it can serve a model that
+// is here.
+func (l *Local) adopt(ctx context.Context, version string) error {
 	l.serving.Lock()
 	defer l.serving.Unlock()
-	old := l.version()
-	if old != "" {
-		for _, item := range localModels {
-			if !l.has(item) {
-				continue
-			}
-			l.stopServer()
-			_, err := l.start(ctx, build, item)
-			l.stopServer()
-			if err != nil {
-				_ = os.RemoveAll(filepath.Dir(l.binary(build)))
-				return fmt.Errorf("llama.cpp %s が起動しないため、%s を使い続けます: %w", build, old, err)
-			}
-			break
+	return l.program.Use(version, func() error {
+		at := slices.IndexFunc(localModels, l.has)
+		if at < 0 {
+			return nil
 		}
-	}
-	if err := l.saveVersion(build); err != nil {
+		l.stopServer()
+		_, err := l.start(ctx, version, localModels[at])
+		l.stopServer()
 		return err
-	}
-	if old != "" && old != build {
-		if err := os.RemoveAll(filepath.Dir(l.binary(old))); err != nil {
-			l.log(fmt.Sprintf("[voice] remove llama.cpp %s: %v", old, err))
-		}
-	}
-	return nil
+	})
 }
 
 // Remove deletes a model, with what an interrupted download left of it.
@@ -404,7 +337,10 @@ func (l *Local) transcribe(ctx context.Context, request model.TranscriptionReque
 		if err != nil {
 			return "", err
 		}
-		if running, err = l.start(ctx, l.version(), item); err != nil {
+		if err := l.program.Run(func(version string) (err error) {
+			running, err = l.start(ctx, version, item)
+			return err
+		}); err != nil {
 			return "", err
 		}
 	}
