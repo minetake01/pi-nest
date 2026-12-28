@@ -8,7 +8,7 @@ export type Seen = {
   statuses: ReadonlyMap<string, SessionSummary["status"]>;
 };
 
-export type Notice = { title: string; body: string };
+export type Notice = { title: string; body: string; sessionId: string };
 
 type Session = Pick<SessionSummary, "session_id" | "title" | "status">;
 type Request = Pick<PermissionRequest, "session_id" | "request_id" | "tool_name">;
@@ -41,12 +41,13 @@ export function review(
     notices.push({
       title: "承認が求められています",
       body: `${nameOf(byId.get(request.session_id), request.session_id)}（${request.tool_name}）`,
+      sessionId: request.session_id,
     });
   }
   for (const session of sessions) {
     const was = before.statuses.get(session.session_id);
     if (was !== undefined && was !== "idle" && session.status === "idle") {
-      notices.push({ title: "作業が終わりました", body: nameOf(session, session.session_id) });
+      notices.push({ title: "作業が終わりました", body: nameOf(session, session.session_id), sessionId: session.session_id });
     }
   }
   return { state, notices };

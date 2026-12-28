@@ -255,7 +255,9 @@ export default function App() {
     setSync(syncResult);
     const reviewed = review(seen, sessionResult.sessions, permissionResult.permissions);
     seen = reviewed.state;
-    for (const notice of reviewed.notices) void invoke("notify", notice).catch(() => {});
+    for (const notice of reviewed.notices) {
+      void invoke("notify", { ...notice, openSession: selected() }).catch(() => {});
+    }
     if (sessionResult.sessions.find((item) => item.session_id === selected())?.status === "idle") {
       // A cancelled answer never becomes a message that would replace these.
       setStreaming("");

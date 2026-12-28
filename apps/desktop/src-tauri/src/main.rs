@@ -44,15 +44,21 @@ async fn link_call(app: AppHandle, link: State<'_, Link>, method: String, params
     link.call(&app, &method, params).await
 }
 
-/// Tells the person something while the window is not what they look at.
-/// The window decides, so a notification never repeats what is already in front.
+/// Tells the person something they do not see in front of them. The window and
+/// the session open there decide, so a notification never repeats what is open.
 #[tauri::command]
-fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+fn notify(
+    app: AppHandle,
+    title: String,
+    body: String,
+    session_id: String,
+    open_session: Option<String>,
+) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         let focused = window.is_focused().unwrap_or(false);
         let visible = window.is_visible().unwrap_or(false);
         let minimized = window.is_minimized().unwrap_or(false);
-        if !should_notify(focused, visible, minimized) {
+        if !should_notify(focused, visible, minimized, &session_id, open_session.as_deref()) {
             return Ok(());
         }
     }
@@ -64,8 +70,15 @@ fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn should_notify(focused: bool, visible: bool, minimized: bool) -> bool {
-    !(focused && visible && !minimized)
+fn should_notify(
+    focused: bool,
+    visible: bool,
+    minimized: bool,
+    session_id: &str,
+    open_session: Option<&str>,
+) -> bool {
+    // In front, only what belongs to the session open there is already seen.
+    !(focused && visible && !minimized) || open_session != Some(session_id)
 }
 
 /// Opens an authorization URL in the system browser. The URL only carries the
@@ -241,15 +254,21 @@ mod tests {
     use super::should_notify;
 
     #[test]
-    fn the_window_in_front_is_not_told() {
-        assert!(!should_notify(true, true, false));
+    fn what_the_open_session_says_in_front_is_not_told() {
+        assert!(!should_notify(true, true, false, "a", Some("a")));
+    }
+
+    #[test]
+    fn another_session_is_told_even_in_front() {
+        assert!(should_notify(true, true, false, "b", Some("a")));
+        assert!(should_notify(true, true, false, "a", None));
     }
 
     #[test]
     fn away_or_hidden_in_the_tray_is_told() {
-        assert!(should_notify(false, true, false));
-        assert!(should_notify(true, false, false));
-        assert!(should_notify(true, true, true));
-        assert!(should_notify(false, false, true));
+        assert!(should_notify(false, true, false, "a", Some("a")));
+        assert!(should_notify(true, false, false, "a", Some("a")));
+        assert!(should_notify(true, true, true, "a", Some("a")));
+        assert!(should_notify(false, false, true, "a", Some("a")));
     }
 }

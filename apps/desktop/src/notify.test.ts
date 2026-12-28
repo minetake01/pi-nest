@@ -23,7 +23,7 @@ test("the first read only remembers what is there", () => {
 test("a new approval request is told, once", () => {
   const first = review(null, [session("a", "active", "調べもの")], []);
   const second = review(first.state, [session("a", "awaiting_approval", "調べもの")], [ask("a", "r1", "read")]);
-  assert.deepEqual(second.notices, [{ title: "承認が求められています", body: "調べもの（read）" }]);
+  assert.deepEqual(second.notices, [{ title: "承認が求められています", body: "調べもの（read）", sessionId: "a" }]);
   const third = review(second.state, [session("a", "awaiting_approval", "調べもの")], [ask("a", "r1", "read")]);
   assert.deepEqual(third.notices, []);
 });
@@ -32,8 +32,8 @@ test("a session that finished is told, whatever title it has", () => {
   const first = review(null, [session("a", "active", "調べもの"), session("b", "awaiting_approval")], []);
   const second = review(first.state, [session("a", "idle", "調べもの"), session("b", "idle")], []);
   assert.deepEqual(second.notices, [
-    { title: "作業が終わりました", body: "調べもの" },
-    { title: "作業が終わりました", body: "b" },
+    { title: "作業が終わりました", body: "調べもの", sessionId: "a" },
+    { title: "作業が終わりました", body: "b", sessionId: "b" },
   ]);
 });
 
@@ -60,7 +60,7 @@ test("approval and the end of another session are both told", () => {
     [ask("a", "r1")],
   );
   assert.deepEqual(second.notices, [
-    { title: "承認が求められています", body: "調べもの（shell）" },
-    { title: "作業が終わりました", body: "直しもの" },
+    { title: "承認が求められています", body: "調べもの（shell）", sessionId: "a" },
+    { title: "作業が終わりました", body: "直しもの", sessionId: "b" },
   ]);
 });
