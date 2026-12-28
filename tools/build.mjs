@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Builds the Hub and the node into backend/bin, for this machine or for the
-// target named by GOOS and GOARCH, and the GUI with its node as a release build.
+// Builds the Hub and the node into backend/bin, and the GUI with its node as a
+// release build. "build.mjs <program> [<os>/<arch>]" builds one program only.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -35,6 +35,13 @@ export function buildGui() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  for (const program of ["pi-nest-hub", "pi-nest-node"]) build(program);
-  buildGui();
+  const [program, target] = process.argv.slice(2);
+  if (program) {
+    // One program, for "<os>/<arch>" or this machine.
+    const [os, arch] = target?.split("/") ?? [];
+    console.log(build(program, { os, arch }));
+  } else {
+    for (const each of ["pi-nest-hub", "pi-nest-node"]) build(each);
+    buildGui();
+  }
 }

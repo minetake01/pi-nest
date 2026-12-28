@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -31,7 +32,7 @@ func ParseReference(value string) (Reference, error) {
 	backend, rest, ok := strings.Cut(strings.TrimSpace(value), ":")
 	provider, model, named := strings.Cut(rest, "/")
 	if !ok || !named {
-		return Reference{}, fmt.Errorf("model reference must be backend:provider/model, got %q", value)
+		return Reference{}, fmt.Errorf("モデルは backend:provider/model の形で指定してください: %q", value)
 	}
 	reference := Reference{Backend: Backend(backend), Provider: provider, Model: model}
 	if err := reference.Validate(); err != nil {
@@ -42,13 +43,13 @@ func ParseReference(value string) (Reference, error) {
 
 func (r Reference) Validate() error {
 	if r.Backend != BackendDirect && r.Backend != BackendSidecar {
-		return fmt.Errorf("model backend must be direct or sidecar, got %q", r.Backend)
+		return fmt.Errorf("モデルの接続方法は direct か sidecar です: %q", r.Backend)
 	}
 	if strings.TrimSpace(r.Provider) == "" {
-		return fmt.Errorf("model provider is required")
+		return errors.New("モデルのプロバイダーが指定されていません")
 	}
 	if strings.TrimSpace(r.Model) == "" {
-		return fmt.Errorf("model id is required")
+		return errors.New("モデル ID が指定されていません")
 	}
 	return nil
 }

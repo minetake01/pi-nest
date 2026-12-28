@@ -2,7 +2,8 @@ import { Match, Show, Switch, createSignal, onSettled, untrack } from "solid-js"
 import { listen } from "@tauri-apps/api/event";
 import BackupCodes from "./BackupCodes";
 import { Field, Note, Spinner, TaskNote } from "./design/components";
-import { CODES_PENDING, createTask, link } from "./hub";
+import { CODES_PENDING, link } from "./hub";
+import { createTask } from "./task";
 
 export type Enrollment = { state: "set_up" | "join"; hubUrl: string; notice: string };
 

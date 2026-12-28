@@ -261,7 +261,7 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 	})
 	response, measured, err := a.call(ctx, session, request, false)
 	if err != nil {
-		return fmt.Errorf("compact the context: %w", err)
+		return fmt.Errorf("文脈を圧縮できません: %w", err)
 	}
 	// The summary is not part of the conversation, but it costs like the rest.
 	if err := a.recordUsage(ctx, session, measured); err != nil {

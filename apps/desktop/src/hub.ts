@@ -1,4 +1,3 @@
-import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 
 export type NodeSummary = {
@@ -20,6 +19,8 @@ export type SessionSummary = {
   cwd: string | null;
   archived: boolean;
 };
+
+export const titleOf = (session: SessionSummary) => session.title || session.session_id;
 
 export type ProjectSummary = { project_id: string; name: string; aliases: string[] };
 
@@ -124,35 +125,4 @@ export function thinkingOptions(models: ModelInfo[], ref: string, current: strin
   // A session keeps its level when it moves to a model that lists fewer.
   const shown = levels.includes(current) || !current ? levels : [current, ...levels];
   return shown.map((level) => ({ value: level, label: THINKING_LABELS[level] ?? level }));
-}
-
-export type Task = ReturnType<typeof createTask>;
-
-/** One place on a page where work reports that it runs, failed, or finished. */
-export function createTask() {
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [notice, setNotice] = createSignal("");
-  const clear = () => {
-    setError("");
-    setNotice("");
-  };
-  return {
-    busy,
-    error,
-    notice,
-    clear,
-    async run<T>(work: () => Promise<T>, done: string | ((result: T) => string) = "") {
-      setBusy(true);
-      clear();
-      try {
-        const result = await work();
-        setNotice(typeof done === "string" ? done : done(result));
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        setBusy(false);
-      }
-    },
-  };
 }

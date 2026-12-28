@@ -1,6 +1,7 @@
 import { Show, createSignal, onSettled, untrack } from "solid-js";
 import { Field, Section, Select, TaskNote } from "../design/components";
-import { createTask, rpc, type ModelList } from "../hub";
+import { rpc, type ModelList } from "../hub";
+import { createTask } from "../task";
 import ModelSelect, { ModelSetup } from "../ModelSelect";
 import { readDecisionModels, readModels, readSettings, type NodeSettings } from "./node-settings";
 

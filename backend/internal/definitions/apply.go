@@ -340,12 +340,12 @@ func substitute(values map[string]string, dir string) map[string]string {
 func safeJoin(root, name string) (string, error) {
 	clean := filepath.Clean(filepath.FromSlash(name))
 	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("definition file escapes its folder: %s", name)
+		return "", fmt.Errorf("フォルダの外を指すファイルがあります: %s", name)
 	}
 	target := filepath.Join(root, clean)
 	relative, err := filepath.Rel(root, target)
 	if err != nil || strings.HasPrefix(relative, "..") {
-		return "", fmt.Errorf("definition file escapes its folder: %s", name)
+		return "", fmt.Errorf("フォルダの外を指すファイルがあります: %s", name)
 	}
 	return target, nil
 }

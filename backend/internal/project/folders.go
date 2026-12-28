@@ -36,7 +36,7 @@ func ListFolders(path *string) (*FolderListing, error) {
 		return &FolderListing{Folders: drives()}, nil
 	}
 	if !filepath.IsAbs(*path) {
-		return nil, fmt.Errorf("%s is not an absolute path", *path)
+		return nil, fmt.Errorf("%s は絶対パスではありません", *path)
 	}
 	current := filepath.Clean(*path)
 	entries, err := os.ReadDir(current)

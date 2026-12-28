@@ -124,11 +124,11 @@ func (r *Resolver) projectOfRemote(ctx context.Context, alias string) (string, e
 // SetFolder makes a folder the project's one place on this node.
 func (r *Resolver) SetFolder(ctx context.Context, projectID, folder string) error {
 	if !filepath.IsAbs(folder) {
-		return fmt.Errorf("%s is not an absolute path", folder)
+		return fmt.Errorf("%s は絶対パスではありません", folder)
 	}
 	folder = filepath.Clean(folder)
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
-		return fmt.Errorf("%s is not a folder on this node", folder)
+		return fmt.Errorf("このノードに %s というフォルダはありません", folder)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -138,7 +138,7 @@ func (r *Resolver) SetFolder(ctx context.Context, projectID, folder string) erro
 	}
 	key := normalizeLocalPath(folder)
 	if owner, ok := m.Paths[key]; ok && owner.ProjectID != projectID {
-		return fmt.Errorf("%s is already the folder of project %s; remove it there first", folder, r.projectName(ctx, owner.ProjectID))
+		return fmt.Errorf("%s は、すでにプロジェクト %s のフォルダです。先にそちらの設定を外してください", folder, r.projectName(ctx, owner.ProjectID))
 	}
 	delete(m.Paths, m.keyOf(projectID))
 	m.Paths[key] = mapEntry{ProjectID: projectID, LocalPath: folder}
@@ -154,7 +154,7 @@ func (r *Resolver) ClearFolder(projectID string) error {
 	}
 	key := m.keyOf(projectID)
 	if key == "" {
-		return fmt.Errorf("project %s has no folder on this node", projectID)
+		return errors.New("このプロジェクトのフォルダは、このノードにまだ設定されていません")
 	}
 	delete(m.Paths, key)
 	return r.save(m)
@@ -193,7 +193,7 @@ func (r *Resolver) Folder(projectID string) (string, error) {
 	}
 	key := m.keyOf(projectID)
 	if key == "" {
-		return "", fmt.Errorf("project %s has no folder on this node", projectID)
+		return "", errors.New("このプロジェクトのフォルダは、このノードにまだ設定されていません")
 	}
 	return m.Paths[key].LocalPath, nil
 }
@@ -218,14 +218,14 @@ func (r *Resolver) load() (*mapFile, error) {
 		return &mapFile{Version: 1, Paths: map[string]mapEntry{}}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read project map: %w", err)
+		return nil, fmt.Errorf("プロジェクトのフォルダの設定を読めません: %w", err)
 	}
 	var m mapFile
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("parse project map %s: %w", r.mapPath, err)
+		return nil, fmt.Errorf("プロジェクトのフォルダの設定 %s を読めません: %w", r.mapPath, err)
 	}
 	if m.Paths == nil {
-		return nil, fmt.Errorf("project map %s has no paths", r.mapPath)
+		return nil, fmt.Errorf("プロジェクトのフォルダの設定 %s が壊れています", r.mapPath)
 	}
 	return &m, nil
 }

@@ -3,6 +3,7 @@ package definitions
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -79,7 +80,7 @@ func (b Bundle) Open(registry *trust.Registry) (Manifest, error) {
 	}
 	for _, item := range manifest.Items {
 		if text, ok := b.Items[item.Digest]; !ok || digestOf(text) != item.Digest {
-			return manifest, fmt.Errorf("the definition %s is missing or altered", item.ID)
+			return manifest, fmt.Errorf("定義 %s がないか、内容が書き換えられています", item.ID)
 		}
 	}
 	return manifest, nil
@@ -168,7 +169,7 @@ func items[T any](b Bundle, manifest Manifest, kind string) ([]T, error) {
 		}
 		var value T
 		if err := json.Unmarshal([]byte(b.Items[item.Digest]), &value); err != nil {
-			return nil, fmt.Errorf("parse definition %s: %w", item.ID, err)
+			return nil, fmt.Errorf("定義 %s を読めません: %w", item.ID, err)
 		}
 		result = append(result, value)
 	}
@@ -202,7 +203,7 @@ func definitionValue(manifest Manifest, kind, id string, raw json.RawMessage, ve
 	case KindSkill:
 		var skill Skill
 		if err := json.Unmarshal(raw, &skill); err != nil {
-			return nil, fmt.Errorf("invalid skill: %w", err)
+			return nil, fmt.Errorf("スキルの定義を読めません: %w", err)
 		}
 		skill.ID, skill.Version = id, version
 		if skill.Files == nil {
@@ -215,7 +216,7 @@ func definitionValue(manifest Manifest, kind, id string, raw json.RawMessage, ve
 	case KindMCP:
 		var server McpServer
 		if err := json.Unmarshal(raw, &server); err != nil {
-			return nil, fmt.Errorf("invalid MCP server: %w", err)
+			return nil, fmt.Errorf("MCP サーバーの定義を読めません: %w", err)
 		}
 		server.ID, server.Version = id, version
 		if server.Name == "" {
@@ -229,7 +230,7 @@ func definitionValue(manifest Manifest, kind, id string, raw json.RawMessage, ve
 		}
 		return server, nil
 	default:
-		return nil, fmt.Errorf("unknown definition kind %q", kind)
+		return nil, fmt.Errorf("定義の種類 %q はありません", kind)
 	}
 }
 
@@ -268,7 +269,7 @@ func (b Bundle) nextVersion(manifest Manifest, kind, id string) (int, error) {
 			}
 		}
 	default:
-		return 0, fmt.Errorf("unknown definition kind %q", kind)
+		return 0, fmt.Errorf("定義の種類 %q はありません", kind)
 	}
 	return 1, nil
 }
@@ -350,7 +351,7 @@ func (b Bundle) versionOf(manifest Manifest, kind, id string) (int, error) {
 			}
 		}
 	default:
-		return 0, fmt.Errorf("unknown definition kind %q", kind)
+		return 0, fmt.Errorf("定義の種類 %q はありません", kind)
 	}
 	return 0, fmt.Errorf("%s %s はありません", kind, id)
 }
@@ -366,7 +367,7 @@ func checkDefinition(id, archive string, files []File) error {
 	}
 	if archive != "" {
 		if !digest.Valid(archive) {
-			return fmt.Errorf("archive digest is invalid: %q", archive)
+			return fmt.Errorf("アーカイブの名前 %q が正しくありません", archive)
 		}
 		for _, file := range files {
 			if err := validateFilePath(file.Path); err != nil {
@@ -390,7 +391,7 @@ func checkDefinition(id, archive string, files []File) error {
 		}
 		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
 		if err != nil {
-			return fmt.Errorf("decode %s: %w", file.Path, err)
+			return fmt.Errorf("%s を読めません: %w", file.Path, err)
 		}
 		if len(data) > maxLegacyFileBytes {
 			return fmt.Errorf("%s が 4MB を超えています", file.Path)
@@ -401,16 +402,16 @@ func checkDefinition(id, archive string, files []File) error {
 
 func (s Skill) check() error {
 	if s.Name == "" {
-		return fmt.Errorf("the skill has no name")
+		return errors.New("スキルの名前がありません")
 	}
 	switch s.Source {
 	case "folder":
 	case "command":
 		if s.InstallCommand == nil || strings.TrimSpace(*s.InstallCommand) == "" {
-			return fmt.Errorf("a command-installed skill needs a command")
+			return errors.New("インストール用のコマンドを入力してください")
 		}
 	default:
-		return fmt.Errorf("unknown skill source %q", s.Source)
+		return fmt.Errorf("スキルの入れ方 %q はありません", s.Source)
 	}
 	return checkDefinition(s.ID, s.Archive, s.Files)
 }

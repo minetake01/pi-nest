@@ -1,6 +1,7 @@
 import { Show, createSignal, onSettled } from "solid-js";
 import { Badge, Field, Kv, Note, Section, TaskNote } from "../design/components";
-import { createTask, type ModelList } from "../hub";
+import { type ModelList } from "../hub";
+import { createTask } from "../task";
 import ModelSelect, { ModelSetup } from "../ModelSelect";
 import { HUB, callHost } from "./node-settings";
 

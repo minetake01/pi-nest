@@ -105,11 +105,11 @@ func LoadSettings(path string) (*Settings, error) {
 		return &Settings{Providers: map[string]ProviderCredential{}}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read model settings: %w", err)
+		return nil, fmt.Errorf("モデルの設定を読めません: %w", err)
 	}
 	var settings Settings
 	if err := json.Unmarshal(raw, &settings); err != nil {
-		return nil, fmt.Errorf("parse model settings: %w", err)
+		return nil, fmt.Errorf("モデルの設定を読めません: %w", err)
 	}
 	if settings.Providers == nil {
 		settings.Providers = map[string]ProviderCredential{}

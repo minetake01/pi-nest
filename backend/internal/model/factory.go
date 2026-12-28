@@ -73,7 +73,7 @@ func (f *Factory) Client(ctx context.Context, reference Reference) (Client, erro
 	settings, sidecar := f.current()
 	if reference.Backend == BackendSidecar {
 		if sidecar == nil || strings.TrimSpace(sidecar.BaseURL) == "" {
-			return nil, fmt.Errorf("model %s requires a subscription sidecar, but no sidecar is configured", reference)
+			return nil, fmt.Errorf("モデル %s を使うには、CLIProxyAPI の起動が必要です", reference)
 		}
 		client, err := NewOpenAICompatible(OpenAICompatibleConfig{
 			BaseURL:         sidecar.BaseURL,
@@ -151,7 +151,7 @@ func (f *Factory) replaysReasoning(settings *Settings, reference Reference) *boo
 func connection(settings *Settings, id string) (Provider, ProviderCredential, error) {
 	provider, ok := FindProvider(id)
 	if !ok {
-		return provider, ProviderCredential{}, fmt.Errorf("provider %q is not a direct model provider", id)
+		return provider, ProviderCredential{}, unknownProvider(id)
 	}
 	credential := ProviderCredential{}
 	if settings != nil {
@@ -159,17 +159,17 @@ func connection(settings *Settings, id string) (Provider, ProviderCredential, er
 	}
 	if provider.Custom() {
 		if credential.BaseURL == "" {
-			return provider, ProviderCredential{}, fmt.Errorf("provider %q needs a base URL", id)
+			return provider, ProviderCredential{}, fmt.Errorf("%s にはベース URL が必要です", provider.Name)
 		}
 		return provider, credential, nil
 	}
 	if credential.BaseURL != "" || len(credential.Headers) > 0 {
 		// The key may belong to that other address, so it is not sent to the
 		// provider's own one.
-		return provider, ProviderCredential{}, fmt.Errorf("provider %q takes only an API key; save the key again, or use a compatible provider for another endpoint", id)
+		return provider, ProviderCredential{}, fmt.Errorf("%s に設定できるのは API キーだけです。キーを保存し直すか、別の接続先には互換プロバイダーを使ってください", provider.Name)
 	}
 	if strings.TrimSpace(credential.APIKey) == "" {
-		return provider, ProviderCredential{}, fmt.Errorf("provider %q has no API key", id)
+		return provider, ProviderCredential{}, fmt.Errorf("%s の API キーが設定されていません", provider.Name)
 	}
 	credential.BaseURL, credential.Headers = provider.BaseURL, provider.headers
 	return provider, credential, nil

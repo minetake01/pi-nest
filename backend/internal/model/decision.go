@@ -85,7 +85,7 @@ func (f *Factory) DecisionClient(reference Reference) (*DecisionClient, error) {
 	settings, sidecar := f.current()
 	if reference.Backend == BackendSidecar {
 		if sidecar == nil || strings.TrimSpace(sidecar.BaseURL) == "" {
-			return nil, fmt.Errorf("model %s requires a subscription sidecar, but no sidecar is configured", reference)
+			return nil, fmt.Errorf("モデル %s を使うには、CLIProxyAPI の起動が必要です", reference)
 		}
 		return &DecisionClient{
 			BaseURL: strings.TrimRight(sidecar.BaseURL, "/"),
@@ -96,7 +96,7 @@ func (f *Factory) DecisionClient(reference Reference) (*DecisionClient, error) {
 		}, nil
 	}
 	if provider, ok := reference.provider(); !ok || provider.decisions == nil {
-		return nil, fmt.Errorf("provider %q does not expose the decisions interface", reference.Provider)
+		return nil, fmt.Errorf("%s のモデルは、判断モデルとして使えません", reference.Connection())
 	}
 	provider, credential, err := connection(settings, reference.Provider)
 	if err != nil {
@@ -138,7 +138,7 @@ func (f *Factory) DecisionModels(ctx context.Context) ([]DecisionModel, error) {
 			Data []struct{ ID, Name, Type string }
 		}
 		if err := client.call(ctx, http.MethodGet, source.list, nil, &listed); err != nil {
-			problems = append(problems, fmt.Errorf("list the decision models of %s: %w", provider.ID, err))
+			problems = append(problems, fmt.Errorf("%s の判断モデルの一覧を取得できません: %w", provider.Name, err))
 			continue
 		}
 		for _, item := range listed.Data {

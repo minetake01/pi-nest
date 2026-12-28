@@ -117,9 +117,9 @@ func TestSetFolderRefusesWhatCannotBeAProjectsFolder(t *testing.T) {
 	other := resolve(t, r, t.TempDir())
 	before := folders(t, r)
 	for folder, want := range map[string]string{
-		"relative/path":                      "absolute",
-		filepath.Join(t.TempDir(), "absent"): "not a folder",
-		taken:                                "already the folder of project taken",
+		"relative/path":                      "絶対パス",
+		filepath.Join(t.TempDir(), "absent"): "というフォルダはありません",
+		taken:                                "すでにプロジェクト taken のフォルダです",
 	} {
 		if err := r.SetFolder(context.Background(), other, folder); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("SetFolder(%q) = %v, want an error about %q", folder, err, want)

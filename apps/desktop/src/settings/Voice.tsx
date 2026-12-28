@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { Badge, ConfirmButton, Field, Kv, Note, Section, Select, TaskNote } from "../design/components";
-import { createTask, rpc, type ModelList } from "../hub";
+import { rpc, type ModelList } from "../hub";
+import { createTask } from "../task";
 import ModelSelect from "../ModelSelect";
 
 type Term = { text: string; reading?: string };

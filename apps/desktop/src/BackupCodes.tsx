@@ -2,7 +2,7 @@ import { For, createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Note, TaskNote } from "./design/components";
-import { createTask } from "./hub";
+import { createTask } from "./task";
 
 /** Shows the codes the one time they exist, and lets go only when they are kept. */
 export default function BackupCodes(props: { codes: string[]; onKept: () => void }) {

@@ -45,7 +45,7 @@ type Transcriber interface {
 func (f *Factory) Transcriber(ctx context.Context, reference Reference) (Transcriber, Transcription, error) {
 	provider, ok := reference.provider()
 	if !ok || provider.Transcription == nil {
-		return nil, Transcription{}, fmt.Errorf("model %s cannot transcribe speech", reference)
+		return nil, Transcription{}, fmt.Errorf("モデル %s は文字起こしに使えません", reference)
 	}
 	client, err := f.Client(ctx, reference)
 	if err != nil {
@@ -80,7 +80,7 @@ func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (
 	}
 	if request.Smart {
 		if len(request.SourceText) > googleSourceMax {
-			return "", errors.New("the text to change is longer than 64 KiB")
+			return "", errors.New("声で直せる文章は 64 KiB までです")
 		}
 		config.Mode = genai.AudioTranscriptionConfigModeSmart
 		config.SourceText = request.SourceText
@@ -96,14 +96,14 @@ func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (
 		return "", err
 	}
 	if len(response.Candidates) == 0 {
-		return "", errors.New("the transcription was refused")
+		return "", errors.New("文字起こしが拒否されました")
 	}
 	candidate := response.Candidates[0]
 	switch candidate.FinishReason {
 	case "", genai.FinishReasonStop:
 	default:
 		// Part of a text must not pass for the whole.
-		return "", fmt.Errorf("the transcription ended early: %s", candidate.FinishReason)
+		return "", fmt.Errorf("文字起こしが途中で終わりました: %s", candidate.FinishReason)
 	}
 	text := ""
 	if candidate.Content != nil {

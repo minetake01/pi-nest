@@ -24,7 +24,7 @@ func (r *Runtime) startMonitor(live *liveSession, prompt string) error {
 	}
 	reference, err := model.ParseReference(settings.Model)
 	if err != nil {
-		return fmt.Errorf("parse session monitor model: %w", err)
+		return fmt.Errorf("Session Monitor のモデル: %w", err)
 	}
 	session := live.session
 	monitor := sessionmonitor.Watch(sessionmonitor.Options{

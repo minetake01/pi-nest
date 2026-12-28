@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { Badge, ConfirmButton, Field, Note, Section, Select, TaskNote } from "../design/components";
-import { createTask, defaultModelRef, thinkingOptions, type NodeModels } from "../hub";
+import { defaultModelRef, thinkingOptions, type NodeModels } from "../hub";
+import { createTask } from "../task";
 import ModelSelect from "../ModelSelect";
 import { HUB, callHost, parsePairs, type ManualModel, type ModelSettings, type Provider } from "./node-settings";
 
@@ -135,7 +136,7 @@ function ManualModelForm(props: {
           </label>
         </div>
       </Field>
-      <Field label="文脈の長さ" hint="トークン数。8 割に達すると自動で要約します。0 は不明で、自動では要約しません">
+      <Field label="文脈の長さ" hint="トークン数。残りが 1 割か 32,768 トークンを切ると、自動で要約します。0 は不明で、自動では要約しません">
         <input
           class="input"
           type="number"

@@ -144,7 +144,7 @@ func (r *Runtime) handleSetProjectFolder(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 	if params.ProjectID == "" {
-		return nil, fmt.Errorf("project_id is required")
+		return nil, errors.New("プロジェクトが指定されていません")
 	}
 	var err error
 	if params.LocalPath == nil {
@@ -199,10 +199,10 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	if cwd == "" {
 		cwd = filepath.Join(r.config.StateDir, "workspaces", sessionID)
 		if err := os.MkdirAll(cwd, 0o700); err != nil {
-			return nil, fmt.Errorf("create scratch workspace: %w", err)
+			return nil, fmt.Errorf("作業用のフォルダを作れません: %w", err)
 		}
 	} else if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a folder on node %s", cwd, r.config.NodeID)
+		return nil, fmt.Errorf("ノード %s に %s というフォルダはありません", r.config.NodeID, cwd)
 	}
 	nodeCfg := r.nodeConfig()
 	var projectID *string
@@ -225,7 +225,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		modelString = nodeCfg.DefaultModel
 	}
 	if modelString == "" {
-		return nil, fmt.Errorf("No default model is configured for this node")
+		return nil, errors.New("このノードには既定のモデルが設定されていません。設定 → モデル で選んでください")
 	}
 	reference, err := model.ParseReference(modelString)
 	if err != nil {
@@ -308,7 +308,7 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 		case "image":
 			data, err := base64.StdEncoding.DecodeString(block.Data)
 			if err != nil {
-				return "", fmt.Errorf("decode prompt image: %w", err)
+				return "", fmt.Errorf("添付した画像を読めません: %w", err)
 			}
 			content = append(content, model.ImageContent(model.Image{Name: block.Name, MIMEType: block.MIMEType, Data: data}))
 		}
@@ -317,7 +317,7 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 	commandName, _, isCommand := parseSlashCommand(text)
 	if isCommand {
 		if len(content) != len(texts) {
-			return "", fmt.Errorf("/%s does not take attachments", commandName)
+			return "", fmt.Errorf("/%s には画像を添付できません", commandName)
 		}
 		if commandName == "compact" {
 			live.mu.Lock()
@@ -337,7 +337,7 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 		}
 		skill, ok := skills.Find(r.skillsIn(live.session.Cwd), commandName)
 		if !ok || !skill.UserInvocable {
-			return "", fmt.Errorf("Unknown command: /%s", commandName)
+			return "", fmt.Errorf("/%s というコマンドはありません", commandName)
 		}
 		// The user said the command, not the skill: the skill follows it as a
 		// supplement, so the log does not hold it as the user's words.

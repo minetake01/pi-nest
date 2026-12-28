@@ -1,6 +1,7 @@
 import { Show, createSignal, untrack } from "solid-js";
 import { Dialog, Field, Note, Section, StatusBadge, TaskNote } from "./design/components";
-import { createTask, rpc, type SessionSummary } from "./hub";
+import { rpc, type SessionSummary } from "./hub";
+import { createTask } from "./task";
 
 export default function SessionDialog(props: {
   session: SessionSummary;

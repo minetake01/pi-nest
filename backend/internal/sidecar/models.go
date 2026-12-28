@@ -59,14 +59,14 @@ func (p *Process) listModels(ctx context.Context, query string, body any) error 
 	request.Header.Set("Authorization", "Bearer "+p.APIKey)
 	response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
 	if err != nil {
-		return fmt.Errorf("list sidecar models: %w", err)
+		return fmt.Errorf("CLIProxyAPI のモデルの一覧を取得できません: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("list sidecar models: HTTP %d", response.StatusCode)
+		return fmt.Errorf("CLIProxyAPI のモデルの一覧を取得できません: HTTP %d", response.StatusCode)
 	}
 	if err := json.NewDecoder(response.Body).Decode(body); err != nil {
-		return fmt.Errorf("parse sidecar models: %w", err)
+		return fmt.Errorf("CLIProxyAPI のモデルの一覧を読めません: %w", err)
 	}
 	return nil
 }

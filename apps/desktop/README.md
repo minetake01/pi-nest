@@ -25,13 +25,26 @@ settings dialog holds what outlives a session.
 - `src/notify.ts` — what a fresh read of the lists adds: a new approval request,
   or a session that stopped running. The Rust side shows it as a system
   notification unless the window is in front on that very session.
-- `src/App.tsx` — the sidebar, a session, and the start of a new one.
+- `src/App.tsx` — the window: what is connected, what is open, and what is sent.
+- `src/lists.ts` — the nodes, sessions, projects and approval requests, read anew
+  whenever a change is announced.
+- `src/openedSession.ts`, `src/runConfig.ts` — the open session: its record with
+  what arrives, and the model it runs with.
+- `src/Sidebar.tsx` — the sessions and the search over them.
+- `src/NewSession.tsx` — the start of a session: on which node and in which folder.
+- `src/SessionTitle.tsx`, `src/SessionLog.tsx`, `src/PermissionCard.tsx` — the parts
+  of a session around its transcript.
+- `src/task.ts` — one place on a page where work says that it runs, failed or
+  finished.
 - `src/Connect.tsx`, `src/BackupCodes.tsx` — the Hub's address, and the ways to be
   registered: setup code, another GUI, backup code.
-- `src/ProjectDialog.tsx` — a project's name and its folder on each node.
+- `src/ProjectDialog.tsx`, `src/SessionDialog.tsx` — a project's name and its folder
+  on each node; a session's name, facts and archive.
 - `src/FolderDialog.tsx` — picks a folder on another PC; this PC's folders
   use the system's own picker.
-- `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — the parts of a
+- `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — what is written,
+  what was said and done, and what the model was given.
+- `src/activity.ts`, `src/SessionStats.tsx` — the speed, tokens and cost of a
   session.
 - `src/drafts.ts` — what was typed for a session and not sent yet. Each session
   keeps its own, including the session that is not created yet; closing the app

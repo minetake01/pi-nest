@@ -2,7 +2,8 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, untra
 import type { JSX } from "@solidjs/web";
 import { Badge, Note, Section, TaskNote } from "./design/components";
 import { Disclosure, Icon } from "./design/icons";
-import { createTask, httpGet, rpc } from "./hub";
+import { httpGet, rpc } from "./hub";
+import { createTask } from "./task";
 import Thumbnail from "./Thumbnail";
 
 /** One step in the growth of the context, as the node logs it. */

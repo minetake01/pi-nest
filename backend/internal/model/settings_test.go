@@ -89,13 +89,13 @@ func TestFactoryUsesDirectProvidersAndSidecar(t *testing.T) {
 
 func TestFactoryFailsClosedWhenBackendCredentialsAreMissing(t *testing.T) {
 	factory := NewFactory(FactoryConfig{Settings: &Settings{Providers: map[string]ProviderCredential{}}})
-	if _, err := factory.Client(context.Background(), Reference{Backend: BackendDirect, Provider: ProviderOpenAI, Model: "gpt-test"}); err == nil || !strings.Contains(err.Error(), "API key") {
+	if _, err := factory.Client(context.Background(), Reference{Backend: BackendDirect, Provider: ProviderOpenAI, Model: "gpt-test"}); err == nil || !strings.Contains(err.Error(), "API キー") {
 		t.Fatalf("openai error = %v", err)
 	}
-	if _, err := factory.Client(context.Background(), Reference{Backend: BackendSidecar, Provider: "codex", Model: "gpt-test"}); err == nil || !strings.Contains(err.Error(), "sidecar") {
+	if _, err := factory.Client(context.Background(), Reference{Backend: BackendSidecar, Provider: "codex", Model: "gpt-test"}); err == nil || !strings.Contains(err.Error(), "CLIProxyAPI") {
 		t.Fatalf("sidecar error = %v", err)
 	}
-	if _, err := factory.Client(context.Background(), Reference{Backend: BackendDirect, Provider: ProviderOpenAICompatible, Model: "local"}); err == nil || !strings.Contains(err.Error(), "base URL") {
+	if _, err := factory.Client(context.Background(), Reference{Backend: BackendDirect, Provider: ProviderOpenAICompatible, Model: "local"}); err == nil || !strings.Contains(err.Error(), "ベース URL") {
 		t.Fatalf("custom error = %v", err)
 	}
 }

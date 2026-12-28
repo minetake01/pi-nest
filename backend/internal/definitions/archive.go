@@ -23,22 +23,22 @@ import (
 // system keeps the same meaning on another.
 func validateFilePath(name string) error {
 	if name == "" || strings.ContainsAny(name, "\\\x00") {
-		return fmt.Errorf("definition file escapes its folder: %q", name)
+		return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 	}
 	if path.IsAbs(name) || filepath.IsAbs(name) {
-		return fmt.Errorf("definition file escapes its folder: %q", name)
+		return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 	}
 	clean := path.Clean(name)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return fmt.Errorf("definition file escapes its folder: %q", name)
+		return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 	}
 	for _, segment := range strings.Split(clean, "/") {
 		if segment == "" || segment == "." || segment == ".." || strings.Contains(segment, ":") {
-			return fmt.Errorf("definition file escapes its folder: %q", name)
+			return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 		}
 	}
 	if _, err := safeJoin(".", clean); err != nil {
-		return fmt.Errorf("definition file escapes its folder: %q", name)
+		return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 	}
 	return nil
 }
@@ -222,7 +222,7 @@ func PackInlineFiles(files []File) ([]byte, []File, error) {
 		}
 		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
 		if err != nil {
-			return nil, nil, fmt.Errorf("decode %s: %w", file.Path, err)
+			return nil, nil, fmt.Errorf("%s を読めません: %w", file.Path, err)
 		}
 		if int64(len(data)) > MaxExtractedBytes-total {
 			return nil, nil, fmt.Errorf("フォルダが大きすぎます（展開後 %dMB まで）", MaxExtractedBytes>>20)
@@ -238,7 +238,7 @@ func checkArchive(data []byte, name string) ([]*zip.File, error) {
 		return nil, fmt.Errorf("アーカイブが大きすぎます（%dMB まで）", MaxArchiveBytes>>20)
 	}
 	if digest.Of(data) != name {
-		return nil, fmt.Errorf("アーカイブの内容が digest と一致しません")
+		return nil, fmt.Errorf("アーカイブの内容が、記録された検証値と一致しません")
 	}
 	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {

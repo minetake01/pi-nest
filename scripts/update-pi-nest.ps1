@@ -48,20 +48,8 @@ $Architecture = Invoke-Pi 'uname -m'
 if ($Architecture -ne 'aarch64') { throw "$PiHost reported architecture $Architecture" }
 Invoke-Pi 'sudo -n test -f /etc/pi-nest-hub/hub.env'
 
+Invoke-Checked 'node' @((Join-Path $Repo 'tools/build.mjs'), 'pi-nest-hub', 'linux/arm64')
 $Binary = Join-Path $Repo 'backend/bin/pi-nest-hub'
-$Before = @{ CGO_ENABLED = $env:CGO_ENABLED; GOOS = $env:GOOS; GOARCH = $env:GOARCH }
-try {
-    $env:CGO_ENABLED = '0'
-    $env:GOOS = 'linux'
-    $env:GOARCH = 'arm64'
-    Invoke-Checked 'go' @(
-        'build', '-C', (Join-Path $Repo 'backend'), '-trimpath', '-ldflags',
-        "-s -w -X github.com/minetake01/pi-nest/backend/internal/version.Version=$Version",
-        '-o', $Binary, './cmd/pi-nest-hub'
-    )
-} finally {
-    foreach ($Name in $Before.Keys) { Set-Item "Env:$Name" $Before[$Name] }
-}
 $Hash = (Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Built PiNest Hub $Version for linux/arm64 ($($Hash.Substring(0, 12))...)"
 

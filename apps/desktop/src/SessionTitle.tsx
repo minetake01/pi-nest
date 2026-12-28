@@ -1,0 +1,80 @@
+import { Show, createEffect, createSignal } from "solid-js";
+import { StatusBadge, TabStrip, TitleBar } from "./design/components";
+import { Icon } from "./design/icons";
+import { rpc, titleOf, type SessionSummary } from "./hub";
+
+export type SessionTab = "chat" | "context";
+
+/** Names the open session, and renames it in place. */
+export default function SessionTitle(props: {
+  session: SessionSummary;
+  localNodeId: string | null;
+  tab: SessionTab;
+  onTab: (tab: SessionTab) => void;
+  onError: (cause: unknown) => void;
+}) {
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  createEffect(
+    () => props.session.session_id,
+    () => {
+      setRenaming(null);
+    },
+  );
+
+  async function rename() {
+    const title = renaming()?.trim();
+    setRenaming(null);
+    if (!title) return;
+    await rpc("sessions.set_title", { session_id: props.session.session_id, title }).catch(props.onError);
+  }
+
+  return (
+    <TitleBar
+      title={
+        <Show when={renaming() !== null} fallback={titleOf(props.session)}>
+          <input
+            class="input rename"
+            aria-label="セッション名"
+            ref={(element) => queueMicrotask(() => element.select())}
+            value={renaming() ?? ""}
+            onInput={(e) => setRenaming(e.currentTarget.value)}
+            onBlur={() => setRenaming(null)}
+            onKeyDown={(e) => {
+              if (e.isComposing) return;
+              if (e.key === "Enter") void rename();
+              if (e.key === "Escape") setRenaming(null);
+            }}
+          />
+        </Show>
+      }
+      describe={
+        <>
+          <Show when={renaming() === null}>
+            <button
+              class="icon-btn"
+              aria-label="名前を変更"
+              title="名前を変更"
+              onClick={() => setRenaming(titleOf(props.session))}
+            >
+              <Icon name="pencil" />
+            </button>
+          </Show>
+          <StatusBadge status={props.session.status} />
+          <span class="describe where" title={props.session.cwd ?? ""}>
+            {[props.session.node_id === props.localNodeId ? "" : props.session.node_id, props.session.cwd].filter(Boolean).join(" · ")}
+          </span>
+        </>
+      }
+      actions={
+        <TabStrip
+          tabs={[
+            { id: "chat", label: "会話" },
+            { id: "context", label: "モデルに渡した文脈" },
+          ]}
+          selected={props.tab}
+          onSelect={(next) => props.onTab(next)}
+        />
+      }
+    />
+  );
+}

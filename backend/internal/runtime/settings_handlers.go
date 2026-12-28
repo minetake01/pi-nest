@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,11 +63,11 @@ func (r *Runtime) loadNodeSettings() error {
 	settings := nodeSettings{}
 	raw, err := os.ReadFile(r.settingsPath())
 	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("read node settings: %w", err)
+		return fmt.Errorf("ノードの設定を読めません: %w", err)
 	}
 	if err == nil {
 		if err := json.Unmarshal(raw, &settings); err != nil {
-			return fmt.Errorf("parse node settings: %w", err)
+			return fmt.Errorf("ノードの設定を読めません: %w", err)
 		}
 	}
 	if settings.ApprovalMode != "" {
@@ -170,10 +171,10 @@ func (r *Runtime) validateMonitor(monitor *monitorSettings) error {
 			return err
 		}
 	default:
-		return fmt.Errorf("session monitor type must be llm or decision, got %q", monitor.Type)
+		return fmt.Errorf("Session Monitor の方式 %q はありません", monitor.Type)
 	}
 	if monitor.IntervalMS < time.Second.Milliseconds() {
-		return fmt.Errorf("session monitor interval must be at least 1000 ms")
+		return errors.New("Session Monitor の間隔は 1 秒以上にしてください")
 	}
 	return nil
 }

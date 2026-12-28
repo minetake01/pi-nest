@@ -1,7 +1,7 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { Badge, ConfirmButton, Field, Kv, Note, Section, Select, TaskNote } from "../design/components";
-import { createTask } from "../hub";
+import { createTask } from "../task";
 import { callHost } from "./node-settings";
 
 /** The version is empty while it is not installed. */

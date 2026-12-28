@@ -1,7 +1,8 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmButton, Field, Section, Select, TaskNote } from "../design/components";
-import { createTask, link } from "../hub";
+import { link } from "../hub";
+import { createTask } from "../task";
 import { parsePairs } from "./node-settings";
 
 type FileInfo = { path: string; size: number };

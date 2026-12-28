@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { ConfirmButton, Field, Note, Section, Select, TaskNote } from "../design/components";
-import { createTask, rpc } from "../hub";
+import { rpc } from "../hub";
+import { createTask } from "../task";
 
 type Token = { id: string; name: string; created_at: string; expires_at: string; expired: boolean };
 

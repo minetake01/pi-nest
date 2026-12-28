@@ -1,7 +1,8 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { Badge, ConfirmButton, Kv, Note, Quote, SearchField, Section, TaskNote } from "../design/components";
 import { Disclosure } from "../design/icons";
-import { createTask, httpGet, rpc, type CanonicalEvent, type EventTarget } from "../hub";
+import { httpGet, rpc, type CanonicalEvent, type EventTarget } from "../hub";
+import { createTask } from "../task";
 import MemoryRunner from "./MemoryRunner";
 
 type Source = { event_id: string; session_id: string | null; stated_at: string; quote: string };

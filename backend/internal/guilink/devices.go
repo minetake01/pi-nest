@@ -370,7 +370,7 @@ func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle defini
 		}
 		data, files, err := definitions.PackInlineFiles(skill.Files)
 		if err != nil {
-			return nil, fmt.Errorf("skill %q: %w", skill.ID, err)
+			return nil, fmt.Errorf("スキル %s: %w", skill.ID, err)
 		}
 		name, err := upload(data)
 		if err != nil {
@@ -393,7 +393,7 @@ func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle defini
 		}
 		data, files, err := definitions.PackInlineFiles(server.Files)
 		if err != nil {
-			return nil, fmt.Errorf("MCP server %q: %w", server.ID, err)
+			return nil, fmt.Errorf("MCP サーバー %s: %w", server.ID, err)
 		}
 		name, err := upload(data)
 		if err != nil {
@@ -436,7 +436,7 @@ func inspectFolder(path string) (any, error) {
 func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id string, value json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(value, &fields); err != nil {
-		return nil, fmt.Errorf("invalid definition: %w", err)
+		return nil, fmt.Errorf("定義を読めません: %w", err)
 	}
 	rawFolder, ok := fields["folder_path"]
 	if !ok {
@@ -444,7 +444,7 @@ func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id strin
 	}
 	var folder string
 	if err := json.Unmarshal(rawFolder, &folder); err != nil {
-		return nil, fmt.Errorf("invalid folder path: %w", err)
+		return nil, fmt.Errorf("フォルダの場所を読めません: %w", err)
 	}
 	delete(fields, "folder_path")
 	folder = strings.TrimSpace(folder)

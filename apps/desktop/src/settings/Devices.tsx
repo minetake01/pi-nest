@@ -2,7 +2,8 @@ import { For, Show, createSignal, onSettled } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import BackupCodes from "../BackupCodes";
 import { Badge, ConfirmButton, Note, Section, TaskNote } from "../design/components";
-import { CODES_PENDING, createTask, link, rpc, type HubEvent, type NodeSummary, type Pairing } from "../hub";
+import { CODES_PENDING, link, rpc, type HubEvent, type NodeSummary, type Pairing } from "../hub";
+import { createTask } from "../task";
 
 type Device = { key: string; role: "gui" | "node"; name: string; with?: string; added_at: string; revoked: boolean; recovered: boolean };
 type View = { devices: Device[]; self: string; codes_left: number };

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,7 +28,7 @@ func (m *Management) httpClient() *http.Client {
 
 func (m *Management) call(ctx context.Context, method, path string, body any) (map[string]any, error) {
 	if m == nil || m.Process == nil {
-		return nil, fmt.Errorf("sidecar is not running")
+		return nil, errors.New("CLIProxyAPI が起動していません")
 	}
 	var reader io.Reader
 	if body != nil {
@@ -47,7 +48,7 @@ func (m *Management) call(ctx context.Context, method, path string, body any) (m
 	}
 	response, err := m.httpClient().Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("sidecar management %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("CLIProxyAPI に接続できません: %w", err)
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
@@ -57,7 +58,7 @@ func (m *Management) call(ctx context.Context, method, path string, body any) (m
 	var result map[string]any
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &result); err != nil {
-			return nil, fmt.Errorf("parse sidecar management response: %w", err)
+			return nil, fmt.Errorf("CLIProxyAPI の応答を読めません: %w", err)
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -65,7 +66,7 @@ func (m *Management) call(ctx context.Context, method, path string, body any) (m
 		if value, ok := result["error"].(string); ok && value != "" {
 			message = value
 		}
-		return result, fmt.Errorf("sidecar management %s %s: %s", method, path, message)
+		return result, fmt.Errorf("CLIProxyAPI が操作を受け付けませんでした: %s", message)
 	}
 	return result, nil
 }
@@ -88,7 +89,7 @@ func (m *Management) StartOAuth(ctx context.Context, provider string) (OAuthStar
 	}
 	start := OAuthStart{URL: firstString(result, "url", "auth_url", "authorization_url"), State: firstString(result, "state"), UserCode: firstString(result, "user_code")}
 	if start.URL == "" {
-		return OAuthStart{}, fmt.Errorf("sidecar did not return an authorization URL")
+		return OAuthStart{}, errors.New("CLIProxyAPI がログイン用の URL を返しませんでした")
 	}
 	if start.State == "" {
 		// The state may be inside the URL's query.
@@ -149,7 +150,7 @@ func (m *Management) list(ctx context.Context, path, key string, target any) err
 		return err
 	}
 	if err := json.Unmarshal(data, target); err != nil {
-		return fmt.Errorf("parse sidecar %s: %w", key, err)
+		return fmt.Errorf("CLIProxyAPI の応答を読めません（%s）: %w", key, err)
 	}
 	return nil
 }

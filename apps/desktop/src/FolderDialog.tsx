@@ -1,7 +1,8 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { Dialog, TaskNote } from "./design/components";
 import { Icon } from "./design/icons";
-import { createTask, rpc } from "./hub";
+import { rpc } from "./hub";
+import { createTask } from "./task";
 
 /** `path` is empty above the drives of a Windows node, which is no folder to choose. */
 type Listing = { path: string; parent: string | null; folders: { name: string; path: string }[] };

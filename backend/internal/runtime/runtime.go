@@ -351,7 +351,7 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 	}
 	session, err := r.sessions.Load(sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("load session %s: %w", sessionID, err)
+		return nil, fmt.Errorf("セッション %s を読めません: %w", sessionID, err)
 	}
 	git := project.InspectGit(session.Cwd)
 	recorder := &recorder{log: r.record, sessionID: session.SessionID, meta: domain.EventMeta{

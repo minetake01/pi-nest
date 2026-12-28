@@ -1,6 +1,7 @@
 import { For, Show, createSignal, untrack } from "solid-js";
 import { Badge, ConfirmButton, Dialog, Field, Note, Section, TaskNote } from "./design/components";
-import { createTask, projectFolder, rpc, type NodeSummary, type ProjectSummary } from "./hub";
+import { projectFolder, rpc, type NodeSummary, type ProjectSummary } from "./hub";
+import { createTask } from "./task";
 
 /** A project is one across every node; only its folder differs between them. */
 export default function ProjectDialog(props: {
@@ -14,6 +15,10 @@ export default function ProjectDialog(props: {
   const [name, setName] = createSignal(untrack(() => props.project.name));
   const naming = createTask();
   const placing = createTask();
+  const unchanged = () => !name().trim() || name().trim() === props.project.name;
+
+  const rename = () =>
+    void naming.run(() => rpc("projects.set_name", { project_id: projectId, name: name().trim() }), "名前を変更しました");
 
   const place = (nodeId: string, path: string | null, done: string) =>
     void placing.run(() => rpc("nodes.set_project_folder", { node_id: nodeId, project_id: projectId, local_path: path }), done);
@@ -33,14 +38,16 @@ export default function ProjectDialog(props: {
       <div class="project-settings settings-content">
         <Field label="名前">
           <div class="inline-fields">
-            <input class="input" aria-label="プロジェクトの名前" value={name()} onInput={(e) => setName(e.currentTarget.value)} />
-            <button
-              class="btn"
-              disabled={naming.busy() || !name().trim() || name().trim() === props.project.name}
-              onClick={() =>
-                void naming.run(() => rpc("projects.set_name", { project_id: projectId, name: name().trim() }), "名前を変更しました")
-              }
-            >
+            <input
+              class="input"
+              aria-label="プロジェクトの名前"
+              value={name()}
+              onInput={(e) => setName(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.isComposing && !naming.busy() && !unchanged()) rename();
+              }}
+            />
+            <button class="btn" disabled={naming.busy() || unchanged()} onClick={rename}>
               変更
             </button>
           </div>
