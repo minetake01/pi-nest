@@ -15,7 +15,7 @@
     "@solidjs/web": "^2.0.6",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
-    "markdown-it": "^15.2.0",
+    "markdown-it": "^15.2.1",
     "markdown-it-cjk-friendly": "^3.0.0",
     "solid-js": "^2.0.6"
   },
@@ -23,6 +23,6 @@
     "@solidjs/vite-plugin": "^3.0.1",
     "@tauri-apps/cli": "^2.13.1",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.6"
   }
 }
