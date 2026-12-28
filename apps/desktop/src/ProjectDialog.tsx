@@ -46,15 +46,15 @@ export default function ProjectDialog(props: {
           </div>
         </Field>
         <Show when={props.project.aliases.length > 0}>
-          <Field label="Git の URL" hint="この URL の clone は、どの PC でもこのプロジェクトになります">
+          <Field label="Git の URL" hint="この URL の clone は、どのノードでもこのプロジェクトになります">
             <For each={props.project.aliases}>{(alias) => <span class="project-alias mono">{alias}</span>}</For>
           </Field>
         </Show>
         <TaskNote task={naming} />
-        <Section label={props.hasOtherNodes ? "PC ごとのフォルダ" : "フォルダ"} />
+        <Section label={props.hasOtherNodes ? "ノードごとのフォルダ" : "フォルダ"} />
         <Note>新しいセッションを始める場所です。変更しても、いまあるセッションは元のフォルダのまま続きます。</Note>
         <div class="list">
-          <For each={props.nodes} keyed={(node) => node.node_id} fallback={<div class="list-empty dim">PC がありません</div>}>
+          <For each={props.nodes} keyed={(node) => node.node_id} fallback={<div class="list-empty dim">ノードがありません</div>}>
             {(node) => (
               <div class="list-row">
                 <div class="list-main">

@@ -76,7 +76,7 @@ func (s *session) within(ctx context.Context) (context.Context, context.CancelFu
 
 func (s *session) lostError() error {
 	if s.node != "" {
-		return fmt.Errorf("PC %s との接続が切れました", s.node)
+		return fmt.Errorf("ノード %s との接続が切れました", s.node)
 	}
 	return errClosed
 }
@@ -383,7 +383,7 @@ func (l *Link) permissions(items []item) (any, error) {
 		err := json.Unmarshal(entry["request"], &signed)
 		member, ok := registry.Active(signed.Signer)
 		if err != nil || !ok || member.Role != trust.RoleNode || signed.Open(trust.PurposePermission, &request) != nil {
-			return nil, errors.New("届いた承認の依頼は、登録済みの PC が出したものと確認できません")
+			return nil, errors.New("届いた承認の依頼は、登録済みのノードが出したものと確認できません")
 		}
 		asked[fmt.Sprint(request["session_id"], ":", request["request_id"])] = askedPermission{node: member.Name, digest: signed.Digest()}
 		result = append(result, request)
@@ -430,11 +430,11 @@ func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage)
 	registry := l.store.Registry()
 	node, ok := registry.Node(name)
 	if !ok {
-		return nil, fmt.Errorf("PC %s は登録されていません", name)
+		return nil, fmt.Errorf("ノード %s は登録されていません", name)
 	}
 	s := l.node(name)
 	if s == nil {
-		return nil, fmt.Errorf("PC %s に接続できません", name)
+		return nil, fmt.Errorf("ノード %s に接続できません", name)
 	}
 	s.mu.Lock()
 	run := s.runs[name]

@@ -124,7 +124,7 @@ func (l *Link) prepareNode(ctx context.Context, renew bool) (any, error) {
 	}
 	if l.store.Registry().Revoked(key.ID()) {
 		if !renew {
-			return nil, errors.New("この PC での実行は、別の GUI から取り消されています。「再開」を押すと、新しく登録し直します")
+			return nil, errors.New("この PC のノードは、別の GUI から取り消されています。「再開」を押すと、新しく登録し直します")
 		}
 		if key, err = trust.ReplaceKey(l.NodeDir); err != nil {
 			return nil, err

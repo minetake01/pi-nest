@@ -137,13 +137,13 @@ func (i *Inbox) Accept(registry *Registry, signed Signed) (method string, params
 		return "", nil, ErrBehind
 	}
 	if instruction.To != i.key.ID() {
-		return "", nil, fmt.Errorf("この指示は別の PC に宛てたものです")
+		return "", nil, fmt.Errorf("この指示は別のノードに宛てたものです")
 	}
 	if instruction.Run != i.run {
-		return "", nil, fmt.Errorf("この PC は再起動しました。もう一度操作してください")
+		return "", nil, fmt.Errorf("このノードは再起動しました。もう一度操作してください")
 	}
 	if age := time.Since(instruction.At); age > instructionLife || age < -instructionLife {
-		return "", nil, fmt.Errorf("指示の時刻が %s ずれています。両方の PC の時計を合わせてください", age.Abs().Round(time.Second))
+		return "", nil, fmt.Errorf("指示の時刻が %s ずれています。GUI とノードの時計を合わせてください", age.Abs().Round(time.Second))
 	}
 	i.mu.Lock()
 	for id, at := range i.seen {

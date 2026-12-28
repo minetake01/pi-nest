@@ -26,7 +26,7 @@ type McpServer = {
   version: number;
 };
 
-const SAVED = "保存しました。各 PC に配布されます";
+const SAVED = "保存しました。各ノードに配布されます";
 const put = (kind: "skill" | "mcp", id: string, value: Record<string, unknown>) => link("put_definition", { kind, id, value });
 
 async function pickFolder(title: string): Promise<{ name: string; files: DefinitionFile[] } | null> {
@@ -63,7 +63,7 @@ function SkillCommandForm(props: { skill: Skill | null; onSaved: () => void; onC
       <Field label="説明">
         <input class="input" aria-label="スキルの説明" value={description()} onInput={(e) => setDescription(e.currentTarget.value)} />
       </Field>
-      <Field label="コマンド" hint="各 PC の空のフォルダで実行し、できた SKILL.md を登録します">
+      <Field label="コマンド" hint="各ノードの空のフォルダで実行し、できた SKILL.md を登録します">
         <textarea class="textarea short" aria-label="インストールコマンド" value={command()} onInput={(e) => setCommand(e.currentTarget.value)} />
       </Field>
       <TaskNote task={task} />
@@ -125,7 +125,7 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
           label="つなぎ方"
           value={kind()}
           options={[
-            { value: "command", label: "各 PC でコマンドを起動する" },
+            { value: "command", label: "各ノードでコマンドを起動する" },
             { value: "url", label: "URL に接続する" },
           ]}
           onChange={setKind}

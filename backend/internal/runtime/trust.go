@@ -21,7 +21,7 @@ func (r *Runtime) openTrust() error {
 	}
 	registry := r.devices.Registry()
 	if registry == nil {
-		return errors.New("この PC はまだ登録されていません。pi-nest-node join <Hub の場所> で登録してください")
+		return errors.New("このノードはまだ登録されていません。pi-nest-node join <Hub の場所> で登録してください")
 	}
 	if r.key, err = trust.OpenKey(r.config.StateDir); err != nil {
 		return err
@@ -36,7 +36,7 @@ func (r *Runtime) openTrust() error {
 	return nil
 }
 
-var errRevoked = errors.New("この PC の登録は取り消されています")
+var errRevoked = errors.New("このノードの登録は取り消されています")
 
 // obey carries out what a GUI signed and signs the answer. It is the only way in.
 func (r *Runtime) obey(ctx context.Context, instruction trust.Signed) (trust.Signed, error) {

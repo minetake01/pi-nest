@@ -118,7 +118,7 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
   }
   createEffect(target, (key) => {
     setQuotas(null);
-    setProblem(key ? "" : "この会話の PC がオフラインです");
+    setProblem(key ? "" : "この会話のノードがオフラインです");
     if (!key) return;
     const timer = setInterval(() => void read(key), QUOTA_INTERVAL);
     return () => clearInterval(timer);

@@ -60,7 +60,7 @@ export default function SessionDialog(props: {
           <span class="project-alias">{props.projectName}</span>
         </Field>
         <Show when={props.hasOtherNodes}>
-          <Field label="PC">
+          <Field label="ノード">
             <span class="project-alias">{props.session.node_id}</span>
           </Field>
         </Show>

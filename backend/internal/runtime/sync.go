@@ -353,7 +353,7 @@ func (r *Runtime) ensureRecorded(ctx context.Context, id string) error {
 		return err
 	}
 	if !r.online() || !r.hubReady(ctx) {
-		return errors.New("このセッションの記録は、まだこの PC にありません。この版の Hub に一度接続すると、取り込んで続けられます")
+		return errors.New("このセッションの記録は、まだこのノードにありません。この版の Hub に一度接続すると、取り込んで続けられます")
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubTransfer)
 	defer cancel()
@@ -418,6 +418,6 @@ func (r *Runtime) HarnessTool(ctx context.Context, name string, args map[string]
 	if err := json.Unmarshal(result, &fields); err != nil {
 		return nil, err
 	}
-	fields["note"] = json.RawMessage(`"The Hub cannot be reached: this covers only the sessions of this PC."`)
+	fields["note"] = json.RawMessage(`"The Hub cannot be reached: this covers only the sessions of this node."`)
 	return json.Marshal(fields)
 }

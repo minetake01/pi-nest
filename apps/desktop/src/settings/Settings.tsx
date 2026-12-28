@@ -13,7 +13,7 @@ import Voice from "./Voice";
 import { HUB } from "./node-settings";
 
 const SECTIONS = [
-  { id: "models", icon: "cube", label: "モデル", perNode: true, hub: true, lead: "モデルと API キーです。各 PC はセッションに、Hub は記憶の整理に使い、それぞれ別に設定します。保存した変更はすぐに反映されます。" },
+  { id: "models", icon: "cube", label: "モデル", perNode: true, hub: true, lead: "モデルと API キーです。各ノードはセッションに、Hub は記憶の整理に使い、それぞれ別に設定します。保存した変更はすぐに反映されます。" },
   {
     id: "approval",
     icon: "shield",
@@ -36,12 +36,12 @@ const SECTIONS = [
     label: "音声入力",
     perNode: true,
     hub: false,
-    lead: "話した内容を、入力欄に文字で入れます。声は手元の PC の設定で文字にし、手元の PC に設定がなければ、セッションを実行する PC の設定を使います。",
+    lead: "話した内容を、入力欄に文字で入れます。声は手元のノードの設定で文字にし、手元のノードに設定がなければ、セッションを実行するノードの設定を使います。",
   },
-  { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, hub: false, lead: "Hub に保存した定義は、すべての PC に配布されます。" },
+  { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, hub: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
   { id: "memory", icon: "memory", label: "記憶", perNode: false, hub: false, lead: "Hub が保持する記憶と、それを整理する仕組みです。" },
-  { id: "devices", icon: "computer", label: "機器", perNode: false, hub: false, lead: "この PiNest を使える機器です。ここに登録された機器だけが、記録を読み、PC に指示を出せます。" },
-  { id: "access", icon: "key", label: "外部ツール", perNode: false, hub: false, lead: "PiNest 以外のツールから、会話の記録と記憶を読むためのトークンです。PC への指示や記録の追加はできません。" },
+  { id: "devices", icon: "computer", label: "機器", perNode: false, hub: false, lead: "この PiNest を使える機器です。ここに登録された機器だけが、記録を読み、ノードに指示を出せます。" },
+  { id: "access", icon: "key", label: "外部ツール", perNode: false, hub: false, lead: "PiNest 以外のツールから、会話の記録と記憶を読むためのトークンです。ノードへの指示や記録の追加はできません。" },
 ] as const;
 
 export type SectionId = (typeof SECTIONS)[number]["id"];
@@ -103,7 +103,7 @@ export default function Settings(props: {
                 <Field label="対象">
                   <Select
                     label="対象"
-                    placeholder="オンラインの PC がありません"
+                    placeholder="オンラインのノードがありません"
                     value={target() ?? ""}
                     options={[
                       ...props.nodes.map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` })),

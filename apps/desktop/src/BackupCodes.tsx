@@ -15,7 +15,7 @@ export default function BackupCodes(props: { codes: string[]; onKept: () => void
       <Note>
         GUI をすべて失ったときに、どれか 1 個で復旧できます。1 個につき 1 回使えます。この画面を閉じると、もう表示できません。
       </Note>
-      <Note>コードを手に入れた人は、登録済みのすべての PC を操作できます。パスワード管理アプリや紙など、この PC とは別の場所に保管してください。</Note>
+      <Note>コードを手に入れた人は、登録済みのすべてのノードを操作できます。パスワード管理アプリや紙など、この PC とは別の場所に保管してください。</Note>
       <ol class="code-sheet">
         <For each={props.codes}>{(code) => <li class="mono">{code}</li>}</For>
       </ol>

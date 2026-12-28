@@ -147,7 +147,7 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
         <Section label="ローカルモデル" />
         <Show
           when={local().supported}
-          fallback={<Note>この PC では、ローカルモデルを使えません。</Note>}
+          fallback={<Note>このノードでは、ローカルモデルを使えません。</Note>}
         >
           <Note>声を外部のサービスに送らずに文字にします。最初のダウンロードで、実行に使うプログラム（llama.cpp）も入ります。</Note>
           <div class="list">

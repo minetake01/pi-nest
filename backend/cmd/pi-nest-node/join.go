@@ -43,7 +43,7 @@ func runJoin(args []string) error {
 					return err
 				}
 				if _, ok := store.Registry().Active(key.ID()); ok {
-					fmt.Println("この PC は登録済みです。Hub の場所を保存しました")
+					fmt.Println("このノードは登録済みです。Hub の場所を保存しました")
 					return store.Pin(address, store.Registry())
 				}
 			}

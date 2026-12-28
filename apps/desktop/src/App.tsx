@@ -220,9 +220,9 @@ export default function App() {
     if (selected() ? targetOnline() : targetNode()) return "";
     if (selected() && !session() && !links().hub) return "Hub に接続していないため、このセッションは使えません";
     if (localNodeId() !== null && (!selected() || targetNode() === localNodeId())) {
-      return localProblem() ? "この PC では実行できない状態です" : "この PC の準備をしています";
+      return localProblem() ? "この PC のノードでは実行できない状態です" : "この PC のノードの準備をしています";
     }
-    return selected() ? `このセッションの PC ${targetNode()} に接続できません` : "オンラインの PC がありません";
+    return selected() ? `このセッションのノード ${targetNode()} に接続できません` : "オンラインのノードがありません";
   };
 
   const projectName = (projectId: string | null) =>
@@ -883,7 +883,7 @@ export default function App() {
             class="foot-status row-btn"
             title={
               connected() && !links().hub
-                ? "Hub に接続していません。直接つながる PC での作業は続けられ、記録は次につながったときに送ります。押すと接続先を変更できます"
+                ? "Hub に接続していません。直接つながるノードでの作業は続けられ、記録は次につながったときに送ります。押すと接続先を変更できます"
                 : "接続先を変更"
             }
             aria-label="接続先を変更"
@@ -1016,7 +1016,7 @@ export default function App() {
                 </button>
               }
             >
-              この PC で実行できません: {localProblem()}
+              この PC のノードで実行できません: {localProblem()}
             </Banner>
           </Show>
           <Show when={links().hub && (sync().problem || sync().refused)}>
@@ -1052,8 +1052,8 @@ export default function App() {
                           <Icon name="computer" />
                           <Select
                             class="picker"
-                            label="PC"
-                            placeholder="オンラインの PC がありません"
+                            label="ノード"
+                            placeholder="オンラインのノードがありません"
                             value={targetNode()}
                             options={onlineNodes().map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
                             onChange={setDraftNode}
@@ -1214,7 +1214,7 @@ export default function App() {
             void openSession(target.sessionId, target.eventId);
           }}
           hasOtherNodes={hasOtherNodes()}
-          unavailable={blocked() || "オンラインの PC がありません"}
+          unavailable={blocked() || "オンラインのノードがありません"}
           onClose={() => closeSettings()}
         />}
       </Show>
