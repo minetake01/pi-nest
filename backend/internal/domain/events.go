@@ -9,7 +9,6 @@ import (
 
 var (
 	Actors          = []string{"user", "agent", "monitor", "gate", "system"}
-	HostOSes        = []string{"windows", "macos", "linux"}
 	SessionStatuses = []string{"idle", "active", "awaiting_approval"}
 	EventKinds      = []string{
 		"user_message", "thought", "assistant_message", "tool_call", "tool_result",

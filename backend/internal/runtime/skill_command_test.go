@@ -15,6 +15,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/project"
@@ -52,7 +53,7 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 
 	cfg := config.Config{
 		NodeID: "node-1",
-		HostOS: config.DetectHostOS(runtime.GOOS), StateDir: stateDir,
+		HostOS: domain.HostOS(runtime.GOOS), StateDir: stateDir,
 		ApprovalMode: config.ApprovalAllowAll, ModelSettingsPath: filepath.Join(stateDir, "models.json"),
 		ModelsDevURL: "https://models.dev/api.json",
 	}

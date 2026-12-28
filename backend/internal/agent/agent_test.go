@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
@@ -244,7 +245,7 @@ func TestAgentExecutesToolAndContinues(t *testing.T) {
 }
 
 func TestAgentGatesShellCommandsThroughApproval(t *testing.T) {
-	shellName := tools.ShellNameForOS(runtime.GOOS)
+	shellName := tools.ShellNameForOS(domain.HostOS(runtime.GOOS))
 	if _, err := exec.LookPath(shellName); err != nil {
 		t.Skipf("%s is not installed: %v", shellName, err)
 	}
@@ -357,7 +358,7 @@ func (a cancellingAuthorizer) Authorize(context.Context, approval.Request) (appr
 }
 
 func TestStoppingATurnIsNotAnErrorAndAnswersEveryToolCall(t *testing.T) {
-	shell, err := tools.NewShellTool(tools.ShellNameForOS(runtime.GOOS))
+	shell, err := tools.NewShellTool(tools.ShellNameForOS(domain.HostOS(runtime.GOOS)))
 	if err != nil {
 		t.Skip(err)
 	}

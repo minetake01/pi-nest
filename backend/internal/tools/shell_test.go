@@ -7,12 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
 func testShell(t *testing.T) (string, string, string) {
 	t.Helper()
-	name := ShellNameForOS(runtime.GOOS)
+	name := ShellNameForOS(domain.HostOS(runtime.GOOS))
 	if _, err := exec.LookPath(name); err != nil {
 		t.Skipf("%s is not installed: %v", name, err)
 	}
@@ -72,4 +73,12 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestEverySystemHasItsShell(t *testing.T) {
+	for goos, want := range map[string]string{"windows": "pwsh", "darwin": "zsh", "linux": "bash"} {
+		if got := ShellNameForOS(domain.HostOS(goos)); got != want {
+			t.Errorf("the shell of %s is %s, want %s", goos, got, want)
+		}
+	}
 }

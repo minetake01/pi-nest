@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
 func testShellName(t *testing.T) string {
 	t.Helper()
-	name := tools.ShellNameForOS(runtime.GOOS)
+	name := tools.ShellNameForOS(domain.HostOS(runtime.GOOS))
 	if _, err := exec.LookPath(name); err != nil {
 		t.Skipf("%s is not installed: %v", name, err)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
@@ -62,7 +63,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := config.Config{
 		NodeID:            "node-1",
-		HostOS:            config.DetectHostOS(runtime.GOOS),
+		HostOS:            domain.HostOS(runtime.GOOS),
 		StateDir:          stateDir,
 		ApprovalMode:      config.ApprovalAllowAll,
 		ModelSettingsPath: filepath.Join(stateDir, "models.json"),
@@ -84,7 +85,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 			Capabilities: model.Capabilities{Tools: true, Thinking: true, ContextWindow: 128000},
 		}},
 	})
-	shell, err := tools.NewShellTool(tools.ShellNameForOS(runtime.GOOS))
+	shell, err := tools.NewShellTool(tools.ShellNameForOS(domain.HostOS(runtime.GOOS)))
 	if err != nil {
 		t.Fatal(err)
 	}

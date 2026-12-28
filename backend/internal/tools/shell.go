@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/proc"
 )
@@ -37,11 +38,12 @@ func NewShellTool(name string) (*ShellTool, error) {
 	}
 }
 
-func ShellNameForOS(goos string) string {
-	switch goos {
-	case "windows":
+// ShellNameForOS takes one of the domain's names of a system.
+func ShellNameForOS(hostOS string) string {
+	switch hostOS {
+	case domain.Windows:
 		return "pwsh"
-	case "darwin":
+	case domain.MacOS:
 		return "zsh"
 	default:
 		return "bash"

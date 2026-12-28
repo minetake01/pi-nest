@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 )
 
 // ApprovalMode is the node's shell and MCP tool approval policy.
@@ -125,7 +127,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 
 	return Config{
 		NodeID:             nodeID,
-		HostOS:             DetectHostOS(runtime.GOOS),
+		HostOS:             domain.HostOS(runtime.GOOS),
 		StateDir:           stateDir,
 		ListenHost:         strings.TrimSpace(getenv("PI_NEST_NODE_HOST")),
 		ListenPort:         listenPort,
@@ -134,15 +136,4 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		ModelsDevURL:       modelsDevURL,
 		SessionMonitorType: monitorType, SessionMonitorModel: monitorModel, SessionMonitorInterval: monitorInterval,
 	}, nil
-}
-
-func DetectHostOS(goos string) string {
-	switch goos {
-	case "windows":
-		return "windows"
-	case "darwin":
-		return "macos"
-	default:
-		return "linux"
-	}
 }
