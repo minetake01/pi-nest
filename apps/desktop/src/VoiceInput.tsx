@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createSignal, onSettled } from "solid-js";
+import { Match, Show, Switch, createEffect, createSignal, onSettled } from "solid-js";
 import { Spinner } from "./design/components";
 import { Icon } from "./design/icons";
 import { rpc } from "./hub";
@@ -34,6 +34,16 @@ export default function VoiceInput(props: {
   let spoken: { nodeId: string; audio: string; terms: Promise<Term[]>; source: string } | null = null;
   /** Which attempt is current, so that a cancelled one leaves no trace. */
   let attempt = 0;
+
+  /** The session the microphone is for; moving to another one leaves it, and its words with it. */
+  let belonged: string | null | undefined;
+  createEffect(
+    () => props.context.sessionId,
+    (now) => {
+      if (belonged !== undefined && belonged !== now) reset();
+      belonged = now;
+    },
+  );
 
   function enter(next: Phase) {
     setPhase(next);

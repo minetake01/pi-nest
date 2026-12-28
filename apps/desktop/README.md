@@ -30,6 +30,9 @@ settings dialog holds what outlives a session.
   use the system's own picker.
 - `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — the parts of a
   session.
+- `src/drafts.ts` — what was typed for a session and not sent yet. Each session
+  keeps its own, including the session that is not created yet; closing the app
+  lets them go.
 - `src/VoiceInput.tsx`, `src/recorder.ts` — the microphone of the composer. The
   recording goes to a node, which turns it into text.
 - `src/Markdown.tsx` — an agent's answer. It shows no HTML; web links open in the

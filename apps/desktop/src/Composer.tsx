@@ -4,6 +4,7 @@ import { Icon } from "./design/icons";
 import { modelRef, rpc, thinkingOptions, type ModelList, type SlashCommand } from "./hub";
 import ModelSelect from "./ModelSelect";
 import VoiceInput from "./VoiceInput";
+import { clearDraft, readDraft, writeDraft } from "./drafts";
 
 export type Attachment = { name: string; mime_type: string; data: string; size: number };
 export type RunConfig = { model: string; thinking: string };
@@ -56,6 +57,34 @@ export default function Composer(props: {
   let picker!: HTMLInputElement;
   let field!: HTMLTextAreaElement;
 
+  /** The field and the attachments are one draft, kept under the session being written for. */
+  function remember(text: string, attached: Attachment[]) {
+    setInput(text);
+    setImages(attached);
+    writeDraft(props.sessionId, { text, images: attached });
+  }
+  const setText = (text: string) => remember(text, images());
+  const setAttached = (attached: Attachment[]) => remember(input(), attached);
+
+  // Switching sessions brings back what was left in the one now shown.
+  createEffect(
+    () => props.sessionId,
+    (sessionId) => {
+      const draft = readDraft(sessionId);
+      setInput(draft.text);
+      setImages(draft.images);
+      setCursor(0);
+      setDismissed(false);
+      // The caret goes to the end of what was left, so writing goes on from there.
+      queueMicrotask(() => {
+        if (!field) return;
+        const end = field.value.length;
+        field.setSelectionRange(end, end);
+        field.scrollTop = field.scrollHeight;
+      });
+    },
+  );
+
   const typingCommand = createMemo(() => !props.running && !props.blocked && /^\/\S*$/.test(input()));
   const matches = createMemo(() => {
     if (!typingCommand() || dismissed()) return [];
@@ -78,7 +107,7 @@ export default function Composer(props: {
   );
 
   function complete(command: SlashCommand) {
-    setInput(`/${command.name} `);
+    setText(`/${command.name} `);
     setCursor(0);
   }
 
@@ -94,9 +123,12 @@ export default function Composer(props: {
       props.onError("添付できる画像は合計 10MB までです");
       return;
     }
+    const at = props.sessionId;
     try {
       const read = await Promise.all(picked.map(readImage));
-      setImages((current) => [...current, ...read]);
+      // Another session came up meanwhile, and these belong to none of it.
+      if (props.sessionId !== at) return;
+      setAttached([...images(), ...read]);
     } catch (cause) {
       props.onError(String(cause));
     }
@@ -110,6 +142,7 @@ export default function Composer(props: {
 
   async function send() {
     if (!sendable()) return;
+    const at = props.sessionId;
     const text = input().trim();
     const attached = props.running ? [] : images();
     const model = props.models?.models.find((item) => modelRef(item) === props.config.model);
@@ -120,8 +153,16 @@ export default function Composer(props: {
     setSending(true);
     try {
       if (await props.onSend(text, attached)) {
+        if (props.sessionId !== at) {
+          // A new session took the text: what was typed for it leaves that place empty.
+          clearDraft(at);
+          return;
+        }
+        // What was not sent stays, like the pictures a steering turn does not carry.
+        const kept = props.running ? images() : [];
         setInput("");
-        if (attached.length > 0) setImages([]);
+        setImages(kept);
+        writeDraft(at, { text: "", images: kept });
       }
     } finally {
       setSending(false);
@@ -135,7 +176,7 @@ export default function Composer(props: {
     const { value, selectionStart, selectionEnd } = field;
     // The browser's own command, because it is what Ctrl+Z can take back.
     if (document.execCommand(text ? "insertText" : "delete", false, text) && field.value !== value) return;
-    setInput(value.slice(0, selectionStart) + text + value.slice(selectionEnd));
+    setText(value.slice(0, selectionStart) + text + value.slice(selectionEnd));
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -192,7 +233,7 @@ export default function Composer(props: {
                 <button
                   class="icon-btn"
                   aria-label={`${image.name} を外す`}
-                  onClick={() => setImages((current) => current.filter((item) => item !== image))}
+                  onClick={() => setAttached(images().filter((item) => item !== image))}
                 >
                   <Icon name="close" size={12} />
                 </button>
@@ -212,7 +253,7 @@ export default function Composer(props: {
         }
         value={input()}
         onInput={(e) => {
-          setInput(e.currentTarget.value);
+          setText(e.currentTarget.value);
           setDismissed(false);
         }}
         onKeyDown={onKeyDown}
