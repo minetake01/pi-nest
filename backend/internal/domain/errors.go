@@ -153,12 +153,6 @@ func NodeEpochConflict(id string, epoch int64) *Error {
 		Data:    map[string]any{"node_id": id, "epoch": epoch}}
 }
 
-func StaleNodeEpoch(id string, epoch int64) *Error {
-	return &Error{Code: "stale_node_epoch", RPC: RPCForbidden, HTTP: http.StatusConflict,
-		Message: fmt.Sprintf("Node %s connection epoch %d is no longer active", id, epoch),
-		Data:    map[string]any{"node_id": id, "epoch": epoch}}
-}
-
 func SessionBindingConflict(sessionID, existing, requested string) *Error {
 	return &Error{Code: "session_binding_conflict", RPC: RPCNodeConflict, HTTP: http.StatusConflict,
 		Message: fmt.Sprintf("Session %s is already owned by node %s; node %s cannot claim it", sessionID, existing, requested),

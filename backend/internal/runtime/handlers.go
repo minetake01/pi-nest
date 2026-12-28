@@ -23,7 +23,7 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 	case "agent.node_settings":
 		return r.settingsView(), nil
 	case "agent.node_update_settings":
-		return r.handleUpdateSettings(ctx, raw)
+		return r.handleUpdateSettings(raw)
 	case "agent.node_set_project_folder":
 		return r.handleSetProjectFolder(ctx, raw)
 	case "agent.node_list_folders":

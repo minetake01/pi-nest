@@ -9,7 +9,6 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
@@ -21,7 +20,7 @@ func TestTheMonitorDoesNotGiveASessionTheSameMemoryTwice(t *testing.T) {
 	openRecord(t, rt)
 	live := &liveSession{
 		session:   &agent.Session{SessionID: "s1"},
-		recorder:  &hubclient.Recorder{Client: rt.record, SessionID: "s1", NodeID: "node-1", HostOS: domain.HostOS(runtime.GOOS)},
+		recorder:  &recorder{log: rt.record, sessionID: "s1", meta: domain.EventMeta{NodeID: "node-1", HostOS: domain.HostOS(runtime.GOOS)}},
 		running:   true,
 		delivered: map[string]bool{},
 	}

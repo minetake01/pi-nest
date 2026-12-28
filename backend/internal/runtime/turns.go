@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
@@ -90,7 +90,7 @@ func (r *Runtime) jobEnded(ended jobs.Ended) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := live.recorder.Append(ctx, hubclient.ActorSystem, "job_ended", hubclient.JobEndedPayload{
+	if err := live.recorder.append(ctx, domain.ActorSystem, "job_ended", domain.JobEndedPayload{
 		JobID: ended.ID, Command: ended.Command, Status: string(ended.Status), ExitCode: ended.ExitCode, Text: ended.Text,
 	}); err != nil {
 		// The model still needs to know.

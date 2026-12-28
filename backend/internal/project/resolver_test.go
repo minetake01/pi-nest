@@ -2,48 +2,40 @@ package project
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 )
 
-// newTestResolver talks to a Hub that numbers projects as it creates them.
+// directory numbers projects as it creates them.
+type directory struct{ projects []domain.Project }
+
+func (d *directory) FindProjectByAlias(_ context.Context, alias string) (*domain.Project, error) {
+	for _, project := range d.projects {
+		if slices.Contains(project.Aliases, alias) {
+			return &project, nil
+		}
+	}
+	return nil, nil
+}
+
+func (d *directory) CreateProject(_ context.Context, name string, aliases []string) (*domain.Project, error) {
+	project := domain.Project{ProjectID: fmt.Sprintf("p%d", len(d.projects)+1), Name: name, Aliases: aliases}
+	d.projects = append(d.projects, project)
+	return &project, nil
+}
+
+func (d *directory) ListProjects(context.Context) ([]domain.Project, error) { return d.projects, nil }
+
 func newTestResolver(t *testing.T) *Resolver {
 	t.Helper()
-	projects := []hubclient.Project{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reply := func(value any) { _ = json.NewEncoder(w).Encode(value) }
-		switch {
-		case r.URL.Path == "/api/projects/resolve":
-			for _, project := range projects {
-				for _, alias := range project.Aliases {
-					if alias == r.URL.Query().Get("alias") {
-						reply(map[string]any{"project": project})
-						return
-					}
-				}
-			}
-			http.NotFound(w, r)
-		case r.Method == http.MethodPost:
-			var project hubclient.Project
-			_ = json.NewDecoder(r.Body).Decode(&project)
-			project.ProjectID = fmt.Sprintf("p%d", len(projects)+1)
-			projects = append(projects, project)
-			reply(map[string]any{"project": project})
-		default:
-			reply(map[string]any{"projects": projects})
-		}
-	}))
-	t.Cleanup(server.Close)
-	return NewResolver(hubclient.NewClient(server.URL, server.Client()), filepath.Join(t.TempDir(), "projects.json"))
+	return NewResolver(&directory{}, filepath.Join(t.TempDir(), "projects.json"))
 }
 
 func clone(t *testing.T) string {
@@ -145,5 +137,20 @@ func TestDamagedMapIsReportedInsteadOfReplaced(t *testing.T) {
 	}
 	if _, _, err := r.Resolve(context.Background(), t.TempDir()); err == nil {
 		t.Fatal("a damaged project map was ignored")
+	}
+}
+
+// late hears of another node's project between the lookup and the creation.
+type late struct{ directory }
+
+func (l *late) CreateProject(_ context.Context, _ string, aliases []string) (*domain.Project, error) {
+	l.projects = append(l.projects, domain.Project{ProjectID: "theirs", Aliases: aliases})
+	return nil, domain.ProjectAliasConflict(aliases[0], "theirs")
+}
+
+func TestAProjectThatAppearsMeanwhileIsShared(t *testing.T) {
+	r := NewResolver(&late{}, filepath.Join(t.TempDir(), "projects.json"))
+	if id := resolve(t, r, clone(t)); id != "theirs" {
+		t.Fatalf("project = %s, want theirs", id)
 	}
 }

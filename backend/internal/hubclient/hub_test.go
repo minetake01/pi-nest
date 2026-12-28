@@ -29,13 +29,13 @@ func TestNewUUIDv7HasVersionAndVariantBits(t *testing.T) {
 
 func TestClientAppendEventAndDuplicateConflict(t *testing.T) {
 	var mu sync.Mutex
-	events := make([]CanonicalEvent, 0)
+	events := make([]domain.Event, 0)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/events" {
 			http.NotFound(w, r)
 			return
 		}
-		var event CanonicalEvent
+		var event domain.Event
 		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -53,13 +53,13 @@ func TestClientAppendEventAndDuplicateConflict(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(server.URL, server.Client())
-	event := CanonicalEvent{
+	event := domain.Event{
 		EventID:   "event-1",
 		SessionID: "session-1",
-		Actor:     ActorUser,
+		Actor:     domain.ActorUser,
 		Kind:      "user_message",
-		Payload:   UserMessagePayload{Text: "hello"},
-		Meta:      EventMeta{NodeID: "node-1", HostOS: "linux"},
+		Payload:   domain.Object{"text": "hello"},
+		Meta:      domain.EventMeta{NodeID: "node-1", HostOS: "linux"},
 	}
 	if err := client.AppendEvent(context.Background(), event); err != nil {
 		t.Fatalf("AppendEvent: %v", err)
@@ -73,47 +73,6 @@ func TestClientAppendEventAndDuplicateConflict(t *testing.T) {
 	defer mu.Unlock()
 	if len(events) != 1 || events[0].EventID != "event-1" {
 		t.Fatalf("events = %+v", events)
-	}
-}
-
-func TestRecorderUsesSessionMetaAndTimestamp(t *testing.T) {
-	received := make(chan CanonicalEvent, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var event CanonicalEvent
-		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		received <- event
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	projectID := "project-1"
-	gitHead := "abc123"
-	recorder := &Recorder{
-		Client:    NewClient(server.URL, server.Client()),
-		SessionID: "session-1",
-		NodeID:    "node-1",
-		HostOS:    "linux",
-		ProjectID: &projectID,
-		GitHead:   &gitHead,
-	}
-	eventID, err := recorder.Append(context.Background(), ActorAgent, "thought", ThoughtPayload{Text: "thinking"})
-	if err != nil {
-		t.Fatalf("Append: %v", err)
-	}
-	if eventID == "" {
-		t.Fatal("empty event id")
-	}
-	event := <-received
-	if event.EventID != eventID || event.SessionID != "session-1" || event.Actor != ActorAgent || event.Kind != "thought" {
-		t.Fatalf("event = %+v", event)
-	}
-	if event.Meta.NodeID != "node-1" || event.Meta.HostOS != "linux" || event.Meta.ProjectID == nil || *event.Meta.ProjectID != projectID || event.Meta.GitHead == nil || *event.Meta.GitHead != gitHead {
-		t.Fatalf("meta = %+v", event.Meta)
-	}
-	if event.Ts == "" || event.ParentSessionID != nil {
-		t.Fatalf("event = %+v", event)
 	}
 }
 

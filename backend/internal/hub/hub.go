@@ -225,38 +225,34 @@ func (h *Hub) log(format string, args ...any) { h.Logger(fmt.Sprintf("[hub] "+fo
 
 // appendEvent accepts an event only for the node that owns its session. The
 // first event of an unknown session creates the session.
-func (h *Hub) appendEvent(ctx context.Context, value any, boundNode string, epoch *int64) (domain.Event, error) {
+func (h *Hub) appendEvent(ctx context.Context, value any, boundNode string) (domain.Event, error) {
 	event, err := domain.ParseEvent(value)
 	if err != nil {
 		return event, err
 	}
+	return event, h.record(ctx, event, boundNode)
+}
+
+func (h *Hub) record(ctx context.Context, event domain.Event, boundNode string) error {
 	node := event.Meta.NodeID
 	if boundNode != "" && node != boundNode {
-		return event, domain.Invalid("event.meta.node_id", "must equal the authenticated node "+boundNode)
-	}
-	if epoch != nil {
-		if active, ok := h.nodes.epoch(node); ok && active != *epoch {
-			return event, domain.StaleNodeEpoch(node, *epoch)
-		}
+		return domain.Invalid("event.meta.node_id", "must equal the authenticated node "+boundNode)
 	}
 	session, err := h.DB.Session(ctx, event.SessionID)
 	if err != nil {
-		return event, err
+		return err
 	}
 	if session == nil {
 		created := domain.Session{SessionID: event.SessionID, NodeID: node, ProjectID: event.Meta.ProjectID, CreatedAt: event.Ts}
-		if cwd, ok := event.Payload["cwd"].(string); ok && event.Kind == "session_meta" {
-			created.Cwd = &cwd
-		}
 		if session, err = h.DB.EnsureSession(ctx, created); err != nil {
-			return event, err
+			return err
 		}
 	}
 	if session.NodeID != node {
-		return event, domain.SessionBindingConflict(event.SessionID, session.NodeID, node)
+		return domain.SessionBindingConflict(event.SessionID, session.NodeID, node)
 	}
 	if err := h.stream.append(ctx, event); err != nil {
-		return event, err
+		return err
 	}
 	if event.Kind == "user_message" {
 		// The first one names an untitled session.
@@ -268,7 +264,7 @@ func (h *Hub) appendEvent(ctx context.Context, value any, boundNode string, epoc
 			h.relay.sessionsChanged()
 		}
 	}
-	return event, nil
+	return nil
 }
 
 type sessionQuery struct {

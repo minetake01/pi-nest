@@ -14,7 +14,7 @@ import (
 func startNode(t *testing.T) (h *testHub, asked chan chan struct{}) {
 	t.Helper()
 	asked = make(chan chan struct{}, 4)
-	own := &OwnNode{Name: "node-a", HostOS: "linux", Run: "run", Timeout: 100 * time.Millisecond,
+	own := &OwnNode{Name: "node-a", Timeout: 100 * time.Millisecond,
 		Ensure: func(context.Context, string) error { return nil }}
 	own.Handle = func(_ context.Context, instruction trust.Signed) (trust.Signed, error) {
 		end := make(chan struct{})

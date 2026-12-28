@@ -7,9 +7,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
-	"github.com/minetake01/pi-nest/backend/internal/transport"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -17,7 +15,7 @@ import (
 // that node's sessions and nothing else, so a GUI and a node need no Hub that
 // understands them. What all PCs share stays with the Hub.
 type OwnNode struct {
-	Name, HostOS, Run string
+	Name string
 	// Timeout is how long the answer to an instruction usually may take.
 	Timeout time.Duration
 	// Handle carries out what a GUI signed, and signs the answer.
@@ -59,29 +57,14 @@ func (h *Hub) gui(r *http.Request) (principal, error) {
 }
 
 // SetNodeStatus says what the node offers now.
-func (h *Hub) SetNodeStatus(projects []transport.Project, addresses []string, approvalMode string) {
-	state := nodeState{
-		NodeID: h.Node.Name, HostOS: h.Node.HostOS, Run: h.Node.Run, Projects: []nodeProject{}, Addresses: addresses, Config: &nodeConfig{ApprovalMode: approvalMode},
-	}
-	for _, project := range projects {
-		state.Projects = append(state.Projects, nodeProject{ProjectID: project.ProjectID, LocalPath: project.LocalPath})
-	}
-	h.nodes.replace(state)
+func (h *Hub) SetNodeStatus(status domain.NodeStatus) {
+	h.nodes.replace(nodeState{NodeStatus: status})
 	h.relay.nodesChanged()
 }
 
 // AppendEvent records an event of the node.
-func (h *Hub) AppendEvent(ctx context.Context, event hubclient.CanonicalEvent) error {
-	data, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	value, err := domain.Decode(data)
-	if err != nil {
-		return err
-	}
-	_, err = h.appendEvent(ctx, value, h.Node.Name, nil)
-	return err
+func (h *Hub) AppendEvent(ctx context.Context, event domain.Event) error {
+	return h.record(ctx, event, h.Node.Name)
 }
 
 // NodeNotify is what the node tells its GUIs.
@@ -157,17 +140,14 @@ func (r *relay) tellOwner(sessionID string) {
 // getSession gives a node what it needs to keep the record of its session.
 func (h *Hub) getSession(c *call) error {
 	id := c.PathValue("id")
-	session, archived, err := h.DB.SessionState(c.Context(), id)
+	session, err := h.DB.Session(c.Context(), id)
 	if err != nil {
 		return err
 	}
 	if session == nil {
 		return domain.SessionNotFound(id)
 	}
-	return c.send(200, map[string]any{"session": map[string]any{
-		"session_id": session.SessionID, "node_id": session.NodeID, "project_id": session.ProjectID, "cwd": session.Cwd,
-		"title": session.Title, "created_at": session.CreatedAt, "archived": archived,
-	}})
+	return c.send(200, map[string]any{"session": session})
 }
 
 // putSession takes over what a node keeps of one of its sessions. An untitled

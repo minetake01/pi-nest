@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
 )
 
@@ -22,26 +23,13 @@ const (
 	maxReconnectDelay = 30 * time.Second
 )
 
-type Project struct {
-	ProjectID string  `json:"project_id"`
-	LocalPath *string `json:"local_path"`
-}
-
-type RuntimeConfig struct {
-	ApprovalMode string `json:"approval_mode"`
-}
-
 type Options struct {
 	Dial              func(context.Context) (*websocket.Conn, error)
 	NodeID            string
-	HostOS            string
-	Run               string
 	HeartbeatInterval time.Duration
 	NextEpoch         func() (uint64, error)
-	GetProjects       func(context.Context) ([]Project, error)
-	GetConfig         func() RuntimeConfig
-	// GetAddresses is where GUIs can try to reach the node without the Hub.
-	GetAddresses func() []string
+	// Status is what the node says of itself now.
+	Status func(context.Context) (domain.NodeStatus, error)
 	// OnRegistered follows every connection, so what was announced in between
 	// can be caught up with.
 	OnRegistered   func()
@@ -88,8 +76,8 @@ func New(opts Options) (*Transport, error) {
 	if opts.NodeID == "" {
 		return nil, fmt.Errorf("transport node id is required")
 	}
-	if opts.HostOS == "" {
-		return nil, fmt.Errorf("transport host OS is required")
+	if opts.Status == nil {
+		return nil, fmt.Errorf("transport status source is required")
 	}
 	if opts.NextEpoch == nil {
 		return nil, fmt.Errorf("transport epoch source is required")
@@ -193,28 +181,21 @@ func (t *Transport) Request(ctx context.Context, method string, params any) (jso
 	}
 }
 
-// PublishStatus tells the Hub the node's config or known projects changed
-// after it registered.
+// PublishStatus tells the Hub what changed about the node after it registered.
 func (t *Transport) PublishStatus(ctx context.Context) error {
-	projects, err := t.opts.GetProjects(ctx)
-	if err != nil {
-		return fmt.Errorf("load node projects: %w", err)
-	}
-	_, err = t.Request(ctx, "node.status", map[string]any{
-		"node_id":   t.opts.NodeID,
-		"epoch":     t.Epoch(),
-		"projects":  projects,
-		"config":    t.opts.GetConfig(),
-		"addresses": t.addresses(),
-	})
-	return err
+	return t.sendStatus(ctx, "node.status", t.Epoch())
 }
 
-func (t *Transport) addresses() []string {
-	if t.opts.GetAddresses == nil {
-		return []string{}
+func (t *Transport) sendStatus(ctx context.Context, method string, epoch uint64) error {
+	status, err := t.opts.Status(ctx)
+	if err != nil {
+		return fmt.Errorf("read the node's status: %w", err)
 	}
-	return t.opts.GetAddresses()
+	_, err = t.Request(ctx, method, struct {
+		domain.NodeStatus
+		Epoch uint64 `json:"epoch"`
+	}{status, epoch})
+	return err
 }
 
 func (t *Transport) removePending(key string) {
@@ -251,48 +232,12 @@ func (t *Transport) connect(ctx context.Context) error {
 	go t.readLoop(conn)
 	go t.writeLoop(conn, out)
 
-	projects := []Project{}
-	if t.opts.GetProjects != nil {
-		projects, err = t.opts.GetProjects(ctx)
-		if err != nil {
-			t.handleDisconnect(conn)
-			return fmt.Errorf("load node projects: %w", err)
-		}
-		if projects == nil {
-			projects = []Project{}
-		}
-	}
-	config := RuntimeConfig{ApprovalMode: "auto_safe"}
-	if t.opts.GetConfig != nil {
-		config = t.opts.GetConfig()
-	}
-
 	registerCtx, cancel := context.WithTimeout(ctx, defaultRequestTimeout)
-	raw, err := t.Request(registerCtx, "node.register", map[string]any{
-		"node_id":   t.opts.NodeID,
-		"host_os":   t.opts.HostOS,
-		"run":       t.opts.Run,
-		"epoch":     epoch,
-		"projects":  projects,
-		"config":    config,
-		"addresses": t.addresses(),
-	})
+	err = t.sendStatus(registerCtx, "node.register", epoch)
 	cancel()
 	if err != nil {
 		t.handleDisconnect(conn)
 		return fmt.Errorf("register with Hub: %w", err)
-	}
-	var result struct {
-		NodeID string `json:"node_id"`
-		Epoch  uint64 `json:"epoch"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		t.handleDisconnect(conn)
-		return fmt.Errorf("parse node registration: %w", err)
-	}
-	if result.NodeID != "" && result.NodeID != t.opts.NodeID {
-		t.handleDisconnect(conn)
-		return fmt.Errorf("Hub registered node %q, expected %q", result.NodeID, t.opts.NodeID)
 	}
 
 	t.mu.Lock()

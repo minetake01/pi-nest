@@ -141,18 +141,9 @@ func (d *DB) Waiting(ctx context.Context) (count int, refused string, err error)
 	return count, refused, err
 }
 
-// SessionState is a session with what a person set on it.
-func (d *DB) SessionState(ctx context.Context, id string) (session *domain.Session, archived bool, err error) {
-	if session, err = d.Session(ctx, id); err != nil || session == nil {
-		return nil, false, err
-	}
-	err = d.sql.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM archived_sessions WHERE session_id = ?)", id).Scan(&archived)
-	return session, archived, err
-}
-
 // ImportSession takes over a whole session from the Hub, or nothing: a session
 // that is here is complete.
-func (d *DB) ImportSession(ctx context.Context, session domain.Session, archived bool, events []domain.Event) error {
+func (d *DB) ImportSession(ctx context.Context, session domain.Session, events []domain.Event) error {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -166,7 +157,7 @@ func (d *DB) ImportSession(ctx context.Context, session domain.Session, archived
 	if count, err := result.RowsAffected(); err != nil || count == 0 {
 		return err
 	}
-	if archived {
+	if session.Archived {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO archived_sessions (session_id, archived_at) VALUES (?, ?)", session.SessionID, domain.Now()); err != nil {
 			return err
 		}

@@ -88,13 +88,6 @@ func (k *Key) SignAnswer(instruction Signed, result any, failure error) (Signed,
 	return k.Sign(answerPurpose, answer)
 }
 
-// PeekAnswer reads an answer for the Hub's records. It proves nothing.
-func PeekAnswer(signed Signed) (Answer, error) {
-	var answer Answer
-	err := json.Unmarshal([]byte(signed.Payload), &answer)
-	return answer, err
-}
-
 // OpenAnswer returns the result of the instruction, or the node's own error.
 func OpenAnswer(node Member, instruction, signed Signed) (json.RawMessage, error) {
 	var answer Answer

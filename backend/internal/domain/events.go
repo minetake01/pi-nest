@@ -8,12 +8,12 @@ import (
 )
 
 var (
-	Actors          = []string{"user", "agent", "monitor", "gate", "system"}
+	Actors          = []string{ActorUser, ActorAgent, ActorMonitor, ActorGate, ActorSystem}
 	SessionStatuses = []string{"idle", "active", "awaiting_approval"}
 	EventKinds      = []string{
 		"user_message", "thought", "assistant_message", "tool_call", "tool_result",
 		"permission", "permission_requested", "retry", "session_monitor_note",
-		"turn_usage", "compaction", "session_meta", "job_ended",
+		"turn_usage", "compaction", "job_ended",
 	}
 	toolKinds = []string{"read", "edit", "execute", "search", "fetch", "think", "other"}
 )
@@ -38,13 +38,15 @@ type Event struct {
 	Seq int64 `json:"seq,omitempty"`
 }
 
+// Session is a session with what a person set on it.
 type Session struct {
-	SessionID string
-	NodeID    string
-	ProjectID *string
-	Cwd       *string
-	Title     *string
-	CreatedAt string
+	SessionID string  `json:"session_id"`
+	NodeID    string  `json:"node_id"`
+	ProjectID *string `json:"project_id"`
+	Cwd       *string `json:"cwd"`
+	Title     *string `json:"title"`
+	CreatedAt string  `json:"created_at"`
+	Archived  bool    `json:"archived"`
 }
 
 type SessionSummary struct {
@@ -111,12 +113,10 @@ func parsePayload(c *Check, kind string, value any) Object {
 	case "thought":
 		p.verbatim("text")
 	case "assistant_message":
-		p.blob()
 		p.images()
 		p.verbatim("text")
 	case "tool_call":
 		p.optional("title")
-		p.blob()
 		p.string("tool_call_id")
 		p.string("name")
 		p.enum("kind", "other", toolKinds)
@@ -125,7 +125,6 @@ func parsePayload(c *Check, kind string, value any) Object {
 		}
 	case "tool_result":
 		p.optional("name")
-		p.blob()
 		p.images()
 		p.string("tool_call_id")
 		p.enum("status", "completed", []string{"completed", "failed", "cancelled", "unknown"})
@@ -166,7 +165,6 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.enum("decision", "", []string{"allow", "reject", "cancelled"})
 		p.enum("decided_by", "", []string{"gate", "user"})
 	case "session_monitor_note":
-		p.optional("target_event_id")
 		if IsMissing(Field(p.in, "duration_ms")) {
 			c.Fail(payloadPath+".duration_ms", "is required")
 		}
@@ -200,13 +198,6 @@ func parsePayload(c *Check, kind string, value any) Object {
 			p.out["exit_code"] = c.Integer(exit, payloadPath+".exit_code", -1, maxSafeInteger)
 		}
 		p.verbatim("text")
-	case "session_meta":
-		p.string("cwd")
-		for _, key := range []string{"model", "git_branch"} {
-			if value := Field(p.in, key); !IsMissing(value) {
-				p.out[key] = c.Nullable(value, payloadPath+"."+key)
-			}
-		}
 	}
 	return p.out
 }
@@ -256,24 +247,6 @@ func (p payloadReader) orNull(key string, parse func(any, string) any) {
 }
 
 var sha256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
-
-func (p payloadReader) blob() {
-	value := Field(p.in, "blob")
-	if IsMissing(value) {
-		return
-	}
-	if value == nil {
-		p.out["blob"] = nil
-		return
-	}
-	path := payloadPath + ".blob"
-	record := p.Object(value, path)
-	p.out["blob"] = Object{
-		"key":    p.String(Field(record, "key"), path+".key"),
-		"sha256": digestOf(p.Check, record, path),
-		"size":   p.Count(Field(record, "size"), path+".size"),
-	}
-}
 
 func digestOf(c *Check, record Object, path string) string {
 	digest := c.String(Field(record, "sha256"), path+".sha256")

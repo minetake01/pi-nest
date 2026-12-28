@@ -5,44 +5,40 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
-type hubSink struct {
+type recordSink struct {
 	runtime *Runtime
 	live    *liveSession
 }
 
-func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agent.Event) error {
+func (s *recordSink) Record(ctx context.Context, session *agent.Session, event agent.Event) error {
 	s.live.observeMonitor(event)
 	recorder := s.live.recorder
 	switch event.Kind {
 	case agent.EventUserMessage:
-		payload := hubclient.UserMessagePayload{Text: event.Text}
+		payload := domain.UserMessagePayload{Text: event.Text}
 		for _, image := range event.Images {
-			payload.Attachments = append(payload.Attachments, hubclient.PromptAttachment{
+			payload.Attachments = append(payload.Attachments, domain.Attachment{
 				Name: image.Name, MIMEType: image.MIMEType, Kind: "image", Size: len(image.Data), SHA256: image.SHA256,
 			})
 		}
-		_, err := recorder.Append(ctx, hubclient.ActorUser, "user_message", payload)
-		return err
+		return recorder.append(ctx, domain.ActorUser, "user_message", payload)
 	case agent.EventThought:
-		_, err := recorder.Append(ctx, hubclient.ActorAgent, "thought", hubclient.ThoughtPayload{Text: event.Text})
-		return err
+		return recorder.append(ctx, domain.ActorAgent, "thought", domain.ThoughtPayload{Text: event.Text})
 	case agent.EventAssistantMessage:
-		_, err := recorder.Append(ctx, hubclient.ActorAgent, "assistant_message", hubclient.AssistantMessagePayload{Text: event.Text, Images: imagesOf(event)})
-		return err
+		return recorder.append(ctx, domain.ActorAgent, "assistant_message", domain.AssistantMessagePayload{Text: event.Text, Images: imagesOf(event)})
 	case agent.EventToolCall:
-		_, err := recorder.Append(ctx, hubclient.ActorAgent, "tool_call", hubclient.ToolCallPayload{
+		return recorder.append(ctx, domain.ActorAgent, "tool_call", domain.ToolCallPayload{
 			ToolCallID: event.ToolCallID,
 			Name:       event.ToolName,
-			Kind:       hubclient.ToolKindForName(event.ToolName),
-			Title:      event.ToolName,
+			Kind:       tools.KindOf(event.ToolName),
+			Title:      tools.Title(event.ToolInput),
 			Input:      event.ToolInput,
 		})
-		return err
 	case agent.EventToolResult:
-		payload := hubclient.ToolResultPayload{
+		payload := domain.ToolResultPayload{
 			ToolCallID: event.ToolCallID,
 			Name:       event.ToolName,
 			Status:     event.ToolStatus,
@@ -50,20 +46,19 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 			Images:     imagesOf(event),
 		}
 		if event.Outcome != nil {
-			payload.Outcome = &hubclient.OutcomePayload{Kind: string(event.Outcome.Kind), ExitCode: event.Outcome.ExitCode, Signal: event.Outcome.Signal}
+			payload.Outcome = &domain.OutcomePayload{Kind: string(event.Outcome.Kind), ExitCode: event.Outcome.ExitCode, Signal: event.Outcome.Signal}
 		}
 		if event.Ran != nil {
 			took := event.Ran.Duration.Milliseconds()
 			payload.StartedAt, payload.DurationMS = domain.Timestamp(event.Ran.StartedAt), &took
 		}
-		_, err := recorder.Append(ctx, hubclient.ActorAgent, "tool_result", payload)
-		return err
+		return recorder.append(ctx, domain.ActorAgent, "tool_result", payload)
 	case agent.EventPermission:
-		actor := hubclient.ActorGate
+		actor := domain.ActorGate
 		if event.DecidedBy == "user" {
-			actor = hubclient.ActorUser
+			actor = domain.ActorUser
 		}
-		_, err := recorder.Append(ctx, actor, "permission", hubclient.PermissionPayload{
+		return recorder.append(ctx, actor, "permission", domain.PermissionPayload{
 			RequestID: event.RequestID,
 			ToolName:  event.ToolName,
 			Title:     event.Title,
@@ -72,20 +67,17 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 			DecidedBy: event.DecidedBy,
 			Reason:    event.Reason,
 		})
-		return err
 	case agent.EventCompaction:
-		_, err := recorder.Append(ctx, hubclient.ActorSystem, "compaction", hubclient.CompactionPayload{Summary: event.Text})
-		return err
+		return recorder.append(ctx, domain.ActorSystem, "compaction", domain.CompactionPayload{Summary: event.Text})
 	case agent.EventRetry:
-		_, err := recorder.Append(ctx, hubclient.ActorSystem, "retry", hubclient.RetryPayload{
+		return recorder.append(ctx, domain.ActorSystem, "retry", domain.RetryPayload{
 			Text:    event.Text,
 			Attempt: event.Attempt,
 			DelayMS: event.DelayMS,
 		})
-		return err
 	case agent.EventTurnUsage:
 		usage, call := event.Usage, event.Call
-		payload := hubclient.TurnUsagePayload{
+		payload := domain.TurnUsagePayload{
 			Model:            event.Model,
 			InputTokens:      usage.InputTokens,
 			OutputTokens:     usage.OutputTokens,
@@ -103,21 +95,20 @@ func (s *hubSink) Record(ctx context.Context, session *agent.Session, event agen
 			first := call.FirstToken.Milliseconds()
 			payload.FirstTokenMS = &first
 		}
-		_, err := recorder.Append(ctx, hubclient.ActorSystem, "turn_usage", payload)
-		return err
+		return recorder.append(ctx, domain.ActorSystem, "turn_usage", payload)
 	}
 	return nil
 }
 
-func imagesOf(event agent.Event) []hubclient.Image {
-	images := make([]hubclient.Image, 0, len(event.Images))
+func imagesOf(event agent.Event) []domain.Image {
+	images := make([]domain.Image, 0, len(event.Images))
 	for _, image := range event.Images {
-		images = append(images, hubclient.Image{Name: image.Name, MIMEType: image.MIMEType, Size: len(image.Data), SHA256: image.SHA256})
+		images = append(images, domain.Image{Name: image.Name, MIMEType: image.MIMEType, Size: len(image.Data), SHA256: image.SHA256})
 	}
 	return images
 }
 
-func (s *hubSink) Stream(_ context.Context, session *agent.Session, notification agent.StreamNotification) error {
+func (s *recordSink) Stream(_ context.Context, session *agent.Session, notification agent.StreamNotification) error {
 	params := map[string]any{
 		"session_id": session.SessionID,
 		"kind":       notification.Kind,

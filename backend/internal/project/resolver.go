@@ -15,7 +15,6 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 )
 
 type GitInfo struct {
@@ -37,19 +36,19 @@ type mapEntry struct {
 
 // Projects is where the projects of all PCs are known.
 type Projects interface {
-	FindProjectByAlias(ctx context.Context, alias string) (*hubclient.Project, error)
-	CreateProject(ctx context.Context, name string, aliases []string) (*hubclient.Project, error)
-	ListProjects(ctx context.Context) ([]hubclient.Project, error)
+	FindProjectByAlias(ctx context.Context, alias string) (*domain.Project, error)
+	CreateProject(ctx context.Context, name string, aliases []string) (*domain.Project, error)
+	ListProjects(ctx context.Context) ([]domain.Project, error)
 }
 
 type Resolver struct {
-	client  Projects
+	known   Projects
 	mapPath string
 	mu      sync.Mutex
 }
 
-func NewResolver(client Projects, mapPath string) *Resolver {
-	return &Resolver{client: client, mapPath: mapPath}
+func NewResolver(known Projects, mapPath string) *Resolver {
+	return &Resolver{known: known, mapPath: mapPath}
 }
 
 // Resolve finds the project a folder belongs to. The folder becomes the
@@ -80,8 +79,8 @@ func (r *Resolver) Resolve(ctx context.Context, cwd string) (projectID *string, 
 	return &id, git, nil
 }
 
-// identify asks the Hub which project a folder is, by its Git remote, and
-// creates the project when there is none to share.
+// identify looks up which project a folder is, by its Git remote, and creates the
+// project when there is none to share.
 func (r *Resolver) identify(ctx context.Context, cwd string, git GitInfo) (string, error) {
 	if git.Remote != nil {
 		if alias, err := domain.NormalizeGitRemote(*git.Remote); err == nil {
@@ -92,7 +91,7 @@ func (r *Resolver) identify(ctx context.Context, cwd string, git GitInfo) (strin
 	if name == "." || name == string(filepath.Separator) || name == "" {
 		name = "workspace"
 	}
-	created, err := r.client.CreateProject(ctx, name, nil)
+	created, err := r.known.CreateProject(ctx, name, nil)
 	if err != nil {
 		return "", err
 	}
@@ -100,21 +99,21 @@ func (r *Resolver) identify(ctx context.Context, cwd string, git GitInfo) (strin
 }
 
 func (r *Resolver) projectOfRemote(ctx context.Context, alias string) (string, error) {
-	found, err := r.client.FindProjectByAlias(ctx, alias)
+	found, err := r.known.FindProjectByAlias(ctx, alias)
 	if err != nil {
 		return "", err
 	}
 	if found != nil {
 		return found.ProjectID, nil
 	}
-	created, err := r.client.CreateProject(ctx, projectNameFromRemote(alias), []string{alias})
+	created, err := r.known.CreateProject(ctx, projectNameFromRemote(alias), []string{alias})
 	if err == nil {
 		return created.ProjectID, nil
 	}
-	// Another node may have created it since the lookup.
-	var apiErr *hubclient.APIError
-	if errors.As(err, &apiErr) && apiErr.Status == 409 {
-		found, findErr := r.client.FindProjectByAlias(ctx, alias)
+	// The Hub may have told of another node's project since the lookup.
+	var taken *domain.Error
+	if errors.As(err, &taken) && taken.Code == "project_alias_conflict" {
+		found, findErr := r.known.FindProjectByAlias(ctx, alias)
 		if findErr == nil && found != nil {
 			return found.ProjectID, nil
 		}
@@ -161,10 +160,10 @@ func (r *Resolver) ClearFolder(projectID string) error {
 	return r.save(m)
 }
 
-// projectName serves an error message, so the id stands in when the Hub
-// cannot say.
+// projectName serves an error message, so the id stands in when it is not
+// known.
 func (r *Resolver) projectName(ctx context.Context, projectID string) string {
-	projects, err := r.client.ListProjects(ctx)
+	projects, err := r.known.ListProjects(ctx)
 	if err == nil {
 		for _, project := range projects {
 			if project.ProjectID == projectID {

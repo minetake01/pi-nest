@@ -5,7 +5,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -36,7 +36,7 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 		if text == "" {
 			text = request.Command
 		}
-		_, _ = live.recorder.Append(ctx, hubclient.ActorAgent, "permission_requested", hubclient.PermissionRequestedPayload{
+		_ = live.recorder.append(ctx, domain.ActorAgent, "permission_requested", domain.PermissionRequestedPayload{
 			Text:      text,
 			RequestID: request.RequestID,
 			ToolName:  request.ToolName,

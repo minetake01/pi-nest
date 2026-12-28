@@ -32,13 +32,6 @@ type Message struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
-func NewMethodNotFound(method string) *RPCError {
-	return &RPCError{
-		Code:    MethodNotFound,
-		Message: fmt.Sprintf("Method not found: %s", method),
-	}
-}
-
 func Parse(data []byte) (*Message, error) {
 	var message Message
 	if err := json.Unmarshal(data, &message); err != nil {

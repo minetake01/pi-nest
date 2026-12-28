@@ -3,8 +3,6 @@ package hubclient
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,13 +30,6 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("Hub request failed (%d): %s", e.Status, e.Message)
 }
 
-type Project struct {
-	ProjectID string   `json:"project_id"`
-	Name      string   `json:"name"`
-	Aliases   []string `json:"aliases"`
-	CreatedAt string   `json:"created_at"`
-}
-
 type Client struct {
 	baseURL string
 	http    *http.Client
@@ -54,7 +45,7 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 	}
 }
 
-func (c *Client) AppendEvent(ctx context.Context, event CanonicalEvent) error {
+func (c *Client) AppendEvent(ctx context.Context, event domain.Event) error {
 	response, err := c.send(ctx, http.MethodPost, "/api/events", event, "")
 	if err != nil {
 		return err
@@ -73,24 +64,6 @@ func (c *Client) AppendEvent(ctx context.Context, event CanonicalEvent) error {
 	return nil
 }
 
-func (c *Client) PutBlob(ctx context.Context, key string, data []byte, contentType string) (BlobDigest, error) {
-	response, err := c.send(ctx, http.MethodPut, "/api/blobs/"+url.PathEscape(key), data, contentType)
-	if err != nil {
-		return BlobDigest{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return BlobDigest{}, readAPIError(response)
-	}
-	sum := sha256.Sum256(data)
-	return BlobDigest{
-		Key:         key,
-		SHA256:      hex.EncodeToString(sum[:]),
-		Size:        len(data),
-		ContentType: contentType,
-	}, nil
-}
-
 // PutSnapshot uploads a content-addressed part of a session's history. The Hub creates a
 // digest only once and accepts a repeated upload of the same bytes.
 func (c *Client) PutSnapshot(ctx context.Context, digest string, data []byte) error {
@@ -105,7 +78,7 @@ func (c *Client) PutSnapshot(ctx context.Context, digest string, data []byte) er
 	return nil
 }
 
-func (c *Client) FindProjectByAlias(ctx context.Context, alias string) (*Project, error) {
+func (c *Client) FindProjectByAlias(ctx context.Context, alias string) (*domain.Project, error) {
 	response, err := c.send(ctx, http.MethodGet, "/api/projects/resolve?alias="+url.QueryEscape(alias), nil, "")
 	if err != nil {
 		return nil, err
@@ -118,7 +91,7 @@ func (c *Client) FindProjectByAlias(ctx context.Context, alias string) (*Project
 		return nil, readAPIError(response)
 	}
 	var body struct {
-		Project *Project `json:"project"`
+		Project *domain.Project `json:"project"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("decode project: %w", err)
@@ -129,53 +102,7 @@ func (c *Client) FindProjectByAlias(ctx context.Context, alias string) (*Project
 	return body.Project, nil
 }
 
-func (c *Client) CreateProject(ctx context.Context, name string, aliases []string) (*Project, error) {
-	input := map[string]any{"name": name}
-	if len(aliases) > 0 {
-		input["aliases"] = aliases
-	}
-	response, err := c.send(ctx, http.MethodPost, "/api/projects", input, "application/json")
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, readAPIError(response)
-	}
-	var body struct {
-		Project *Project `json:"project"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("decode project: %w", err)
-	}
-	if body.Project == nil {
-		return nil, fmt.Errorf("Hub returned no project")
-	}
-	return body.Project, nil
-}
-
-func (c *Client) AddProjectAlias(ctx context.Context, projectID, alias string) (*Project, error) {
-	response, err := c.send(ctx, http.MethodPost, "/api/projects/"+url.PathEscape(projectID)+"/aliases", map[string]string{"alias": alias}, "application/json")
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, readAPIError(response)
-	}
-	var body struct {
-		Project *Project `json:"project"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("decode project: %w", err)
-	}
-	if body.Project == nil {
-		return nil, fmt.Errorf("Hub returned no project")
-	}
-	return body.Project, nil
-}
-
-func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
+func (c *Client) ListProjects(ctx context.Context) ([]domain.Project, error) {
 	response, err := c.send(ctx, http.MethodGet, "/api/projects", nil, "")
 	if err != nil {
 		return nil, err
@@ -185,7 +112,7 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 		return nil, readAPIError(response)
 	}
 	var body struct {
-		Projects []Project `json:"projects"`
+		Projects []domain.Project `json:"projects"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("decode projects: %w", err)
@@ -194,38 +121,27 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 }
 
 // EnsureProject gives the Hub a project this node made while it was away.
-func (c *Client) EnsureProject(ctx context.Context, project Project) error {
+func (c *Client) EnsureProject(ctx context.Context, project domain.Project) error {
 	return c.exchange(ctx, http.MethodPost, "/api/projects", map[string]any{
 		"project_id": project.ProjectID, "name": project.Name, "aliases": project.Aliases,
 	}, nil)
 }
 
-// Session is a session with what a person set on it.
-type Session struct {
-	SessionID string  `json:"session_id"`
-	NodeID    string  `json:"node_id"`
-	ProjectID *string `json:"project_id"`
-	Cwd       *string `json:"cwd"`
-	Title     *string `json:"title"`
-	CreatedAt string  `json:"created_at,omitempty"`
-	Archived  bool    `json:"archived"`
-}
-
-func (c *Client) Session(ctx context.Context, id string) (Session, error) {
-	var body struct{ Session Session }
+func (c *Client) Session(ctx context.Context, id string) (domain.Session, error) {
+	var body struct{ Session domain.Session }
 	err := c.exchange(ctx, http.MethodGet, "/api/sessions/"+url.PathEscape(id), nil, &body)
 	return body.Session, err
 }
 
 // Sessions lists the latest sessions. An untitled one has its first message as
 // the title here.
-func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
-	var body struct{ Sessions []Session }
+func (c *Client) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
+	var body struct{ Sessions []domain.SessionSummary }
 	err := c.exchange(ctx, http.MethodGet, "/api/sessions?limit=1000", nil, &body)
 	return body.Sessions, err
 }
 
-func (c *Client) PutSession(ctx context.Context, session Session) error {
+func (c *Client) PutSession(ctx context.Context, session domain.Session) error {
 	return c.exchange(ctx, http.MethodPut, "/api/sessions/"+url.PathEscape(session.SessionID), session, nil)
 }
 

@@ -511,7 +511,7 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 	if value := domain.Field(params, "epoch"); method != "node.register" || !domain.IsMissing(value) {
 		epoch = check.Count(value, "params.epoch")
 	}
-	node := nodeState{NodeID: id, Epoch: epoch}
+	node := nodeState{NodeStatus: domain.NodeStatus{NodeID: id}, Epoch: epoch}
 	if method == "node.register" {
 		node.Run = check.String(domain.Field(params, "run"), "params.run")
 		node.HostOS = check.Enum(domain.Field(params, "host_os"), "params.host_os", domain.HostOSes)
@@ -522,7 +522,6 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 			node.Addresses = check.Strings(value, "params.addresses")
 		}
 		node.Projects = parseNodeProjects(check, domain.Field(params, "projects"))
-		node.Config = parseNodeConfig(check, domain.Field(params, "config"))
 	}
 	if check.Err != nil {
 		return nil, check.Err
@@ -567,7 +566,7 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 		return map[string]any{"node_id": id, "online": true, "server_time": domain.Now()}, nil
 	case "node.status":
 		if err := r.hub.nodes.update(id, epoch, func(state *nodeState) {
-			state.Config, state.Projects, state.Addresses = node.Config, node.Projects, node.Addresses
+			state.Projects, state.Addresses = node.Projects, node.Addresses
 		}); err != nil {
 			return nil, err
 		}

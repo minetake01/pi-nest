@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -116,7 +115,7 @@ func (r *Runtime) settingsView() map[string]any {
 
 // handleUpdateSettings changes only the fields that are present. Everything is
 // validated before the first write.
-func (r *Runtime) handleUpdateSettings(ctx context.Context, raw json.RawMessage) (any, error) {
+func (r *Runtime) handleUpdateSettings(raw json.RawMessage) (any, error) {
 	var params struct {
 		ApprovalMode   *string          `json:"approval_mode"`
 		JudgeModel     *string          `json:"judge_model"`
@@ -169,11 +168,6 @@ func (r *Runtime) handleUpdateSettings(ctx context.Context, raw json.RawMessage)
 	}
 	if mode == config.ApprovalAllowAll {
 		r.allowPending()
-	}
-	if params.ApprovalMode != nil {
-		if err := r.publishStatus(ctx); err != nil {
-			return nil, err
-		}
 	}
 	return r.settingsView(), nil
 }

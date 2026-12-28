@@ -1,4 +1,4 @@
-package hubclient
+package domain
 
 import "encoding/json"
 
@@ -10,38 +10,16 @@ const (
 	ActorSystem  = "system"
 )
 
-type EventMeta struct {
-	NodeID    string  `json:"node_id"`
-	HostOS    string  `json:"host_os"`
-	ProjectID *string `json:"project_id"`
-	GitHead   *string `json:"git_head"`
-}
-
-type CanonicalEvent struct {
-	EventID         string    `json:"event_id"`
-	SessionID       string    `json:"session_id"`
-	ParentSessionID *string   `json:"parent_session_id"`
-	Ts              string    `json:"ts"`
-	Actor           string    `json:"actor"`
-	Kind            string    `json:"kind"`
-	Payload         any       `json:"payload"`
-	Meta            EventMeta `json:"meta"`
-}
-
-type BlobDigest struct {
-	Key         string `json:"key"`
-	SHA256      string `json:"sha256"`
-	Size        int    `json:"size"`
-	ContentType string `json:"content_type,omitempty"`
-}
+// The payloads are what a node writes into the event log, one for each kind.
+// parsePayload is what reads them.
 
 type UserMessagePayload struct {
-	Text        string             `json:"text"`
-	Attachments []PromptAttachment `json:"attachments,omitempty"`
+	Text        string       `json:"text"`
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
-// PromptAttachment says what was attached; the bytes are in the snapshot store.
-type PromptAttachment struct {
+// Attachment says what was attached; the bytes are in the snapshot store.
+type Attachment struct {
 	Name     string `json:"name"`
 	MIMEType string `json:"mime_type"`
 	Kind     string `json:"kind"`
@@ -63,27 +41,26 @@ type ThoughtPayload struct {
 }
 
 type AssistantMessagePayload struct {
-	Text   string      `json:"text"`
-	Images []Image     `json:"images,omitempty"`
-	Blob   *BlobDigest `json:"blob,omitempty"`
+	Text   string  `json:"text"`
+	Images []Image `json:"images,omitempty"`
 }
 
+// ToolCallPayload has a title when the input says in a few words what the call
+// is about, such as a command or a path.
 type ToolCallPayload struct {
 	ToolCallID string          `json:"tool_call_id"`
 	Name       string          `json:"name"`
 	Kind       string          `json:"kind"`
 	Title      string          `json:"title,omitempty"`
 	Input      json.RawMessage `json:"input,omitempty"`
-	Blob       *BlobDigest     `json:"blob,omitempty"`
 }
 
 type ToolResultPayload struct {
-	ToolCallID string      `json:"tool_call_id"`
-	Name       string      `json:"name,omitempty"`
-	Status     string      `json:"status"`
-	Text       string      `json:"text"`
-	Images     []Image     `json:"images,omitempty"`
-	Blob       *BlobDigest `json:"blob,omitempty"`
+	ToolCallID string  `json:"tool_call_id"`
+	Name       string  `json:"name,omitempty"`
+	Status     string  `json:"status"`
+	Text       string  `json:"text"`
+	Images     []Image `json:"images,omitempty"`
 	// Outcome says how the call came to its end: how it finished, its exit
 	// code, the signal that ended it.
 	Outcome *OutcomePayload `json:"outcome,omitempty"`
@@ -147,12 +124,6 @@ type TurnUsagePayload struct {
 	Account string `json:"account,omitempty"`
 }
 
-type SessionMetaPayload struct {
-	Cwd       string  `json:"cwd"`
-	Model     *string `json:"model,omitempty"`
-	GitBranch *string `json:"git_branch,omitempty"`
-}
-
 type CompactionPayload struct {
 	Summary string `json:"summary"`
 }
@@ -179,15 +150,17 @@ type SessionMonitorNotePayload struct {
 	DurationMS int64    `json:"duration_ms"`
 }
 
-func ToolKindForName(name string) string {
-	switch name {
-	case "read":
-		return "read"
-	case "write", "edit":
-		return "edit"
-	case "bash", "pwsh", "zsh":
-		return "execute"
-	default:
-		return "other"
+// NewPayload is what the log keeps of one of the payloads above.
+func NewPayload(kind string, payload any) (Object, error) {
+	data, err := Marshal(payload)
+	if err != nil {
+		return nil, err
 	}
+	value, err := Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	check := &Check{}
+	object := parsePayload(check, kind, value)
+	return object, check.Err
 }

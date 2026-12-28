@@ -207,12 +207,6 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
           <span class="rule" />
         </div>
       </Match>
-      <Match when={props.event.kind === "session_meta"}>
-        <div class="meta-line">
-          <span class="who">開始</span>
-          <span class="mono faint">{[p().cwd, p().model, p().git_branch].filter(Boolean).join(" · ")}</span>
-        </div>
-      </Match>
       <Match when={props.event.kind === "turn_usage"}>
         <div />
       </Match>

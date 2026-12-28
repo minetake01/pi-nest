@@ -28,8 +28,8 @@ func DigestOf(data []byte) Digest {
 // the hash of its content before compression, so the same bytes are written once and a different value
 // can never replace an existing snapshot.
 type Store struct {
-	root     string
-	uploader func(ctx context.Context, digest Digest, data []byte) error
+	root   string
+	stored func(context.Context, Digest) error
 }
 
 func Open(root string) (*Store, error) {
@@ -53,7 +53,7 @@ func (s *Store) Put(data []byte) (Digest, error) {
 		if _, err := read(path, digest); err != nil {
 			return "", err
 		}
-		return s.finish(digest, data)
+		return s.finish(digest)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("stat snapshot: %w", err)
 	}
@@ -87,26 +87,24 @@ func (s *Store) Put(data []byte) (Digest, error) {
 			if _, verifyErr := read(path, digest); verifyErr != nil {
 				return "", verifyErr
 			}
-			return s.finish(digest, data)
+			return s.finish(digest)
 		}
 		return "", fmt.Errorf("publish snapshot: %w", err)
 	}
-	return s.finish(digest, data)
+	return s.finish(digest)
 }
 
-// SetUploader is told of every snapshot after the local copy is verified, so
-// that it also gets to the Hub. When it fails, so does the Put: a snapshot that
-// stays on this node alone does not survive the device.
-func (s *Store) SetUploader(uploader func(ctx context.Context, digest Digest, data []byte) error) {
-	s.uploader = uploader
-}
+// OnStored is told of every snapshot once it is safely here. When it fails, so
+// does the Put: a snapshot that nobody will bring to the Hub does not survive
+// the device.
+func (s *Store) OnStored(stored func(context.Context, Digest) error) { s.stored = stored }
 
-func (s *Store) finish(digest Digest, data []byte) (Digest, error) {
-	if s.uploader != nil {
+func (s *Store) finish(digest Digest) (Digest, error) {
+	if s.stored != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := s.uploader(ctx, digest, data); err != nil {
-			return "", fmt.Errorf("upload snapshot %s: %w", digest, err)
+		if err := s.stored(ctx, digest); err != nil {
+			return "", fmt.Errorf("queue snapshot %s: %w", digest, err)
 		}
 	}
 	return digest, nil

@@ -12,16 +12,13 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
 )
 
 type registerParams struct {
-	NodeID    string        `json:"node_id"`
-	HostOS    string        `json:"host_os"`
-	Epoch     uint64        `json:"epoch"`
-	Projects  []Project     `json:"projects"`
-	Addresses []string      `json:"addresses"`
-	Config    RuntimeConfig `json:"config"`
+	domain.NodeStatus
+	Epoch uint64 `json:"epoch"`
 }
 
 func TestTransportRegistersAndHearsTheHub(t *testing.T) {
@@ -89,19 +86,17 @@ func TestTransportRegistersAndHearsTheHub(t *testing.T) {
 			return conn, err
 		},
 		NodeID:            "node-1",
-		HostOS:            "linux",
 		HeartbeatInterval: time.Hour,
 		NextEpoch: func() (uint64, error) {
 			return 7, nil
 		},
-		GetProjects: func(context.Context) ([]Project, error) {
+		Status: func(context.Context) (domain.NodeStatus, error) {
 			path := "/workspace/project"
-			return []Project{{ProjectID: "project-1", LocalPath: &path}}, nil
+			return domain.NodeStatus{
+				NodeID: "node-1", HostOS: "linux", Projects: []domain.NodeProject{{ProjectID: "project-1", LocalPath: &path}},
+				Addresses: []string{"192.0.2.1:8082"},
+			}, nil
 		},
-		GetConfig: func() RuntimeConfig {
-			return RuntimeConfig{ApprovalMode: "supervised"}
-		},
-		GetAddresses: func() []string { return []string{"192.0.2.1:8082"} },
 		OnNotification: func(method string, params json.RawMessage) {
 			noticed <- method + string(params)
 		},
@@ -126,9 +121,6 @@ func TestTransportRegistersAndHearsTheHub(t *testing.T) {
 		}
 		if len(params.Addresses) != 1 || params.Addresses[0] != "192.0.2.1:8082" {
 			t.Fatalf("addresses = %v", params.Addresses)
-		}
-		if params.Config.ApprovalMode != "supervised" {
-			t.Fatalf("config = %+v", params.Config)
 		}
 	case <-ctx.Done():
 		t.Fatal("registration was not received")

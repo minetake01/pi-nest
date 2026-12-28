@@ -8,28 +8,13 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 )
 
-type nodeProject struct {
-	ProjectID string  `json:"project_id"`
-	LocalPath *string `json:"local_path"`
-}
-
-type nodeConfig struct {
-	ApprovalMode string `json:"approval_mode"`
-}
-
+// nodeState is what a node said of itself, and whether it is there.
 type nodeState struct {
-	NodeID   string        `json:"node_id"`
-	HostOS   string        `json:"host_os"`
-	Online   bool          `json:"online"`
-	Projects []nodeProject `json:"projects"`
-	// Addresses are where a GUI can try to reach the node directly.
-	Addresses    []string    `json:"addresses"`
-	Epoch        int64       `json:"epoch"`
-	RegisteredAt string      `json:"registered_at"`
-	LastSeenAt   string      `json:"last_seen_at"`
-	Config       *nodeConfig `json:"config"`
-	// Run names the node's current run, which every instruction is for.
-	Run string `json:"run"`
+	domain.NodeStatus
+	Online       bool   `json:"online"`
+	Epoch        int64  `json:"epoch"`
+	RegisteredAt string `json:"registered_at"`
+	LastSeenAt   string `json:"last_seen_at"`
 }
 
 // nodeRegistry is live presence only. Which node owns a session is a stored
@@ -112,15 +97,6 @@ func (r *nodeRegistry) update(id string, epoch int64, edit func(*nodeState)) err
 	return nil
 }
 
-func (r *nodeRegistry) epoch(id string) (int64, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if node := r.find(id); node != nil {
-		return node.Epoch, true
-	}
-	return 0, false
-}
-
 func (r *nodeRegistry) list() []nodeState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -131,24 +107,16 @@ func (r *nodeRegistry) list() []nodeState {
 	return result
 }
 
-func parseNodeProjects(c *domain.Check, value any) []nodeProject {
+func parseNodeProjects(c *domain.Check, value any) []domain.NodeProject {
 	items := c.Array(value, "params.projects")
-	projects := make([]nodeProject, 0, len(items))
+	projects := make([]domain.NodeProject, 0, len(items))
 	for index, item := range items {
 		path := fmt.Sprintf("params.projects[%d]", index)
 		record := c.Object(item, path)
-		projects = append(projects, nodeProject{
+		projects = append(projects, domain.NodeProject{
 			ProjectID: c.String(domain.Field(record, "project_id"), path+".project_id"),
 			LocalPath: c.Nullable(domain.Field(record, "local_path"), path+".local_path"),
 		})
 	}
 	return projects
-}
-
-func parseNodeConfig(c *domain.Check, value any) *nodeConfig {
-	if value == nil || domain.IsMissing(value) {
-		return nil
-	}
-	record := c.Object(value, "params.config")
-	return &nodeConfig{ApprovalMode: c.Enum(domain.Field(record, "approval_mode"), "params.config.approval_mode", []string{"supervised", "auto_safe", "allow_all"})}
 }

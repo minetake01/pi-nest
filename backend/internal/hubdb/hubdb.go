@@ -502,8 +502,10 @@ func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
 
 func (d *DB) Session(ctx context.Context, id string) (*domain.Session, error) {
 	var session domain.Session
-	err := d.sql.QueryRowContext(ctx, "SELECT session_id, node_id, project_id, cwd, title, created_at FROM sessions WHERE session_id = ?", id).
-		Scan(&session.SessionID, &session.NodeID, &session.ProjectID, &session.Cwd, &session.Title, &session.CreatedAt)
+	err := d.sql.QueryRowContext(ctx, `SELECT session_id, node_id, project_id, cwd, title, created_at,
+	    session_id IN (SELECT session_id FROM archived_sessions)
+	  FROM sessions WHERE session_id = ?`, id).
+		Scan(&session.SessionID, &session.NodeID, &session.ProjectID, &session.Cwd, &session.Title, &session.CreatedAt, &session.Archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

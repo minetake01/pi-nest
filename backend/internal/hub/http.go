@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	maxBodyBytes = 10 << 20
-	maxBlobBytes = 64 << 20
+	maxBodyBytes     = 10 << 20
+	maxSnapshotBytes = 64 << 20
 )
 
 // call is one authenticated request.
@@ -89,12 +89,10 @@ func (h *Hub) routes() map[string]methods {
 		"/api/tunnels/{id}":                  {"GET": {nodeOnly, h.attachTunnel}},
 		"/api/projects":                      {"GET": {anyone, h.getProjects}, "POST": {nodeOnly, h.postProject}},
 		"/api/projects/resolve":              {"GET": {anyone, h.resolveProject}},
-		"/api/projects/{id}/aliases":         {"POST": {nodeOnly, h.postAlias}},
 		"/api/memory":                        {"GET": {anyone, h.getMemory}},
 		"/api/memory-runs":                   {"GET": {anyone, h.getMemoryRuns}},
 		"/api/memory-runs/{id}/changes":      {"GET": {anyone, h.getMemoryChanges}},
 		"/api/snapshots/{digest}":            {"GET": {anyone, h.getSnapshot}, "PUT": {nodeOnly, h.putSnapshot}},
-		"/api/blobs/{key}":                   {"GET": {anyone, h.getBlob}, "HEAD": {anyone, h.getBlob}, "PUT": {nodeOnly, h.putBlob}},
 	}
 }
 
@@ -282,15 +280,7 @@ func (h *Hub) postEvent(c *call) error {
 	if err != nil {
 		return err
 	}
-	var epoch *int64
-	if raw := c.Header.Get("X-PiNest-Node-Epoch"); raw != "" {
-		value, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || value < 0 {
-			return badQuery("X-PiNest-Node-Epoch must be a non-negative integer")
-		}
-		epoch = &value
-	}
-	event, err := h.appendEvent(c.Context(), body, c.who.nodeID, epoch)
+	event, err := h.appendEvent(c.Context(), body, c.who.nodeID)
 	if err != nil {
 		return err
 	}
@@ -444,23 +434,6 @@ func (h *Hub) resolveProject(c *call) error {
 	return c.send(200, map[string]any{"project": project})
 }
 
-func (h *Hub) postAlias(c *call) error {
-	body, err := c.json()
-	if err != nil {
-		return err
-	}
-	check := &domain.Check{}
-	alias := check.String(domain.Field(check.Object(body, "body"), "alias"), "body.alias")
-	if check.Err != nil {
-		return check.Err
-	}
-	project, err := h.DB.AddProjectAlias(c.Context(), c.PathValue("id"), alias)
-	if err != nil {
-		return err
-	}
-	return c.send(200, map[string]any{"project": project})
-}
-
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (c *call) digest() (digest, key string, err error) {
@@ -513,7 +486,7 @@ func (h *Hub) putSnapshot(c *call) error {
 	if err != nil {
 		return err
 	}
-	data, err := c.body(maxBlobBytes)
+	data, err := c.body(maxSnapshotBytes)
 	if err != nil {
 		return err
 	}
@@ -538,59 +511,4 @@ func (h *Hub) putSnapshot(c *call) error {
 		return err
 	}
 	return c.send(201, map[string]any{"digest": digest, "existed": false})
-}
-
-// blobKey keeps the general blob routes away from what has rules of its own.
-func (c *call) blobKey() (string, error) {
-	key := c.PathValue("key")
-	if strings.HasPrefix(key, "snapshots/") {
-		return "", domain.Forbidden("Snapshots are write-once and only available through /api/snapshots")
-	}
-	if strings.HasPrefix(key, "memory/") || strings.HasPrefix(key, "definitions/") {
-		return "", domain.Forbidden("The Hub manages this object itself")
-	}
-	return key, nil
-}
-
-func (h *Hub) getBlob(c *call) error {
-	key, err := c.blobKey()
-	if err != nil {
-		return err
-	}
-	object, err := h.Blobs.Get(c.Context(), key)
-	if err != nil {
-		return err
-	}
-	header := c.w.Header()
-	header.Set("Content-Type", "application/octet-stream")
-	if object.ContentType != nil {
-		header.Set("Content-Type", *object.ContentType)
-	}
-	if object.ETag != nil {
-		header.Set("ETag", *object.ETag)
-	}
-	header.Set("Content-Length", strconv.Itoa(len(object.Data)))
-	header.Set("Cache-Control", "no-store")
-	_, _ = c.w.Write(object.Data)
-	return nil
-}
-
-func (h *Hub) putBlob(c *call) error {
-	key, err := c.blobKey()
-	if err != nil {
-		return err
-	}
-	data, err := c.body(maxBlobBytes)
-	if err != nil {
-		return err
-	}
-	contentType := c.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	metadata, err := h.Blobs.Put(c.Context(), key, data, contentType)
-	if err != nil {
-		return err
-	}
-	return c.send(201, map[string]any{"blob": metadata})
 }

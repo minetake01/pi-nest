@@ -17,6 +17,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/epoch"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hub"
@@ -40,7 +41,7 @@ import (
 
 type liveSession struct {
 	session  *agent.Session
-	recorder *hubclient.Recorder
+	recorder *recorder
 	mu       sync.Mutex
 	running  bool
 	cancel   context.CancelFunc
@@ -190,16 +191,10 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.loadMCPServers(ctx)
 
 	tr, err := transport.New(transport.Options{
-		Dial:        r.dial,
-		Run:         r.inbox.Run(),
-		NodeID:      r.config.NodeID,
-		HostOS:      r.config.HostOS,
-		NextEpoch:   epochs.Next,
-		GetProjects: r.knownProjects,
-		GetConfig: func() transport.RuntimeConfig {
-			return transport.RuntimeConfig{ApprovalMode: string(r.approvalMode())}
-		},
-		GetAddresses:   r.addresses,
+		Dial:           r.dial,
+		NodeID:         r.config.NodeID,
+		NextEpoch:      epochs.Next,
+		Status:         r.nodeStatus,
 		OnRegistered:   func() { raise(r.registered) },
 		OnNotification: r.handleNotification,
 		Logger:         r.logger,
@@ -396,17 +391,16 @@ func (r *Runtime) loadMCPServers(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) knownProjects(context.Context) ([]transport.Project, error) {
+func (r *Runtime) nodeStatus(context.Context) (domain.NodeStatus, error) {
+	status := domain.NodeStatus{NodeID: r.config.NodeID, HostOS: r.config.HostOS, Projects: []domain.NodeProject{}, Addresses: r.addresses()}
+	if r.inbox != nil {
+		status.Run = r.inbox.Run()
+	}
 	entries, err := r.projects.Known()
-	if err != nil {
-		return nil, err
-	}
-	result := make([]transport.Project, 0, len(entries))
 	for _, entry := range entries {
-		path := entry.LocalPath
-		result = append(result, transport.Project{ProjectID: entry.ProjectID, LocalPath: &path})
+		status.Projects = append(status.Projects, domain.NodeProject{ProjectID: entry.ProjectID, LocalPath: &entry.LocalPath})
 	}
-	return result, nil
+	return status, err
 }
 
 func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
@@ -421,14 +415,9 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 		return nil, fmt.Errorf("load session %s: %w", sessionID, err)
 	}
 	git := project.InspectGit(session.Cwd)
-	recorder := &hubclient.Recorder{
-		Client:    r.record,
-		SessionID: session.SessionID,
-		NodeID:    r.config.NodeID,
-		HostOS:    r.config.HostOS,
-		ProjectID: session.ProjectID,
-		GitHead:   git.Head,
-	}
+	recorder := &recorder{log: r.record, sessionID: session.SessionID, meta: domain.EventMeta{
+		NodeID: r.config.NodeID, HostOS: r.config.HostOS, ProjectID: session.ProjectID, GitHead: git.Head,
+	}}
 	live = &liveSession{session: session, recorder: recorder, delivered: r.deliveredMemories(sessionID)}
 	r.mu.Lock()
 	if existing := r.live[sessionID]; existing != nil {
@@ -466,7 +455,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Approval:     r,
 		Spills:       r.spills,
 		Jobs:         r.background,
-		Sink:         &hubSink{runtime: r, live: live},
+		Sink:         &recordSink{runtime: r, live: live},
 		SystemPrompt: r.systemPrompt(live.session),
 		Supplements:  func(*agent.Session) []string { return live.takeSupplements() },
 		Steer: func(*agent.Session) []model.Message {

@@ -36,37 +36,28 @@ func TestPutIsContentAddressedAndReadable(t *testing.T) {
 	}
 }
 
-func TestPutUploadsEverySnapshotAndFailsWhenUploadFails(t *testing.T) {
+func TestEveryStoredSnapshotIsToldAndMustBeTaken(t *testing.T) {
 	store, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploads := 0
-	var uploaded Digest
-	store.SetUploader(func(_ context.Context, digest Digest, data []byte) error {
-		uploads++
-		uploaded = digest
-		if string(data) != "hello" {
-			t.Fatalf("uploaded = %q", data)
-		}
+	told := []Digest{}
+	store.OnStored(func(_ context.Context, digest Digest) error {
+		told = append(told, digest)
 		return nil
 	})
-	digest, err := store.Put([]byte("hello"))
-	if err != nil {
-		t.Fatal(err)
+	for range 2 {
+		// The second time also: the first may not have got to the Hub.
+		if _, err := store.Put([]byte("hello")); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if uploads != 1 || uploaded != digest {
-		t.Fatalf("uploads = %d, uploaded = %q, digest = %q", uploads, uploaded, digest)
+	if want := DigestOf([]byte("hello")); len(told) != 2 || told[0] != want || told[1] != want {
+		t.Fatalf("told of %v", told)
 	}
-	if _, err := store.Put([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	if uploads != 2 {
-		t.Fatalf("an existing snapshot was not offered to the uploader again: %d", uploads)
-	}
-	store.SetUploader(func(context.Context, Digest, []byte) error { return errors.New("offline") })
+	store.OnStored(func(context.Context, Digest) error { return errors.New("disk full") })
 	if _, err := store.Put([]byte("other")); err == nil {
-		t.Fatal("Put succeeded although the upload failed")
+		t.Fatal("Put succeeded although nobody will bring the snapshot to the Hub")
 	}
 }
 

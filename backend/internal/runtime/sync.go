@@ -184,22 +184,18 @@ func (r *Runtime) send(ctx context.Context, parcel hubdb.Parcel) error {
 		if event == nil {
 			return fmt.Errorf("event %s is missing", parcel.Ref)
 		}
-		return r.client.AppendEvent(ctx, hubclient.CanonicalEvent{
-			EventID: event.EventID, SessionID: event.SessionID, ParentSessionID: event.ParentSessionID, Ts: event.Ts,
-			Actor: event.Actor, Kind: event.Kind, Payload: event.Payload, Meta: hubclient.EventMeta(event.Meta),
-		})
+		// The Hub numbers the events of all nodes itself.
+		event.Seq = 0
+		return r.client.AppendEvent(ctx, *event)
 	case hubdb.ParcelSession:
-		session, archived, err := r.recordDB.SessionState(ctx, parcel.Ref)
+		session, err := r.recordDB.Session(ctx, parcel.Ref)
 		if err != nil {
 			return err
 		}
 		if session == nil {
 			return fmt.Errorf("session %s is missing", parcel.Ref)
 		}
-		return r.client.PutSession(ctx, hubclient.Session{
-			SessionID: session.SessionID, NodeID: session.NodeID, ProjectID: session.ProjectID, Cwd: session.Cwd,
-			Title: session.Title, CreatedAt: session.CreatedAt, Archived: archived,
-		})
+		return r.client.PutSession(ctx, *session)
 	case hubdb.ParcelProject:
 		project, err := r.recordDB.Project(ctx, parcel.Ref)
 		if err != nil {
@@ -208,7 +204,7 @@ func (r *Runtime) send(ctx context.Context, parcel hubdb.Parcel) error {
 		if project == nil {
 			return fmt.Errorf("project %s is missing", parcel.Ref)
 		}
-		return r.client.EnsureProject(ctx, *toProject(project))
+		return r.client.EnsureProject(ctx, *project)
 	case hubdb.ParcelSnapshot:
 		data, err := r.snapshots.Get(snapshot.Digest(parcel.Ref))
 		if err != nil {
@@ -263,13 +259,9 @@ func (r *Runtime) adopt(ctx context.Context) {
 func (r *Runtime) adoptProjects(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, hubTransfer)
 	defer cancel()
-	listed, err := r.client.ListProjects(ctx)
+	projects, err := r.client.ListProjects(ctx)
 	if err != nil {
 		return err
-	}
-	projects := make([]domain.Project, 0, len(listed))
-	for _, project := range listed {
-		projects = append(projects, domain.Project{ProjectID: project.ProjectID, Name: project.Name, Aliases: project.Aliases, CreatedAt: project.CreatedAt})
 	}
 	if err := r.recordDB.AdoptProjects(ctx, projects); err != nil {
 		return err
@@ -376,9 +368,7 @@ func (r *Runtime) ensureRecorded(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := r.recordDB.ImportSession(ctx, domain.Session{
-		SessionID: id, NodeID: session.NodeID, ProjectID: session.ProjectID, Cwd: session.Cwd, Title: session.Title, CreatedAt: session.CreatedAt,
-	}, session.Archived, events); err != nil {
+	if err := r.recordDB.ImportSession(ctx, session, events); err != nil {
 		return err
 	}
 	r.record.SessionsChanged()

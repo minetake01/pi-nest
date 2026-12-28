@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
+	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
 // startMonitor begins watching one turn. It returns nil while the monitor is off.
@@ -50,8 +52,7 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 		ReadTurn: func() (string, []sessionmonitor.ToolUse) {
 			live.mu.Lock()
 			defer live.mu.Unlock()
-			tools := append([]sessionmonitor.ToolUse(nil), live.monitorTools...)
-			return live.monitorThought, tools
+			return live.monitorThought, slices.Clone(live.monitorTools)
 		},
 		QueryMemory: func(ctx context.Context, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
 			return r.queryMonitorMemory(ctx, live.session.SessionID, projectID, query, limit)
@@ -82,7 +83,7 @@ func (r *Runtime) deliverMonitorNote(live *liveSession, delivery sessionmonitor.
 	if !live.running {
 		return false
 	}
-	if _, err := live.recorder.Append(context.Background(), hubclient.ActorMonitor, "session_monitor_note", hubclient.SessionMonitorNotePayload{
+	if err := live.recorder.append(context.Background(), domain.ActorMonitor, "session_monitor_note", domain.SessionMonitorNotePayload{
 		Phase:      string(delivery.Phase),
 		ModelType:  delivery.ModelType,
 		Model:      delivery.Model,
@@ -167,7 +168,7 @@ func (live *liveSession) observeMonitor(event agent.Event) {
 		live.monitorThought += event.Text
 	case agent.EventToolCall:
 		live.monitorTools = append(live.monitorTools, sessionmonitor.ToolUse{
-			Name: event.ToolName, Title: event.ToolName, Input: string(event.ToolInput),
+			Name: event.ToolName, Title: tools.Title(event.ToolInput), Input: string(event.ToolInput),
 		})
 	}
 }

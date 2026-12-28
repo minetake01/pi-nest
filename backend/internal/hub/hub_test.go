@@ -266,7 +266,7 @@ func TestMemoryCannotBeWrittenOverTheNetwork(t *testing.T) {
 	if status, _ := h.request("node-a", "POST", "/api/harness-tools", []byte(`{"name":"memory_apply_patch","args":{}}`)); status != 400 {
 		t.Fatalf("status = %d", status)
 	}
-	if status, _ := h.request("node-a", "PUT", "/api/blobs/memory%2Fv1%2Fscopes%2Fglobal%2Fstate.json", []byte("{}")); status != 403 {
+	if status, _ := h.request("node-a", "PUT", "/api/blobs/memory%2Fv1%2Fscopes%2Fglobal%2Fstate.json", []byte("{}")); status != 404 {
 		t.Fatalf("blob status = %d", status)
 	}
 }
@@ -380,9 +380,6 @@ func TestASnapshotIsWrittenOnce(t *testing.T) {
 	if _, got := h.request("ui", "GET", path, nil); got != string(data) {
 		t.Errorf("read back %q", got)
 	}
-	if got, _ := h.request("node-a", "PUT", "/api/blobs/snapshots%2Fv2%2Fx", data); got != 403 {
-		t.Errorf("a snapshot was reachable as a blob: %d", got)
-	}
 }
 
 func TestASubscriberGetsEveryEventOnceAndInOrder(t *testing.T) {
@@ -390,7 +387,7 @@ func TestASubscriberGetsEveryEventOnceAndInOrder(t *testing.T) {
 	ctx := context.Background()
 	add := func(index int) {
 		value, _ := domain.Decode(event(fmt.Sprint("e", index), "s", "node-a", "hi"))
-		if _, err := h.hub.appendEvent(ctx, value, "", nil); err != nil {
+		if _, err := h.hub.appendEvent(ctx, value, ""); err != nil {
 			t.Error(err)
 		}
 	}

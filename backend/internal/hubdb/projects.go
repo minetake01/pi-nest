@@ -77,32 +77,6 @@ func addAlias(ctx context.Context, tx *sql.Tx, projectID, alias string) error {
 	return err
 }
 
-func (d *DB) AddProjectAlias(ctx context.Context, projectID, alias string) (*domain.Project, error) {
-	normalized, err := domain.NormalizeGitRemote(alias)
-	if err != nil {
-		return nil, err
-	}
-	project, err := d.Project(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	if project == nil {
-		return nil, domain.ProjectNotFound(projectID)
-	}
-	tx, err := d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if err := addAlias(ctx, tx, projectID, normalized); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return d.Project(ctx, projectID)
-}
-
 func (d *DB) SetProjectName(ctx context.Context, id, name string) error {
 	result, err := d.sql.ExecContext(ctx, "UPDATE projects SET name = ? WHERE project_id = ?", name, id)
 	return changed(result, err, domain.ProjectNotFound(id))
