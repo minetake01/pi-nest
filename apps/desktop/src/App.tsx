@@ -291,12 +291,9 @@ export default function App() {
             setConfig({ model: defaultModelRef(available), thinking: available.defaults.thinking_level });
             return;
           }
-          const result = await rpc<{ config_options: { id: string; current_value: string }[] }>("sessions.get_config", {
-            session_id: sessionId,
-          });
+          const chosen = await rpc<{ model: string; thinking_level: string }>("sessions.get_config", { session_id: sessionId });
           if (!current()) return;
-          const value = (id: string) => result.config_options.find((option) => option.id === id)?.current_value ?? "";
-          setConfig({ model: value("model"), thinking: value("thought_level") });
+          setConfig({ model: chosen.model, thinking: chosen.thinking_level });
         } catch (cause) {
           if (current()) fail(cause);
         }
@@ -348,8 +345,7 @@ export default function App() {
     setConfig(next);
     if (!sessionId) return;
     try {
-      const [id, value] = next.model !== before.model ? ["model", next.model] : ["thought_level", next.thinking];
-      await rpc("sessions.set_config", { session_id: sessionId, config_id: id, value });
+      await rpc("sessions.set_config", { session_id: sessionId, model: next.model, thinking_level: next.thinking });
     } catch (cause) {
       setConfig(before);
       fail(cause);

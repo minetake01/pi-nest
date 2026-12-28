@@ -116,7 +116,7 @@ func (r *Runtime) handleSetDefaults(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if params.ThinkingLevel != nil && !model.IsThinkingLevel(*params.ThinkingLevel) {
-		return nil, fmt.Errorf("unsupported thinking level %q", *params.ThinkingLevel)
+		return nil, unknownThinkingLevel(*params.ThinkingLevel)
 	}
 	if err := r.changeNodeSettings(func(settings *nodeSettings) {
 		settings.DefaultModel = reference.String()
@@ -235,7 +235,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	session.ThinkingLevel = nodeCfg.ThinkingLevel
 	if params.ThinkingLevel != "" {
 		if !model.IsThinkingLevel(params.ThinkingLevel) {
-			return nil, fmt.Errorf("unsupported thinking level %q", params.ThinkingLevel)
+			return nil, unknownThinkingLevel(params.ThinkingLevel)
 		}
 		session.ThinkingLevel = params.ThinkingLevel
 	}
@@ -249,11 +249,9 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	return map[string]any{
-		"session_id":         sessionID,
-		"project_id":         projectID,
-		"cwd":                cwd,
-		"config_options":     r.configOptions(session),
-		"available_commands": skills.Commands(r.projectSkills(cwd)),
+		"session_id": sessionID,
+		"project_id": projectID,
+		"cwd":        cwd,
 	}, nil
 }
 
@@ -415,13 +413,14 @@ func (r *Runtime) handleSessionCancel(raw json.RawMessage) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
+// handleSessionSetConfig changes only the fields that are present.
 func (r *Runtime) handleSessionSetConfig(raw json.RawMessage) (any, error) {
 	var params struct {
-		SessionID string `json:"session_id"`
-		ConfigID  string `json:"config_id"`
-		Value     string `json:"value"`
+		SessionID     string  `json:"session_id"`
+		Model         *string `json:"model"`
+		ThinkingLevel *string `json:"thinking_level"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
+	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
 	live, err := r.liveSession(params.SessionID)
@@ -431,27 +430,28 @@ func (r *Runtime) handleSessionSetConfig(raw json.RawMessage) (any, error) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	if live.running {
-		return nil, fmt.Errorf("Cannot change config while the session is running")
+		return nil, errors.New("ターンが動いている間は、モデルと思考の設定を変えられません")
 	}
-	switch params.ConfigID {
-	case "model":
-		reference, err := r.models.Usable(params.Value)
-		if err != nil {
+	reference, level := live.session.Model, live.session.ThinkingLevel
+	if params.Model != nil {
+		if reference, err = r.models.Usable(*params.Model); err != nil {
 			return nil, err
 		}
-		live.session.Model = reference
-	case "thought_level":
-		if !model.IsThinkingLevel(params.Value) {
-			return nil, fmt.Errorf("unsupported thinking level %q", params.Value)
-		}
-		live.session.ThinkingLevel = params.Value
-	default:
-		return nil, fmt.Errorf("unknown config option %q", params.ConfigID)
 	}
+	if params.ThinkingLevel != nil {
+		if level = *params.ThinkingLevel; !model.IsThinkingLevel(level) {
+			return nil, unknownThinkingLevel(level)
+		}
+	}
+	live.session.Model, live.session.ThinkingLevel = reference, level
 	if err := r.sessions.Save(live.session); err != nil {
 		return nil, err
 	}
-	return map[string]any{"config_options": r.configOptions(live.session)}, nil
+	return r.runConfig(live.session), nil
+}
+
+func unknownThinkingLevel(level string) error {
+	return fmt.Errorf("思考の設定 %q は使えません", level)
 }
 
 // handleSessionGetConfig lets a client that did not create the session show
@@ -467,7 +467,7 @@ func (r *Runtime) handleSessionGetConfig(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"config_options": r.configOptions(live.session)}, nil
+	return r.runConfig(live.session), nil
 }
 
 // handleSessionContext returns the context log. The contents it refers to are

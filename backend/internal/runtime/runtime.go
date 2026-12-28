@@ -430,11 +430,11 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 }
 
 func (r *Runtime) judge() approval.Judge {
-	settings := r.models.Settings()
-	if settings.JudgeModel == nil {
+	reference, err := model.ParseReference(r.nodeConfig().JudgeModel)
+	if err != nil {
+		// None is chosen.
 		return nil
 	}
-	reference := *settings.JudgeModel
 	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
 		answer, err := r.models.Choose(ctx, reference, question)
 		if err != nil {
@@ -556,28 +556,18 @@ func (r *Runtime) nodeModels() map[string]any {
 	return map[string]any{"models": r.models.Models(), "connections": r.models.Connections(false), "defaults": defaults}
 }
 
-func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
-	models := r.models.Models()
-	modelOptions := make([]map[string]any, 0, len(models))
-	for _, entry := range models {
-		modelOptions = append(modelOptions, map[string]any{
-			"value": entry.Provider + "/" + entry.ID,
-			"name":  entry.Name,
-			"group": entry.Provider,
-		})
+// runConfig is what the next turn of a session runs with.
+type runConfig struct {
+	Model         string `json:"model"`
+	ThinkingLevel string `json:"thinking_level"`
+}
+
+func (r *Runtime) runConfig(session *agent.Session) runConfig {
+	level := session.ThinkingLevel
+	if level == "" {
+		level = r.nodeConfig().ThinkingLevel
 	}
-	thinkingOptions := []map[string]any{
-		{"value": "off", "name": "Off"}, {"value": "minimal", "name": "Minimal"}, {"value": "low", "name": "Low"},
-		{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}, {"value": "xhigh", "name": "XHigh"}, {"value": "max", "name": "Max"},
-	}
-	thinking := session.ThinkingLevel
-	if thinking == "" {
-		thinking = r.nodeConfig().ThinkingLevel
-	}
-	return []map[string]any{
-		{"id": "model", "category": "model", "name": "Model", "current_value": session.Model.String(), "options": modelOptions},
-		{"id": "thought_level", "category": "thought_level", "name": "Thinking", "current_value": thinking, "options": thinkingOptions},
-	}
+	return runConfig{Model: session.Model.String(), ThinkingLevel: level}
 }
 
 // tellHub lets the Hub show the others what runs here.

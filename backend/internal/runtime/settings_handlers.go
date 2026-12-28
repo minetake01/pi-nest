@@ -9,7 +9,6 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
 // nodeSettings is what the GUI saved for this node. ApprovalMode and
@@ -19,6 +18,7 @@ type nodeSettings struct {
 	DefaultModel   string              `json:"default_model"`
 	ThinkingLevel  string              `json:"thinking_level"`
 	ApprovalMode   config.ApprovalMode `json:"approval_mode,omitempty"`
+	JudgeModel     string              `json:"judge_model,omitempty"`
 	SessionMonitor *monitorSettings    `json:"session_monitor,omitempty"`
 	Voice          *voiceSettings      `json:"voice,omitempty"`
 }
@@ -100,13 +100,9 @@ func (r *Runtime) changeNodeSettings(edit func(*nodeSettings)) error {
 // settingsView joins the node's own settings with those of its models.
 func (r *Runtime) settingsView() map[string]any {
 	view := r.models.View()
-	judge := ""
-	if reference := r.models.Settings().JudgeModel; reference != nil {
-		judge = reference.String()
-	}
 	return map[string]any{
 		"approval_mode":   r.approvalMode(),
-		"judge_model":     judge,
+		"judge_model":     r.nodeConfig().JudgeModel,
 		"session_monitor": r.monitorConfig(),
 		"providers":       view.Providers,
 		"manual_models":   view.ManualModels,
@@ -137,34 +133,23 @@ func (r *Runtime) handleUpdateSettings(raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
-	var judge *model.Reference
 	if params.JudgeModel != nil && *params.JudgeModel != "" {
-		reference, err := r.models.UsableDecision(*params.JudgeModel)
-		if err != nil {
-			return nil, err
-		}
-		judge = &reference
-	}
-
-	if params.JudgeModel != nil {
-		if err := r.models.Change(func(settings *model.Settings) error {
-			settings.JudgeModel = judge
-			return nil
-		}); err != nil {
+		if _, err := r.models.UsableDecision(*params.JudgeModel); err != nil {
 			return nil, err
 		}
 	}
-	if params.ApprovalMode != nil || params.SessionMonitor != nil {
-		if err := r.changeNodeSettings(func(settings *nodeSettings) {
-			if params.ApprovalMode != nil {
-				settings.ApprovalMode = mode
-			}
-			if params.SessionMonitor != nil {
-				settings.SessionMonitor = params.SessionMonitor
-			}
-		}); err != nil {
-			return nil, err
+	if err := r.changeNodeSettings(func(settings *nodeSettings) {
+		if params.ApprovalMode != nil {
+			settings.ApprovalMode = mode
 		}
+		if params.JudgeModel != nil {
+			settings.JudgeModel = *params.JudgeModel
+		}
+		if params.SessionMonitor != nil {
+			settings.SessionMonitor = params.SessionMonitor
+		}
+	}); err != nil {
+		return nil, err
 	}
 	if mode == config.ApprovalAllowAll {
 		r.allowPending()

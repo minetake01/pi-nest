@@ -13,7 +13,6 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/skills"
 )
 
 func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
@@ -62,8 +61,20 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	if projectID == nil || createdMap["cwd"] != cwd {
 		t.Fatalf("created = %+v", createdMap)
 	}
-	if len(createdMap["available_commands"].([]skills.Command)) == 0 {
-		t.Fatal("no slash commands returned")
+	request := func(method string, params map[string]any) any {
+		t.Helper()
+		params["session_id"] = sessionID
+		result, err := rt.handleRequest(context.Background(), method, json.RawMessage(mustJSON(t, params)))
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return result
+	}
+	if got := request("sessions.get_config", map[string]any{}); got != (runConfig{testModel, "high"}) {
+		t.Fatalf("a new session runs with %+v", got)
+	}
+	if got := request("sessions.set_config", map[string]any{"thinking_level": "low"}); got != (runConfig{testModel, "low"}) {
+		t.Fatalf("after the change: %+v", got)
 	}
 
 	result, err := rt.handleRequest(context.Background(), "sessions.prompt", json.RawMessage(mustJSON(t, map[string]any{
