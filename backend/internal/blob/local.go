@@ -10,8 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 )
 
@@ -63,10 +63,10 @@ func (l *Local) Put(_ context.Context, key string, data []byte, contentType stri
 	if err != nil {
 		return Metadata{}, err
 	}
-	if err := writeAtomically(target, data); err != nil {
+	if err := atomicfile.Write(target, data, atomicfile.Private); err != nil {
 		return Metadata{}, err
 	}
-	if err := writeAtomically(l.metadataPath(key), append(metadata, '\n')); err != nil {
+	if err := atomicfile.Write(l.metadataPath(key), append(metadata, '\n'), atomicfile.Private); err != nil {
 		return Metadata{}, err
 	}
 	return Metadata{Key: key, Size: stored.Size, ContentType: stored.ContentType, ETag: &stored.ETag, LastModified: stored.LastModified}, nil
@@ -126,30 +126,4 @@ func (l *Local) Head(_ context.Context, key string) (*Metadata, error) {
 	}
 	metadata.ContentType, metadata.ETag = stored.ContentType, &stored.ETag
 	return metadata, nil
-}
-
-func writeAtomically(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), "blob-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp.Name())
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	// Windows refuses to replace a file while a reader still has it open.
-	for attempt := 0; ; attempt++ {
-		err = os.Rename(temp.Name(), path)
-		if err == nil || attempt == 20 || !errors.Is(err, fs.ErrPermission) {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }

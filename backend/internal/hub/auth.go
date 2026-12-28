@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
@@ -100,7 +101,7 @@ func openTokens(dir string) (*tokenStore, error) {
 }
 
 func (s *tokenStore) change(tokens []accessToken) error {
-	if err := trust.WriteJSON(s.path, tokens); err != nil {
+	if err := atomicfile.WriteJSON(s.path, tokens); err != nil {
 		return fmt.Errorf("write access tokens: %w", err)
 	}
 	s.tokens = tokens

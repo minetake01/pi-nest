@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 )
 
 const ModelsDevURL = "https://models.dev/api.json"
@@ -60,28 +61,8 @@ func saveCatalog(path string, catalog *Catalog) error {
 	if err != nil {
 		return fmt.Errorf("encode models.dev cache: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create models.dev cache directory: %w", err)
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), "models.dev-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create models.dev cache: %w", err)
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return fmt.Errorf("replace models.dev cache: %w", err)
+	if err := atomicfile.Write(path, data, atomicfile.Private); err != nil {
+		return fmt.Errorf("write models.dev cache: %w", err)
 	}
 	return nil
 }

@@ -5,7 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 )
 
 // ProviderCredential has a base URL and headers only for a custom endpoint.
@@ -57,34 +58,8 @@ func LoadSettings(path string) (*Settings, error) {
 	return &settings, nil
 }
 
-// Save replaces the settings file atomically with owner-only permissions.
-func (s *Settings) Save(path string) error {
-	data, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), "models-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, path)
-}
+// Save replaces the settings file as a whole, readable by its owner only.
+func (s *Settings) Save(path string) error { return atomicfile.WriteJSON(path, s) }
 
 func (s *Settings) BuildRegistry(catalog *Catalog) (*Registry, error) {
 	registry := NewRegistry(catalog)

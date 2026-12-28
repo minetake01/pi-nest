@@ -3,7 +3,6 @@ package definitions
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 )
 
@@ -325,11 +325,7 @@ func applyMcpServers(ctx context.Context, servers []McpServer, stateDir string, 
 		}
 		configs = append(configs, config)
 	}
-	data, err := json.MarshalIndent(configs, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(stateDir, "mcp-servers.json"), data, 0o600)
+	return atomicfile.WriteJSON(filepath.Join(stateDir, "mcp-servers.json"), configs)
 }
 
 func substitute(values map[string]string, dir string) map[string]string {

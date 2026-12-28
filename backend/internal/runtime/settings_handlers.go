@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
@@ -88,27 +89,7 @@ func (r *Runtime) changeNodeSettings(edit func(*nodeSettings)) error {
 	defer r.settingsMu.Unlock()
 	settings := r.nodeConfig()
 	edit(&settings)
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(r.settingsPath()), 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(r.settingsPath()), "node-settings-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, r.settingsPath()); err != nil {
+	if err := atomicfile.WriteJSON(r.settingsPath(), settings); err != nil {
 		return err
 	}
 	r.mu.Lock()

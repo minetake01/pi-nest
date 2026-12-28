@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 )
 
 // An endpoint is where a running node answers the GUI of the same PC. It proves
@@ -14,7 +16,9 @@ type endpoint struct {
 
 func EndpointPath(dir string) string { return filepath.Join(dir, "endpoint.json") }
 
-func WriteEndpoint(dir, url string) error { return WriteJSON(EndpointPath(dir), endpoint{URL: url}) }
+func WriteEndpoint(dir, url string) error {
+	return atomicfile.WriteJSON(EndpointPath(dir), endpoint{URL: url})
+}
 
 func ReadEndpoint(dir string) (string, error) {
 	raw, err := os.ReadFile(EndpointPath(dir))

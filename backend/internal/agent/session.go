@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/packed"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
@@ -102,26 +103,8 @@ func (s *SessionStore) saveLocked(session *Session) error {
 	if err != nil {
 		return fmt.Errorf("encode session: %w", err)
 	}
-	path := s.statePath(session.SessionID)
-	temp, err := os.CreateTemp(s.root, "state-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create session temporary file: %w", err)
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("set session permissions: %w", err)
-	}
-	if _, err := temp.Write(state); err != nil {
-		_ = temp.Close()
+	if err := atomicfile.Write(s.statePath(session.SessionID), state, atomicfile.Private); err != nil {
 		return fmt.Errorf("write session: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("close session: %w", err)
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return fmt.Errorf("replace session: %w", err)
 	}
 
 	journal, written, err := s.openJournal(session.SessionID)

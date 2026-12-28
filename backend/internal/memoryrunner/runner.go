@@ -18,6 +18,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/approval"
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
@@ -122,17 +123,9 @@ func (r *Runner) Configure(settings Settings) error {
 			return err
 		}
 	}
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	temp := r.settingsPath() + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, r.settingsPath()); err != nil {
+	if err := atomicfile.WriteJSON(r.settingsPath(), settings); err != nil {
 		return err
 	}
 	r.settings, r.lastError = settings, ""

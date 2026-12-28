@@ -17,12 +17,12 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
+	"github.com/minetake01/pi-nest/backend/internal/epoch"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hub"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
-	"github.com/minetake01/pi-nest/backend/internal/identity"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -73,7 +73,6 @@ type Runtime struct {
 	logger     func(string)
 	client     *hubclient.Client
 	transport  *transport.Transport
-	identity   *identity.Store
 	conn       *hubconn.Client
 	key        *trust.Key
 	devices    *trust.Store
@@ -139,11 +138,10 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.openTrust(); err != nil {
 		return err
 	}
-	store, err := identity.Open(r.config.StateDir)
+	epochs, err := epoch.Open(r.config.StateDir)
 	if err != nil {
 		return err
 	}
-	r.identity = store
 	if r.conn, err = hubconn.Dial(r.key, r.config.HubURL, r.devices.Registry().Hub()); err != nil {
 		return err
 	}
@@ -192,13 +190,11 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.loadMCPServers(ctx)
 
 	tr, err := transport.New(transport.Options{
-		Dial:   r.dial,
-		Run:    r.inbox.Run(),
-		NodeID: r.config.NodeID,
-		HostOS: r.config.HostOS,
-		NextEpoch: func() (uint64, error) {
-			return r.identity.NextEpoch()
-		},
+		Dial:        r.dial,
+		Run:         r.inbox.Run(),
+		NodeID:      r.config.NodeID,
+		HostOS:      r.config.HostOS,
+		NextEpoch:   epochs.Next,
 		GetProjects: r.knownProjects,
 		GetConfig: func() transport.RuntimeConfig {
 			return transport.RuntimeConfig{ApprovalMode: string(r.approvalMode())}

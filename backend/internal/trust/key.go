@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 )
 
 // Key is a device's identity. The signing key also authenticates its
@@ -79,7 +81,7 @@ func NewKey() (*Key, error) {
 }
 
 func (k *Key) Save(dir string) error {
-	if err := WriteJSON(keyPath(dir), keyFile{Sign: k.sign.Seed(), Seal: k.seal.Bytes()}); err != nil {
+	if err := atomicfile.WriteJSON(keyPath(dir), keyFile{Sign: k.sign.Seed(), Seal: k.seal.Bytes()}); err != nil {
 		return fmt.Errorf("write device key: %w", err)
 	}
 	return nil
@@ -233,32 +235,4 @@ func (k *Key) clientTLS(check func(string) error) (*tls.Config, error) {
 			return check(key)
 		},
 	}, nil
-}
-
-// WriteJSON replaces a file at once, readable by its owner only.
-func WriteJSON(path string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	// CreateTemp makes the file readable by its owner only.
-	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp.Name())
-	_, err = temp.Write(data)
-	if err == nil {
-		err = temp.Sync()
-	}
-	if closeErr := temp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(temp.Name(), path)
 }

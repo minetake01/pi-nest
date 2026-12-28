@@ -124,7 +124,7 @@ func (EditTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 		result = strings.ReplaceAll(result, "\n", "\r\n")
 	}
 	result = bom + result
-	if err := writeFileAtomic(path, []byte(result)); err != nil {
+	if err := replaceFile(path, []byte(result)); err != nil {
 		return Result{Text: fmt.Sprintf("Could not edit file: %s. %v", args.Path, err), IsError: true}, nil
 	}
 	if env.ReadState == nil {

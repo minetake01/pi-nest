@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
@@ -105,7 +106,7 @@ func (l *Link) learnPlaces(raw json.RawMessage) {
 	addresses := maps.Clone(l.addresses)
 	l.mu.Unlock()
 	if moved {
-		if err := trust.WriteJSON(placesPath(l.Dir), addresses); err != nil {
+		if err := atomicfile.WriteJSON(placesPath(l.Dir), addresses); err != nil {
 			l.emit("problem", err.Error())
 		}
 	}

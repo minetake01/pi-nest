@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 )
 
 // Store keeps the device log a device has verified, so that nobody can later
@@ -65,7 +67,7 @@ func (s *Store) HubURL() string {
 }
 
 func (s *Store) save(hubURL string, registry *Registry, seen Seen) error {
-	if err := WriteJSON(s.path, storeFile{HubURL: hubURL, Log: registry.Log(), Seen: seen}); err != nil {
+	if err := atomicfile.WriteJSON(s.path, storeFile{HubURL: hubURL, Log: registry.Log(), Seen: seen}); err != nil {
 		return fmt.Errorf("write device log: %w", err)
 	}
 	s.hubURL, s.registry, s.seen = hubURL, registry, seen
