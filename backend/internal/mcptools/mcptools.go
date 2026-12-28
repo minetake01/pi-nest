@@ -40,7 +40,6 @@ func (c ServerConfig) Validate() error {
 type Connection struct {
 	server  string
 	session *mcp.ClientSession
-	names   map[string]string
 	closed  bool
 	mu      sync.Mutex
 }
@@ -74,7 +73,7 @@ func Connect(ctx context.Context, config ServerConfig, httpClient *http.Client) 
 	if err != nil {
 		return nil, fmt.Errorf("connect to MCP server %s: %w", config.Server, err)
 	}
-	return &Connection{server: config.Server, session: session, names: map[string]string{}}, nil
+	return &Connection{server: config.Server, session: session}, nil
 }
 
 func (c *Connection) Close() error {
@@ -87,16 +86,13 @@ func (c *Connection) Close() error {
 	return c.session.Close()
 }
 
-// ToolAdapters lists the server's tools with namespaced names. The original
-// MCP tool name is kept in the returned map so calls use the server's spelling.
+// ToolAdapters lists the server's tools with namespaced names.
 func (c *Connection) ToolAdapters(ctx context.Context) ([]tools.Tool, error) {
 	result, err := c.session.ListTools(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list MCP tools on %s: %w", c.server, err)
 	}
 	adapters := make([]tools.Tool, 0, len(result.Tools))
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, tool := range result.Tools {
 		if tool == nil || tool.Name == "" {
 			continue
@@ -110,7 +106,6 @@ func (c *Connection) ToolAdapters(ctx context.Context) ([]tools.Tool, error) {
 			}
 			schema = encoded
 		}
-		c.names[name] = tool.Name
 		adapters = append(adapters, &toolAdapter{
 			connection:  c,
 			name:        name,

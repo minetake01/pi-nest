@@ -111,51 +111,6 @@ func InspectFolder(root string) ([]File, error) {
 	return files, nil
 }
 
-// DescribeSkill reads the name and description a folder's SKILL.md gives. The
-// folder must have SKILL.md right at its top.
-func DescribeSkill(root, fallback string) (string, string, error) {
-	target := filepath.Join(root, "SKILL.md")
-	info, err := os.Stat(target)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", "", fmt.Errorf("フォルダの直下に SKILL.md がありません")
-	}
-	input, err := os.Open(target)
-	if err != nil {
-		return "", "", err
-	}
-	defer input.Close()
-	data, err := io.ReadAll(io.LimitReader(input, 1<<20))
-	if err != nil {
-		return "", "", err
-	}
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	fields := map[string]string{}
-	if strings.HasPrefix(text, "---\n") {
-		if end := strings.Index(text[4:], "\n---"); end >= 0 {
-			for _, line := range strings.Split(text[4:4+end], "\n") {
-				key, value, ok := strings.Cut(line, ":")
-				if !ok {
-					continue
-				}
-				key = strings.TrimSpace(key)
-				if key != "name" && key != "description" {
-					continue
-				}
-				value = strings.TrimSpace(value)
-				if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
-					value = value[1 : len(value)-1]
-				}
-				fields[key] = value
-			}
-		}
-	}
-	name := fields["name"]
-	if name == "" {
-		name = fallback
-	}
-	return name, fields["description"], nil
-}
-
 type archiveEntry struct {
 	path string
 	full string

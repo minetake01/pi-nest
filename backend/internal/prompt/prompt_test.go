@@ -1,14 +1,10 @@
-package runtime
+package prompt
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
 func TestTheSystemPromptKeepsInstructionFilesApartAndTheNearestLast(t *testing.T) {
@@ -23,12 +19,7 @@ func TestTheSystemPromptKeepsInstructionFilesApartAndTheNearestLast(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	rt := New(config.Config{StateDir: t.TempDir(), HostOS: "linux"}, nil)
-	session := agent.NewSession("s", "n", cwd, nil, model.Reference{Backend: model.BackendDirect, Provider: model.ProviderOpenAI, Model: "gpt-test"})
-	prompt, err := rt.systemPrompt(session)(session)
-	if err != nil {
-		t.Fatal(err)
-	}
+	prompt := System(Place{Model: "gpt-test", Cwd: cwd, HostOS: "linux"})
 	at := 0
 	for _, want := range []string{
 		"the model gpt-test.\nWorking directory: " + cwd + "\n",

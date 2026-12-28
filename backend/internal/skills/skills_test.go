@@ -21,7 +21,7 @@ func writeSkill(t *testing.T, root, name, frontmatter, body string) {
 
 func TestLoadDirReadsFrontmatterAndDefaults(t *testing.T) {
 	root := t.TempDir()
-	writeSkill(t, root, "deploy", "name: deploy\ndescription: Deploy the app\n", "Run the deploy steps in ${CLAUDE_SKILL_DIR}.")
+	writeSkill(t, root, "deploy", "name: 'deploy'\ndescription: \"Deploy the app\"\n", "Run the deploy steps in ${CLAUDE_SKILL_DIR}.")
 	skills := LoadDir(root, "project")
 	if len(skills) != 1 {
 		t.Fatalf("skills = %+v", skills)
@@ -94,8 +94,14 @@ func TestMalformedSkillIsSkipped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "broken", "SKILL.md"), []byte("no frontmatter"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	skills := LoadDir(root, "hub")
-	if len(skills) != 1 || skills[0].Name != "broken" {
+	if len(skills) != 1 || skills[0].Name != "broken" || skills[0].Description != "broken" {
 		t.Fatalf("skills = %+v", skills)
+	}
+	if _, err := Load(filepath.Join(root, "empty")); err == nil {
+		t.Fatal("a folder without SKILL.md is a skill")
 	}
 }

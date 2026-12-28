@@ -1,16 +1,13 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +24,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
 	"github.com/minetake01/pi-nest/backend/internal/project"
+	"github.com/minetake01/pi-nest/backend/internal/prompt"
 	"github.com/minetake01/pi-nest/backend/internal/record"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/serve"
@@ -88,14 +86,14 @@ type Runtime struct {
 	toolbox    *tools.Registry
 	projects   *project.Resolver
 
-	mu           sync.Mutex
-	live         map[string]*liveSession
-	nodeCfg      nodeSettings
-	pending      map[string]pendingPermission
-	mcpConns     []*mcptools.Connection
-	mcpToolNames []string
-	mcpMu        sync.Mutex
-	settingsMu   sync.Mutex
+	mu         sync.Mutex
+	live       map[string]*liveSession
+	nodeCfg    nodeSettings
+	pending    map[string]pendingPermission
+	settingsMu sync.Mutex
+	// definitions keeps one installation of them from meeting another.
+	definitions sync.Mutex
+	mcp         *mcptools.Servers
 
 	// The node's own record of its sessions, and what brings it to the Hub.
 	record   *record.Record
@@ -188,7 +186,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.loadNodeSettings(); err != nil {
 		return err
 	}
-	r.loadMCPServers(ctx)
+	r.mcp = mcptools.NewServers(r.config.StateDir, r.toolbox, r.logger)
+	r.mcp.Follow(ctx)
 
 	tr, err := transport.New(transport.Options{
 		Dial:           r.dial,
@@ -240,15 +239,10 @@ func (r *Runtime) meetHub(ctx context.Context) error {
 // installDefinitions installs the definitions once more at the start, which
 // repairs what is missing. The MCP servers go on if they are the same.
 func (r *Runtime) installDefinitions(ctx context.Context) {
-	r.mcpMu.Lock()
-	defer r.mcpMu.Unlock()
-	path := filepath.Join(r.config.StateDir, "mcp-servers.json")
-	before, _ := os.ReadFile(path)
-	if !r.syncDefinitions(ctx, true) {
-		return
-	}
-	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
-		r.reloadMCPServers(ctx)
+	r.definitions.Lock()
+	defer r.definitions.Unlock()
+	if r.syncDefinitions(ctx, true) {
+		r.mcp.Follow(ctx)
 	}
 }
 
@@ -268,8 +262,8 @@ func (r *Runtime) Stop() {
 	case <-ended:
 	case <-time.After(5 * time.Second):
 	}
-	for _, connection := range r.mcpConns {
-		_ = connection.Close()
+	if r.mcp != nil {
+		r.mcp.Close()
 	}
 	if r.background != nil {
 		r.background.StopAll()
@@ -329,65 +323,12 @@ func (r *Runtime) catchUp(ctx context.Context) {
 }
 
 func (r *Runtime) refreshDefinitions() {
-	r.mcpMu.Lock()
-	defer r.mcpMu.Unlock()
+	r.definitions.Lock()
+	defer r.definitions.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if r.syncDefinitions(ctx, false) {
-		r.reloadMCPServers(ctx)
-	}
-}
-
-// reloadMCPServers drops the old MCP connections and tools and connects the
-// definitions that were just synced. The next model request sees the new tool
-// list; a running tool call is not interrupted.
-func (r *Runtime) reloadMCPServers(ctx context.Context) {
-	for _, connection := range r.mcpConns {
-		_ = connection.Close()
-	}
-	r.mcpConns = nil
-	for _, name := range r.mcpToolNames {
-		r.toolbox.Remove(name)
-	}
-	r.mcpToolNames = nil
-	r.loadMCPServers(ctx)
-}
-
-// loadMCPServers connects the Hub-distributed MCP server definitions cached on
-// this node. A server that fails to start is logged and skipped; it must not
-// take the whole node down.
-func (r *Runtime) loadMCPServers(ctx context.Context) {
-	path := filepath.Join(r.config.StateDir, "mcp-servers.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			r.logger(fmt.Sprintf("[node] read MCP server definitions: %v", err))
-		}
-		return
-	}
-	var servers []mcptools.ServerConfig
-	if err := json.Unmarshal(raw, &servers); err != nil {
-		r.logger(fmt.Sprintf("[node] parse MCP server definitions: %v", err))
-		return
-	}
-	for _, server := range servers {
-		connection, err := mcptools.Connect(ctx, server, nil)
-		if err != nil {
-			r.logger(fmt.Sprintf("[node] MCP server %s unavailable: %v", server.Server, err))
-			continue
-		}
-		adapters, err := connection.ToolAdapters(ctx)
-		if err != nil {
-			r.logger(fmt.Sprintf("[node] MCP server %s tools unavailable: %v", server.Server, err))
-			_ = connection.Close()
-			continue
-		}
-		for _, adapter := range adapters {
-			r.toolbox.Register(adapter)
-			r.mcpToolNames = append(r.mcpToolNames, adapter.Name())
-		}
-		r.mcpConns = append(r.mcpConns, connection)
-		r.logger(fmt.Sprintf("[node] MCP server %s: %d tools", server.Server, len(adapters)))
+		r.mcp.Restart(ctx)
 	}
 }
 
@@ -446,18 +387,22 @@ func (r *Runtime) judge() approval.Judge {
 
 func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 	return agent.NewAgent(agent.Options{
-		Sessions:     r.sessions,
-		Snapshots:    r.snapshots,
-		Tools:        r.toolbox,
-		ClientFor:    r.models.Client,
-		Limits:       r.models.Limits,
-		Price:        r.models.Price,
-		Approval:     r,
-		Spills:       r.spills,
-		Jobs:         r.background,
-		Sink:         &recordSink{runtime: r, live: live},
-		SystemPrompt: r.systemPrompt(live.session),
-		Supplements:  func(*agent.Session) []string { return live.takeSupplements() },
+		Sessions:  r.sessions,
+		Snapshots: r.snapshots,
+		Tools:     r.toolbox,
+		ClientFor: r.models.Client,
+		Limits:    r.models.Limits,
+		Price:     r.models.Price,
+		Approval:  r,
+		Spills:    r.spills,
+		Jobs:      r.background,
+		Sink:      &recordSink{runtime: r, live: live},
+		SystemPrompt: func(session *agent.Session) (string, error) {
+			return prompt.System(prompt.Place{
+				Model: session.Model.Model, Cwd: session.Cwd, HostOS: r.config.HostOS, Skills: r.skillsIn(session.Cwd),
+			}), nil
+		},
+		Supplements: func(*agent.Session) []string { return live.takeSupplements() },
 		Steer: func(*agent.Session) []model.Message {
 			live.mu.Lock()
 			defer live.mu.Unlock()
@@ -480,68 +425,8 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 	})
 }
 
-// projectSkills lists only the Hub's skills for an empty cwd: a session without
-// a folder has no project layer.
-func (r *Runtime) projectSkills(cwd string) []skills.Skill {
-	hubSkills := skills.LoadDir(filepath.Join(r.config.StateDir, "skills"), "hub")
-	if cwd == "" {
-		return hubSkills
-	}
-	projectSkills := skills.LoadDir(filepath.Join(cwd, ".agents", "skills"), "project")
-	return skills.Merge(hubSkills, projectSkills)
-}
-
-func (r *Runtime) systemPrompt(session *agent.Session) func(*agent.Session) (string, error) {
-	return func(*agent.Session) (string, error) {
-		parts := []string{
-			"You are PiNest's coding agent. Complete the user's request with the available tools. When you change something, check that it works before you report it as done.",
-			"Use the shell to list and search files, edit to change part of a file, and write for new files and complete rewrites.",
-			"When a tool call fails, its result says why. Correct the cause before you try again, and do not report a failed step as done.",
-			"To show the user an image file (PNG, JPEG, GIF, WebP, SVG), write it in your answer as Markdown: ![description](path). The path is absolute or relative to the working directory, uses forward slashes, and stands in <angle brackets> if it contains spaces. The file must exist when you answer. Images on the web appear only as links.",
-			// What differs between sessions follows what does not, so that
-			// providers can reuse the beginning.
-			fmt.Sprintf("You are powered by the model %s.\nWorking directory: %s\nOperating system: %s", session.Model.Model, session.Cwd, r.config.HostOS),
-		}
-		instructions := make([]string, 0)
-		for _, agentFile := range findAgentFiles(session.Cwd) {
-			if data, err := os.ReadFile(agentFile); err == nil {
-				// A tag, because the files have Markdown headings of their own.
-				instructions = append(instructions, "<project_instructions path=\""+agentFile+"\">\n"+strings.TrimSpace(string(data))+"\n</project_instructions>")
-			}
-		}
-		if len(instructions) > 0 {
-			parts = append(parts, "Follow the AGENTS.md instructions below. Where they conflict, a later file overrides an earlier one, and what the user says in the conversation overrides them all.")
-			parts = append(parts, instructions...)
-		}
-		if section := skills.AvailableSection(r.projectSkills(session.Cwd)); section != "" {
-			parts = append(parts, "Skills are instructions for particular kinds of work. When a description below matches the task, read that SKILL.md before you start and follow it. Relative paths in it start from its own directory.\n"+section)
-		}
-		return strings.Join(parts, "\n\n"), nil
-	}
-}
-
-func findAgentFiles(cwd string) []string {
-	dir, err := filepath.Abs(cwd)
-	if err != nil {
-		return nil
-	}
-	found := make([]string, 0)
-	for {
-		candidate := filepath.Join(dir, "AGENTS.md")
-		if _, err := os.Stat(candidate); err == nil {
-			found = append(found, candidate)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	// Nearest file last: read from the root towards the project.
-	for i, j := 0, len(found)-1; i < j; i, j = i+1, j-1 {
-		found[i], found[j] = found[j], found[i]
-	}
-	return found
+func (r *Runtime) skillsIn(cwd string) []skills.Skill {
+	return skills.For(filepath.Join(r.config.StateDir, "skills"), cwd)
 }
 
 func (r *Runtime) nodeModels() map[string]any {

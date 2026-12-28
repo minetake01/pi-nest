@@ -19,6 +19,19 @@ type Skill struct {
 	Source         string
 }
 
+// FileName is the file that makes a folder a skill.
+const FileName = "SKILL.md"
+
+// For returns the skills that apply in a folder: those of the Hub and, in front
+// of them, the project's own. Without a folder there is no project.
+func For(hubDir, cwd string) []Skill {
+	hub := LoadDir(hubDir, "hub")
+	if cwd == "" {
+		return hub
+	}
+	return Merge(hub, LoadDir(filepath.Join(cwd, ".agents", "skills"), "project"))
+}
+
 // LoadDir reads every <name>/SKILL.md under dir. A missing directory is not an
 // error; a malformed skill is skipped so one bad skill cannot block the node.
 func LoadDir(dir, source string) []Skill {
@@ -31,9 +44,13 @@ func LoadDir(dir, source string) []Skill {
 		if !entry.IsDir() {
 			continue
 		}
-		skill, err := loadFile(filepath.Join(dir, entry.Name(), "SKILL.md"), source)
+		skill, err := Load(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			continue
+		}
+		skill.Source = source
+		if skill.Description == "" {
+			skill.Description = skill.Name
 		}
 		result = append(result, skill)
 	}
@@ -41,52 +58,49 @@ func LoadDir(dir, source string) []Skill {
 	return result
 }
 
-func loadFile(path, source string) (Skill, error) {
-	raw, err := os.ReadFile(path)
+// Load reads the skill in a folder, which has to have SKILL.md at its top.
+func Load(dir string) (Skill, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, FileName))
+	if errors.Is(err, os.ErrNotExist) {
+		return Skill{}, errors.New("フォルダの直下に SKILL.md がありません")
+	}
 	if err != nil {
 		return Skill{}, err
 	}
-	front, body, err := splitFrontmatter(string(raw))
-	if err != nil {
-		return Skill{}, err
-	}
+	front, body := splitFrontmatter(string(raw))
 	fields := parseFrontmatter(front)
 	name := strings.TrimSpace(fields["name"])
 	if name == "" {
-		name = filepath.Base(filepath.Dir(path))
+		name = filepath.Base(filepath.Clean(dir))
 	}
 	if name == "" || strings.ContainsAny(name, "/\\") {
-		return Skill{}, fmt.Errorf("invalid skill name %q", name)
+		return Skill{}, fmt.Errorf("スキルの名前 %q は使えません", name)
 	}
 	skill := Skill{
 		Name:           name,
 		Description:    strings.TrimSpace(fields["description"]),
-		Dir:            filepath.Dir(path),
+		Dir:            dir,
 		Body:           body,
 		UserInvocable:  parseBoolDefault(fields["user-invocable"], true),
 		ModelInvocable: !parseBoolDefault(fields["disable-model-invocation"], false),
-		Source:         source,
-	}
-	if skill.Description == "" {
-		skill.Description = name
 	}
 	return skill, nil
 }
 
-func splitFrontmatter(raw string) (front, body string, err error) {
+func splitFrontmatter(raw string) (front, body string) {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	if !strings.HasPrefix(normalized, "---\n") {
-		return "", normalized, nil
+		return "", normalized
 	}
 	rest := normalized[len("---\n"):]
 	end := strings.Index(rest, "\n---")
 	if end < 0 {
-		return "", normalized, nil
+		return "", normalized
 	}
 	front = rest[:end]
 	body = rest[end+len("\n---"):]
 	body = strings.TrimPrefix(body, "\n")
-	return front, body, nil
+	return front, body
 }
 
 func parseFrontmatter(front string) map[string]string {
@@ -144,7 +158,7 @@ func (s Skill) Expand() string {
 // skill as a command. The tag keeps the file's words apart from the user's.
 func (s Skill) Invoked() string {
 	return fmt.Sprintf("The user loaded the skill below with /%s. Follow its instructions for what the user wrote with the command. Relative paths in it start from %s.\n\n<skill name=\"%s\" path=\"%s\">\n%s\n</skill>",
-		s.Name, s.Dir, s.Name, filepath.Join(s.Dir, "SKILL.md"), strings.TrimSpace(s.Expand()))
+		s.Name, s.Dir, s.Name, filepath.Join(s.Dir, FileName), strings.TrimSpace(s.Expand()))
 }
 
 // AvailableSection lists only skills the model is allowed to invoke.
@@ -154,7 +168,7 @@ func AvailableSection(skills []Skill) string {
 		if !skill.ModelInvocable {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- %s: %s (read %s)", skill.Name, skill.Description, filepath.Join(skill.Dir, "SKILL.md")))
+		lines = append(lines, fmt.Sprintf("- %s: %s (read %s)", skill.Name, skill.Description, filepath.Join(skill.Dir, FileName)))
 	}
 	if len(lines) == 0 {
 		return ""
@@ -187,5 +201,3 @@ func Find(skills []Skill, name string) (Skill, bool) {
 	}
 	return Skill{}, false
 }
-
-var _ = errors.Is

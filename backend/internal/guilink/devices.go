@@ -13,6 +13,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
 	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pi-nest/backend/internal/skills"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -454,14 +455,14 @@ func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id strin
 		var source string
 		_ = json.Unmarshal(fields["source"], &source)
 		if source == "folder" {
-			name, description, err := definitions.DescribeSkill(folder, filepath.Base(filepath.Clean(folder)))
+			skill, err := skills.Load(folder)
 			if err != nil {
 				return nil, err
 			}
-			if fields["name"], err = json.Marshal(name); err != nil {
+			if fields["name"], err = json.Marshal(skill.Name); err != nil {
 				return nil, err
 			}
-			if fields["description"], err = json.Marshal(description); err != nil {
+			if fields["description"], err = json.Marshal(skill.Description); err != nil {
 				return nil, err
 			}
 		}

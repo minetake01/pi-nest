@@ -208,10 +208,6 @@ func TestFolderIsPackedDeterministicallyAndUnpacked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "scripts", "run.sh"), []byte("echo hi\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	name, description, err := DescribeSkill(root, "fallback")
-	if err != nil || name != "Reviewer" || description != "Checks a change" {
-		t.Fatalf("DescribeSkill = %q %q %v", name, description, err)
-	}
 	files, err := InspectFolder(root)
 	if err != nil || len(files) != 2 || files[0].Path != "SKILL.md" || files[1].Path != "scripts/run.sh" {
 		t.Fatalf("InspectFolder = %+v %v", files, err)

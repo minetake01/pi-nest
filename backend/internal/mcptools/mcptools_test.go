@@ -49,7 +49,7 @@ func newTestConnection(t *testing.T) *Connection {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Connection{server: "test-server", session: session, names: map[string]string{}}
+	return &Connection{server: "test-server", session: session}
 }
 
 func TestToolAdaptersNamespaceAndCallTools(t *testing.T) {

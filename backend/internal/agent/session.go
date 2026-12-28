@@ -55,6 +55,22 @@ func NewSession(sessionID, nodeID, cwd string, projectID *string, reference mode
 	}
 }
 
+// Said are the texts of the conversation, without what tools and thinking add.
+func (s *Session) Said() []string {
+	said := []string{}
+	for _, message := range s.Messages {
+		if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
+			continue
+		}
+		for _, content := range message.Content {
+			if content.Type == model.ContentText && content.Text != "" {
+				said = append(said, content.Text)
+			}
+		}
+	}
+	return said
+}
+
 type SessionStore struct {
 	root string
 	mu   sync.Mutex

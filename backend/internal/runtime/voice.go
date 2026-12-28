@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -244,11 +241,6 @@ func (r *Runtime) transcribe(ctx context.Context, raw json.RawMessage) (any, err
 	return map[string]any{"text": text}, nil
 }
 
-const (
-	voiceTexts    = 40
-	voiceDocument = 64 << 10
-)
-
 // voiceTerms collects the vocabulary of a session: what was said in it, and
 // what its folder is about. The node that hears the speech may be another one.
 func (r *Runtime) voiceTerms(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -261,65 +253,17 @@ func (r *Runtime) voiceTerms(ctx context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	sources, names, folder := []voice.Source{}, []string{"PiNest"}, params.LocalPath
+	place := voice.Place{Folder: params.LocalPath, Draft: params.Text, Names: []string{"PiNest"}}
 	if params.SessionID != "" {
 		// From the store: the running turn changes the session in memory.
 		session, err := r.sessions.Load(params.SessionID)
 		if err != nil {
 			return nil, err
 		}
-		folder = session.Cwd
-		said := []string{}
-		for _, message := range session.Messages[max(0, len(session.Messages)-4*voiceTexts):] {
-			if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
-				continue
-			}
-			for _, content := range message.Content {
-				if content.Type == model.ContentText && content.Text != "" {
-					said = append(said, content.Text)
-				}
-			}
-		}
-		said = said[max(0, len(said)-voiceTexts):]
-		for index, text := range said {
-			// What was said ten texts ago counts half.
-			sources = append(sources, voice.Source{Text: text, Weight: 10 / float64(10+len(said)-1-index)})
-		}
+		place.Folder, place.Said = session.Cwd, session.Said()
 	}
-	files := []string{}
-	if folder != "" {
-		for _, name := range []string{"README.md", "AGENTS.md"} {
-			sources = append(sources, voice.Source{Text: beginning(filepath.Join(folder, name)), Weight: 0.1})
-		}
-		files = trackedFiles(ctx, folder)
-		if len(files) > 0 {
-			names = append(names, filepath.Base(folder))
-		}
+	for _, skill := range r.skillsIn(place.Folder) {
+		place.Names = append(place.Names, skill.Name)
 	}
-	for _, skill := range r.projectSkills(folder) {
-		names = append(names, skill.Name)
-	}
-	sources = append(sources, voice.Source{Text: params.Text, Weight: 1})
-	return map[string]any{"terms": voice.Terms(sources, names, files)}, nil
-}
-
-func beginning(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	data, _ := io.ReadAll(io.LimitReader(file, voiceDocument))
-	return strings.ToValidUTF8(string(data), "")
-}
-
-// trackedFiles is empty for a folder that is not under Git.
-func trackedFiles(ctx context.Context, folder string) []string {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, "git", "-C", folder, "ls-files", "-z").Output()
-	if err != nil {
-		return nil
-	}
-	return strings.FieldsFunc(string(output), func(r rune) bool { return r == 0 })
+	return map[string]any{"terms": voice.Terms(place.Read(ctx))}, nil
 }

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/digest"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
+	"github.com/minetake01/pi-nest/backend/internal/skills"
 )
 
 type File struct {
@@ -248,7 +248,7 @@ func findSkillDir(root string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && strings.EqualFold(info.Name(), "SKILL.md") {
+		if !info.IsDir() && info.Name() == skills.FileName {
 			found = filepath.Dir(path)
 			return filepath.SkipAll
 		}
@@ -258,7 +258,7 @@ func findSkillDir(root string) (string, error) {
 		return "", err
 	}
 	if found == "" {
-		return "", fmt.Errorf("install command did not produce a SKILL.md")
+		return "", fmt.Errorf("the install command did not produce a %s", skills.FileName)
 	}
 	return found, nil
 }
@@ -326,7 +326,7 @@ func applyMcpServers(ctx context.Context, servers []McpServer, stateDir string, 
 		}
 		configs = append(configs, config)
 	}
-	return atomicfile.WriteJSON(filepath.Join(stateDir, "mcp-servers.json"), configs)
+	return mcptools.SaveServers(stateDir, configs)
 }
 
 func substitute(values map[string]string, dir string) map[string]string {

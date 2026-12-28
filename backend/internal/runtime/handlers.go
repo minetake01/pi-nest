@@ -342,7 +342,7 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 			}
 			return model.StopEndTurn, nil
 		}
-		skill, ok := skills.Find(r.projectSkills(live.session.Cwd), commandName)
+		skill, ok := skills.Find(r.skillsIn(live.session.Cwd), commandName)
 		if !ok || !skill.UserInvocable {
 			return "", fmt.Errorf("Unknown command: /%s", commandName)
 		}
@@ -493,7 +493,7 @@ func (r *Runtime) handleCommands(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	return map[string]any{"commands": skills.Commands(r.projectSkills(params.LocalPath))}, nil
+	return map[string]any{"commands": skills.Commands(r.skillsIn(params.LocalPath))}, nil
 }
 
 func (r *Runtime) handlePermissionRespond(raw json.RawMessage) (any, error) {
