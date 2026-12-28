@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/definitions"
 	"github.com/minetake01/pi-nest/backend/internal/hubconn"
@@ -281,7 +283,7 @@ func (l *Link) readDefinitions(ctx context.Context, s *session, registry *trust.
 }
 
 func (l *Link) definitions(ctx context.Context, s *session) (any, error) {
-	bundle, manifest, err := l.readDefinitions(ctx, s, l.store.Registry())
+	bundle, manifest, err := l.currentDefinitions(ctx, s, l.store.Registry())
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +297,7 @@ func (l *Link) definitions(ctx context.Context, s *session) (any, error) {
 
 func (l *Link) editDefinitions(ctx context.Context, s *session, registry *trust.Registry, edit func(definitions.Bundle, definitions.Manifest, *trust.Key) (*definitions.Bundle, error)) error {
 	for attempt := 1; ; attempt++ {
-		bundle, manifest, err := l.readDefinitions(ctx, s, registry)
+		bundle, manifest, err := l.currentDefinitions(ctx, s, registry)
 		if err != nil {
 			return err
 		}
@@ -310,9 +312,188 @@ func (l *Link) editDefinitions(ctx context.Context, s *session, registry *trust.
 	}
 }
 
+// currentDefinitions reads the definitions and moves files an older version
+// stored inline into archives before showing or changing them.
+func (l *Link) currentDefinitions(ctx context.Context, s *session, registry *trust.Registry) (definitions.Bundle, definitions.Manifest, error) {
+	for attempt := 1; ; attempt++ {
+		bundle, manifest, err := l.readDefinitions(ctx, s, registry)
+		if err != nil {
+			return bundle, manifest, err
+		}
+		replacements, err := l.legacyReplacements(ctx, s, bundle, manifest)
+		if err != nil {
+			return bundle, manifest, err
+		}
+		if len(replacements) == 0 {
+			return bundle, manifest, nil
+		}
+		update, err := bundle.Replace(l.ownKey(), manifest, replacements)
+		if err != nil {
+			return bundle, manifest, err
+		}
+		err = s.client.JSON(ctx, http.MethodPut, "/api/definitions", update, nil)
+		if isConflict(err) && attempt < changeAttempts {
+			continue
+		}
+		if err != nil {
+			return bundle, manifest, err
+		}
+		next, err := update.Open(registry)
+		if err != nil {
+			return bundle, manifest, err
+		}
+		if err := l.store.Accept(update.Seen(next)); err != nil {
+			return bundle, manifest, err
+		}
+		return update, next, nil
+	}
+}
+
+func (l *Link) legacyReplacements(ctx context.Context, s *session, bundle definitions.Bundle, manifest definitions.Manifest) (map[definitions.Ref]json.RawMessage, error) {
+	replacements := map[definitions.Ref]json.RawMessage{}
+	upload := func(data []byte) (string, error) {
+		digest := definitions.ArchiveDigest(data)
+		if err := s.client.PutDefinitionArchive(ctx, digest, data); err != nil {
+			return "", err
+		}
+		return digest, nil
+	}
+	skills, err := bundle.Skills(manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, skill := range skills {
+		if skill.Archive != "" || !hasInlineFiles(skill.Files) {
+			continue
+		}
+		data, files, err := definitions.PackInlineFiles(skill.Files)
+		if err != nil {
+			return nil, fmt.Errorf("skill %q: %w", skill.ID, err)
+		}
+		digest, err := upload(data)
+		if err != nil {
+			return nil, err
+		}
+		skill.Archive, skill.Files = digest, files
+		raw, err := json.Marshal(skill)
+		if err != nil {
+			return nil, err
+		}
+		replacements[definitions.Ref{Kind: definitions.KindSkill, ID: skill.ID}] = raw
+	}
+	servers, err := bundle.Servers(manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, server := range servers {
+		if server.Archive != "" || !hasInlineFiles(server.Files) {
+			continue
+		}
+		data, files, err := definitions.PackInlineFiles(server.Files)
+		if err != nil {
+			return nil, fmt.Errorf("MCP server %q: %w", server.ID, err)
+		}
+		digest, err := upload(data)
+		if err != nil {
+			return nil, err
+		}
+		server.Archive, server.Files = digest, files
+		raw, err := json.Marshal(server)
+		if err != nil {
+			return nil, err
+		}
+		replacements[definitions.Ref{Kind: definitions.KindMCP, ID: server.ID}] = raw
+	}
+	return replacements, nil
+}
+
+func hasInlineFiles(files []definitions.File) bool {
+	for _, file := range files {
+		if file.ContentBase64 != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectFolder(path string) (any, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("フォルダが選ばれていません")
+	}
+	files, err := definitions.InspectFolder(path)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	for _, file := range files {
+		total += file.Size
+	}
+	return map[string]any{"name": filepath.Base(filepath.Clean(path)), "files": files, "total": total}, nil
+}
+
+func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id string, value json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(value, &fields); err != nil {
+		return nil, fmt.Errorf("invalid definition: %w", err)
+	}
+	rawFolder, ok := fields["folder_path"]
+	if !ok {
+		return value, nil
+	}
+	var folder string
+	if err := json.Unmarshal(rawFolder, &folder); err != nil {
+		return nil, fmt.Errorf("invalid folder path: %w", err)
+	}
+	delete(fields, "folder_path")
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		return nil, errors.New("フォルダが選ばれていません")
+	}
+	if kind == definitions.KindSkill {
+		var source string
+		_ = json.Unmarshal(fields["source"], &source)
+		if source == "folder" {
+			name, description, err := definitions.DescribeSkill(folder, filepath.Base(filepath.Clean(folder)))
+			if err != nil {
+				return nil, err
+			}
+			if fields["name"], err = json.Marshal(name); err != nil {
+				return nil, err
+			}
+			if fields["description"], err = json.Marshal(description); err != nil {
+				return nil, err
+			}
+		}
+	}
+	data, files, err := definitions.PackFolder(folder)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 0 {
+		digest := definitions.ArchiveDigest(data)
+		if err := s.client.PutDefinitionArchive(ctx, digest, data); err != nil {
+			return nil, err
+		}
+		if fields["archive"], err = json.Marshal(digest); err != nil {
+			return nil, err
+		}
+		if fields["files"], err = json.Marshal(files); err != nil {
+			return nil, err
+		}
+	} else {
+		delete(fields, "archive")
+		fields["files"] = json.RawMessage("[]")
+	}
+	return json.Marshal(fields)
+}
+
 func (l *Link) putDefinition(ctx context.Context, s *session, kind, id string, value json.RawMessage) error {
+	prepared, err := l.prepareDefinition(ctx, s, kind, id, value)
+	if err != nil {
+		return err
+	}
 	return l.editDefinitions(ctx, s, l.store.Registry(), func(bundle definitions.Bundle, manifest definitions.Manifest, key *trust.Key) (*definitions.Bundle, error) {
-		update, err := bundle.Put(key, manifest, kind, id, value)
+		update, err := bundle.Put(key, manifest, kind, id, prepared)
 		return &update, err
 	})
 }

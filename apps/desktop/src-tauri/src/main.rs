@@ -4,7 +4,6 @@ mod link;
 mod node;
 mod program;
 
-use base64::Engine;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -142,59 +141,6 @@ fn write_text(path: String, text: String) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|error| format!("{path} に書き込めません: {error}"))
 }
 
-#[derive(serde::Serialize)]
-struct FolderFile {
-    path: String,
-    content_base64: String,
-}
-
-/// Reads a folder the user picked for a Hub-managed skill. The Hub stores the
-/// bytes; nodes never need a local path. Limits keep an accidental huge pick
-/// from exhausting memory.
-#[tauri::command]
-fn read_folder(path: String) -> Result<Vec<FolderFile>, String> {
-    let root = std::path::PathBuf::from(&path);
-    let mut files: Vec<FolderFile> = Vec::new();
-    let mut stack = vec![root.clone()];
-    let mut total: u64 = 0;
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|error| error.to_string())?;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let kind = entry.file_type().map_err(|error| error.to_string())?;
-            let entry_path = entry.path();
-            if kind.is_dir() {
-                stack.push(entry_path);
-                continue;
-            }
-            if !kind.is_file() {
-                continue;
-            }
-            let metadata = entry.metadata().map_err(|error| error.to_string())?;
-            if metadata.len() > 4 * 1024 * 1024 {
-                return Err(format!("ファイルが大きすぎます: {}", entry_path.display()));
-            }
-            total += metadata.len();
-            // The Hub accepts 10MB of JSON, and base64 adds a third.
-            if total > 7 * 1024 * 1024 {
-                return Err("フォルダが大きすぎます（7MB まで）".to_owned());
-            }
-            if files.len() >= 200 {
-                return Err("ファイル数が多すぎます（200 まで）".to_owned());
-            }
-            let bytes = std::fs::read(&entry_path).map_err(|error| error.to_string())?;
-            let relative = entry_path
-                .strip_prefix(&root)
-                .map_err(|error| error.to_string())?;
-            files.push(FolderFile {
-                path: relative.to_string_lossy().replace('\\', "/"),
-                content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-            });
-        }
-    }
-    Ok(files)
-}
-
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -275,7 +221,6 @@ fn main() {
             link_call,
             notify,
             open_url,
-            read_folder,
             restart_node,
             startup,
             write_text

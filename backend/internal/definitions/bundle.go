@@ -18,9 +18,26 @@ const (
 	KindSkill = "skill"
 	KindMCP   = "mcp"
 
-	purpose      = "definitions"
-	maxFileBytes = 4 << 20
+	purpose = "definitions"
+
+	// maxLegacyFileBytes is the old limit for a file stored inline in a
+	// definition. New definitions keep their files in an archive instead.
+	maxLegacyFileBytes = 4 << 20
+
+	// MaxArchiveBytes is the largest archive one definition may carry. It
+	// matches the largest answer a device accepts from the Hub, because an
+	// archive is downloaded in one answer.
+	MaxArchiveBytes = 64 << 20
+	// MaxExtractedBytes and MaxArchiveFiles limit what an archive may contain.
+	MaxExtractedBytes = 256 << 20
+	MaxArchiveFiles   = 5000
 )
+
+// Ref names one definition in a manifest.
+type Ref struct {
+	Kind string
+	ID   string
+}
 
 // Manifest names every definition by digest. It is signed as a whole and
 // numbered, so whoever stores it can neither alter, add, drop nor bring back
@@ -38,7 +55,9 @@ type Item struct {
 }
 
 // Bundle is a signed manifest with the definitions as text, by digest. Its
-// Manifest is nil until something is defined.
+// Manifest is nil until something is defined. The files of a definition are
+// not in the bundle: they are stored as an archive addressed by the digest
+// written in the definition.
 type Bundle struct {
 	Manifest *trust.Signed     `json:"manifest"`
 	Items    map[string]string `json:"items"`
@@ -118,6 +137,33 @@ func (b Bundle) Servers(manifest Manifest) ([]McpServer, error) {
 	return items[McpServer](b, manifest, KindMCP)
 }
 
+// ArchiveDigests lists the archives the definitions in the bundle refer to.
+func (b Bundle) ArchiveDigests(manifest Manifest) ([]string, error) {
+	seen := map[string]bool{}
+	var archives []string
+	add := func(archive string) {
+		if archive != "" && !seen[archive] {
+			seen[archive] = true
+			archives = append(archives, archive)
+		}
+	}
+	skills, err := b.Skills(manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, skill := range skills {
+		add(skill.Archive)
+	}
+	servers, err := b.Servers(manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, server := range servers {
+		add(server.Archive)
+	}
+	return archives, nil
+}
+
 func items[T any](b Bundle, manifest Manifest, kind string) ([]T, error) {
 	result := []T{}
 	for _, item := range manifest.Items {
@@ -155,80 +201,202 @@ func (m Manifest) Delete(key *trust.Key, kind, id string) (Bundle, error) {
 	return m.sign(key, items, nil)
 }
 
-// Put signs a manifest in which the definition stands in for an earlier one of
-// the same id. The definition is checked first.
-func (b Bundle) Put(key *trust.Key, manifest Manifest, kind, id string, raw json.RawMessage) (Bundle, error) {
-	version := 1
-	var value any
+func definitionValue(manifest Manifest, kind, id string, raw json.RawMessage, version int) (any, error) {
 	switch kind {
 	case KindSkill:
-		old, err := b.Skills(manifest)
-		if err != nil {
-			return Bundle{}, err
-		}
-		for _, item := range old {
-			if item.ID == id {
-				version = item.Version + 1
-			}
-		}
 		var skill Skill
 		if err := json.Unmarshal(raw, &skill); err != nil {
-			return Bundle{}, fmt.Errorf("invalid skill: %w", err)
+			return nil, fmt.Errorf("invalid skill: %w", err)
 		}
 		skill.ID, skill.Version = id, version
+		if skill.Files == nil {
+			skill.Files = []File{}
+		}
 		if err := skill.check(); err != nil {
-			return Bundle{}, err
+			return nil, err
 		}
-		value = skill
+		return skill, nil
 	case KindMCP:
-		old, err := b.Servers(manifest)
-		if err != nil {
-			return Bundle{}, err
-		}
-		for _, item := range old {
-			if item.ID == id {
-				version = item.Version + 1
-			}
-		}
 		var server McpServer
 		if err := json.Unmarshal(raw, &server); err != nil {
-			return Bundle{}, fmt.Errorf("invalid MCP server: %w", err)
+			return nil, fmt.Errorf("invalid MCP server: %w", err)
 		}
 		server.ID, server.Version = id, version
 		if server.Name == "" {
 			server.Name = id
 		}
-		if err := server.check(); err != nil {
-			return Bundle{}, err
+		if server.Files == nil {
+			server.Files = []File{}
 		}
-		value = server
+		if err := server.check(); err != nil {
+			return nil, err
+		}
+		return server, nil
 	default:
-		return Bundle{}, fmt.Errorf("unknown definition kind %q", kind)
+		return nil, fmt.Errorf("unknown definition kind %q", kind)
+	}
+}
+
+func definitionText(manifest Manifest, kind, id string, raw json.RawMessage, version int) (string, error) {
+	value, err := definitionValue(manifest, kind, id, raw, version)
+	if err != nil {
+		return "", err
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func (b Bundle) nextVersion(manifest Manifest, kind, id string) (int, error) {
+	switch kind {
+	case KindSkill:
+		old, err := b.Skills(manifest)
+		if err != nil {
+			return 0, err
+		}
+		for _, item := range old {
+			if item.ID == id {
+				return item.Version + 1, nil
+			}
+		}
+	case KindMCP:
+		old, err := b.Servers(manifest)
+		if err != nil {
+			return 0, err
+		}
+		for _, item := range old {
+			if item.ID == id {
+				return item.Version + 1, nil
+			}
+		}
+	default:
+		return 0, fmt.Errorf("unknown definition kind %q", kind)
+	}
+	return 1, nil
+}
+
+// Put signs a manifest in which the definition stands in for an earlier one of
+// the same id. The definition is checked first.
+func (b Bundle) Put(key *trust.Key, manifest Manifest, kind, id string, raw json.RawMessage) (Bundle, error) {
+	version, err := b.nextVersion(manifest, kind, id)
+	if err != nil {
 		return Bundle{}, err
 	}
-	text := string(data)
+	text, err := definitionText(manifest, kind, id, raw, version)
+	if err != nil {
+		return Bundle{}, err
+	}
 	items := append(manifest.without(kind, id), Item{Kind: kind, ID: id, Digest: digest(text)})
 	return manifest.sign(key, items, map[string]string{digest(text): text})
 }
 
+// Replace signs a manifest in which the named definitions are rewritten in one
+// step, keeping their versions and every other item. It is used to move the
+// files of an older definition into an archive.
+func (b Bundle) Replace(key *trust.Key, manifest Manifest, values map[Ref]json.RawMessage) (Bundle, error) {
+	if len(values) == 0 {
+		return b, nil
+	}
+	texts := make(map[string]string, len(manifest.Items)+len(values))
+	items := make([]Item, 0, len(manifest.Items))
+	seen := map[Ref]bool{}
+	for _, item := range manifest.Items {
+		ref := Ref{Kind: item.Kind, ID: item.ID}
+		raw, ok := values[ref]
+		if !ok {
+			items = append(items, item)
+			texts[item.Digest] = b.Items[item.Digest]
+			continue
+		}
+		seen[ref] = true
+		version, err := b.versionOf(manifest, item.Kind, item.ID)
+		if err != nil {
+			return Bundle{}, err
+		}
+		text, err := definitionText(manifest, item.Kind, item.ID, raw, version)
+		if err != nil {
+			return Bundle{}, err
+		}
+		digest := digest(text)
+		items = append(items, Item{Kind: item.Kind, ID: item.ID, Digest: digest})
+		texts[digest] = text
+	}
+	for ref := range values {
+		if !seen[ref] {
+			return Bundle{}, fmt.Errorf("%s %s はありません", ref.Kind, ref.ID)
+		}
+	}
+	return manifest.sign(key, items, texts)
+}
+
+func (b Bundle) versionOf(manifest Manifest, kind, id string) (int, error) {
+	switch kind {
+	case KindSkill:
+		old, err := b.Skills(manifest)
+		if err != nil {
+			return 0, err
+		}
+		for _, item := range old {
+			if item.ID == id {
+				return item.Version, nil
+			}
+		}
+	case KindMCP:
+		old, err := b.Servers(manifest)
+		if err != nil {
+			return 0, err
+		}
+		for _, item := range old {
+			if item.ID == id {
+				return item.Version, nil
+			}
+		}
+	default:
+		return 0, fmt.Errorf("unknown definition kind %q", kind)
+	}
+	return 0, fmt.Errorf("%s %s はありません", kind, id)
+}
+
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-func checkDefinition(id string, files []File) error {
+func checkDefinition(id, archive string, files []File) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("ID には英数字と . _ - だけを使えます（64 文字まで）")
 	}
-	for _, file := range files {
-		if _, err := safeJoin(".", file.Path); err != nil || file.Path == "" {
-			return fmt.Errorf("definition file escapes its folder: %q", file.Path)
+	if len(files) > MaxArchiveFiles {
+		return fmt.Errorf("ファイル数が多すぎます（%d まで）", MaxArchiveFiles)
+	}
+	if archive != "" {
+		if !IsArchiveDigest(archive) {
+			return fmt.Errorf("archive digest is invalid: %q", archive)
 		}
-		data, err := base64.StdEncoding.DecodeString(file.ContentBase64)
+		for _, file := range files {
+			if err := validateFilePath(file.Path); err != nil {
+				return err
+			}
+			if file.ContentBase64 != nil {
+				return fmt.Errorf("%s にファイルの内容が含まれています", file.Path)
+			}
+			if file.Size < 0 {
+				return fmt.Errorf("%s の大きさが正しくありません", file.Path)
+			}
+		}
+		return nil
+	}
+	for _, file := range files {
+		if err := validateFilePath(file.Path); err != nil {
+			return err
+		}
+		if file.ContentBase64 == nil {
+			return fmt.Errorf("%s のファイルの内容がありません", file.Path)
+		}
+		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
 		if err != nil {
 			return fmt.Errorf("decode %s: %w", file.Path, err)
 		}
-		if len(data) > maxFileBytes {
+		if len(data) > maxLegacyFileBytes {
 			return fmt.Errorf("%s が 4MB を超えています", file.Path)
 		}
 	}
@@ -248,12 +416,12 @@ func (s Skill) check() error {
 	default:
 		return fmt.Errorf("unknown skill source %q", s.Source)
 	}
-	return checkDefinition(s.ID, s.Files)
+	return checkDefinition(s.ID, s.Archive, s.Files)
 }
 
 func (s McpServer) check() error {
 	if len(s.Command) == 0 && (s.URL == nil || *s.URL == "") {
 		return fmt.Errorf("MCP サーバーにはコマンドか URL が必要です")
 	}
-	return checkDefinition(s.ID, s.Files)
+	return checkDefinition(s.ID, s.Archive, s.Files)
 }

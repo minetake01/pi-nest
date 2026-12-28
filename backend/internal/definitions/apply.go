@@ -17,8 +17,9 @@ import (
 )
 
 type File struct {
-	Path          string `json:"path"`
-	ContentBase64 string `json:"content_base64"`
+	Path          string  `json:"path"`
+	Size          int64   `json:"size,omitempty"`
+	ContentBase64 *string `json:"content_base64,omitempty"`
 }
 
 type Skill struct {
@@ -27,6 +28,7 @@ type Skill struct {
 	Description    string  `json:"description"`
 	Source         string  `json:"source"`
 	InstallCommand *string `json:"install_command"`
+	Archive        string  `json:"archive,omitempty"`
 	Files          []File  `json:"files"`
 	Version        int     `json:"version"`
 }
@@ -38,16 +40,21 @@ type McpServer struct {
 	Env     map[string]string `json:"env"`
 	URL     *string           `json:"url"`
 	Headers map[string]string `json:"headers"`
+	Archive string            `json:"archive,omitempty"`
 	Files   []File            `json:"files"`
 	Version int               `json:"version"`
 }
 
+// Fetch downloads the archive of a definition from the Hub by its digest.
+type Fetch func(ctx context.Context, digest string) ([]byte, error)
+
 // Install mirrors definitions into the node state directory. The caller has
-// checked who signed them. Skills go
-// under skills/<id> (the same layout the skill loader reads), and MCP servers
-// become mcp-servers.json for the next connection pass. A failed skill or
-// command is logged and skipped so one bad definition does not block the rest.
-func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir string, logger func(string)) error {
+// checked who signed them. Skills go under skills/<id> (the same layout the
+// skill loader reads), and MCP servers become mcp-servers.json for the next
+// connection pass. Archives are cached by digest so that a change downloads
+// only the definitions that changed. A failed skill or command is logged and
+// skipped so one bad definition does not block the rest.
+func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir string, fetch Fetch, logger func(string)) error {
 	if logger == nil {
 		logger = func(string) {}
 	}
@@ -61,6 +68,19 @@ func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir 
 			return fmt.Errorf("MCP server %q: %w", server.ID, err)
 		}
 	}
+	cache := &archiveCache{dir: filepath.Join(stateDir, "definitions-archives"), fetch: fetch}
+	referenced := map[string]bool{}
+	for _, skill := range skills {
+		if skill.Archive != "" {
+			referenced[skill.Archive] = true
+		}
+	}
+	for _, server := range servers {
+		if server.Archive != "" {
+			referenced[server.Archive] = true
+		}
+	}
+	defer cache.prune(referenced)
 	skillsRoot := filepath.Join(stateDir, "skills")
 	if err := os.MkdirAll(skillsRoot, 0o700); err != nil {
 		return err
@@ -77,14 +97,72 @@ func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir 
 		}
 	}
 	for _, skill := range skills {
-		if err := applySkill(ctx, skill, stateDir, logger); err != nil {
+		if err := applySkill(ctx, skill, stateDir, cache, logger); err != nil {
 			logger(fmt.Sprintf("[node] skill %s skipped: %v", skill.ID, err))
 		}
 	}
-	return applyMcpServers(servers, stateDir, logger)
+	return applyMcpServers(ctx, servers, stateDir, cache, logger)
 }
 
-func applySkill(ctx context.Context, skill Skill, stateDir string, logger func(string)) error {
+type archiveCache struct {
+	dir   string
+	fetch Fetch
+}
+
+func (c *archiveCache) get(ctx context.Context, digest string) ([]byte, error) {
+	if !IsArchiveDigest(digest) {
+		return nil, fmt.Errorf("invalid archive digest %q", digest)
+	}
+	path := filepath.Join(c.dir, digest)
+	if data, err := os.ReadFile(path); err == nil {
+		if ArchiveDigest(data) == digest {
+			return data, nil
+		}
+		_ = os.Remove(path)
+	}
+	if c.fetch == nil {
+		return nil, fmt.Errorf("archive %s has not been downloaded", digest)
+	}
+	data, err := c.fetch(ctx, digest)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxArchiveBytes {
+		return nil, fmt.Errorf("archive %s is too large", digest)
+	}
+	if ArchiveDigest(data) != digest {
+		return nil, fmt.Errorf("archive %s does not match its digest", digest)
+	}
+	if err := os.MkdirAll(c.dir, 0o700); err == nil {
+		_ = os.WriteFile(path, data, 0o600)
+	}
+	return data, nil
+}
+
+func (c *archiveCache) prune(wanted map[string]bool) {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !wanted[entry.Name()] {
+			_ = os.RemoveAll(filepath.Join(c.dir, entry.Name()))
+		}
+	}
+}
+
+func writeFiles(ctx context.Context, cache *archiveCache, archive string, files []File, root string) error {
+	if archive != "" {
+		data, err := cache.get(ctx, archive)
+		if err != nil {
+			return err
+		}
+		return ExtractArchive(data, archive, root)
+	}
+	return writeLegacyFiles(root, files)
+}
+
+func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiveCache, logger func(string)) error {
 	target := filepath.Join(stateDir, "skills", skill.ID)
 	if err := os.RemoveAll(target); err != nil {
 		return err
@@ -98,7 +176,7 @@ func applySkill(ctx context.Context, skill Skill, stateDir string, logger func(s
 		if err := os.MkdirAll(staging, 0o700); err != nil {
 			return err
 		}
-		if err := writeFiles(staging, skill.Files); err != nil {
+		if err := writeFiles(ctx, cache, skill.Archive, skill.Files, staging); err != nil {
 			return err
 		}
 		command, cancel := installCommand(ctx, *skill.InstallCommand, staging)
@@ -119,7 +197,11 @@ func applySkill(ctx context.Context, skill Skill, stateDir string, logger func(s
 		if err := os.MkdirAll(target, 0o700); err != nil {
 			return err
 		}
-		return writeFiles(target, skill.Files)
+		if err := writeFiles(ctx, cache, skill.Archive, skill.Files, target); err != nil {
+			_ = os.RemoveAll(target)
+			return err
+		}
+		return nil
 	}
 }
 
@@ -136,13 +218,16 @@ func installCommand(ctx context.Context, command, directory string) (*exec.Cmd, 
 	return cmd, cancel
 }
 
-func writeFiles(root string, files []File) error {
+func writeLegacyFiles(root string, files []File) error {
 	for _, file := range files {
 		target, err := safeJoin(root, file.Path)
 		if err != nil {
 			return err
 		}
-		data, err := base64.StdEncoding.DecodeString(file.ContentBase64)
+		if file.ContentBase64 == nil {
+			return fmt.Errorf("%s のファイルの内容がありません", file.Path)
+		}
+		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
 		if err != nil {
 			return fmt.Errorf("decode %s: %w", file.Path, err)
 		}
@@ -210,7 +295,7 @@ func copyDirectory(source, target string) error {
 	})
 }
 
-func applyMcpServers(servers []McpServer, stateDir string, logger func(string)) error {
+func applyMcpServers(ctx context.Context, servers []McpServer, stateDir string, cache *archiveCache, logger func(string)) error {
 	configs := make([]mcptools.ServerConfig, 0, len(servers))
 	for _, server := range servers {
 		dir := filepath.Join(stateDir, "mcp", server.ID)
@@ -222,8 +307,9 @@ func applyMcpServers(servers []McpServer, stateDir string, logger func(string)) 
 			logger(fmt.Sprintf("[node] MCP server %s files: %v", server.ID, err))
 			continue
 		}
-		if err := writeFiles(dir, server.Files); err != nil {
+		if err := writeFiles(ctx, cache, server.Archive, server.Files, dir); err != nil {
 			logger(fmt.Sprintf("[node] MCP server %s files: %v", server.ID, err))
+			_ = os.RemoveAll(dir)
 			continue
 		}
 		config := mcptools.ServerConfig{

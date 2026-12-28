@@ -167,6 +167,25 @@ func (c *Client) Snapshot(ctx context.Context, digest string) ([]byte, error) {
 	return data, nil
 }
 
+// PutDefinitionArchive uploads the archive of a definition by its digest.
+func (c *Client) PutDefinitionArchive(ctx context.Context, digest string, data []byte) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/definitions/archives/"+url.PathEscape(digest), bytes.NewReader(data))
+	return err
+}
+
+// DefinitionArchive downloads the archive of a definition and checks that it
+// is the one asked for.
+func (c *Client) DefinitionArchive(ctx context.Context, digest string) ([]byte, error) {
+	data, err := c.do(ctx, http.MethodGet, "/api/definitions/archives/"+url.PathEscape(digest), nil)
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != digest {
+		return nil, fmt.Errorf("definition archive %s does not match its digest", digest)
+	}
+	return data, nil
+}
+
 type logAnswer struct {
 	Log []trust.Signed `json:"log"`
 }

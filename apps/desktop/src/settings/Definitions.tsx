@@ -1,18 +1,18 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
-import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmButton, Field, Section, Select, TaskNote } from "../design/components";
 import { createTask, link } from "../hub";
 import { parsePairs } from "./node-settings";
 
-type DefinitionFile = { path: string; content_base64: string };
+type FileInfo = { path: string; size: number };
 type Skill = {
   id: string;
   name: string;
   description: string;
   source: "folder" | "command";
   install_command: string | null;
-  files: DefinitionFile[];
+  archive?: string;
+  files: FileInfo[];
   version: number;
 };
 type McpServer = {
@@ -22,29 +22,19 @@ type McpServer = {
   env: Record<string, string>;
   url: string | null;
   headers: Record<string, string>;
-  files: DefinitionFile[];
+  archive?: string;
+  files: FileInfo[];
   version: number;
 };
 
 const SAVED = "保存しました。各ノードに配布されます";
 const put = (kind: "skill" | "mcp", id: string, value: Record<string, unknown>) => link("put_definition", { kind, id, value });
 
-async function pickFolder(title: string): Promise<{ name: string; files: DefinitionFile[] } | null> {
+async function pickFolder(title: string): Promise<{ name: string; path: string; files: FileInfo[] } | null> {
   const path = await open({ directory: true, title });
   if (!path) return null;
-  const files = await invoke<DefinitionFile[]>("read_folder", { path });
-  return { name: path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "", files };
-}
-
-/** A folder skill describes itself in SKILL.md, so that is what the list shows. */
-function describeSkill(files: DefinitionFile[], fallback: string): { name: string; description: string } {
-  const file = files.find((item) => item.path === "SKILL.md");
-  if (!file) throw new Error("フォルダの直下に SKILL.md がありません");
-  const text = new TextDecoder().decode(Uint8Array.from(atob(file.content_base64), (c) => c.charCodeAt(0)));
-  const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
-  const field = (key: string) =>
-    front.match(new RegExp(`^${key}:\\s*(.+)$`, "m"))?.[1].trim().replace(/^(["'])(.*)\1$/, "$2") ?? "";
-  return { name: field("name") || fallback, description: field("description") };
+  const info = await link<{ name: string; files: FileInfo[] }>("inspect_folder", { path });
+  return { path, ...info };
 }
 
 function SkillCommandForm(props: { skill: Skill | null; onSaved: () => void; onCancel: () => void }) {
@@ -81,6 +71,7 @@ function SkillCommandForm(props: { skill: Skill | null; onSaved: () => void; onC
                 description: description().trim(),
                 source: "command",
                 install_command: command().trim(),
+                archive: skill?.archive ?? "",
                 files: skill?.files ?? [],
               });
               props.onSaved();
@@ -108,7 +99,9 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
   const [env, setEnv] = createSignal(lines(server?.env ?? {}, "="));
   const [url, setUrl] = createSignal(server?.url ?? "");
   const [headers, setHeaders] = createSignal(lines(server?.headers ?? {}, ": "));
-  const [files, setFiles] = createSignal<DefinitionFile[]>(server?.files ?? []);
+  const [files, setFiles] = createSignal<FileInfo[]>(server?.files ?? []);
+  const [archive, setArchive] = createSignal(server?.archive ?? "");
+  const [folderPath, setFolderPath] = createSignal("");
   const task = createTask();
   return (
     <div class="form">
@@ -158,14 +151,25 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
               onClick={() =>
                 void task.run(async () => {
                   const picked = await pickFolder("MCP サーバーのフォルダを選択");
-                  if (picked) setFiles(picked.files);
+                  if (picked) {
+                    setFiles(picked.files);
+                    setArchive("");
+                    setFolderPath(picked.path);
+                  }
                 })
               }
             >
               フォルダを選ぶ
             </button>
             <Show when={files().length > 0}>
-              <button class="btn sm ghost muted" onClick={() => setFiles([])}>
+              <button
+                class="btn sm ghost muted"
+                onClick={() => {
+                  setFiles([]);
+                  setArchive("");
+                  setFolderPath("");
+                }}
+              >
                 外す
               </button>
             </Show>
@@ -187,7 +191,9 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
                   ? {
                       command: command().split("\n").map((part) => part.trim()).filter(Boolean),
                       env: parsePairs(env(), "="),
+                      archive: archive(),
                       files: files(),
+                      ...(folderPath() ? { folder_path: folderPath() } : {}),
                     }
                   : { url: url().trim(), headers: parsePairs(headers(), ":") };
               await put("mcp", id().trim(), { name: name().trim(), ...transport });
@@ -230,10 +236,9 @@ export default function Definitions() {
       const id = existing ?? picked.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-._]+/, "");
       if (!id) throw new Error("フォルダ名を ID に使えません");
       await put("skill", id, {
-        ...describeSkill(picked.files, picked.name),
         source: "folder",
         install_command: null,
-        files: picked.files,
+        folder_path: picked.path,
       });
       await load();
       return true;

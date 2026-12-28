@@ -126,7 +126,9 @@ func (r *Runtime) syncDefinitions(ctx context.Context, always bool) bool {
 		if err != nil {
 			return err
 		}
-		return definitions.Install(ctx, skills, servers, r.config.StateDir, r.logger)
+		return definitions.Install(ctx, skills, servers, r.config.StateDir, func(ctx context.Context, digest string) ([]byte, error) {
+			return r.conn.DefinitionArchive(ctx, digest)
+		}, r.logger)
 	}
 	if err := install(); err != nil {
 		if err != errUnchanged {

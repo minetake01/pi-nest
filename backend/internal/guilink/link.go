@@ -179,6 +179,8 @@ func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (
 	case "image":
 		// Bytes become base64 in the JSON answer.
 		return l.image(ctx, p.SHA256)
+	case "inspect_folder":
+		return inspectFolder(p.Path)
 	case "prepare_node":
 		return l.prepareNode(ctx, p.Renew)
 	}
