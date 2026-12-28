@@ -322,6 +322,47 @@ func TestOnlyTheGUIChangesAMemory(t *testing.T) {
 	}
 }
 
+func TestAMemoryAddedInASessionIsNotOfferedToThatSession(t *testing.T) {
+	h := startHub(t)
+	ctx := context.Background()
+	for _, said := range []struct{ eventID, session, text, quote string }{
+		{"e1", "s-own", "Use tabs, never spaces", "tabs"},
+		{"e2", "s-other", "Build for arm64", "arm64"},
+	} {
+		if status, body := h.request("node-a", "POST", "/api/events", event(said.eventID, said.session, "node-a", said.text)); status != 201 {
+			t.Fatal(body)
+		}
+		draft, err := h.hub.Memory.Draft(ctx, domain.GlobalScope, said.text, []domain.Evidence{{EventID: said.eventID, Quote: said.quote}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.hub.Memory.Save(ctx, draft, nil, "run"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search := func(args map[string]any) string {
+		body, _ := json.Marshal(map[string]any{"name": "memory_search", "args": args})
+		_, found := h.request("node-a", "POST", "/api/harness-tools", body)
+		return found
+	}
+	query := "Use tabs never spaces Build for arm64"
+	if found := search(map[string]any{"query": query}); !strings.Contains(found, "Use tabs") || !strings.Contains(found, "Build for arm64") {
+		t.Fatalf("found = %s", found)
+	}
+	own := search(map[string]any{"query": query, "exclude_session_id": "s-own"})
+	if strings.Contains(own, "Use tabs") || !strings.Contains(own, "Build for arm64") {
+		t.Fatalf("excluding its own session = %s", own)
+	}
+	other := search(map[string]any{"query": query, "exclude_session_id": "s-other"})
+	if !strings.Contains(other, "Use tabs") || strings.Contains(other, "Build for arm64") {
+		t.Fatalf("excluding another session = %s", other)
+	}
+	limited := search(map[string]any{"query": query, "exclude_session_id": "s-own", "limit": 1})
+	if strings.Contains(limited, "Use tabs") || !strings.Contains(limited, "Build for arm64") {
+		t.Fatalf("limited = %s", limited)
+	}
+}
+
 func TestASnapshotIsWrittenOnce(t *testing.T) {
 	h := startHub(t)
 	data := []byte(`{"messages":[]}`)

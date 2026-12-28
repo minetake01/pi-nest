@@ -10,6 +10,8 @@ import (
 
 const (
 	candidateLimit = 12
+	// maxMemorySearch is the most memories memory_search returns at once.
+	maxMemorySearch = 50
 	// maxChosen is how many memories a decision model may choose at a time.
 	maxChosen       = 3
 	maxNoteChars    = 1200

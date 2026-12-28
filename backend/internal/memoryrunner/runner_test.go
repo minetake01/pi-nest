@@ -146,7 +146,7 @@ func saveOf(draft string, replaces ...string) call {
 
 func (f *fixture) memories(t *testing.T) []memory.StoredUnit {
 	t.Helper()
-	units, err := f.store.Search(context.Background(), []string{domain.GlobalScope}, "rule", 10)
+	units, err := f.store.Search(context.Background(), []string{domain.GlobalScope}, "rule", 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

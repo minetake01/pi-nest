@@ -227,13 +227,26 @@ func TestSearchFindsJapaneseAndEnglishAndPrefersNewerOnATie(t *testing.T) {
 
 func found(t *testing.T, store *Store, query string) string {
 	t.Helper()
-	units, err := store.Search(ctx, []string{scope}, query, 10)
+	units, err := store.Search(ctx, []string{scope}, query, 10, nil)
 	must(t, err)
 	contents := []string{}
 	for _, unit := range units {
 		contents = append(contents, unit.Unit.Content)
 	}
 	return strings.Join(contents, "|")
+}
+
+func TestSearchLeavesOutMemoriesWithoutCountingThemLimit(t *testing.T) {
+	store, log := newStore(t)
+	save(t, store, log.say("e1", "user_message", "Use tabs", 1))
+	save(t, store, log.say("e2", "user_message", "Use tabs in Go", 2))
+	units, err := store.Search(ctx, []string{scope}, "Use tabs", 1, func(unit StoredUnit) (bool, error) {
+		return !strings.Contains(unit.Unit.Content, " in Go"), nil
+	})
+	must(t, err)
+	if len(units) != 1 || units[0].Unit.Content != "Use tabs" {
+		t.Fatalf("units = %+v", units)
+	}
 }
 
 // A state written before memories could be edited has other ids, whole patches

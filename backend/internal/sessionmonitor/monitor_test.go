@@ -44,18 +44,64 @@ func TestDecisionInputShowsTheLatestThinkingInWholeCharacters(t *testing.T) {
 }
 
 type fakeMonitorClient struct {
-	reply string
-	calls int
+	reply    string
+	calls    int
+	requests []model.Request
 }
 
-func (c *fakeMonitorClient) Stream(_ context.Context, _ model.Request) (<-chan model.StreamEvent, error) {
+func (c *fakeMonitorClient) Stream(_ context.Context, request model.Request) (<-chan model.StreamEvent, error) {
 	c.calls++
+	c.requests = append(c.requests, request)
 	channel := make(chan model.StreamEvent, 1)
 	channel <- model.StreamEvent{Type: model.EventDone, Response: &model.Response{
 		Message: model.Message{Role: model.RoleAssistant, Content: []model.Content{model.TextContent(c.reply)}},
 	}}
 	close(channel)
 	return channel, nil
+}
+
+func TestAMemoryGivenInAnEarlierTurnIsNotGivenAgain(t *testing.T) {
+	reply, _ := json.Marshal(map[string]any{"note": "Build for arm64.", "unit_ids": []any{"u2"}})
+	client := &fakeMonitorClient{reply: string(reply)}
+	given := []string{"u1"}
+	delivered := make(chan Delivery, 1)
+	queries, limit := 0, 0
+	monitor := New(Options{
+		Config:        Config{Type: "llm", Model: model.Reference{Backend: model.BackendDirect, Provider: "openai", Model: "monitor"}, Interval: time.Hour},
+		ClientFor:     func(context.Context, model.Reference) (model.Client, error) { return client, nil },
+		ReadProjectID: func() *string { return nil },
+		ReadTurn:      func() (string, []ToolUse) { return "thinking about arm64", nil },
+		QueryMemory: func(_ context.Context, _ *string, _ string, want int) ([]Candidate, error) {
+			queries++
+			limit = want
+			return []Candidate{
+				{UnitID: "u1", StatedAt: "2026-01-02T03:04:05Z", Content: "Use pnpm, never npm."},
+				{UnitID: "u2", StatedAt: "2026-01-03T03:04:05Z", Content: "Build for arm64."},
+			}, nil
+		},
+		Delivered: func() []string { return given },
+		Deliver: func(delivery Delivery) bool {
+			delivered <- delivery
+			return true
+		},
+	})
+	defer monitor.Close()
+	monitor.StartTurn("fix the build")
+	select {
+	case delivery := <-delivered:
+		if len(delivery.UnitIDs) != 1 || delivery.UnitIDs[0] != "u2" {
+			t.Fatalf("unit ids = %v", delivery.UnitIDs)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("monitor did not deliver")
+	}
+	if queries != 1 || limit != candidateLimit+1 {
+		t.Fatalf("queries = %d, limit = %d", queries, limit)
+	}
+	candidates := client.requests[0].Messages[0].Content[0].Text
+	if strings.Contains(candidates, `"unit_id":"u1"`) || !strings.Contains(candidates, `"unit_id":"u2"`) {
+		t.Fatalf("candidates = %s", candidates)
+	}
 }
 
 func TestAChatModelWritesTheNote(t *testing.T) {

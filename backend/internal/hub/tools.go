@@ -92,6 +92,22 @@ type foundMemory struct {
 func found(unit memory.StoredUnit) foundMemory {
 	return foundMemory{ID: unit.Unit.ID, Scope: unit.Unit.Scope, Content: unit.Unit.Content, StatedAt: unit.Stated(), EditedByUser: unit.EditedAt != ""}
 }
+
+// memoryWrittenInSession says whether a memory was written from messages of
+// that session: what the session itself brought up need not be told to it again.
+func (h *Hub) memoryWrittenInSession(ctx context.Context, unit memory.StoredUnit, sessionID string) (bool, error) {
+	for _, source := range unit.Unit.Sources {
+		event, err := h.DB.Event(ctx, source.EventID)
+		if err != nil {
+			return false, err
+		}
+		if event != nil && event.SessionID == sessionID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (h *Hub) readTool(ctx context.Context, project *string, name string, object domain.Object) (any, error) {
 	args := &toolArgs{Object: object}
 	if named := args.optional("project_id"); named != nil {
@@ -107,7 +123,14 @@ func (h *Hub) readTool(ctx context.Context, project *string, name string, object
 		if args.err != nil {
 			return nil, args.err
 		}
-		matches, err := h.Memory.Search(ctx, scopes, query, limit)
+		var keep func(memory.StoredUnit) (bool, error)
+		if sessionID := args.optional("exclude_session_id"); sessionID != nil {
+			keep = func(unit memory.StoredUnit) (bool, error) {
+				written, err := h.memoryWrittenInSession(ctx, unit, *sessionID)
+				return !written, err
+			}
+		}
+		matches, err := h.Memory.Search(ctx, scopes, query, limit, keep)
 		units := []foundMemory{}
 		for _, match := range matches {
 			units = append(units, found(match))

@@ -27,10 +27,13 @@ type Options struct {
 	ReadTurn      func() (thought string, tools []ToolUse)
 	// QueryMemory searches global memory and, when there is one, the project's.
 	QueryMemory func(ctx context.Context, projectID *string, query string, limit int) ([]Candidate, error)
-	Choose      func(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error)
-	Deliver     func(delivery Delivery) bool
-	Logger      func(string)
-	Timeout     time.Duration
+	// Delivered returns the memories this session was already given, including
+	// in earlier turns. The monitor never gives one of them again.
+	Delivered func() []string
+	Choose    func(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error)
+	Deliver   func(delivery Delivery) bool
+	Logger    func(string)
+	Timeout   time.Duration
 }
 
 // Delivery is one supplement the runtime should record and offer to the running
@@ -222,13 +225,14 @@ func (m *Monitor) findCandidates(t *turn, thought string, tools []ToolUse) ([]Ca
 	if utf8.RuneCountInString(query) > 4000 {
 		query = string([]rune(query)[:4000])
 	}
-	found, err := m.options.QueryMemory(t.ctx, m.options.ReadProjectID(), query, candidateLimit+len(t.delivered))
+	delivered := m.delivered(t)
+	found, err := m.options.QueryMemory(t.ctx, m.options.ReadProjectID(), query, min(candidateLimit+len(delivered), maxMemorySearch))
 	if err != nil {
 		return nil, err
 	}
 	result := make([]Candidate, 0, candidateLimit)
 	for _, candidate := range found {
-		if t.delivered[candidate.UnitID] {
+		if delivered[candidate.UnitID] {
 			continue
 		}
 		result = append(result, candidate)
@@ -237,6 +241,21 @@ func (m *Monitor) findCandidates(t *turn, thought string, tools []ToolUse) ([]Ca
 		}
 	}
 	return result, nil
+}
+
+// delivered is the set of memories the session has already been given, in this
+// turn or an earlier one.
+func (m *Monitor) delivered(t *turn) map[string]bool {
+	ids := map[string]bool{}
+	for id := range t.delivered {
+		ids[id] = true
+	}
+	if m.options.Delivered != nil {
+		for _, id := range m.options.Delivered() {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 func (m *Monitor) requestPlan(ctx context.Context, contextValue ModelContext) (Plan, error) {

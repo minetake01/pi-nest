@@ -63,6 +63,9 @@ type liveSession struct {
 	monitor        *sessionmonitor.Monitor
 	monitorThought string
 	monitorTools   []sessionmonitor.ToolUse
+	// delivered are the memories the Session Monitor has already given this
+	// session, in this turn or an earlier one.
+	delivered map[string]bool
 }
 
 type Runtime struct {
@@ -430,7 +433,7 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 		ProjectID: session.ProjectID,
 		GitHead:   git.Head,
 	}
-	live = &liveSession{session: session, recorder: recorder}
+	live = &liveSession{session: session, recorder: recorder, delivered: r.deliveredMemories(sessionID)}
 	r.mu.Lock()
 	if existing := r.live[sessionID]; existing != nil {
 		r.mu.Unlock()

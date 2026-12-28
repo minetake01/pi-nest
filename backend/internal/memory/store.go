@@ -47,7 +47,10 @@ func (s *Store) Scope(ctx context.Context, scope string) (*State, error) {
 	return state, nil
 }
 
-func (s *Store) Search(ctx context.Context, scopes []string, query string, limit int) ([]StoredUnit, error) {
+// Search returns up to limit memories that match query, best first. keep, when
+// it is not nil, decides which memories may be returned; the ones it leaves
+// out do not count towards limit.
+func (s *Store) Search(ctx context.Context, scopes []string, query string, limit int, keep func(StoredUnit) (bool, error)) ([]StoredUnit, error) {
 	active := []StoredUnit{}
 	for _, scope := range scopes {
 		state, err := s.Scope(ctx, scope)
@@ -56,8 +59,23 @@ func (s *Store) Search(ctx context.Context, scopes []string, query string, limit
 		}
 		active = append(active, state.active()...)
 	}
-	ranked := rank(active, query)
-	return ranked[:min(limit, len(ranked))], nil
+	result := []StoredUnit{}
+	for _, unit := range rank(active, query) {
+		if keep != nil {
+			allowed, err := keep(unit)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				continue
+			}
+		}
+		result = append(result, unit)
+		if len(result) == limit {
+			break
+		}
+	}
+	return result, nil
 }
 
 // Unit returns nil for a unit that does not exist or is no longer active.

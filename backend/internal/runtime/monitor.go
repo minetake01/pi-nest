@@ -8,6 +8,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
@@ -52,34 +53,87 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 			tools := append([]sessionmonitor.ToolUse(nil), live.monitorTools...)
 			return live.monitorThought, tools
 		},
-		QueryMemory: r.queryMonitorMemory,
-		Choose:      r.models.Choose,
-		Deliver: func(delivery sessionmonitor.Delivery) bool {
+		QueryMemory: func(ctx context.Context, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
+			return r.queryMonitorMemory(ctx, live.session.SessionID, projectID, query, limit)
+		},
+		Delivered: func() []string {
 			live.mu.Lock()
 			defer live.mu.Unlock()
-			if !live.running {
-				return false
+			ids := make([]string, 0, len(live.delivered))
+			for id := range live.delivered {
+				ids = append(ids, id)
 			}
-			if _, err := live.recorder.Append(context.Background(), hubclient.ActorMonitor, "session_monitor_note", hubclient.SessionMonitorNotePayload{
-				Phase:      string(delivery.Phase),
-				ModelType:  delivery.ModelType,
-				Model:      delivery.Model,
-				Content:    delivery.Content,
-				UnitIDs:    delivery.UnitIDs,
-				DurationMS: delivery.DurationMS,
-			}); err != nil {
-				r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
-				return false
-			}
-			live.supplements = append(live.supplements, notTheUser+delivery.Content)
-			return true
+			return ids
+		},
+		Choose: r.models.Choose,
+		Deliver: func(delivery sessionmonitor.Delivery) bool {
+			return r.deliverMonitorNote(live, delivery)
 		},
 		Logger: r.logger,
 	})
 }
 
-func (r *Runtime) queryMonitorMemory(ctx context.Context, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
-	result, err := r.HarnessTool(ctx, "memory_search", map[string]any{"query": query, "limit": limit}, projectID)
+// deliverMonitorNote records a note the Session Monitor wrote and offers it to
+// the running turn. It says false when no turn is running or the note could not
+// be kept.
+func (r *Runtime) deliverMonitorNote(live *liveSession, delivery sessionmonitor.Delivery) bool {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	if !live.running {
+		return false
+	}
+	if _, err := live.recorder.Append(context.Background(), hubclient.ActorMonitor, "session_monitor_note", hubclient.SessionMonitorNotePayload{
+		Phase:      string(delivery.Phase),
+		ModelType:  delivery.ModelType,
+		Model:      delivery.Model,
+		Content:    delivery.Content,
+		UnitIDs:    delivery.UnitIDs,
+		DurationMS: delivery.DurationMS,
+	}); err != nil {
+		r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
+		return false
+	}
+	if live.delivered == nil {
+		live.delivered = map[string]bool{}
+	}
+	for _, id := range delivery.UnitIDs {
+		live.delivered[id] = true
+	}
+	live.supplements = append(live.supplements, notTheUser+delivery.Content)
+	return true
+}
+
+// deliveredMemories reads which memories the Session Monitor has already given
+// a session, from the notes in its record, so that a restarted node remembers.
+func (r *Runtime) deliveredMemories(sessionID string) map[string]bool {
+	delivered := map[string]bool{}
+	if r.recordDB == nil {
+		return delivered
+	}
+	events, err := r.recordDB.ReadEvents(context.Background(), hubdb.EventQuery{
+		SessionID: &sessionID, Kinds: []string{"session_monitor_note"}, Limit: 5000,
+	})
+	if err != nil {
+		r.logger(fmt.Sprintf("[session-monitor] read delivered memories: %v", err))
+		return delivered
+	}
+	for _, event := range events {
+		ids, _ := event.Payload["unit_ids"].([]any)
+		for _, id := range ids {
+			if id, ok := id.(string); ok {
+				delivered[id] = true
+			}
+		}
+	}
+	return delivered
+}
+
+// queryMonitorMemory searches memory for a session's monitor. Memories written
+// from that session's own messages are left out: it already knows them.
+func (r *Runtime) queryMonitorMemory(ctx context.Context, sessionID string, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
+	result, err := r.HarnessTool(ctx, "memory_search", map[string]any{
+		"query": query, "limit": limit, "exclude_session_id": sessionID,
+	}, projectID)
 	if err != nil {
 		return nil, err
 	}
