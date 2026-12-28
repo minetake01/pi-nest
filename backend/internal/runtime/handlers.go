@@ -314,13 +314,6 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 		}
 	}
 	text := strings.Join(texts, "\n")
-	monitor, err := r.startMonitor(live, text)
-	if err != nil {
-		return "", err
-	}
-	if monitor != nil {
-		defer monitor.Close()
-	}
 	commandName, _, isCommand := parseSlashCommand(text)
 	if isCommand {
 		if len(content) != len(texts) {
@@ -353,6 +346,9 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 		live.mu.Unlock()
 	}
 
+	if err := r.startMonitor(live, text); err != nil {
+		return "", err
+	}
 	agentInstance, err := r.newAgent(live)
 	if err != nil {
 		return "", err

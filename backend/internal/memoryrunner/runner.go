@@ -356,8 +356,8 @@ func (u *usage) Record(_ context.Context, _ *agent.Session, event agent.Event) e
 	if event.Kind == agent.EventToolCall {
 		u.tools[event.ToolName]++
 	}
-	if event.Kind == agent.EventTurnUsage && event.Usage != nil {
-		u.tokens += event.Usage.TotalTokens
+	if event.Kind == agent.EventTurnUsage {
+		u.tokens += event.Call.Usage.TotalTokens
 	}
 	return nil
 }

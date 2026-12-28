@@ -264,7 +264,7 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 		return fmt.Errorf("compact the context: %w", err)
 	}
 	// The summary is not part of the conversation, but it costs like the rest.
-	if err := a.recordUsage(ctx, session, response, measured); err != nil {
+	if err := a.recordUsage(ctx, session, measured); err != nil {
 		return err
 	}
 	if response.StopReason == model.StopMaxTokens {

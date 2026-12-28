@@ -40,7 +40,7 @@ func TestThinkingGoesBackOnlyToTheEndpointThatSentIt(t *testing.T) {
 		call := func(origin, target Reference) map[string]any {
 			t.Helper()
 			question := Message{Role: RoleUser, Content: []Content{TextContent("go")}}
-			answer, err := Complete(context.Background(), client, Request{Model: origin, Messages: []Message{question}})
+			answer, err := complete(context.Background(), client, Request{Model: origin, Messages: []Message{question}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestThinkingGoesBackOnlyToTheEndpointThatSentIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			history := []Message{question, restored, {Role: RoleTool, Content: []Content{ToolResultContent(ToolResult{ToolCallID: "call-1", Text: "text"})}}}
-			if _, err := Complete(context.Background(), client, Request{Model: target, Messages: history}); err != nil {
+			if _, err := complete(context.Background(), client, Request{Model: target, Messages: history}); err != nil {
 				t.Fatal(err)
 			}
 			return sent.Messages[1]
@@ -188,7 +188,7 @@ func TestOpenAICompatibleSerializesRequestAndStreamsResponse(t *testing.T) {
 	}
 
 	reference := Reference{Backend: BackendDirect, Provider: ProviderOpenAI, Model: "gpt-test"}
-	response, err := Complete(context.Background(), client, Request{
+	response, err := complete(context.Background(), client, Request{
 		Model:           reference,
 		System:          "system prompt",
 		MaxOutputTokens: 100,

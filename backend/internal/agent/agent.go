@@ -36,8 +36,6 @@ type Event struct {
 	ToolName   string
 	ToolInput  json.RawMessage
 	ToolStatus string
-	Usage      *model.Usage
-	Model      string
 	RequestID  string
 	Title      string
 	Command    string
@@ -52,26 +50,10 @@ type Event struct {
 	// facts apart from the words.
 	Outcome *tools.Outcome
 	// Ran is when a tool ran; nil when it never did.
-	Ran *Span
-	// Call measures the model call a usage event is about.
-	Call *CallMeasure
-}
-
-// Span is a stretch of time in which something ran.
-type Span struct {
-	StartedAt time.Time
-	Duration  time.Duration
-}
-
-// CallMeasure is one answered model call. The failed tries before it and the
-// waits between them are not in its span.
-type CallMeasure struct {
-	Span
-	// FirstToken is how long the first output took; nil when none came.
-	FirstToken *time.Duration
-	Turn       int
-	// Account is the subscription login that answered.
-	Account string
+	Ran *model.Span
+	// Call is the model call a usage event is about, and Turn whose it is.
+	Call *model.Call
+	Turn int
 }
 
 type StreamNotification struct {
@@ -109,7 +91,7 @@ type Options struct {
 	// Price says what a model costs; a nil price is unknown or not charged.
 	Price func(model.Reference) *model.Price
 	// Retry paces the retries of one model call. nil means the defaults.
-	Retry *RetryPolicy
+	Retry *model.RetryPolicy
 	// Spills keeps oversized tool results on disk. nil says the node keeps
 	// none, and every result is answered in full.
 	Spills *spill.Store
@@ -320,9 +302,6 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			continue
 		}
 		for index := range calls {
-			if calls[index].ID == "" {
-				calls[index].ID = fmt.Sprintf("call-%d-%d", session.Turn, len(session.Messages))
-			}
 			if err := a.record(ctx, session, Event{
 				Kind:       EventToolCall,
 				ToolCallID: calls[index].ID,
@@ -460,7 +439,7 @@ func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model
 // call makes one model call, retrying the temporary failures, and records what
 // it was given and answered. A summary is not streamed to the GUI, and its
 // retries stay out of the record: it is not part of the conversation.
-func (a *Agent) call(ctx context.Context, session *Session, request model.Request, live bool) (*model.Response, *CallMeasure, error) {
+func (a *Agent) call(ctx context.Context, session *Session, request model.Request, live bool) (*model.Response, *model.Call, error) {
 	if err := a.recordCall(session, request); err != nil {
 		return nil, nil, err
 	}
@@ -468,32 +447,24 @@ func (a *Agent) call(ctx context.Context, session *Session, request model.Reques
 	if err != nil {
 		return nil, nil, err
 	}
-	var response *model.Response
-	var measured *CallMeasure
-	policy := defaultRetry
+	policy := model.DefaultRetry
 	if a.options.Retry != nil {
 		policy = *a.options.Retry
 	}
-	for attempt := 0; ; attempt++ {
-		response, measured, err = a.attempt(ctx, session, client, request, live)
-		if err == nil || ctx.Err() != nil {
-			break
-		}
-		if attempt == policy.MaxRetries || model.ClassifyFailure(err) != model.FailureRetryable {
-			break
-		}
-		delay := retryDelay(policy, attempt+1)
-		if live {
-			if recordErr := a.recordRetry(ctx, session, attempt, delay, err); recordErr != nil {
-				return nil, nil, recordErr
-			}
-		}
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+	var heard func(model.StreamEvent) error
+	var waiting func(int, time.Duration, error) error
+	if live {
+		heard = func(event model.StreamEvent) error { return a.forward(ctx, session, event) }
+		waiting = func(attempt int, delay time.Duration, cause error) error {
+			return a.recordRetry(ctx, session, attempt, delay, cause)
 		}
 	}
+	var response *model.Response
+	var call *model.Call
+	err = model.Retry(ctx, policy, func() (err error) {
+		response, call, err = model.Ask(ctx, client, request, heard)
+		return err
+	}, waiting)
 	if err != nil {
 		if model.ClassifyFailure(err) == model.FailureOverflow {
 			// The caller recovers from a refused context by compacting, so
@@ -505,30 +476,20 @@ func (a *Agent) call(ctx context.Context, session *Session, request model.Reques
 	if err := a.recordAnswer(session, response); err != nil {
 		return nil, nil, err
 	}
-	return response, measured, nil
+	return response, call, nil
 }
 
-// attempt makes one model call and consumes its stream. A live call forwards
-// the deltas to the sink; a summary call only assembles the answer.
-func (a *Agent) attempt(ctx context.Context, session *Session, client model.Client, request model.Request, live bool) (*model.Response, *CallMeasure, error) {
-	started := time.Now()
-	stream, err := client.Stream(ctx, request)
-	if err != nil {
-		return nil, nil, err
+// forward shows an answer while it arrives.
+func (a *Agent) forward(ctx context.Context, session *Session, event model.StreamEvent) error {
+	switch event.Type {
+	case model.EventThinkingDelta:
+		return a.stream(ctx, session, StreamNotification{Kind: "thought", Text: event.Text})
+	case model.EventTextDelta:
+		return a.stream(ctx, session, StreamNotification{Kind: "text", Text: event.Text})
+	case model.EventToolCallStart:
+		return a.stream(ctx, session, StreamNotification{Kind: "tool_start", ToolCallID: event.ToolCallID, ToolName: event.ToolName})
 	}
-	measured := &CallMeasure{Turn: session.Turn}
-	response, err := a.consumeStream(ctx, session, stream, live, func() {
-		if measured.FirstToken == nil {
-			took := time.Since(started)
-			measured.FirstToken = &took
-		}
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	measured.Span = Span{StartedAt: started, Duration: time.Since(started)}
-	measured.Account = response.Account
-	return response, measured, nil
+	return nil
 }
 
 func (a *Agent) authorize(ctx context.Context, request approval.Request) (approval.Result, error) {
@@ -575,73 +536,7 @@ func (a *Agent) recordPermission(ctx context.Context, session *Session, request 
 	})
 }
 
-// consumeStream calls produced for every piece of output that arrives.
-func (a *Agent) consumeStream(ctx context.Context, session *Session, stream <-chan model.StreamEvent, live bool, produced func()) (*model.Response, error) {
-	var response *model.Response
-	idle := time.NewTimer(streamIdleTimeout)
-	defer idle.Stop()
-	for {
-		select {
-		case event, ok := <-stream:
-			if !ok {
-				if response == nil {
-					return nil, fmt.Errorf("model stream ended without a response")
-				}
-				return response, nil
-			}
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
-				}
-			}
-			idle.Reset(streamIdleTimeout)
-			switch event.Type {
-			case model.EventThinkingDelta, model.EventTextDelta, model.EventToolCallStart, model.EventToolCallDelta:
-				produced()
-			}
-			switch event.Type {
-			case model.EventThinkingDelta:
-				if live {
-					if err := a.stream(ctx, session, StreamNotification{Kind: "thought", Text: event.Text}); err != nil {
-						return nil, err
-					}
-				}
-			case model.EventTextDelta:
-				if live {
-					if err := a.stream(ctx, session, StreamNotification{Kind: "text", Text: event.Text}); err != nil {
-						return nil, err
-					}
-				}
-			case model.EventToolCallStart:
-				if live {
-					if err := a.stream(ctx, session, StreamNotification{
-						Kind:       "tool_start",
-						ToolCallID: event.ToolCallID,
-						ToolName:   event.ToolName,
-					}); err != nil {
-						return nil, err
-					}
-				}
-			case model.EventError:
-				if event.Err == nil {
-					return nil, fmt.Errorf("model stream failed")
-				}
-				return nil, event.Err
-			case model.EventDone:
-				if event.Response != nil {
-					response = event.Response
-				}
-			}
-		case <-idle.C:
-			return nil, fmt.Errorf("model stream timed out after %s without an event", streamIdleTimeout)
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
-func (a *Agent) recordResponse(ctx context.Context, session *Session, response *model.Response, measured *CallMeasure) error {
+func (a *Agent) recordResponse(ctx context.Context, session *Session, response *model.Response, call *model.Call) error {
 	textParts := make([]string, 0)
 	for _, content := range response.Message.Content {
 		switch content.Type {
@@ -670,23 +565,14 @@ func (a *Agent) recordResponse(ctx context.Context, session *Session, response *
 			return err
 		}
 	}
-	return a.recordUsage(ctx, session, response, measured)
+	return a.recordUsage(ctx, session, call)
 }
 
-func (a *Agent) recordUsage(ctx context.Context, session *Session, response *model.Response, measured *CallMeasure) error {
-	usage := response.Usage
+func (a *Agent) recordUsage(ctx context.Context, session *Session, call *model.Call) error {
 	if a.options.Price != nil {
-		if price := a.options.Price(response.Model); price != nil {
-			cost := price.Cost(usage)
-			usage.CostUSD = &cost
-		}
+		call.Charge(a.options.Price(call.Model))
 	}
-	return a.record(ctx, session, Event{
-		Kind:  EventTurnUsage,
-		Model: response.Model.String(),
-		Usage: &usage,
-		Call:  measured,
-	})
+	return a.record(ctx, session, Event{Kind: EventTurnUsage, Call: call, Turn: session.Turn})
 }
 
 // record outlives a cancelled turn: what already happened stays in the log.

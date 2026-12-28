@@ -69,8 +69,8 @@ func (c *scriptedCalls) Stream(_ context.Context, request model.Request) (<-chan
 	return events, nil
 }
 
-func fastRetry() *RetryPolicy {
-	return &RetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}
+func fastRetry() *model.RetryPolicy {
+	return &model.RetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}
 }
 
 func sinkEvents(sink *recordingSink) []Event {

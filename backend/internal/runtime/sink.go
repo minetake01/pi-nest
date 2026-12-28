@@ -76,17 +76,18 @@ func (s *recordSink) Record(ctx context.Context, session *agent.Session, event a
 			DelayMS: event.DelayMS,
 		})
 	case agent.EventTurnUsage:
-		usage, call := event.Usage, event.Call
+		call := event.Call
+		usage := *call.Usage
 		payload := domain.TurnUsagePayload{
-			Model:            event.Model,
+			Model:            call.Model.String(),
 			InputTokens:      usage.InputTokens,
 			OutputTokens:     usage.OutputTokens,
 			CacheReadTokens:  usage.CacheReadTokens,
 			CacheWriteTokens: usage.CacheWriteTokens,
 			ReasoningTokens:  usage.ReasoningTokens,
 			TotalTokens:      usage.TotalTokens,
-			CostUSD:          usage.CostUSD,
-			Turn:             call.Turn,
+			CostUSD:          call.CostUSD,
+			Turn:             event.Turn,
 			StartedAt:        domain.Timestamp(call.StartedAt),
 			DurationMS:       call.Duration.Milliseconds(),
 			Account:          call.Account,

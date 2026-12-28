@@ -207,9 +207,6 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
           <span class="rule" />
         </div>
       </Match>
-      <Match when={props.event.kind === "turn_usage"}>
-        <div />
-      </Match>
     </Switch>
   );
 }

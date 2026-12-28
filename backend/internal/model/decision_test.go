@@ -35,7 +35,7 @@ func TestChooseSpeaksTheFormatOfTheProvider(t *testing.T) {
 		{
 			ProviderOpenCodeGo, "https://opencode.ai/inference/go/openai/v1/decisions",
 			`{"model":"judge","input":"evidence","questions":[{"type":"choice","name":"decision","instructions":"which?","choices":[{"value":"a","description":"first"},{"value":"b","description":"second"}]}]}`,
-			`{"answers":[{"name":"decision","type":"choice","choice":"b","confidence":0.9}]}`,
+			`{"answers":[{"name":"decision","type":"choice","choice":"b","confidence":0.9}],"usage":{"input_tokens":70,"output_tokens":2}}`,
 		},
 		{
 			ProviderOpenRouter, "https://openrouter.ai/api/v1/decisions",
@@ -56,7 +56,8 @@ func TestChooseSpeaksTheFormatOfTheProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		answer, err := client.Choose(context.Background(), question)
-		if err != nil || answer.Choice != "b" || answer.Confidence == nil || *answer.Confidence != 0.9 {
+		if err != nil || answer.Choice != "b" || answer.Confidence == nil || *answer.Confidence != 0.9 ||
+			(answer.Usage == nil) != (test.provider == ProviderOpenRouter) || (answer.Usage != nil && answer.Usage.TotalTokens != 72) {
 			t.Errorf("%s: %+v, %v", test.provider, answer, err)
 		}
 	}

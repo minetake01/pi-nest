@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 type Role string
@@ -100,8 +99,6 @@ type Usage struct {
 	CacheWriteTokens int `json:"cache_write_tokens"`
 	ReasoningTokens  int `json:"reasoning_tokens"`
 	TotalTokens      int `json:"total_tokens"`
-	// CostUSD is nil when the price is unknown or nothing is charged per token.
-	CostUSD *float64 `json:"cost_usd,omitempty"`
 }
 
 type StopReason string
@@ -163,32 +160,6 @@ type StreamEvent struct {
 
 type Client interface {
 	Stream(ctx context.Context, request Request) (<-chan StreamEvent, error)
-}
-
-// Complete consumes a client's stream and returns its final assembled response.
-func Complete(ctx context.Context, client Client, request Request) (Response, error) {
-	stream, err := client.Stream(ctx, request)
-	if err != nil {
-		return Response{}, err
-	}
-	var final *Response
-	for event := range stream {
-		switch event.Type {
-		case EventError:
-			if event.Err == nil {
-				return Response{}, fmt.Errorf("model stream failed")
-			}
-			return Response{}, event.Err
-		case EventDone:
-			if event.Response != nil {
-				final = event.Response
-			}
-		}
-	}
-	if final == nil {
-		return Response{}, fmt.Errorf("model stream ended without a response")
-	}
-	return *final, nil
 }
 
 func TextContent(text string) Content {

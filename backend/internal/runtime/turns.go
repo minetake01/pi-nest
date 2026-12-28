@@ -37,6 +37,10 @@ func (r *Runtime) end(live *liveSession, asked bool, stop model.StopReason, err 
 	live.cancel()
 	live.running, live.steerable, live.woken, live.cancel = false, false, false, nil
 	live.steer, live.supplements = nil, nil
+	if live.monitor != nil {
+		live.monitor.Close()
+		live.monitor = nil
+	}
 	live.quiet = err != nil || stop == model.StopCancelled
 	params := map[string]any{"session_id": live.session.SessionID}
 	if err != nil {
@@ -126,12 +130,8 @@ func (r *Runtime) wake(live *liveSession) {
 }
 
 func (r *Runtime) resume(ctx context.Context, live *liveSession) (model.StopReason, error) {
-	monitor, err := r.startMonitor(live, "")
-	if err != nil {
+	if err := r.startMonitor(live, ""); err != nil {
 		return "", err
-	}
-	if monitor != nil {
-		defer monitor.Close()
 	}
 	agentInstance, err := r.newAgent(live)
 	if err != nil {

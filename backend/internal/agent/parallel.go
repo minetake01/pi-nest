@@ -50,14 +50,14 @@ func planRuns(calls []model.ToolCall, allowed []bool, registry *tools.Registry) 
 // that never did.
 type toolAnswer struct {
 	tools.Result
-	Ran *Span
+	Ran *model.Span
 }
 
 // executeCall runs one call. A tool's failure is its answer, not the turn's.
 func (a *Agent) executeCall(ctx context.Context, call model.ToolCall, environment *tools.Environment) toolAnswer {
 	started := time.Now()
 	result, executeErr := a.options.Tools.Execute(ctx, call, environment)
-	ran := &Span{StartedAt: started, Duration: time.Since(started)}
+	ran := &model.Span{StartedAt: started, Duration: time.Since(started)}
 	if executeErr != nil {
 		result = tools.Result{Text: executeErr.Error(), IsError: true}
 	}

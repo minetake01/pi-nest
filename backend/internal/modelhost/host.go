@@ -102,12 +102,46 @@ func (h *Host) Client(ctx context.Context, reference model.Reference) (model.Cli
 	return h.factory.Client(ctx, reference)
 }
 
-func (h *Host) Choose(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+// Ask makes one call to a chat model, and again after a temporary failure.
+func (h *Host) Ask(ctx context.Context, request model.Request) (*model.Response, *model.Call, error) {
+	client, err := h.Client(ctx, request.Model)
+	if err != nil {
+		return nil, nil, err
+	}
+	var response *model.Response
+	var call *model.Call
+	err = model.Retry(ctx, model.DefaultRetry, func() (err error) {
+		response, call, err = model.Ask(ctx, client, request, nil)
+		return err
+	}, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	call.Charge(h.Price(call.Model))
+	return response, call, nil
+}
+
+// Choose puts a question to a decision model, and again after a temporary
+// failure.
+func (h *Host) Choose(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, *model.Call, error) {
 	client, err := h.factory.DecisionClient(reference)
 	if err != nil {
-		return model.DecisionAnswer{}, err
+		return model.DecisionAnswer{}, nil, err
 	}
-	return client.Choose(ctx, question)
+	var answer model.DecisionAnswer
+	call := &model.Call{Model: reference}
+	err = model.Retry(ctx, model.DefaultRetry, func() (err error) {
+		call.StartedAt = time.Now()
+		answer, err = client.Choose(ctx, question)
+		call.Duration = time.Since(call.StartedAt)
+		return err
+	}, nil)
+	if err != nil {
+		return model.DecisionAnswer{}, nil, err
+	}
+	call.Usage = answer.Usage
+	call.Charge(h.Price(reference))
+	return answer, call, nil
 }
 
 // Limits says what a request to the model may contain. It is nil for a model

@@ -30,15 +30,19 @@ export type Summary = {
   tokens: { input: number; cached: number; output: number };
   /** Where the model changed, by the index of the first call with the new one. */
   changes: { step: number; model: string }[];
-  /** What the calls with an API key cost, and how many of them have no known price. */
-  cost: { usd: number; calls: number; unpriced: number };
+  cost: Cost;
+  /** The same for the calls beside the conversation, by what they were for; only what there is. */
+  side: { purpose: string; cost: Cost }[];
 };
+
+/** What the calls with an API key cost, and how many of them have no known price. */
+export type Cost = { usd: number; calls: number; unpriced: number };
 
 const RECENT = 5 * 60_000;
 
 /** Only what was measured can be placed in time. */
 export const isMeasured = (event: Activity) =>
-  (event.kind === "turn_usage" || event.kind === "tool_result") && event.payload.started_at !== undefined;
+  ["turn_usage", "side_usage", "tool_result"].includes(event.kind) && event.payload.started_at !== undefined;
 
 function spanOf(event: Activity): Span {
   const start = Date.parse(event.payload.started_at);
@@ -73,7 +77,28 @@ export function firstTokenOf(calls: Call[]): number | null {
   return timed.length === 0 ? null : sum(timed, (call) => call.firstToken!) / timed.length;
 }
 
-export function summarize(activity: Activity[]): Summary {
+function costOf(calls: { model: string; cost: number | null }[]): Cost {
+  const charged = calls.filter((call) => !isSubscription(call.model));
+  return {
+    usd: sum(charged, (call) => call.cost ?? 0),
+    calls: charged.length,
+    unpriced: charged.filter((call) => call.cost === null).length,
+  };
+}
+
+export const totalOf = (costs: Cost[]): Cost => ({
+  usd: sum(costs, (cost) => cost.usd),
+  calls: sum(costs, (cost) => cost.calls),
+  unpriced: sum(costs, (cost) => cost.unpriced),
+});
+
+export function summarize(measured: Activity[]): Summary {
+  // What runs beside the conversation takes none of its time.
+  const activity = measured.filter((event) => event.kind !== "side_usage");
+  const beside = Map.groupBy(
+    measured.filter((event) => event.kind === "side_usage"),
+    (event) => String(event.payload.purpose),
+  );
   const spans = merged(activity.map(spanOf));
   const runTime = elapsed(spans);
   const usage = activity.filter((event) => event.kind === "turn_usage");
@@ -96,7 +121,6 @@ export function summarize(activity: Activity[]): Summary {
     })
     .sort((a, b) => a.start - b.start);
   const recent = calls.filter((call) => call.at >= runTime - RECENT);
-  const charged = calls.filter((call) => !isSubscription(call.model));
   return {
     turns: new Set(calls.map((call) => call.turn)).size,
     calls,
@@ -112,11 +136,11 @@ export function summarize(activity: Activity[]): Summary {
     changes: calls.flatMap((call, index) =>
       index > 0 && calls[index - 1].model !== call.model ? [{ step: index, model: call.model }] : [],
     ),
-    cost: {
-      usd: sum(charged, (call) => call.cost ?? 0),
-      calls: charged.length,
-      unpriced: charged.filter((call) => call.cost === null).length,
-    },
+    cost: costOf(calls),
+    side: [...beside].map(([purpose, events]) => ({
+      purpose,
+      cost: costOf(events.map(({ payload }) => ({ model: payload.model, cost: payload.cost_usd }))),
+    })),
   };
 }
 

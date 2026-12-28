@@ -8,7 +8,9 @@ import {
   remaining,
   speedOf,
   summarize,
+  totalOf,
   type Activity,
+  type Cost,
   type Quota,
   type Summary,
 } from "./activity";
@@ -182,12 +184,17 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
   );
 }
 
+const SIDE_NAMES: Record<string, string> = { session_monitor: "Session Monitor", approval: "承認の判断" };
+
+const allUnknown = (cost: Cost) => cost.calls > 0 && cost.unpriced === cost.calls;
+
+const costLabel = (cost: Cost) =>
+  allUnknown(cost) ? "不明" : `${dollars(cost.usd)}${cost.unpriced > 0 ? " + 不明分" : ""}`;
+
 function CostStat(props: { summary: Summary }) {
-  const cost = () => props.summary.cost;
-  const label = () => {
-    if (cost().calls > 0 && cost().unpriced === cost().calls) return "料金 不明";
-    return `${dollars(cost().usd)}${cost().unpriced > 0 ? " + 不明分" : ""}`;
-  };
+  const total = () => totalOf([props.summary.cost, ...props.summary.side.map((part) => part.cost)]);
+  const side = () => props.summary.side.filter((part) => part.cost.calls > 0);
+  const label = () => (allUnknown(total()) ? "料金 不明" : costLabel(total()));
   const course = () => {
     let spent = 0;
     return props.summary.calls.map((call) => {
@@ -197,20 +204,28 @@ function CostStat(props: { summary: Summary }) {
   };
   return (
     <Stat id="stat-cost" icon="card" label={label()} title="API 料金" aside={label()}>
-      <Show
-        when={cost().usd > 0}
-        fallback={<Note>{cost().calls > 0 ? "料金の分かる呼び出しがありません" : "API キーでの呼び出しはまだありません"}</Note>}
-      >
+      <Show when={side().length > 0}>
+        <Kv
+          rows={[
+            { key: "会話", value: costLabel(props.summary.cost) },
+            ...side().map((part) => ({ key: SIDE_NAMES[part.purpose] ?? part.purpose, value: costLabel(part.cost) })),
+          ]}
+        />
+      </Show>
+      <Show when={props.summary.cost.usd > 0}>
         <Chart
-          title="料金の累計"
+          title="会話の料金の累計"
           series={[{ name: "料金", tone: "main", shape: "line", values: course() }]}
           changes={props.summary.changes}
           format={(value) => dollars(value)}
         />
         <ModelChanges summary={props.summary} />
       </Show>
-      <Show when={cost().unpriced > 0}>
-        <Note>価格が分からない呼び出しが {cost().unpriced} 回あり、合計に含まれていません</Note>
+      <Show when={total().usd === 0}>
+        <Note>{total().calls > 0 ? "料金の分かる呼び出しがありません" : "API キーでの呼び出しはまだありません"}</Note>
+      </Show>
+      <Show when={total().unpriced > 0}>
+        <Note>料金が分からない呼び出しが {total().unpriced} 回あり、合計に含まれていません</Note>
       </Show>
       <div class="dim">models.dev の価格表から計算した目安です</div>
     </Stat>
@@ -313,8 +328,12 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
         </Show>
       </Stat>
       <Show when={props.model}>
-        <Show when={isSubscription(props.model)} fallback={<CostStat summary={summary()} />}>
+        <Show when={isSubscription(props.model)}>
           <QuotaStat summary={summary()} nodeId={props.nodeId} online={props.online} modelId={modelName(props.model)} />
+        </Show>
+        {/* Beside a conversation with a subscription, there can be calls that cost money. */}
+        <Show when={!isSubscription(props.model) || summary().side.some((part) => part.cost.calls > 0)}>
+          <CostStat summary={summary()} />
         </Show>
       </Show>
     </div>

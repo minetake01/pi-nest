@@ -24,7 +24,41 @@ type DecisionChoice struct{ Value, Description string }
 type DecisionAnswer struct {
 	Choice     string
 	Confidence *float64
+	// Usage is nil when the model did not say.
+	Usage *Usage
 }
+
+// decisionUsage is what an answer may say it took, in either of the usual names.
+type decisionUsage struct {
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+}
+
+func (u *decisionUsage) read() *Usage {
+	if u == nil {
+		return nil
+	}
+	usage := Usage{InputTokens: max(u.InputTokens, u.PromptTokens), OutputTokens: max(u.OutputTokens, u.CompletionTokens)}
+	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	if usage.TotalTokens == 0 {
+		return nil
+	}
+	return &usage
+}
+
+// refusedDecision is an answer of the endpoint that is no decision.
+type refusedDecision struct {
+	status  int
+	message string
+}
+
+func (e *refusedDecision) Error() string {
+	return fmt.Sprintf("decision request failed (%d): %.400s", e.status, e.message)
+}
+
+func (e *refusedDecision) Code() int { return e.status }
 
 type DecisionModel struct {
 	Reference Reference
@@ -131,6 +165,7 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 		Confidence *float64 `json:"confidence"`
 	}
 	var given answer
+	var usage *decisionUsage
 	if c.SystemOne {
 		criteria := map[string]string{}
 		for _, choice := range question.Choices {
@@ -138,6 +173,7 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 		}
 		var response struct {
 			Answers map[string]answer `json:"answers"`
+			Usage   *decisionUsage    `json:"usage"`
 		}
 		if err := c.call(ctx, http.MethodPost, "/decisions", map[string]any{
 			"model": c.Model, "state": question.Input,
@@ -147,14 +183,15 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 		}, &response); err != nil {
 			return DecisionAnswer{}, err
 		}
-		given = response.Answers[decisionName]
+		given, usage = response.Answers[decisionName], response.Usage
 	} else {
 		choices := make([]map[string]string, 0, len(question.Choices))
 		for _, choice := range question.Choices {
 			choices = append(choices, map[string]string{"value": choice.Value, "description": choice.Description})
 		}
 		var response struct {
-			Answers []answer `json:"answers"`
+			Answers []answer       `json:"answers"`
+			Usage   *decisionUsage `json:"usage"`
 		}
 		if err := c.call(ctx, http.MethodPost, "/decisions", map[string]any{
 			"model": c.Model, "input": question.Input,
@@ -164,6 +201,7 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 		}, &response); err != nil {
 			return DecisionAnswer{}, err
 		}
+		usage = response.Usage
 		for _, item := range response.Answers {
 			if item.Name == decisionName {
 				given = item
@@ -175,7 +213,7 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 	}
 	for _, choice := range question.Choices {
 		if choice.Value == given.Choice {
-			return DecisionAnswer{Choice: given.Choice, Confidence: given.Confidence}, nil
+			return DecisionAnswer{Choice: given.Choice, Confidence: given.Confidence, Usage: usage.read()}, nil
 		}
 	}
 	return DecisionAnswer{}, fmt.Errorf("decision model %s chose unknown option %q", c.Model, given.Choice)
@@ -217,7 +255,7 @@ func (c *DecisionClient) call(ctx context.Context, method, path string, body, re
 		return err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("decision request failed (%d): %.400s", response.StatusCode, string(payload))
+		return &refusedDecision{response.StatusCode, string(payload)}
 	}
 	if err := json.Unmarshal(payload, result); err != nil {
 		return fmt.Errorf("decision endpoint returned an unexpected answer: %w", err)

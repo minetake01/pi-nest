@@ -20,7 +20,7 @@ type pendingPermission struct {
 // Authorize reads the mode and the judge for each request, so that a change
 // also applies to the turn that is running.
 func (r *Runtime) Authorize(ctx context.Context, request approval.Request) (approval.Result, error) {
-	gate, err := approval.NewGate(approval.Mode(r.approvalMode()), r.judge(), r)
+	gate, err := approval.NewGate(approval.Mode(r.approvalMode()), r.judge(request.SessionID), r)
 	if err != nil {
 		return approval.Result{}, err
 	}

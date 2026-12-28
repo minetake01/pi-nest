@@ -32,7 +32,7 @@ func callWith(t *testing.T, provider string, credential ProviderCredential, sess
 	if err != nil {
 		return nil, err
 	}
-	_, err = Complete(context.Background(), client, Request{
+	_, err = complete(context.Background(), client, Request{
 		Model: reference, SessionID: sessionID,
 		Messages: []Message{{Role: RoleUser, Content: []Content{TextContent("hi")}}},
 	})
@@ -97,7 +97,7 @@ func TestTheSidecarIsToldTheSessionAndSaysWhoAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := Complete(context.Background(), client, Request{Model: reference, SessionID: "s", Messages: []Message{{Role: RoleUser, Content: []Content{TextContent("hi")}}}})
+	response, err := complete(context.Background(), client, Request{Model: reference, SessionID: "s", Messages: []Message{{Role: RoleUser, Content: []Content{TextContent("hi")}}}})
 	if err != nil || response.Account != "account of s" {
 		t.Fatalf("account = %q, %v", response.Account, err)
 	}

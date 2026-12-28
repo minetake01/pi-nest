@@ -19,7 +19,7 @@ var (
 	EventKinds      = []string{
 		"user_message", "thought", "assistant_message", "tool_call", "tool_result",
 		"permission", "permission_requested", "retry", "session_monitor_note",
-		"turn_usage", "compaction", "job_ended",
+		"turn_usage", "side_usage", "compaction", "job_ended",
 	}
 	toolKinds = []string{"read", "edit", "execute", "search", "fetch", "think", "other"}
 )
@@ -180,6 +180,16 @@ func parsePayload(c *Check, kind string, value any) Object {
 		p.string("model")
 		p.out["content"] = c.Prose(Field(p.in, "content"), payloadPath+".content")
 		p.out["unit_ids"] = c.Strings(Field(p.in, "unit_ids"), payloadPath+".unit_ids")
+	case "side_usage":
+		p.string("model")
+		p.enum("purpose", "", SidePurposes)
+		p.count("duration_ms")
+		p.time("started_at")
+		for _, key := range []string{"input_tokens", "output_tokens", "cache_read_tokens"} {
+			p.orNull(key, func(value any, path string) any { return c.Count(value, path) })
+		}
+		p.cost()
+		p.optional("account")
 	case "turn_usage":
 		p.string("model")
 		for _, key := range []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "total_tokens", "turn", "duration_ms"} {
@@ -187,12 +197,7 @@ func parsePayload(c *Check, kind string, value any) Object {
 		}
 		p.time("started_at")
 		p.orNull("first_token_ms", func(value any, path string) any { return c.Count(value, path) })
-		p.orNull("cost_usd", func(value any, path string) any {
-			if number := c.Number(value, path); number < 0 || math.IsInf(number, 0) {
-				c.Fail(path, "expected a finite number >= 0")
-			}
-			return value
-		})
+		p.cost()
 		p.optional("account")
 	case "compaction":
 		p.verbatim("summary")
@@ -250,6 +255,15 @@ func (p payloadReader) orNull(key string, parse func(any, string) any) {
 		return
 	}
 	p.out[key] = parse(value, payloadPath+"."+key)
+}
+
+func (p payloadReader) cost() {
+	p.orNull("cost_usd", func(value any, path string) any {
+		if number := p.Number(value, path); number < 0 || math.IsInf(number, 0) {
+			p.Fail(path, "expected a finite number >= 0")
+		}
+		return value
+	})
 }
 
 var sha256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)

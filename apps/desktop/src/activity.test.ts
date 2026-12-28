@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { currentQuota, remaining, summarize, type Activity, type Quota } from "./activity.ts";
+import { currentQuota, remaining, summarize, totalOf, type Activity, type Quota } from "./activity.ts";
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 let id = 0;
@@ -68,6 +68,28 @@ test("only calls with an API key cost money, and an unknown price is not zero", 
     call(4, 1, { model: "sidecar:openai:c", cost_usd: null }),
   ]);
   assert.deepEqual(cost, { usd: 0.5, calls: 2, unpriced: 1 });
+});
+
+test("calls beside the conversation cost money and are told apart, but take none of its time", () => {
+  const beside = (start: number, purpose: string, cost_usd: number | null): Activity => ({
+    event_id: String(id++),
+    kind: "side_usage",
+    payload: { purpose, model: "direct:openai/judge", started_at: at(start), duration_ms: 9000, cost_usd },
+  });
+  const summary = summarize([
+    call(0, 1),
+    beside(100, "approval", null),
+    beside(0, "session_monitor", 0.25),
+    beside(50, "session_monitor", 0.25),
+  ]);
+  assert.equal(summary.calls.length, 1);
+  assert.equal(summary.modelTime, 1000);
+  assert.deepEqual(summary.cost, { usd: 0.5, calls: 1, unpriced: 0 });
+  assert.deepEqual(summary.side, [
+    { purpose: "approval", cost: { usd: 0, calls: 1, unpriced: 1 } },
+    { purpose: "session_monitor", cost: { usd: 0.5, calls: 2, unpriced: 0 } },
+  ]);
+  assert.deepEqual(totalOf([summary.cost, ...summary.side.map((part) => part.cost)]), { usd: 1, calls: 4, unpriced: 1 });
 });
 
 const quota = (account: string, windows: Quota["windows"] = []): Quota => ({ account, name: account, provider: "claude", windows });

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -118,7 +119,7 @@ func TestGoogleStreamsThoughtsTextAndToolCall(t *testing.T) {
 		t.Fatalf("NewGoogle: %v", err)
 	}
 	reference := Reference{Backend: BackendDirect, Provider: ProviderGoogle, Model: "gemini-test"}
-	response, err := Complete(context.Background(), client, Request{
+	response, err := complete(context.Background(), client, Request{
 		Model: reference,
 		Messages: []Message{
 			{Role: RoleUser, Content: []Content{TextContent("hi")}},
@@ -149,7 +150,7 @@ func TestGoogleStreamsThoughtsTextAndToolCall(t *testing.T) {
 		t.Fatalf("text = %+v", response.Message.Content[1])
 	}
 	call := response.Message.Content[2].ToolCall
-	if call == nil || call.ID != "google-call-1" || call.Name != "read" {
+	if call == nil || !strings.HasPrefix(call.ID, "call-") || call.Name != "read" {
 		t.Fatalf("tool call = %+v", response.Message.Content[2])
 	}
 	var arguments map[string]any

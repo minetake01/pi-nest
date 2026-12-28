@@ -124,14 +124,14 @@ func TestThinkingThatCannotBeReadIsSentBackAndMayOutliveItsConversation(t *testi
 		Model:         Reference{Backend: BackendDirect, Provider: ProviderAnthropic, Model: "claude-opus-5-6"},
 		ThinkingLevel: "medium", Messages: []Message{user},
 	}
-	first, err := Complete(context.Background(), client, request)
+	first, err := complete(context.Background(), client, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	refuse = true
 	request.System = "changed instructions"
 	request.Messages = []Message{user, first.Message, user}
-	if _, err := Complete(context.Background(), client, request); err != nil {
+	if _, err := complete(context.Background(), client, request); err != nil {
 		t.Fatal(err)
 	}
 	if len(bodies) != 3 {

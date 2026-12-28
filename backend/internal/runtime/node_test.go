@@ -44,6 +44,9 @@ func newNode(t *testing.T, modelURL string) *Runtime {
 	if rt.devices, err = trust.OpenStore(dir); err != nil {
 		t.Fatal(err)
 	}
+	if rt.key, err = trust.OpenKey(dir); err != nil {
+		t.Fatal(err)
+	}
 	if err := rt.openRecord(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +115,8 @@ func serveNode(t *testing.T) *served {
 		}
 	}
 	var err error
-	for _, name := range []string{"hub", "ui", "node-1", "node-2", "stranger"} {
+	s.keys["node-1"] = s.rt.key
+	for _, name := range []string{"hub", "ui", "node-2", "stranger"} {
 		s.keys[name], err = trust.NewKey()
 		must(err)
 	}
@@ -129,7 +133,6 @@ func serveNode(t *testing.T) *served {
 		must(err)
 	}
 	must(s.rt.devices.Pin("", s.registry))
-	s.rt.key = s.keys["node-1"]
 	s.rt.inbox = trust.NewInbox(s.rt.key)
 	server := httptest.NewUnstartedServer(s.rt.guiHandler())
 	server.TLS, err = s.rt.key.ServerTLS()

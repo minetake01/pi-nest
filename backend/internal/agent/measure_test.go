@@ -68,7 +68,7 @@ func TestATurnRecordsHowLongItsCallsAndToolsTook(t *testing.T) {
 		switch event.Kind {
 		case EventTurnUsage:
 			calls = append(calls, event)
-			turns = append(turns, event.Call.Turn)
+			turns = append(turns, event.Turn)
 			if first := event.Call.FirstToken; first == nil || *first < wait || event.Call.Duration < *first+wait {
 				t.Errorf("call = %+v", event.Call)
 			}
@@ -81,7 +81,7 @@ func TestATurnRecordsHowLongItsCallsAndToolsTook(t *testing.T) {
 	if len(turns) != 3 || turns[0] != 1 || turns[1] != 1 || turns[2] != 2 {
 		t.Fatalf("turns = %v", turns)
 	}
-	if cost := calls[0].Usage.CostUSD; cost == nil || *cost != 2 {
+	if cost := calls[0].Call.CostUSD; cost == nil || *cost != 2 {
 		t.Errorf("cost = %v", cost)
 	}
 	if calls[1].Call.Account != "account-1" {

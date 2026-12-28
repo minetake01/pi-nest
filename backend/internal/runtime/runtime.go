@@ -60,9 +60,7 @@ type liveSession struct {
 	quiet bool
 
 	// The monitor lives for one turn, so a changed setting applies to the next.
-	monitor        *sessionmonitor.Monitor
-	monitorThought string
-	monitorTools   []sessionmonitor.ToolUse
+	monitor *sessionmonitor.Monitor
 	// delivered are the memories the Session Monitor has already given this
 	// session, in this turn or an earlier one.
 	delivered map[string]bool
@@ -370,14 +368,17 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 	return live, nil
 }
 
-func (r *Runtime) judge() approval.Judge {
+func (r *Runtime) judge(sessionID string) approval.Judge {
 	reference, err := model.ParseReference(r.nodeConfig().JudgeModel)
 	if err != nil {
 		// None is chosen.
 		return nil
 	}
 	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
-		answer, err := r.models.Choose(ctx, reference, question)
+		answer, call, err := r.models.Choose(ctx, reference, question)
+		if live, err := r.liveSession(sessionID); err == nil {
+			r.recordSide(live, domain.SideApproval, call)
+		}
 		if err != nil {
 			r.logger(fmt.Sprintf("[approval] %s: %v", reference.String(), err))
 		}

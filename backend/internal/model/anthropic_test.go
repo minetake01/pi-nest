@@ -127,7 +127,7 @@ func TestAnthropicSerializesRequestAndStreamsResponse(t *testing.T) {
 		t.Fatalf("NewAnthropic: %v", err)
 	}
 	reference := Reference{Backend: BackendDirect, Provider: ProviderAnthropic, Model: "claude-haiku-4-5"}
-	response, err := Complete(context.Background(), client, Request{
+	response, err := complete(context.Background(), client, Request{
 		Model:         reference,
 		System:        "system prompt",
 		ThinkingLevel: "medium",

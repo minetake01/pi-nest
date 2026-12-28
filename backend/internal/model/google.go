@@ -339,10 +339,6 @@ func collectGoogleStream(
 				}
 				if part.FunctionCall != nil {
 					call := part.FunctionCall
-					id := call.ID
-					if id == "" {
-						id = fmt.Sprintf("google-call-%d", len(toolCalls)+1)
-					}
 					arguments, err := json.Marshal(call.Args)
 					if err != nil {
 						events <- StreamEvent{Type: EventError, Err: err}
@@ -352,17 +348,17 @@ func collectGoogleStream(
 						arguments = []byte("{}")
 					}
 					index := len(toolCalls)
-					toolCalls = append(toolCalls, googleToolCall{id: id, name: call.Name, arguments: arguments})
+					toolCalls = append(toolCalls, googleToolCall{id: call.ID, name: call.Name, arguments: arguments})
 					events <- StreamEvent{
 						Type:       EventToolCallStart,
 						Index:      index,
-						ToolCallID: id,
+						ToolCallID: call.ID,
 						ToolName:   call.Name,
 					}
 					events <- StreamEvent{
 						Type:           EventToolCallDelta,
 						Index:          index,
-						ToolCallID:     id,
+						ToolCallID:     call.ID,
 						ToolName:       call.Name,
 						ArgumentsDelta: string(arguments),
 					}

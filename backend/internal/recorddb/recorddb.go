@@ -421,10 +421,10 @@ type Activity struct {
 // SessionActivity returns every measured model call and the span of every tool
 // that ran, in append order. A tool's output can be large and is left out.
 func (d *DB) SessionActivity(ctx context.Context, sessionID string) ([]Activity, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT event_id, kind, CASE kind WHEN 'turn_usage' THEN payload_json ELSE json_object(
+	rows, err := d.sql.QueryContext(ctx, `SELECT event_id, kind, CASE WHEN kind <> 'tool_result' THEN payload_json ELSE json_object(
 	    'started_at', json_extract(payload_json, '$.started_at'), 'duration_ms', json_extract(payload_json, '$.duration_ms')) END
 	  FROM canonical_events
-	  WHERE session_id = ? AND kind IN ('turn_usage', 'tool_result') AND json_extract(payload_json, '$.started_at') IS NOT NULL
+	  WHERE session_id = ? AND kind IN ('turn_usage', 'side_usage', 'tool_result') AND json_extract(payload_json, '$.started_at') IS NOT NULL
 	  ORDER BY seq`, sessionID)
 	if err != nil {
 		return nil, err

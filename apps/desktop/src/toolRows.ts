@@ -14,6 +14,9 @@ export type ToolItem = {
 
 export type Item = { kind: "event"; id: string; event: CanonicalEvent } | ToolItem;
 
+/** What only the statistics show. */
+const MEASURES = new Set(["turn_usage", "side_usage"]);
+
 /**
  * Groups the log into rows: a call owns its ask, its approval and its result,
  * wherever in the log the Hub recorded them.
@@ -22,6 +25,7 @@ export function items(events: CanonicalEvent[]): Item[] {
   const out: Item[] = [];
   const calls = new Map<string, ToolItem>();
   for (const event of events) {
+    if (MEASURES.has(event.kind)) continue;
     if (event.kind === "tool_call") {
       const item: ToolItem = { kind: "tool", id: event.event_id, call: event };
       calls.set(event.payload.tool_call_id, item);

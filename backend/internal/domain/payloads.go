@@ -124,6 +124,27 @@ type TurnUsagePayload struct {
 	Account string `json:"account,omitempty"`
 }
 
+const (
+	SideSessionMonitor = "session_monitor"
+	SideApproval       = "approval"
+)
+
+var SidePurposes = []string{SideSessionMonitor, SideApproval}
+
+// SideUsagePayload is about a model call beside the conversation, made for the
+// purpose. The numbers are null when the model did not say.
+type SideUsagePayload struct {
+	Purpose         string   `json:"purpose"`
+	Model           string   `json:"model"`
+	InputTokens     *int     `json:"input_tokens"`
+	OutputTokens    *int     `json:"output_tokens"`
+	CacheReadTokens *int     `json:"cache_read_tokens"`
+	CostUSD         *float64 `json:"cost_usd"`
+	StartedAt       string   `json:"started_at"`
+	DurationMS      int64    `json:"duration_ms"`
+	Account         string   `json:"account,omitempty"`
+}
+
 type CompactionPayload struct {
 	Summary string `json:"summary"`
 }
