@@ -103,14 +103,15 @@ func run(ctx context.Context) error {
 	}
 	defer models.Close()
 	turns := hub.NewTurns()
+	memories := memory.NewStore(blobs, db)
 	runner, err := memoryrunner.New(memoryrunner.Config{
-		Dir: filepath.Join(cfg.dataDir, "memory-runner"), DB: db, Models: models, Idle: turns.Idle, Logger: logger,
+		Dir: filepath.Join(cfg.dataDir, "memory-runner"), DB: db, Memory: memories, Models: models, Idle: turns.Idle, Logger: logger,
 	})
 	if err != nil {
 		return err
 	}
 	service, err := hub.New(hub.Options{
-		DB: db, Blobs: blobs, Dir: cfg.dataDir, Key: key, Devices: devices, SetupCode: cfg.setupCode, Models: models, Runner: runner, Memory: memory.NewStore(blobs, db),
+		DB: db, Blobs: blobs, Dir: cfg.dataDir, Key: key, Devices: devices, SetupCode: cfg.setupCode, Models: models, Runner: runner, Memory: memories,
 		NodeRequestTimeout: cfg.nodeTimeout, HeartbeatInterval: cfg.heartbeatInterval, HeartbeatTimeout: cfg.heartbeatTimeout,
 		Logger: logger,
 	}, turns)
@@ -122,7 +123,7 @@ func run(ctx context.Context) error {
 	runnerCtx, stopRunner := context.WithCancel(ctx)
 	go func() {
 		defer close(running)
-		runner.Run(runnerCtx, service.Tools())
+		runner.Run(runnerCtx)
 	}()
 	// A WebSocket needs HTTP/1.
 	var http1 http.Protocols

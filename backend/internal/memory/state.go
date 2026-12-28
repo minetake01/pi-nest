@@ -1,5 +1,6 @@
-// Package memory keeps the curated memory: one state blob per scope, changed
-// only by patches whose quotes are checked against the event log.
+// Package memory keeps what the user told: one state blob per scope. A memory is
+// written from messages whose quotes are checked against the event log, and the
+// user can edit, delete and erase it.
 package memory
 
 import (
@@ -15,20 +16,33 @@ import (
 
 const stateVersion = 2
 
+// Tombstone is a deleted memory. Unit is nil for one deleted before deleted
+// memories were kept.
 type Tombstone struct {
-	ID        string `json:"id"`
-	Reason    string `json:"reason"`
-	RetiredAt string `json:"retired_at"`
+	ID        string      `json:"id"`
+	Reason    string      `json:"reason"`
+	RetiredAt string      `json:"retired_at"`
+	Unit      *StoredUnit `json:"unit,omitempty"`
 }
 
-// StoredUnit adds the position a unit has in time: UnitTime is its latest
-// evidence, and Seq breaks ties between equal times by Hub append order.
+// StoredUnit adds the position a unit has in time: UnitTime is when the user
+// last said it, and Seq breaks ties between equal times by Hub append order.
+// EditedAt is empty unless the user rewrote the text.
 type StoredUnit struct {
 	Unit         domain.MemoryUnit `json:"unit"`
 	UnitTime     string            `json:"unit_time"`
 	Seq          int64             `json:"seq"`
 	CreatedAt    string            `json:"created_at"`
+	EditedAt     string            `json:"edited_at,omitempty"`
 	SupersededBy *string           `json:"superseded_by"`
+}
+
+// Stated is when the text in its present form came from the user.
+func (u StoredUnit) Stated() string {
+	if u.EditedAt != "" {
+		return u.EditedAt
+	}
+	return u.UnitTime
 }
 
 type AppliedPatch struct {
@@ -77,30 +91,21 @@ func parseState(data []byte, scope string) (*State, error) {
 	}
 	for index, item := range c.Array(domain.Field(record, "units"), "state.units") {
 		at := fmt.Sprintf("state.units[%d]", index)
-		entry := c.Object(item, at)
-		unit := StoredUnit{
-			Unit:      c.MemoryUnit(domain.Field(entry, "unit"), at+".unit"),
-			UnitTime:  c.Time(domain.Field(entry, "unit_time"), at+".unit_time"),
-			Seq:       c.Count(domain.Field(entry, "seq"), at+".seq"),
-			CreatedAt: c.Time(domain.Field(entry, "created_at"), at+".created_at"),
-		}
-		if superseded := domain.Field(entry, "superseded_by"); superseded != nil {
-			by := c.Verbatim(superseded, at+".superseded_by")
-			unit.SupersededBy = &by
-		}
-		if unit.Unit.Scope != scope {
-			c.Fail(at+".unit.scope", fmt.Sprintf("unit %s belongs to %s", unit.Unit.ID, unit.Unit.Scope))
-		}
-		state.Units = append(state.Units, unit)
+		state.Units = append(state.Units, parseUnit(c, item, at, scope))
 	}
 	for index, item := range c.Array(domain.Field(record, "tombstones"), "state.tombstones") {
 		at := fmt.Sprintf("state.tombstones[%d]", index)
 		entry := c.Object(item, at)
-		state.Tombstones = append(state.Tombstones, Tombstone{
+		tombstone := Tombstone{
 			ID:        c.String(domain.Field(entry, "id"), at+".id"),
 			Reason:    c.Prose(domain.Field(entry, "reason"), at+".reason"),
 			RetiredAt: c.Time(domain.Field(entry, "retired_at"), at+".retired_at"),
-		})
+		}
+		if kept := domain.Field(entry, "unit"); !domain.IsMissing(kept) {
+			unit := parseUnit(c, kept, at+".unit", scope)
+			tombstone.Unit = &unit
+		}
+		state.Tombstones = append(state.Tombstones, tombstone)
 	}
 	for index, item := range c.Array(domain.Field(record, "history"), "state.history") {
 		at := fmt.Sprintf("state.history[%d]", index)
@@ -116,6 +121,27 @@ func parseState(data []byte, scope string) (*State, error) {
 		state.History = append(state.History, patch)
 	}
 	return state, c.Err
+}
+
+func parseUnit(c *domain.Check, value any, at, scope string) StoredUnit {
+	entry := c.Object(value, at)
+	unit := StoredUnit{
+		Unit:      c.MemoryUnit(domain.Field(entry, "unit"), at+".unit"),
+		UnitTime:  c.Time(domain.Field(entry, "unit_time"), at+".unit_time"),
+		Seq:       c.Count(domain.Field(entry, "seq"), at+".seq"),
+		CreatedAt: c.Time(domain.Field(entry, "created_at"), at+".created_at"),
+	}
+	if edited := domain.Field(entry, "edited_at"); !domain.IsMissing(edited) {
+		unit.EditedAt = c.Time(edited, at+".edited_at")
+	}
+	if superseded := domain.Field(entry, "superseded_by"); superseded != nil {
+		by := c.Verbatim(superseded, at+".superseded_by")
+		unit.SupersededBy = &by
+	}
+	if unit.Unit.Scope != scope {
+		c.Fail(at+".unit.scope", fmt.Sprintf("unit %s belongs to %s", unit.Unit.ID, unit.Unit.Scope))
+	}
+	return unit
 }
 
 func (s *State) find(id string) *StoredUnit {
@@ -146,9 +172,8 @@ func timeOf(value string) time.Time {
 	return parsed
 }
 
-// newestFirst orders units by their latest evidence.
 func newestFirst(a, b StoredUnit) int {
-	if order := timeOf(b.UnitTime).Compare(timeOf(a.UnitTime)); order != 0 {
+	if order := timeOf(b.Stated()).Compare(timeOf(a.Stated())); order != 0 {
 		return order
 	}
 	if a.Seq != b.Seq {

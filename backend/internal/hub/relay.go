@@ -532,6 +532,9 @@ func (r *relay) handle(c *client, message *protocol.Message) (any, error) {
 	if result, ok, err := r.hub.handleTokens(method, params); ok {
 		return result, err
 	}
+	if result, ok, err := r.hub.handleMemory(r.life, method, params); ok {
+		return result, err
+	}
 	if result, ok, err := r.hub.handlePairings(c.who, method, message.Params); ok {
 		return result, err
 	}

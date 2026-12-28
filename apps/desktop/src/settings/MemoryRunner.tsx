@@ -69,7 +69,7 @@ export default function MemoryRunner(props: {
         <Field label="整理">
           <label class="check">
             <input type="checkbox" checked={draft()!.enabled} onChange={(e) => edit({ enabled: e.currentTarget.checked })} />
-            会話での発言から、残すべきことを自動で記憶する
+            会話であなたが話した、プロダクトについての知識を自動で記憶する
           </label>
         </Field>
         <Field label="モデル" hint="Hub に設定した接続先のモデルを使います">

@@ -172,12 +172,6 @@ func parsePayload(c *Check, kind string, value any) Object {
 			c.Fail(payloadPath+".duration_ms", "is required")
 		}
 		p.count("duration_ms")
-		if confidence := Field(p.in, "confidence"); !IsMissing(confidence) {
-			if number := c.Number(confidence, payloadPath+".confidence"); number < 0 || number > 1 {
-				c.Fail(payloadPath+".confidence", "expected a finite number between 0 and 1")
-			}
-			p.out["confidence"] = confidence
-		}
 		p.enum("phase", "", []string{"initial", "periodic"})
 		p.enum("model_type", "", []string{"llm", "decision"})
 		p.string("model")

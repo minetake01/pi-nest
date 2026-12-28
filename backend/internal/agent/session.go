@@ -335,6 +335,39 @@ func (s *SessionStore) ReadContext(sessionID string) ([]ContextRecord, error) {
 	return records, nil
 }
 
+// IDs lists the stored sessions.
+func (s *SessionStore) IDs() ([]string, error) {
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	ids := []string{}
+	for _, entry := range entries {
+		id, isState := strings.CutSuffix(strings.TrimSuffix(entry.Name(), ".gz"), ".json")
+		if isState {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// Remove deletes everything stored of a session. The state goes last, so that
+// a removal that was interrupted can be repeated.
+func (s *SessionStore) Remove(sessionID string) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, path := range []string{s.contextLogPath(sessionID), s.journalPath(sessionID), s.legacyPath(sessionID), s.statePath(sessionID)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove session: %w", err)
+		}
+	}
+	delete(s.written, sessionID)
+	return nil
+}
+
 func (s *SessionStore) statePath(sessionID string) string {
 	return filepath.Join(s.root, sessionID+".json")
 }

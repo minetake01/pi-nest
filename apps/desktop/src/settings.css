@@ -203,3 +203,9 @@
 .textarea.short {
   min-height: 72px;
 }
+
+/* Sentences rather than code; as high as what is in it. */
+.textarea.prose {
+  field-sizing: content;
+  font: var(--ui);
+}

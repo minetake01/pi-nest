@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -537,6 +538,30 @@ func (d *DB) MemoryRun(ctx context.Context, id string) (*domain.MemoryRun, error
 		return nil, err
 	}
 	return &runs[0], nil
+}
+
+// ForgetLeftOut removes from the runs what they say about the given messages.
+func (d *DB) ForgetLeftOut(ctx context.Context, eventIDs []string) error {
+	runs, err := d.MemoryRuns(ctx, -1)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		before := len(run.LeftOut)
+		run.LeftOut = slices.DeleteFunc(run.LeftOut, func(left domain.LeftOut) bool { return slices.Contains(eventIDs, left.EventID) })
+		if len(run.LeftOut) == before {
+			continue
+		}
+		run.Seq = 0
+		payload, err := domain.Marshal(run)
+		if err != nil {
+			return err
+		}
+		if _, err := d.sql.ExecContext(ctx, "UPDATE memory_runs SET payload_json = ? WHERE run_id = ?", string(payload), run.RunID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *DB) memoryRuns(ctx context.Context, query string, args ...any) ([]domain.MemoryRun, error) {

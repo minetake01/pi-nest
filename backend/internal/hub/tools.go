@@ -11,6 +11,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
+	"github.com/minetake01/pi-nest/backend/internal/memory"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
@@ -78,87 +79,19 @@ func (a *toolArgs) integer(name string, fallback, minimum, maximum int) int {
 	return fallback
 }
 
-// Tools answers the read-only harness tools from the Hub's own data.
-type Tools struct{ hub *Hub }
-
-func (h *Hub) Tools() Tools { return Tools{hub: h} }
-
-// wireArgs reads numbers the way the wire does; the agent decodes them as floats.
-func wireArgs(args map[string]any) (domain.Object, error) {
-	data, err := json.Marshal(args)
-	if err != nil {
-		return nil, err
-	}
-	decoded, err := domain.Decode(data)
-	object, _ := decoded.(domain.Object)
-	return object, err
+// foundMemory is a memory as an agent reads it.
+type foundMemory struct {
+	ID           string            `json:"id"`
+	Scope        string            `json:"scope"`
+	Content      string            `json:"content"`
+	StatedAt     string            `json:"stated_at"`
+	EditedByUser bool              `json:"edited_by_user,omitempty"`
+	Sources      []domain.Evidence `json:"sources,omitempty"`
 }
 
-func (t Tools) HarnessTool(ctx context.Context, name string, args map[string]any, projectID *string) (json.RawMessage, error) {
-	object, err := wireArgs(args)
-	if err != nil {
-		return nil, err
-	}
-	result, err := t.hub.readTool(ctx, projectID, name, object)
-	if err != nil {
-		return nil, err
-	}
-	return domain.Marshal(result)
+func found(unit memory.StoredUnit) foundMemory {
+	return foundMemory{ID: unit.Unit.ID, Scope: unit.Unit.Scope, Content: unit.Unit.Content, StatedAt: unit.Stated(), EditedByUser: unit.EditedAt != ""}
 }
-
-// RunnerTool serves the Memory Runner inside this process only.
-func (t Tools) RunnerTool(ctx context.Context, runID, name string, args map[string]any) (json.RawMessage, error) {
-	object, err := wireArgs(args)
-	if err != nil {
-		return nil, err
-	}
-	var result any
-	switch name {
-	case "events_after":
-		result, err = t.eventsAfter(ctx, object)
-	case "memory_apply_patch":
-		result, err = t.applyPatch(ctx, runID, object)
-	default:
-		err = badArgument("Unknown Memory Runner tool: " + name)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return domain.Marshal(result)
-}
-
-func (t Tools) eventsAfter(ctx context.Context, object domain.Object) (any, error) {
-	check := &domain.Check{}
-	after := check.Count(domain.Field(object, "after_seq"), "after_seq")
-	query := hubdb.EventQuery{AfterSeq: &after}
-	if kinds := domain.Field(object, "kinds"); !domain.IsMissing(kinds) {
-		for _, kind := range check.Array(kinds, "kinds") {
-			query.Kinds = append(query.Kinds, check.Enum(kind, "kinds", domain.EventKinds))
-		}
-	}
-	parsed := &toolArgs{Object: object, err: check.Err}
-	query.ProjectID = parsed.optional("project_id")
-	query.Limit = parsed.integer("limit", 200, 1, 500)
-	if parsed.err != nil {
-		return nil, parsed.err
-	}
-	events, err := t.hub.DB.ReadEvents(ctx, query)
-	return map[string]any{"events": summarize(events)}, err
-}
-
-func (t Tools) applyPatch(ctx context.Context, runID string, object domain.Object) (any, error) {
-	patch, err := domain.ParsePatch(object, "arguments")
-	if err != nil {
-		return nil, err
-	}
-	patch.RunID = runID
-	scopes, err := t.hub.memoryScopes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return t.hub.Memory.Apply(ctx, patch, scopes)
-}
-
 func (h *Hub) readTool(ctx context.Context, project *string, name string, object domain.Object) (any, error) {
 	args := &toolArgs{Object: object}
 	if named := args.optional("project_id"); named != nil {
@@ -174,15 +107,24 @@ func (h *Hub) readTool(ctx context.Context, project *string, name string, object
 		if args.err != nil {
 			return nil, args.err
 		}
-		units, err := h.Memory.Search(ctx, scopes, query, limit)
+		matches, err := h.Memory.Search(ctx, scopes, query, limit)
+		units := []foundMemory{}
+		for _, match := range matches {
+			units = append(units, found(match))
+		}
 		return map[string]any{"scopes": scopes, "units": units}, err
 	case "memory_get":
 		id := args.required("id")
 		if args.err != nil {
 			return nil, args.err
 		}
-		unit, err := h.Memory.Unit(ctx, scopes, id)
-		return map[string]any{"unit": unit}, err
+		stored, err := h.Memory.Unit(ctx, scopes, id)
+		if err != nil || stored == nil {
+			return map[string]any{"unit": nil}, err
+		}
+		unit := found(*stored)
+		unit.Sources = stored.Unit.Sources
+		return map[string]any{"unit": unit}, nil
 	case "event_get":
 		id := args.required("event_id")
 		if args.err != nil {

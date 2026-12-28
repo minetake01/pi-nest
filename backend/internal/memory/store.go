@@ -1,8 +1,9 @@
 package memory
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,13 +16,12 @@ import (
 
 type EventLog interface {
 	Event(ctx context.Context, id string) (*domain.Event, error)
-	Session(ctx context.Context, id string) (*domain.Session, error)
 }
 
 type Store struct {
 	blobs  blob.Store
 	events EventLog
-	// writing serializes patches: each one rewrites a whole scope.
+	// writing serializes changes: each one rewrites a whole scope.
 	writing sync.Mutex
 }
 
@@ -47,7 +47,7 @@ func (s *Store) Scope(ctx context.Context, scope string) (*State, error) {
 	return state, nil
 }
 
-func (s *Store) Search(ctx context.Context, scopes []string, query string, limit int) ([]domain.MemoryUnit, error) {
+func (s *Store) Search(ctx context.Context, scopes []string, query string, limit int) ([]StoredUnit, error) {
 	active := []StoredUnit{}
 	for _, scope := range scopes {
 		state, err := s.Scope(ctx, scope)
@@ -57,15 +57,11 @@ func (s *Store) Search(ctx context.Context, scopes []string, query string, limit
 		active = append(active, state.active()...)
 	}
 	ranked := rank(active, query)
-	units := []domain.MemoryUnit{}
-	for _, match := range ranked[:min(limit, len(ranked))] {
-		units = append(units, match.Unit)
-	}
-	return units, nil
+	return ranked[:min(limit, len(ranked))], nil
 }
 
 // Unit returns nil for a unit that does not exist or is no longer active.
-func (s *Store) Unit(ctx context.Context, scopes []string, id string) (*domain.MemoryUnit, error) {
+func (s *Store) Unit(ctx context.Context, scopes []string, id string) (*StoredUnit, error) {
 	for _, scope := range scopes {
 		state, err := s.Scope(ctx, scope)
 		if err != nil {
@@ -75,280 +71,259 @@ func (s *Store) Unit(ctx context.Context, scopes []string, id string) (*domain.M
 			if stored.SupersededBy != nil {
 				return nil, nil
 			}
-			return &stored.Unit, nil
+			return stored, nil
 		}
 	}
 	return nil, nil
 }
 
-type PatchResult struct {
-	PatchID string `json:"patch_id"`
-	// Applied is false when the same patch had already been applied.
-	Applied bool `json:"applied"`
+// Draft is a memory whose evidence was checked and that is not saved yet.
+type Draft struct {
+	unit StoredUnit
 }
 
-// Apply checks a patch completely before the first change. All of its
-// operations must land in one scope, because a scope is what is written at
-// once. A retire names no scope, so scopes lists where to look besides those
-// the patch itself mentions.
-func (s *Store) Apply(ctx context.Context, patch domain.Patch, scopes []string) (PatchResult, error) {
-	if len(patch.Ops) == 0 {
-		return PatchResult{PatchID: patch.PatchID, Applied: true}, nil
-	}
-	s.writing.Lock()
-	defer s.writing.Unlock()
+// Sources are the messages the draft was written from.
+func (d Draft) Sources() []domain.Evidence { return d.unit.Unit.Sources }
 
-	scopes = slices.Clone(scopes)
-	for _, op := range patch.Ops {
-		if op.Unit != nil && !slices.Contains(scopes, op.Unit.Scope) {
-			scopes = append(scopes, op.Unit.Scope)
-		}
+// Draft checks the evidence against the event log. The time of a source is
+// taken from the event, so its StatedAt need not be given.
+func (s *Store) Draft(ctx context.Context, scope, content string, sources []domain.Evidence) (Draft, error) {
+	if strings.TrimSpace(content) == "" {
+		return Draft{}, domain.Invalid("content", "must not be blank")
 	}
-	states := make([]*State, 0, len(scopes))
-	for _, scope := range scopes {
-		state, err := s.Scope(ctx, scope)
+	stored := StoredUnit{Unit: domain.MemoryUnit{Scope: scope, Content: strings.TrimSpace(content), Supersedes: []string{}}}
+	for _, source := range sources {
+		event, err := s.evidence(ctx, source)
 		if err != nil {
-			return PatchResult{}, err
+			return Draft{}, err
 		}
-		states = append(states, state)
+		source.StatedAt = event.Ts
+		stored.Unit.Sources = append(stored.Unit.Sources, source)
+		// Only the user's words date a memory; an answer only explains them.
+		if event.Kind == "user_message" && (stored.UnitTime == "" || !timeOf(event.Ts).Before(timeOf(stored.UnitTime))) {
+			stored.UnitTime, stored.Seq = event.Ts, event.Seq
+		}
 	}
-	encoded, ops, err := encodeOps(patch.Ops)
+	if stored.UnitTime == "" {
+		return Draft{}, domain.Invalid("sources", "must include a user_message: only what the user said is remembered")
+	}
+	return Draft{stored}, nil
+}
+
+func (s *Store) evidence(ctx context.Context, source domain.Evidence) (*domain.Event, error) {
+	path := "source " + source.EventID
+	event, err := s.events.Event(ctx, source.EventID)
+	switch {
+	case err != nil:
+		return nil, err
+	case event == nil:
+		return nil, domain.Invalid(path, "the event does not exist")
+	case event.Kind != "user_message" && event.Kind != "assistant_message":
+		return nil, domain.Invalid(path, "is a "+event.Kind+"; cite a user_message, and an assistant_message only for what the user's words refer to")
+	case strings.TrimSpace(source.Quote) == "":
+		return nil, domain.Invalid(path, "the quote must not be blank")
+	case !strings.Contains(event.Text(), source.Quote):
+		return nil, domain.Invalid(path, "the quote is not present in the event; copy it word for word from the event's text")
+	}
+	return event, nil
+}
+
+// Related finds what the draft may repeat or change: the active memories of
+// its scope that are closest to it, and the closest ones the user deleted.
+func (s *Store) Related(ctx context.Context, draft Draft, limit int) (active []StoredUnit, deleted []Tombstone, err error) {
+	state, err := s.Scope(ctx, draft.unit.Unit.Scope)
 	if err != nil {
-		return PatchResult{}, err
+		return nil, nil, err
 	}
-	// A replay comes first: its units already exist and would fail as duplicates.
-	for _, state := range states {
-		for _, previous := range state.History {
-			if previous.PatchID != patch.PatchID {
+	active = rank(state.active(), draft.unit.Unit.Content)
+	gone, removed := []StoredUnit{}, map[string]Tombstone{}
+	for _, tombstone := range state.Tombstones {
+		if tombstone.Unit != nil {
+			gone = append(gone, *tombstone.Unit)
+			removed[tombstone.ID] = tombstone
+		}
+	}
+	for _, unit := range rank(gone, draft.unit.Unit.Content) {
+		deleted = append(deleted, removed[unit.Unit.ID])
+	}
+	return active[:min(limit, len(active))], deleted[:min(limit, len(deleted))], nil
+}
+
+// Save adds the draft and takes the memories it replaces out of use. One that
+// says the same already is kept instead, and its id is returned.
+func (s *Store) Save(ctx context.Context, draft Draft, replaces []string, runID string) (string, error) {
+	stored := draft.unit
+	err := s.change(ctx, stored.Unit.Scope, runID, func(state *State) (map[string]any, error) {
+		for _, unit := range state.active() {
+			if unit.Unit.Content == stored.Unit.Content {
+				stored.Unit.ID = unit.Unit.ID
+				return nil, nil
+			}
+		}
+		stored.Unit.ID = state.newID()
+		stored.Unit.Supersedes = append(stored.Unit.Supersedes, slices.Compact(slices.Sorted(slices.Values(replaces)))...)
+		stored.CreatedAt = domain.Now()
+		for _, id := range stored.Unit.Supersedes {
+			old, err := state.current(id)
+			if err != nil {
+				return nil, err
+			}
+			if timeOf(old.Stated()).After(timeOf(stored.UnitTime)) {
+				return nil, domain.Invalid("replaces "+id, "the user stated or edited this memory later than the words the draft cites, so it stays; drop the draft if the two disagree")
+			}
+			old.SupersededBy = &stored.Unit.ID
+		}
+		state.Units = append(state.Units, stored)
+		return map[string]any{"op": "put", "unit": stored.Unit}, nil
+	})
+	return stored.Unit.ID, err
+}
+
+// Edit replaces the text of a memory by what the user wrote.
+func (s *Store) Edit(ctx context.Context, scope, id, content string) error {
+	return s.change(ctx, scope, "", func(state *State) (map[string]any, error) {
+		unit, err := state.current(id)
+		if err != nil {
+			return nil, err
+		}
+		previous := unit.Unit.Content
+		if previous == content {
+			return nil, nil
+		}
+		unit.Unit.Content, unit.EditedAt = content, domain.Now()
+		return map[string]any{"op": "edit", "id": id, "content": content, "previous": previous}, nil
+	})
+}
+
+const deletedByUser = "Deleted by the user"
+
+// Delete takes a memory out of use. Restore brings it back.
+func (s *Store) Delete(ctx context.Context, scope, id string) error {
+	return s.change(ctx, scope, "", func(state *State) (map[string]any, error) {
+		unit, err := state.current(id)
+		if err != nil {
+			return nil, err
+		}
+		kept := *unit
+		state.Units = slices.DeleteFunc(state.Units, func(unit StoredUnit) bool { return unit.Unit.ID == id })
+		state.Tombstones = append(state.Tombstones, Tombstone{ID: id, Reason: deletedByUser, RetiredAt: domain.Now(), Unit: &kept})
+		return map[string]any{"op": "retire", "id": id, "reason": deletedByUser}, nil
+	})
+}
+
+func (s *Store) Restore(ctx context.Context, scope, id string) error {
+	return s.change(ctx, scope, "", func(state *State) (map[string]any, error) {
+		index := slices.IndexFunc(state.Tombstones, func(tombstone Tombstone) bool { return tombstone.ID == id && tombstone.Unit != nil })
+		if index < 0 {
+			return nil, notFound(id)
+		}
+		state.Units = append(state.Units, *state.Tombstones[index].Unit)
+		state.Tombstones = slices.Delete(state.Tombstones, index, index+1)
+		return map[string]any{"op": "restore", "id": id}, nil
+	})
+}
+
+// Traces names what identifies a memory in other records: its id and the
+// messages it was written from.
+func (s *Store) Traces(ctx context.Context, scope, id string) ([]string, error) {
+	state, err := s.Scope(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	if state.find(id) == nil && !state.retired(id) {
+		return nil, notFound(id)
+	}
+	traces := []string{id}
+	for _, patch := range state.History {
+		for _, op := range patch.Ops {
+			record, _ := op.(domain.Object)
+			unit, _ := record["unit"].(domain.Object)
+			if unit["id"] != id {
 				continue
 			}
-			before, err := domain.Marshal(previous.Ops)
-			if err != nil {
-				return PatchResult{}, err
-			}
-			if !bytes.Equal(before, encoded) {
-				return PatchResult{}, domain.Invalid("patch."+patch.PatchID, "was already applied with different operations; use a new patch_id")
-			}
-			return PatchResult{PatchID: patch.PatchID}, nil
-		}
-	}
-
-	seqs := map[string]int64{}
-	batch := map[string]bool{}
-	for _, op := range patch.Ops {
-		id := op.ID
-		if op.Unit != nil {
-			id = op.Unit.ID
-			if len(op.Unit.Sources) == 0 {
-				return PatchResult{}, domain.Invalid("unit "+id+".sources", "must contain at least one evidence event")
-			}
-			for _, source := range op.Unit.Sources {
-				seq, err := s.verify(ctx, op.Unit.Scope, source)
-				if err != nil {
-					return PatchResult{}, err
+			sources, _ := unit["sources"].([]any)
+			for _, source := range sources {
+				record, _ := source.(domain.Object)
+				if event, ok := record["event_id"].(string); ok {
+					traces = append(traces, event)
 				}
-				seqs[source.EventID] = seq
 			}
 		}
-		if batch[id] {
-			return PatchResult{}, domain.Invalid("ops."+id, "the same unit id appears more than once in this patch")
-		}
-		batch[id] = true
 	}
+	return slices.Compact(slices.Sorted(slices.Values(traces))), nil
+}
 
-	var target *State
-	for _, op := range patch.Ops {
-		var owner *State
-		if op.Unit != nil {
-			owner, err = checkPut(*op.Unit, states, batch)
-		} else {
-			owner, err = checkRetire(op.ID, states)
+// Erase removes a memory, in use or not, together with its history.
+func (s *Store) Erase(ctx context.Context, scope, id string) error {
+	return s.change(ctx, scope, "", func(state *State) (map[string]any, error) {
+		if state.find(id) == nil && !state.retired(id) {
+			return nil, notFound(id)
 		}
-		if err != nil {
-			return PatchResult{}, err
+		state.Units = slices.DeleteFunc(state.Units, func(unit StoredUnit) bool { return unit.Unit.ID == id })
+		state.Tombstones = slices.DeleteFunc(state.Tombstones, func(tombstone Tombstone) bool { return tombstone.ID == id })
+		for index := range state.History {
+			state.History[index].Ops = slices.DeleteFunc(state.History[index].Ops, func(op any) bool {
+				record, _ := op.(domain.Object)
+				unit, _ := record["unit"].(domain.Object)
+				return record["id"] == id || unit["id"] == id
+			})
 		}
-		if target != nil && target != owner {
-			return PatchResult{}, domain.Invalid("patch", "all operations must target a single scope; send a separate patch for each scope")
-		}
-		target = owner
-	}
-	if err := checkAcyclic(target, patch.Ops); err != nil {
-		return PatchResult{}, err
-	}
+		state.History = slices.DeleteFunc(state.History, func(patch AppliedPatch) bool { return len(patch.Ops) == 0 })
+		return map[string]any{}, nil
+	})
+}
 
+// change rewrites one scope. edit returns what the history keeps: nil when
+// nothing changed, and an empty operation for a change it must not mention.
+func (s *Store) change(ctx context.Context, scope, runID string, edit func(*State) (map[string]any, error)) error {
+	s.writing.Lock()
+	defer s.writing.Unlock()
+	state, err := s.Scope(ctx, scope)
+	if err != nil {
+		return err
+	}
+	op, err := edit(state)
+	if err != nil || op == nil {
+		return err
+	}
 	now := domain.Now()
-	for _, op := range patch.Ops {
-		if op.Unit == nil {
-			target.Units = slices.DeleteFunc(target.Units, func(unit StoredUnit) bool { return unit.Unit.ID == op.ID })
-			target.Tombstones = append(target.Tombstones, Tombstone{ID: op.ID, Reason: op.Reason, RetiredAt: now})
-			continue
-		}
-		unitTime, seq := latest(op.Unit.Sources, seqs)
-		target.Units = append(target.Units, StoredUnit{Unit: *op.Unit, UnitTime: unitTime, Seq: seq, CreatedAt: now})
-		for _, id := range op.Unit.Supersedes {
-			superseded := target.find(id)
-			if superseded == nil {
-				return PatchResult{}, domain.Invalid("unit "+op.Unit.ID+".supersedes", fmt.Sprintf("unit %s does not exist in %s", id, target.Scope))
-			}
-			if superseded.SupersededBy == nil {
-				superseded.SupersededBy = &op.Unit.ID
-			}
-		}
-	}
-	target.Revision++
-	target.UpdatedAt = now
-	target.History = append(target.History, AppliedPatch{PatchID: patch.PatchID, AppliedAt: now, RunID: patch.RunID, Ops: ops})
-	data, err := domain.Marshal(target)
-	if err != nil {
-		return PatchResult{}, err
-	}
-	if _, err := s.blobs.Put(ctx, stateKey(target.Scope), data, "application/json"); err != nil {
-		return PatchResult{}, err
-	}
-	return PatchResult{PatchID: patch.PatchID, Applied: true}, nil
-}
-
-// encodeOps goes through decoded JSON so that keys are sorted the same way as
-// in the operations read back from history.
-func encodeOps(ops []domain.PatchOp) ([]byte, []any, error) {
-	data, err := domain.Marshal(ops)
-	if err != nil {
-		return nil, nil, err
-	}
-	value, err := domain.Decode(data)
-	if err != nil {
-		return nil, nil, err
-	}
-	data, err = domain.Marshal(value)
-	return data, value.([]any), err
-}
-
-func evidenceError(eventID, message string) error {
-	return domain.Invalid("evidence "+eventID, message)
-}
-
-func (s *Store) verify(ctx context.Context, scope string, source domain.Evidence) (int64, error) {
-	event, err := s.events.Event(ctx, source.EventID)
-	if err != nil {
-		return 0, err
-	}
-	if event == nil {
-		return 0, evidenceError(source.EventID, "the event does not exist")
-	}
-	if event.Ts != source.StatedAt {
-		return 0, evidenceError(source.EventID, fmt.Sprintf("stated_at %s does not match %s", source.StatedAt, event.Ts))
-	}
-	if event.Kind == "session_monitor_note" {
-		return 0, evidenceError(source.EventID, "the event only repeats a memory, which cannot prove itself")
-	}
-	if !strings.Contains(event.Text(), source.Quote) {
-		return 0, evidenceError(source.EventID, "the quote is not present in the event; copy it word for word from the event's text")
-	}
-	project := domain.ProjectOfScope(scope)
-	if project == "" || (event.Meta.ProjectID != nil && *event.Meta.ProjectID == project) {
-		return event.Seq, nil
-	}
-	// A session can join a project after it began; its earlier events name none.
-	session, err := s.events.Session(ctx, event.SessionID)
-	if err != nil {
-		return 0, err
-	}
-	if session == nil || session.ProjectID == nil || *session.ProjectID != project {
-		return 0, evidenceError(source.EventID, "the event does not belong to project "+project+"; cite an event of that project or use another scope")
-	}
-	return event.Seq, nil
-}
-
-func checkPut(unit domain.MemoryUnit, states []*State, batch map[string]bool) (*State, error) {
-	var owner *State
-	for _, state := range states {
-		if state.find(unit.ID) != nil || state.retired(unit.ID) {
-			return nil, domain.Invalid("unit."+unit.ID, "the unit id already exists or was retired in "+state.Scope+"; choose a new id, and to replace an existing unit name it in supersedes")
-		}
-		if state.Scope == unit.Scope {
-			owner = state
-		}
-	}
-	path := "unit." + unit.ID + ".supersedes"
-	seen := map[string]bool{}
-	for _, id := range unit.Supersedes {
-		switch {
-		case id == unit.ID:
-			return nil, domain.Invalid(path, "a unit cannot supersede itself")
-		case seen[id]:
-			return nil, domain.Invalid(path, "duplicate target "+id)
-		case batch[id]:
-			return nil, domain.Invalid(path, fmt.Sprintf("target %s is changed by the same patch", id))
-		case owner.retired(id):
-			return nil, domain.Invalid(path, fmt.Sprintf("target %s is retired", id))
-		case owner.find(id) == nil:
-			return nil, domain.Invalid(path, fmt.Sprintf("target %s does not exist in %s", id, unit.Scope))
-		}
-		seen[id] = true
-	}
-	return owner, nil
-}
-
-func checkRetire(id string, states []*State) (*State, error) {
-	var owner *State
-	for _, state := range states {
-		if state.find(id) == nil {
-			continue
-		}
-		if owner != nil {
-			return nil, domain.Invalid("retire."+id, "the unit id exists in more than one scope")
-		}
-		owner = state
-	}
-	if owner == nil {
-		return nil, domain.Invalid("retire."+id, "the unit does not exist in a readable scope")
-	}
-	return owner, nil
-}
-
-func checkAcyclic(state *State, ops []domain.PatchOp) error {
-	edges := map[string][]string{}
-	for _, stored := range state.Units {
-		edges[stored.Unit.ID] = stored.Unit.Supersedes
-	}
-	for _, op := range ops {
-		if op.Unit != nil {
-			edges[op.Unit.ID] = op.Unit.Supersedes
-		}
-	}
-	visiting, visited := map[string]bool{}, map[string]bool{}
-	var visit func(id string) error
-	visit = func(id string) error {
-		if visited[id] {
-			return nil
-		}
-		if visiting[id] {
-			return domain.Invalid("supersedes", "cycle detected at unit "+id)
-		}
-		visiting[id] = true
-		for _, target := range edges[id] {
-			if err := visit(target); err != nil {
-				return err
-			}
-		}
-		visited[id] = true
-		return nil
-	}
-	for id := range edges {
-		if err := visit(id); err != nil {
+	if len(op) > 0 {
+		id, err := domain.NewUUIDv7()
+		if err != nil {
 			return err
 		}
+		state.History = append(state.History, AppliedPatch{PatchID: id, AppliedAt: now, RunID: runID, Ops: []any{op}})
 	}
-	return nil
+	state.Revision++
+	state.UpdatedAt = now
+	data, err := domain.Marshal(state)
+	if err != nil {
+		return err
+	}
+	_, err = s.blobs.Put(ctx, stateKey(scope), data, "application/json")
+	return err
 }
 
-func latest(sources []domain.Evidence, seqs map[string]int64) (string, int64) {
-	best := sources[0]
-	for _, source := range sources[1:] {
-		order := timeOf(source.StatedAt).Compare(timeOf(best.StatedAt))
-		if order > 0 || (order == 0 && seqs[source.EventID] > seqs[best.EventID]) {
-			best = source
+func notFound(id string) error {
+	return domain.HTTPError(404, "memory_not_found", "There is no such memory: "+id)
+}
+
+// newID is short, because models copy it.
+func (s *State) newID() string {
+	for {
+		var value [4]byte
+		_, _ = rand.Read(value[:])
+		if id := "mem-" + hex.EncodeToString(value[:]); s.find(id) == nil && !s.retired(id) {
+			return id
 		}
 	}
-	return best.StatedAt, seqs[best.EventID]
+}
+
+// current is a memory in use, to be changed in place.
+func (s *State) current(id string) (*StoredUnit, error) {
+	unit := s.find(id)
+	if unit == nil || unit.SupersededBy != nil {
+		return nil, notFound(id)
+	}
+	return unit, nil
 }

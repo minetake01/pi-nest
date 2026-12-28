@@ -11,16 +11,15 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
-// Caller answers a tool from the Hub's data: over HTTP on a node, directly
-// inside the Hub.
+// Caller answers a tool from the Hub's data.
 type Caller interface {
 	HarnessTool(ctx context.Context, name string, args map[string]any, projectID *string) (json.RawMessage, error)
 }
 
 var Definitions = []model.ToolDefinition{
-	{Name: "memory_search", Description: "Search memory: the user's standing preferences, their environment, and project decisions and pitfalls kept from earlier sessions. Use it when the task may depend on something decided before this conversation. Covers global memory and one project's memory, best match first. A memory was true when it was recorded; check it against the current state before relying on it.",
+	{Name: "memory_search", Description: "Search memory: what the user told about their products in earlier sessions - wishes, decisions and their reasons, the meaning of terms. Use it when the task may depend on something said before this conversation. Covers global memory and one project's memory, best match first. stated_at is when the user said it: a wish may have been carried out since, so check the current state before relying on it.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Keywords. A memory that shares any of them can match."},"project_id":{"type":"string","description":"The project whose memory to include. Defaults to the current project; without one, only global memory is searched."},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Defaults to 10."}},"required":["query"]}`)},
-	{Name: "memory_get", Description: "Fetch one memory by its id, with the quotes it is based on. The unit is null when no current memory has that id. To see a quote in its conversation, pass its event_id to session_context.",
+	{Name: "memory_get", Description: "Fetch one memory by its id, with the quotes it was written from. The unit is null when no current memory has that id. When edited_by_user is true, the user corrected the content afterwards: it counts, not the quotes. To see a quote in its conversation, pass its event_id to session_context.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"project_id":{"type":"string","description":"The project the memory belongs to, if not the current one."}},"required":["id"]}`)},
 	{Name: "session_list", Description: "List past and running agent sessions from all of the user's machines, most recently updated first.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"project_id":{"type":"string","description":"List this project's sessions. Defaults to the current project; without one, all sessions are listed."},"limit":{"type":"integer","minimum":1,"maximum":200,"description":"Defaults to 30."}}}`)},

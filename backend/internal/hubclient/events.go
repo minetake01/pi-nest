@@ -168,8 +168,8 @@ type JobEndedPayload struct {
 }
 
 // SessionMonitorNotePayload records a supplement the Session Monitor offered
-// to a running turn. The text is already verified against the memory source;
-// the event keeps the evidence so the transcript shows what was injected.
+// to a running turn, and the memories it came from, so the transcript shows what
+// was injected.
 type SessionMonitorNotePayload struct {
 	Phase      string   `json:"phase"`
 	ModelType  string   `json:"model_type"`
@@ -177,7 +177,6 @@ type SessionMonitorNotePayload struct {
 	Content    string   `json:"content"`
 	UnitIDs    []string `json:"unit_ids"`
 	DurationMS int64    `json:"duration_ms"`
-	Confidence *float64 `json:"confidence,omitempty"`
 }
 
 func ToolKindForName(name string) string {

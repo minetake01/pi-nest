@@ -192,7 +192,6 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
           <div class="dim">
             {p().phase === "initial" ? "初回" : "定期"} · {p().model_type === "llm" ? "LLM" : "判定"} / {p().model} ·{" "}
             {(Number(p().duration_ms ?? 0) / 1000).toFixed(1)}s
-            {p().confidence !== undefined ? ` · 確信度 ${Math.round(p().confidence * 100)}%` : ""}
           </div>
           <Show when={(p().unit_ids ?? []).length > 0}>
             <div class="dim">Memory: {p().unit_ids.join(", ")}</div>

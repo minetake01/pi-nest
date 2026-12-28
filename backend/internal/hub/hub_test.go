@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/hubconn"
 	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
+	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -274,6 +276,57 @@ func TestMemoryCannotBeWrittenOverTheNetwork(t *testing.T) {
 	}
 	if status, _ := h.request("node-a", "PUT", "/api/blobs/memory%2Fv1%2Fscopes%2Fglobal%2Fstate.json", []byte("{}")); status != 403 {
 		t.Fatalf("blob status = %d", status)
+	}
+}
+
+func TestOnlyTheGUIChangesAMemory(t *testing.T) {
+	h := startHub(t)
+	ctx := context.Background()
+	runner, err := memoryrunner.New(memoryrunner.Config{Dir: t.TempDir(), DB: h.hub.DB, Memory: h.hub.Memory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hub.Runner = runner
+	if status, body := h.request("node-a", "POST", "/api/events", event("e1", "s", "node-a", "Use tabs")); status != 201 {
+		t.Fatal(body)
+	}
+	draft, err := h.hub.Memory.Draft(ctx, domain.GlobalScope, "Use tabs", []domain.Evidence{{EventID: "e1", Quote: "tabs"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := h.hub.Memory.Save(ctx, draft, nil, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui, node := h.connect("ui"), h.node("node-a")
+	params := map[string]any{"scope": "global", "id": id, "content": "Use tabs in Go"}
+	if answer := node.call("memory.edit", params); answer["error"] == nil {
+		t.Fatalf("a node edited a memory: %v", answer)
+	}
+	if answer := ui.call("memory.edit", params); answer["error"] != nil {
+		t.Fatal(answer)
+	}
+	_, found := h.request("node-a", "POST", "/api/harness-tools", []byte(`{"name":"memory_search","args":{"query":"tabs"}}`))
+	if !strings.Contains(found, "Use tabs in Go") || !strings.Contains(found, `"edited_by_user":true`) {
+		t.Fatalf("found = %s", found)
+	}
+	for _, step := range []struct {
+		method string
+		shown  bool
+	}{{"memory.delete", false}, {"memory.restore", true}, {"memory.erase", false}} {
+		if answer := ui.call(step.method, params); answer["error"] != nil {
+			t.Fatalf("%s: %v", step.method, answer)
+		}
+		_, found := h.request("ui", "POST", "/api/harness-tools", []byte(`{"name":"memory_search","args":{"query":"tabs"}}`))
+		if strings.Contains(found, id) != step.shown {
+			t.Fatalf("after %s: %s", step.method, found)
+		}
+	}
+	if _, listed := h.request("ui", "GET", "/api/memory", nil); strings.Contains(listed, id) {
+		t.Fatalf("an erased memory is still listed: %s", listed)
+	}
+	if answer := ui.call("memory.erase", params); answer["error"] == nil {
+		t.Fatal("erased a memory that does not exist")
 	}
 }
 

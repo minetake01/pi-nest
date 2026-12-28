@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
@@ -23,16 +24,26 @@ type unitView struct {
 	Sources       []sourceView `json:"sources"`
 	SupersededBy  *string      `json:"superseded_by"`
 	CreatedAt     string       `json:"created_at"`
+	EditedAt      string       `json:"edited_at,omitempty"`
 	UnitTime      string       `json:"unit_time"`
 }
 
+// deletedView has no content for a memory deleted before those were kept, which
+// cannot be restored either.
+type deletedView struct {
+	ID        string  `json:"id"`
+	Content   *string `json:"content"`
+	Reason    string  `json:"reason"`
+	RetiredAt string  `json:"retired_at"`
+}
+
 type scopeView struct {
-	Scope          string             `json:"scope"`
-	Revision       int64              `json:"revision"`
-	UpdatedAt      *string            `json:"updated_at"`
-	Units          []unitView         `json:"units"`
-	Tombstones     []memory.Tombstone `json:"tombstones"`
-	AppliedPatches int                `json:"applied_patches"`
+	Scope          string        `json:"scope"`
+	Revision       int64         `json:"revision"`
+	UpdatedAt      *string       `json:"updated_at"`
+	Units          []unitView    `json:"units"`
+	Tombstones     []deletedView `json:"tombstones"`
+	AppliedPatches int           `json:"applied_patches"`
 }
 
 func (h *Hub) memoryScopes(ctx context.Context) ([]string, error) {
@@ -60,14 +71,21 @@ func (h *Hub) getMemory(c *call) error {
 		if err != nil {
 			return err
 		}
-		view := scopeView{Scope: scope, Revision: state.Revision, Units: []unitView{}, Tombstones: state.Tombstones, AppliedPatches: len(state.History)}
+		view := scopeView{Scope: scope, Revision: state.Revision, Units: []unitView{}, Tombstones: []deletedView{}, AppliedPatches: len(state.History)}
+		for _, tombstone := range state.Tombstones {
+			deleted := deletedView{ID: tombstone.ID, Reason: tombstone.Reason, RetiredAt: tombstone.RetiredAt}
+			if tombstone.Unit != nil {
+				deleted.Content = &tombstone.Unit.Unit.Content
+			}
+			view.Tombstones = append(view.Tombstones, deleted)
+		}
 		if state.UpdatedAt != "" {
 			view.UpdatedAt = &state.UpdatedAt
 		}
 		for _, stored := range state.Units {
 			unit := unitView{
 				ID: stored.Unit.ID, Content: stored.Unit.Content, EvidenceCount: len(stored.Unit.Sources), Sources: []sourceView{},
-				SupersededBy: stored.SupersededBy, CreatedAt: stored.CreatedAt, UnitTime: stored.UnitTime,
+				SupersededBy: stored.SupersededBy, CreatedAt: stored.CreatedAt, EditedAt: stored.EditedAt, UnitTime: stored.UnitTime,
 			}
 			for _, source := range stored.Unit.Sources {
 				shown := sourceView{EventID: source.EventID, StatedAt: source.StatedAt, Quote: source.Quote}
@@ -135,4 +153,42 @@ func (h *Hub) getMemoryChanges(c *call) error {
 		}
 	}
 	return c.send(200, map[string]any{"changes": changes})
+}
+
+// handleMemory answers what the user does to a memory in the GUI. Only a GUI
+// reaches it: agents and external tools read memory, and the Memory Runner
+// writes it inside this process.
+func (h *Hub) handleMemory(ctx context.Context, method string, params domain.Object) (result any, ok bool, err error) {
+	operation, ok := strings.CutPrefix(method, "memory.")
+	if !ok {
+		return nil, false, nil
+	}
+	check := &domain.Check{}
+	scope, id := check.Scope(domain.Field(params, "scope"), "params.scope"), check.String(domain.Field(params, "id"), "params.id")
+	content := ""
+	if operation == "edit" {
+		content = check.String(domain.Field(params, "content"), "params.content")
+	}
+	if check.Err != nil {
+		return nil, true, check.Err
+	}
+	switch operation {
+	case "edit":
+		err = h.Memory.Edit(ctx, scope, id, content)
+	case "delete":
+		err = h.Memory.Delete(ctx, scope, id)
+	case "restore":
+		err = h.Memory.Restore(ctx, scope, id)
+	case "erase":
+		// The memory goes last: while it is there, a failed erasure can be repeated.
+		var traces []string
+		if traces, err = h.Memory.Traces(ctx, scope, id); err == nil {
+			if err = h.Runner.Forget(ctx, traces); err == nil {
+				err = h.Memory.Erase(ctx, scope, id)
+			}
+		}
+	default:
+		return nil, false, nil
+	}
+	return map[string]any{"ok": true}, true, err
 }

@@ -67,7 +67,6 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 				Content:    delivery.Content,
 				UnitIDs:    delivery.UnitIDs,
 				DurationMS: delivery.DurationMS,
-				Confidence: delivery.Confidence,
 			}); err != nil {
 				r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
 				return false
@@ -79,18 +78,16 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 	})
 }
 
-func (r *Runtime) queryMonitorMemory(ctx context.Context, projectID, query string, limit int) ([]sessionmonitor.Candidate, error) {
-	result, err := r.client.HarnessTool(ctx, "memory_search", map[string]any{
-		"query": query, "limit": limit, "project_id": projectID,
-	}, &projectID)
+func (r *Runtime) queryMonitorMemory(ctx context.Context, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
+	result, err := r.client.HarnessTool(ctx, "memory_search", map[string]any{"query": query, "limit": limit}, projectID)
 	if err != nil {
 		return nil, err
 	}
 	var parsed struct {
 		Units []struct {
-			ID      string `json:"id"`
-			Scope   string `json:"scope"`
-			Content string `json:"content"`
+			ID       string `json:"id"`
+			Content  string `json:"content"`
+			StatedAt string `json:"stated_at"`
 		} `json:"units"`
 	}
 	if err := json.Unmarshal(result, &parsed); err != nil {
@@ -98,10 +95,7 @@ func (r *Runtime) queryMonitorMemory(ctx context.Context, projectID, query strin
 	}
 	candidates := make([]sessionmonitor.Candidate, 0, len(parsed.Units))
 	for _, unit := range parsed.Units {
-		if unit.Scope != "project:"+projectID {
-			continue
-		}
-		candidates = append(candidates, sessionmonitor.Candidate{UnitID: unit.ID, Scope: unit.Scope, Content: unit.Content})
+		candidates = append(candidates, sessionmonitor.Candidate{UnitID: unit.ID, StatedAt: unit.StatedAt, Content: unit.Content})
 	}
 	return candidates, nil
 }

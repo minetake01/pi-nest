@@ -142,6 +142,17 @@ func (s *Store) Has(digest Digest) bool {
 	return err == nil
 }
 
+// Remove deletes a snapshot that nothing refers to any more.
+func (s *Store) Remove(digest Digest) error {
+	if !validDigest(digest) {
+		return fmt.Errorf("invalid snapshot digest %q", digest)
+	}
+	if err := os.Remove(s.path(digest)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove snapshot %s: %w", digest, err)
+	}
+	return nil
+}
+
 func (s *Store) path(digest Digest) string {
 	value := string(digest)
 	return filepath.Join(s.root, value[:2], value+".gz")

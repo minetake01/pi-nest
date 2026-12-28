@@ -24,34 +24,22 @@ func ScopesForProject(projectID string) []string {
 	return []string{GlobalScope, ProjectScope(projectID)}
 }
 
+// Evidence is a message a memory was written from. StatedAt is the event's own
+// time.
 type Evidence struct {
 	EventID  string `json:"event_id"`
 	StatedAt string `json:"stated_at"`
 	Quote    string `json:"quote"`
 }
 
+// MemoryUnit is one thing the user told about a product, understandable without
+// the conversation it came from.
 type MemoryUnit struct {
 	ID         string     `json:"id"`
 	Scope      string     `json:"scope"`
 	Content    string     `json:"content"`
 	Sources    []Evidence `json:"sources"`
 	Supersedes []string   `json:"supersedes"`
-}
-
-// PatchOp is either a put, which carries Unit, or a retire.
-type PatchOp struct {
-	Op     string      `json:"op"`
-	Unit   *MemoryUnit `json:"unit,omitempty"`
-	ID     string      `json:"id,omitempty"`
-	Reason string      `json:"reason,omitempty"`
-}
-
-// Patch is the unit of idempotency: replaying a PatchID with the same
-// operations changes nothing, and reusing it with others is an error.
-type Patch struct {
-	PatchID string
-	RunID   string
-	Ops     []PatchOp
 }
 
 func (c *Check) Scope(value any, path string) string {
@@ -84,28 +72,6 @@ func (c *Check) MemoryUnit(value any, path string) MemoryUnit {
 	return unit
 }
 
-func ParsePatch(args Object, path string) (Patch, error) {
-	c := &Check{}
-	patch := Patch{PatchID: c.String(Field(args, "patch_id"), path+".patch_id")}
-	for index, item := range c.Array(Field(args, "ops"), path+".ops") {
-		at := fmt.Sprintf("%s.ops[%d]", path, index)
-		record := c.Object(item, at)
-		op := PatchOp{Op: c.String(Field(record, "op"), at+".op")}
-		switch op.Op {
-		case "put":
-			unit := c.MemoryUnit(Field(record, "unit"), at+".unit")
-			op.Unit = &unit
-		case "retire":
-			op.ID = c.String(Field(record, "id"), at+".id")
-			op.Reason = c.Prose(Field(record, "reason"), at+".reason")
-		default:
-			c.Fail(at+".op", `expected "put" or "retire"`)
-		}
-		patch.Ops = append(patch.Ops, op)
-	}
-	return patch, c.Err
-}
-
 // MemoryRun records which input one Memory Runner execution covered and how it
 // ended. What it changed stays in the memory history, which points back here.
 type MemoryRun struct {
@@ -122,7 +88,14 @@ type MemoryRun struct {
 	StartedAt     string         `json:"started_at"`
 	FinishedAt    string         `json:"finished_at"`
 	Turn          *MemoryRunTurn `json:"turn,omitempty"`
-	Error         string         `json:"error,omitempty"`
+	// LeftOut says which messages, or parts of them, were not remembered, and why.
+	LeftOut []LeftOut `json:"left_out,omitempty"`
+	Error   string    `json:"error,omitempty"`
+}
+
+type LeftOut struct {
+	EventID string `json:"event_id"`
+	Reason  string `json:"reason"`
 }
 
 type MemoryRunTurn struct {

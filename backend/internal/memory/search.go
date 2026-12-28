@@ -64,9 +64,12 @@ func rank(units []StoredUnit, query string) []StoredUnit {
 	frequency := map[string]int{}
 	total := 0.0
 	for _, unit := range units {
-		parts := []string{unit.Unit.ID, unit.Unit.Content}
-		for _, source := range unit.Unit.Sources {
-			parts = append(parts, source.Quote)
+		parts := []string{unit.Unit.Content}
+		if unit.EditedAt == "" {
+			// The words the user corrected must not lead to the memory.
+			for _, source := range unit.Unit.Sources {
+				parts = append(parts, source.Quote)
+			}
 		}
 		text := normalize(strings.Join(parts, "\n"))
 		tokens := tokenize(text)

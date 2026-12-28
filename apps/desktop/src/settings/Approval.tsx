@@ -67,14 +67,14 @@ export default function Approval(props: { nodeId: string; onOpen: (section: "mod
           <TaskNote task={listing} />
         </Show>
         <Section label="実行中の補足（Session Monitor）" />
-        <Field label="方式" hint="プロジェクトの記憶から、いまのターンに役立つものを選んで渡します">
+        <Field label="方式" hint="記憶から、いまのターンに必要なことを渡します">
           <Select
             label="監視の方式"
             value={monitor().type}
             options={[
               { value: "", label: "使わない" },
-              { value: "llm", label: "チャットモデルが抜粋を選ぶ" },
-              { value: "decision", label: "判断専用モデルが候補を選ぶ" },
+              { value: "llm", label: "チャットモデルが必要なことだけをまとめる" },
+              { value: "decision", label: "判断専用モデルが記憶を選ぶ" },
             ]}
             onChange={(type) => editMonitor({ type, model: "" })}
           />
