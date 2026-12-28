@@ -36,6 +36,9 @@ func TestEverySpellingOfARemoteIsTheSameProject(t *testing.T) {
 		"git://github.com/Foo/Bar.git":                  "https://github.com/foo/bar",
 		"https://github.com/Foo/Bar.GIT":                "https://github.com/foo/bar",
 		"ssh://git@example.com:2222/Team/Repo.git":      "https://example.com:2222/team/repo",
+		"https://github.com/Team/a..b":                  "https://github.com/team/a..b",
+		"https://github.com/Team//Repo":                 "https://github.com/team/repo",
+		"https://[::1]:8443/Team/Repo":                  "https://[::1]:8443/team/repo",
 		"github.com:Team/Repo.git":                      "https://github.com/team/repo",
 		"https://dev.azure.com/org/My%20Project/_git/r": "https://dev.azure.com/org/my%20project/_git/r",
 	} {
@@ -43,7 +46,7 @@ func TestEverySpellingOfARemoteIsTheSameProject(t *testing.T) {
 			t.Errorf("%s = %q, %v; want %q", input, got, err, want)
 		}
 	}
-	for _, input := range []string{"", "   ", "/srv/git/repo.git", `C:\repos\repo`, "file:///srv/git/repo.git", "https://github.com", "https://github.com/", "ftp://github.com/foo/bar.git"} {
+	for _, input := range []string{"", "   ", "/srv/git/repo.git", `C:\repos\repo`, "file:///srv/git/repo.git", "https://github.com", "https://github.com/", "ftp://github.com/foo/bar.git", "C:/repos/repo", "https://github.com/foo/./bar"} {
 		if got, err := NormalizeGitRemote(input); err == nil {
 			t.Errorf("%q was accepted as %q", input, got)
 		}

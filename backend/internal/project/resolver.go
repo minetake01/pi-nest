@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 )
 
@@ -82,7 +84,7 @@ func (r *Resolver) Resolve(ctx context.Context, cwd string) (projectID *string, 
 // creates the project when there is none to share.
 func (r *Resolver) identify(ctx context.Context, cwd string, git GitInfo) (string, error) {
 	if git.Remote != nil {
-		if alias, ok := NormalizeGitRemote(*git.Remote); ok {
+		if alias, err := domain.NormalizeGitRemote(*git.Remote); err == nil {
 			return r.projectOfRemote(ctx, alias)
 		}
 	}
@@ -229,29 +231,7 @@ func (r *Resolver) load() (*mapFile, error) {
 	return &m, nil
 }
 
-func (r *Resolver) save(m *mapFile) error {
-	if err := os.MkdirAll(filepath.Dir(r.mapPath), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(r.mapPath), "projects-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, r.mapPath)
-}
+func (r *Resolver) save(m *mapFile) error { return atomicfile.WriteJSON(r.mapPath, m) }
 
 func normalizeLocalPath(value string) string {
 	value = strings.ReplaceAll(value, "\\", "/")
@@ -291,57 +271,6 @@ func gitOutput(cwd string, args ...string) *string {
 		return nil
 	}
 	return &value
-}
-
-// NormalizeGitRemote mirrors the Hub's canonical alias: https://host/path with
-// lowercase host and path, no .git suffix, and default ports removed.
-func NormalizeGitRemote(raw string) (string, bool) {
-	value := strings.TrimSpace(raw)
-	if value == "" || strings.Contains(value, "\\") {
-		return "", false
-	}
-	if len(value) >= 2 && value[1] == ':' && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) {
-		return "", false
-	}
-	var host, pathPart, port, scheme string
-	if strings.Contains(value, "://") {
-		parsed, err := url.Parse(value)
-		if err != nil || parsed.Hostname() == "" {
-			return "", false
-		}
-		scheme = strings.ToLower(parsed.Scheme)
-		switch scheme {
-		case "http", "https", "ssh", "git", "git+ssh", "ssh+git":
-		default:
-			return "", false
-		}
-		host = parsed.Hostname()
-		port = parsed.Port()
-		pathPart = parsed.Path
-	} else {
-		idx := strings.Index(value, ":")
-		if idx <= 0 {
-			return "", false
-		}
-		host = value[:idx]
-		if at := strings.LastIndex(host, "@"); at >= 0 {
-			host = host[at+1:]
-		}
-		pathPart = value[idx+1:]
-		scheme = "ssh"
-	}
-	pathPart = strings.Trim(pathPart, "/")
-	pathPart = strings.TrimSuffix(pathPart, ".git")
-	pathPart = strings.TrimSuffix(pathPart, ".git")
-	if pathPart == "" || strings.Contains(pathPart, "..") {
-		return "", false
-	}
-	defaultPort := map[string]string{"http": "80", "https": "443", "ssh": "22", "git": "9418", "git+ssh": "22", "ssh+git": "22"}[scheme]
-	authority := strings.ToLower(host)
-	if port != "" && port != defaultPort {
-		authority += ":" + port
-	}
-	return "https://" + authority + "/" + strings.ToLower(pathPart), true
 }
 
 func projectNameFromRemote(alias string) string {
