@@ -10,6 +10,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 use link::Link;
 use node::LocalNode;
@@ -42,6 +43,30 @@ async fn restart_node(app: AppHandle, link: State<'_, Link>, node: State<'_, Loc
 #[tauri::command]
 async fn link_call(app: AppHandle, link: State<'_, Link>, method: String, params: Value) -> Result<Value, String> {
     link.call(&app, &method, params).await
+}
+
+/// Tells the person something while the window is not what they look at.
+/// The window decides, so a notification never repeats what is already in front.
+#[tauri::command]
+fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        let focused = window.is_focused().unwrap_or(false);
+        let visible = window.is_visible().unwrap_or(false);
+        let minimized = window.is_minimized().unwrap_or(false);
+        if !should_notify(focused, visible, minimized) {
+            return Ok(());
+        }
+    }
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
+}
+
+fn should_notify(focused: bool, visible: bool, minimized: bool) -> bool {
+    !(focused && visible && !minimized)
 }
 
 /// Opens an authorization URL in the system browser. The URL only carries the
@@ -217,10 +242,21 @@ fn main() {
         // First, so that a second launch ends before it sets anything up.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(Link::default())
         .manage(LocalNode::new(!options.no_node))
         .manage(options)
-        .setup(|app| Ok(add_tray(app)?))
+        .setup(|app| {
+            add_tray(app)?;
+            // A click on a notification brings the window forward, like the tray does.
+            let handle = app.handle().clone();
+            let _ = app.notification().on_action(move |action| {
+                if action.action_id() == "tap" {
+                    show_window(&handle);
+                }
+            });
+            Ok(())
+        })
         // The page is this app's own and listens only after a press on its
         // microphone button, so the webview need not ask once more.
         .on_permission_request(|_, kind| match kind {
@@ -237,6 +273,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connect,
             link_call,
+            notify,
             open_url,
             read_folder,
             restart_node,
@@ -252,4 +289,22 @@ fn main() {
                 tauri::async_runtime::block_on(app.state::<LocalNode>().stop());
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_notify;
+
+    #[test]
+    fn the_window_in_front_is_not_told() {
+        assert!(!should_notify(true, true, false));
+    }
+
+    #[test]
+    fn away_or_hidden_in_the_tray_is_told() {
+        assert!(should_notify(false, true, false));
+        assert!(should_notify(true, false, false));
+        assert!(should_notify(true, true, true));
+        assert!(should_notify(false, false, true));
+    }
 }

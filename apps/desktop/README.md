@@ -22,6 +22,9 @@ title bar names a session, the composer sets what it runs with, and the
 settings dialog holds what outlives a session.
 
 - `src/hub.ts` — the Hub calls and the types the screens share.
+- `src/notify.ts` — what a fresh read of the lists adds: a new approval request,
+  or a session that stopped running. The Rust side shows it as a system
+  notification only while the window is not in front.
 - `src/App.tsx` — the sidebar, a session, and the start of a new one.
 - `src/Connect.tsx`, `src/BackupCodes.tsx` — the Hub's address, and the ways to be
   registered: setup code, another GUI, backup code.
@@ -57,6 +60,9 @@ link remembers that in `node-addresses.json` beside its key.
 Closing the window hides it in the tray and leaves the node running; the tray
 menu quits both. A second launch shows the window of the first. A development
 build has an identifier of its own, so it runs beside an installed PiNest.
+While the window is not in front, a new approval request or the end of a turn is
+shown as a system notification; nothing is shown while the window has the
+focus, and a click on a notification brings the window back.
 
 No screen asks the user to manage the node. If it stops by itself, a banner says
 why and offers to start it again. PCs are named only when there is more than

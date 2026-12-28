@@ -27,6 +27,7 @@ import {
   relativeTime,
 } from "./design/components";
 import { BrandMark, Disclosure, Icon } from "./design/icons";
+import { review, type Seen } from "./notify";
 import {
   CODES_PENDING,
   defaultModelRef,
@@ -170,6 +171,8 @@ export default function App() {
   let openedOn = "";
   /** Which opening is current, so a slow one cannot overwrite a later one. */
   let opening = 0;
+  /** What the last lists said, to tell what a new read adds to them. */
+  let seen: Seen | null = null;
 
   const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
   const onlineNodes = createMemo(() => nodes().filter((node) => node.online));
@@ -244,6 +247,9 @@ export default function App() {
     setProjects(projectResult.projects);
     setPermissions(permissionResult.permissions);
     setSync(syncResult);
+    const reviewed = review(seen, sessionResult.sessions, permissionResult.permissions);
+    seen = reviewed.state;
+    for (const notice of reviewed.notices) void invoke("notify", notice).catch(() => {});
     if (sessionResult.sessions.find((item) => item.session_id === selected())?.status === "idle") {
       // A cancelled answer never becomes a message that would replace these.
       setStreaming("");
@@ -309,6 +315,8 @@ export default function App() {
   async function followLinks(next: Links) {
     const before = links();
     setLinks(next);
+    // Without a connection there is no way to tell what ended while it was away.
+    if (!next.hub && Object.keys(next.nodes).length === 0) seen = null;
     if (!connected()) return;
     if (!next.hub) setPairings([]);
     queueRefresh();
@@ -354,6 +362,7 @@ export default function App() {
       }
       setEnrollment(null);
       subscribed = null;
+      seen = null;
       setLinks((current) => ({ ...current, hub: reached.online }));
       flush();
       await Promise.all([refreshLists(), reached.online ? greetHub() : undefined]);
@@ -591,6 +600,7 @@ export default function App() {
       await listen<string | null>("hub-closed", ({ payload: reason }) => {
         setConnected(false);
         setLinks({ hub: false, nodes: {} });
+        seen = null;
         closeSettings();
         setOpenProject(null);
         setManagedSession(null);
