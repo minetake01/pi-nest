@@ -4,7 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 export type NodeSummary = {
   node_id: string;
   host_os: string;
+  /** Whether this GUI can use it, and whether it does so without the Hub. */
   online: boolean;
+  direct: boolean;
   projects: { project_id: string; local_path: string | null }[];
 };
 
@@ -61,6 +63,16 @@ export type SlashCommand = { name: string; description: string; source?: string 
 export type EventTarget = { sessionId: string; eventId: string };
 
 export type HubEvent = { method: string; params: any };
+
+/** Which connections there are: to the Hub, and to nodes by name. The number changes with the connection. */
+export type Links = { hub: boolean; nodes: Record<string, number> };
+
+/** Over what a node's sessions are told of; empty while nothing is. */
+export const viaOf = (links: Links, nodeId: string) =>
+  links.nodes[nodeId] ? `node ${links.nodes[nodeId]}` : links.hub ? "hub" : "";
+
+/** What the node of this PC has not brought to the Hub yet, and what stands in the way. */
+export type SyncState = { waiting: number; refused: string; problem: string };
 
 export type Pairing = { key: string; name: string; role: "gui" | "node"; state: "new" | "comparing" | "elsewhere"; number: string };
 

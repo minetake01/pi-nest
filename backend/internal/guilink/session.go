@@ -16,10 +16,19 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
-var errClosed = errors.New("Hub との接続が切れました")
+var (
+	errClosed = errors.New("Hub との接続が切れました")
+)
 
-// session is one connection to the Hub.
+// session is one connection, to the Hub or to a node.
 type session struct {
+	// node is the name of the node at the other end, empty for the Hub.
+	node string
+	// tunnel says that the connection to the node runs through the Hub.
+	tunnel bool
+	// life ends with the connection.
+	life    context.Context
+	end     context.CancelFunc
 	client  *hubconn.Client
 	ws      *websocket.Conn
 	writing sync.Mutex
@@ -27,18 +36,72 @@ type session struct {
 	mu      sync.Mutex
 	next    int64
 	pending map[int64]chan *protocol.Message
-	closed  bool
-	// What the Hub says about where things are. A wrong answer makes an
+	// pings are those of the calls that only see whether the other end is there.
+	pings int
+	// reads are the requests besides the WebSocket.
+	reads  int
+	closed bool
+	// What the other end says about where things are. A wrong answer makes an
 	// instruction fail, but cannot make a node carry out another one.
 	runs   map[string]string
 	owners map[string]string
-	// asked are the approval requests as the nodes signed them.
-	asked map[string]askedPermission
 }
 
+// askedPermission is an approval request as its node signed it.
 type askedPermission struct{ node, digest string }
 
-func (l *Link) open(ctx context.Context, address string, registry *trust.Registry) error {
+func newSession(client *hubconn.Client, ws *websocket.Conn) *session {
+	life, end := context.WithCancel(context.Background())
+	return &session{
+		life: life, end: end, client: client, ws: ws, pending: map[int64]chan *protocol.Message{},
+		runs: map[string]string{}, owners: map[string]string{},
+	}
+}
+
+// within ends a request together with the connection.
+func (s *session) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	s.mu.Lock()
+	s.reads++
+	s.mu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.life, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		s.mu.Lock()
+		s.reads--
+		s.mu.Unlock()
+	}
+}
+
+func (s *session) lostError() error {
+	if s.node != "" {
+		return fmt.Errorf("PC %s との接続が切れました", s.node)
+	}
+	return errClosed
+}
+
+// idle says that no answer is awaited over the connection.
+func (s *session) idle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads == 0 && len(s.pending) <= s.pings
+}
+
+func (s *session) ping(ctx context.Context) error {
+	count := func(change int) {
+		s.mu.Lock()
+		s.pings += change
+		s.mu.Unlock()
+	}
+	count(1)
+	defer count(-1)
+	_, err := s.call(ctx, "hub.hello", nil)
+	return err
+}
+
+// open connects to the Hub, unless the person has begun another attempt.
+func (l *Link) open(ctx context.Context, address string, registry *trust.Registry, attempt int) error {
 	client, err := hubconn.Dial(l.ownKey(), address, registry.Hub())
 	if err != nil {
 		return err
@@ -60,11 +123,13 @@ func (l *Link) open(ctx context.Context, address string, registry *trust.Registr
 			return err
 		}
 	}
-	s := &session{
-		client: client, ws: ws, pending: map[int64]chan *protocol.Message{},
-		runs: map[string]string{}, owners: map[string]string{}, asked: map[string]askedPermission{},
-	}
+	s := newSession(client, ws)
 	l.mu.Lock()
+	if l.attempt != attempt {
+		l.mu.Unlock()
+		s.close()
+		return errClosed
+	}
 	old := l.session
 	l.session = s
 	l.answered = map[string]answeredPairing{}
@@ -73,10 +138,21 @@ func (l *Link) open(ctx context.Context, address string, registry *trust.Registr
 		old.close()
 	}
 	go l.read(s)
+	go l.watch(s)
+	l.tellLinks()
+	l.followNodes()
+	go func() {
+		ctx, cancel := context.WithTimeout(s.life, pingTimeout)
+		defer cancel()
+		// It says where the nodes are.
+		_, _ = l.ask(ctx, s, "nodes.list", nil)
+		l.wakePeers()
+	}()
 	return nil
 }
 
 func (s *session) close() {
+	s.end()
 	_ = s.ws.Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,18 +189,15 @@ func (l *Link) read(s *session) {
 		s.mu.Unlock()
 	}
 	s.close()
-	l.mu.Lock()
-	current := l.session == s
-	if current {
-		l.session = nil
-	}
-	l.mu.Unlock()
-	if current {
-		l.emit("hub-closed", nil)
-	}
+	s.client.HTTP().CloseIdleConnections()
+	l.lost(s)
 }
 
 func (l *Link) notified(s *session, message *protocol.Message) {
+	if s.node != "" && message.Method == "hub.pairings_changed" {
+		// Only the Hub has pairings.
+		return
+	}
 	var payload any = message.Params
 	switch message.Method {
 	case "devices.changed":
@@ -132,6 +205,10 @@ func (l *Link) notified(s *session, message *protocol.Message) {
 			Log []trust.Signed `json:"log"`
 		}
 		err := json.Unmarshal(message.Params, &body)
+		if err == nil && s.node != "" && len(body.Log) <= len(l.store.Registry().Log()) {
+			// A node only repeats what it was told.
+			return
+		}
 		if err == nil {
 			_, err = l.store.Follow(body.Log)
 		}
@@ -139,9 +216,15 @@ func (l *Link) notified(s *session, message *protocol.Message) {
 			l.emit("problem", err.Error())
 			return
 		}
+		l.followNodes()
+		for _, node := range l.nodes() {
+			if node != s {
+				go l.shareDevices(node)
+			}
+		}
 		payload = nil
 	case "hub.nodes_changed":
-		s.learnNodes(message.Params)
+		l.learnNodes(s, message.Params)
 	case "session.permission_requested":
 		// The list is read again, and checked there.
 		payload = nil
@@ -149,7 +232,11 @@ func (l *Link) notified(s *session, message *protocol.Message) {
 	l.emit("hub-event", map[string]any{"method": message.Method, "params": payload})
 }
 
-func (s *session) learnNodes(raw json.RawMessage) {
+func (l *Link) learnNodes(s *session, raw json.RawMessage) {
+	if s.node == "" {
+		l.learnPlaces(raw)
+		return
+	}
 	var body struct {
 		Nodes []struct {
 			NodeID string `json:"node_id"`
@@ -193,7 +280,7 @@ func (s *session) call(ctx context.Context, method string, params any) (json.Raw
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil, errClosed
+		return nil, s.lostError()
 	}
 	s.next++
 	id := s.next
@@ -209,14 +296,14 @@ func (s *session) call(ctx context.Context, method string, params any) (json.Raw
 	s.writing.Unlock()
 	if err != nil {
 		_ = s.ws.Close()
-		return nil, errClosed
+		return nil, s.lostError()
 	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case message, ok := <-answer:
 		if !ok {
-			return nil, errClosed
+			return nil, s.lostError()
 		}
 		if message.Error != nil {
 			return nil, errors.New(message.Error.Message)
@@ -226,7 +313,7 @@ func (s *session) call(ctx context.Context, method string, params any) (json.Raw
 }
 
 // instructionOf names what the node does for a request of the screens; empty
-// when the Hub answers it.
+// when the keeper of the records answers it.
 func instructionOf(method string) string {
 	switch method {
 	case "nodes.list", "sessions.list", "sessions.subscribe", "sessions.unsubscribe", "sessions.set_title", "sessions.set_archived":
@@ -246,55 +333,68 @@ func instructionOf(method string) string {
 	return ""
 }
 
-func (l *Link) rpc(ctx context.Context, s *session, method string, raw json.RawMessage) (any, error) {
+func (l *Link) rpc(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if instruction := instructionOf(method); instruction != "" {
-		return l.instruct(ctx, s, instruction, raw)
+		return l.instruct(ctx, instruction, raw)
 	}
-	result, err := s.call(ctx, method, raw)
+	var about struct {
+		SessionID string `json:"session_id"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &about); err != nil {
+			return nil, err
+		}
+	}
+	switch method {
+	case "nodes.list", "sessions.list", "permissions.list":
+		return l.list(ctx, method, raw)
+	case "sessions.subscribe":
+		return l.subscribe(ctx, about.SessionID, raw)
+	case "sessions.unsubscribe":
+		return l.unsubscribe(ctx, about.SessionID, raw)
+	case "sessions.set_title", "sessions.set_archived":
+		s, err := l.ofSession(ctx, about.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		return s.call(ctx, method, raw)
+	case "node_record.sync":
+		if own := l.node(l.ownName()); own != nil {
+			return own.call(ctx, method, raw)
+		}
+		return map[string]any{"waiting": 0, "refused": "", "problem": ""}, nil
+	}
+	hub, err := l.connected()
 	if err != nil {
 		return nil, err
 	}
-	switch method {
-	case "nodes.list":
-		s.learnNodes(result)
-	case "sessions.list":
-		s.learnSessions(result)
-	case "permissions.list":
-		return l.permissions(s, result)
-	}
-	return result, nil
+	return hub.call(ctx, method, raw)
 }
 
 // permissions shows each request as its node signed it. One that a node did not
 // sign is reported, never shown: approving it would approve something else.
-func (l *Link) permissions(s *session, raw json.RawMessage) (any, error) {
-	var body struct {
-		Permissions []struct {
-			Request trust.Signed `json:"request"`
-		} `json:"permissions"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return nil, err
-	}
+func (l *Link) permissions(items []item) (any, error) {
 	registry := l.store.Registry()
 	asked := map[string]askedPermission{}
 	result := []map[string]any{}
-	for _, item := range body.Permissions {
+	for _, entry := range items {
+		var signed trust.Signed
 		var request map[string]any
-		member, ok := registry.Active(item.Request.Signer)
-		if !ok || member.Role != trust.RoleNode || item.Request.Open(trust.PurposePermission, &request) != nil {
-			return nil, errors.New("Hub から届いた承認の依頼は、登録済みの PC が出したものと確認できません")
+		err := json.Unmarshal(entry["request"], &signed)
+		member, ok := registry.Active(signed.Signer)
+		if err != nil || !ok || member.Role != trust.RoleNode || signed.Open(trust.PurposePermission, &request) != nil {
+			return nil, errors.New("届いた承認の依頼は、登録済みの PC が出したものと確認できません")
 		}
-		asked[fmt.Sprint(request["session_id"], ":", request["request_id"])] = askedPermission{node: member.Name, digest: item.Request.Digest()}
+		asked[fmt.Sprint(request["session_id"], ":", request["request_id"])] = askedPermission{node: member.Name, digest: signed.Digest()}
 		result = append(result, request)
 	}
-	s.mu.Lock()
-	s.asked = asked
-	s.mu.Unlock()
+	l.mu.Lock()
+	l.asked = asked
+	l.mu.Unlock()
 	return map[string]any{"permissions": result}, nil
 }
 
-func (l *Link) instruct(ctx context.Context, s *session, method string, raw json.RawMessage) (any, error) {
+func (l *Link) instruct(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	params := map[string]json.RawMessage{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &params); err != nil {
@@ -309,16 +409,16 @@ func (l *Link) instruct(ctx context.Context, s *session, method string, raw json
 	aboutSession := strings.HasPrefix(method, "agent.session_") && method != "agent.session_create"
 	switch {
 	case method == "agent.permission_respond":
-		s.mu.Lock()
-		asked, ok := s.asked[text("session_id")+":"+text("request_id")]
-		s.mu.Unlock()
+		l.mu.Lock()
+		asked, ok := l.asked[text("session_id")+":"+text("request_id")]
+		l.mu.Unlock()
 		if !ok {
 			return nil, errors.New("この承認の依頼はもうありません")
 		}
 		name = asked.node
 		params["request"], _ = json.Marshal(asked.digest)
 	case aboutSession:
-		owner, err := s.owner(ctx, text("session_id"))
+		owner, err := l.ownerOf(ctx, text("session_id"))
 		if err != nil {
 			return nil, err
 		}
@@ -332,17 +432,19 @@ func (l *Link) instruct(ctx context.Context, s *session, method string, raw json
 	if !ok {
 		return nil, fmt.Errorf("PC %s は登録されていません", name)
 	}
+	s := l.node(name)
+	if s == nil {
+		return nil, fmt.Errorf("PC %s に接続できません", name)
+	}
 	s.mu.Lock()
 	run := s.runs[name]
 	s.mu.Unlock()
-	if run == "" {
-		return nil, fmt.Errorf("PC %s はオンラインではありません", name)
-	}
 	data, err := json.Marshal(params)
 	if err != nil {
 		return nil, err
 	}
-	// The Hub keeps track of sessions and approvals; the rest is not its business.
+	// Only the node reads what is sealed, not even the part of it that keeps the
+	// record. That part has to know of sessions and approvals.
 	private := !strings.HasPrefix(method, "agent.session_") && method != "agent.permission_respond"
 	signed, err := l.ownKey().SignInstruction(registry, node, run, method, data, private)
 	if err != nil {
@@ -373,22 +475,9 @@ func (l *Link) instruct(ctx context.Context, s *session, method string, raw json
 	return result, nil
 }
 
-func (s *session) owner(ctx context.Context, id string) (string, error) {
-	find := func() string {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.owners[id]
-	}
-	if owner := find(); owner != "" {
-		return owner, nil
-	}
-	list, err := s.call(ctx, "sessions.list", map[string]any{"limit": 1000})
-	if err != nil {
-		return "", err
-	}
-	s.learnSessions(list)
-	if owner := find(); owner != "" {
-		return owner, nil
-	}
-	return "", fmt.Errorf("セッション %s が見つかりません", id)
+// owner is empty for a session this side has not listed.
+func (s *session) owner(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.owners[id]
 }

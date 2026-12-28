@@ -16,17 +16,19 @@ import (
 )
 
 type registerParams struct {
-	NodeID   string        `json:"node_id"`
-	HostOS   string        `json:"host_os"`
-	Epoch    uint64        `json:"epoch"`
-	Projects []Project     `json:"projects"`
-	Config   RuntimeConfig `json:"config"`
+	NodeID    string        `json:"node_id"`
+	HostOS    string        `json:"host_os"`
+	Epoch     uint64        `json:"epoch"`
+	Projects  []Project     `json:"projects"`
+	Addresses []string      `json:"addresses"`
+	Config    RuntimeConfig `json:"config"`
 }
 
-func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
+func TestTransportRegistersAndHearsTheHub(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	registered := make(chan registerParams, 1)
 	serverDone := make(chan error, 1)
+	noticed := make(chan string, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -71,46 +73,12 @@ func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
 			return
 		}
 
-		echo, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      "hub-1",
-			"method":  "test.echo",
-			"params":  map[string]any{"value": "ok"},
-		})
-		if err != nil {
-			serverDone <- err
-			return
+		notice, err := protocol.MarshalNotification("test.notice", map[string]any{"value": "ok"})
+		if err == nil {
+			err = conn.WriteMessage(websocket.TextMessage, notice)
 		}
-		if err := conn.WriteMessage(websocket.TextMessage, echo); err != nil {
-			serverDone <- err
-			return
-		}
-
-		for {
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				serverDone <- err
-				return
-			}
-			message, err := protocol.Parse(data)
-			if err != nil {
-				serverDone <- err
-				return
-			}
-			if message.IsResponse() && string(message.ID) == `"hub-1"` {
-				var result map[string]any
-				if err := json.Unmarshal(message.Result, &result); err != nil {
-					serverDone <- err
-					return
-				}
-				if result["value"] != "ok" {
-					serverDone <- fmt.Errorf("echo result = %v", result)
-					return
-				}
-				serverDone <- nil
-				return
-			}
-		}
+		serverDone <- err
+		_, _, _ = conn.ReadMessage()
 	}))
 	defer server.Close()
 
@@ -133,15 +101,9 @@ func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
 		GetConfig: func() RuntimeConfig {
 			return RuntimeConfig{ApprovalMode: "supervised"}
 		},
-		OnRequest: func(_ context.Context, method string, params json.RawMessage) (any, error) {
-			if method != "test.echo" {
-				return nil, protocol.NewMethodNotFound(method)
-			}
-			var input map[string]any
-			if err := json.Unmarshal(params, &input); err != nil {
-				return nil, err
-			}
-			return map[string]any{"value": input["value"]}, nil
+		GetAddresses: func() []string { return []string{"192.0.2.1:8082"} },
+		OnNotification: func(method string, params json.RawMessage) {
+			noticed <- method + string(params)
 		},
 	})
 	if err != nil {
@@ -162,6 +124,9 @@ func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
 		if len(params.Projects) != 1 || params.Projects[0].ProjectID != "project-1" {
 			t.Fatalf("projects = %+v", params.Projects)
 		}
+		if len(params.Addresses) != 1 || params.Addresses[0] != "192.0.2.1:8082" {
+			t.Fatalf("addresses = %v", params.Addresses)
+		}
 		if params.Config.ApprovalMode != "supervised" {
 			t.Fatalf("config = %+v", params.Config)
 		}
@@ -175,7 +140,15 @@ func TestTransportRegistersAndHandlesHubRequest(t *testing.T) {
 			t.Fatalf("server: %v", err)
 		}
 	case <-ctx.Done():
-		t.Fatal("Hub request was not answered")
+		t.Fatal("the server did not finish")
+	}
+	select {
+	case notice := <-noticed:
+		if notice != `test.notice{"value":"ok"}` {
+			t.Fatalf("notice = %s", notice)
+		}
+	case <-ctx.Done():
+		t.Fatal("the notification was not heard")
 	}
 
 	tr.Stop()

@@ -189,8 +189,8 @@ func (r *Runtime) handleUpdateSettings(ctx context.Context, raw json.RawMessage)
 	if mode == config.ApprovalAllowAll {
 		r.allowPending()
 	}
-	if params.ApprovalMode != nil && r.transport != nil {
-		if err := r.transport.PublishStatus(ctx); err != nil {
+	if params.ApprovalMode != nil {
+		if err := r.publishStatus(ctx); err != nil {
 			return nil, err
 		}
 	}

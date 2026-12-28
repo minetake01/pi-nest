@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -35,9 +35,11 @@ import {
   link,
   projectFolder,
   rpc,
+  viaOf,
   type CanonicalEvent,
   type EventTarget,
   type HubEvent,
+  type Links,
   type ModelList,
   type NodeModels,
   type NodeSummary,
@@ -45,6 +47,7 @@ import {
   type PermissionRequest,
   type ProjectSummary,
   type SessionSummary,
+  type SyncState,
 } from "./hub";
 
 type InboxRow =
@@ -100,9 +103,12 @@ function snippet(event: CanonicalEvent, query: string): string {
   return at > 20 ? `…${text.slice(at - 12, at + 80)}` : text.slice(0, 90);
 }
 
-const readPage = (sessionId: string, before: number) =>
+/** The events before the given one, or the last ones. */
+const readPage = (sessionId: string, before?: CanonicalEvent) =>
   httpGet<{ events: CanonicalEvent[] }>(
-    `/api/events?session_id=${encodeURIComponent(sessionId)}&before_seq=${before}&limit=${PAGE}`,
+    `/api/events?session_id=${encodeURIComponent(sessionId)}&limit=${PAGE}&${
+      before ? `before_event_id=${encodeURIComponent(before.event_id)}` : `before_seq=${Number.MAX_SAFE_INTEGER}`
+    }`,
   ).then((result) => result.events);
 
 export default function App() {
@@ -114,7 +120,10 @@ export default function App() {
   const [codesPending, setCodesPending] = createSignal(false);
   const [pairings, setPairings] = createSignal<Pairing[]>([]);
   const [hubVersion, setHubVersion] = createSignal("");
+  /** Whether the screens can be used. With a node in reach that needs no Hub. */
   const [connected, setConnected] = createSignal(false);
+  const [links, setLinks] = createSignal<Links>({ hub: false, nodes: {} });
+  const [sync, setSync] = createSignal<SyncState>({ waiting: 0, refused: "", problem: "" });
   const [editConnection, setEditConnection] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -157,6 +166,8 @@ export default function App() {
   let atEnd = true;
   /** The session this connection is subscribed to; the Hub refuses a second one. */
   let subscribed: string | null = null;
+  /** The node of the opened session, also while no list has it. */
+  let openedOn = "";
   /** Which opening is current, so a slow one cannot overwrite a later one. */
   let opening = 0;
 
@@ -198,10 +209,11 @@ export default function App() {
   const lacksFolder = () => draftProject() !== null && !targetFolder();
   const blocked = () => {
     if (selected() ? targetOnline() : targetNode()) return "";
+    if (selected() && !session() && !links().hub) return "Hub に接続していないため、このセッションは使えません";
     if (localNodeId() !== null && (!selected() || targetNode() === localNodeId())) {
       return localProblem() ? "この PC では実行できない状態です" : "この PC の準備をしています";
     }
-    return selected() ? `このセッションの PC ${targetNode()} がオフラインです` : "オンラインの PC がありません";
+    return selected() ? `このセッションの PC ${targetNode()} に接続できません` : "オンラインの PC がありません";
   };
 
   const projectName = (projectId: string | null) =>
@@ -213,12 +225,17 @@ export default function App() {
   let lastRead = 0;
   let shownRead = 0;
   async function refreshLists() {
+    if (!links().hub && Object.keys(links().nodes).length === 0) {
+      setNodes((current) => current.map((node) => ({ ...node, online: false, direct: false })));
+      return;
+    }
     const read = ++lastRead;
-    const [nodeResult, sessionResult, projectResult, permissionResult] = await Promise.all([
+    const [nodeResult, sessionResult, projectResult, permissionResult, syncResult] = await Promise.all([
       rpc<{ nodes: NodeSummary[] }>("nodes.list"),
       rpc<{ sessions: SessionSummary[] }>("sessions.list", { limit: 1000 }),
       httpGet<{ projects: ProjectSummary[] }>("/api/projects"),
       rpc<{ permissions: PermissionRequest[] }>("permissions.list"),
+      rpc<SyncState>("node_record.sync"),
     ]);
     if (read < shownRead) return;
     shownRead = read;
@@ -226,6 +243,7 @@ export default function App() {
     setSessions(sessionResult.sessions);
     setProjects(projectResult.projects);
     setPermissions(permissionResult.permissions);
+    setSync(syncResult);
     if (sessionResult.sessions.find((item) => item.session_id === selected())?.status === "idle") {
       // A cancelled answer never becomes a message that would replace these.
       setStreaming("");
@@ -282,6 +300,32 @@ export default function App() {
     setPairings((await link<{ pairings: Pairing[] }>("pairings")).pairings);
   };
 
+  async function greetHub() {
+    const [hello] = await Promise.all([rpc<{ hub_version: string }>("hub.hello"), readPairings()]);
+    setHubVersion(hello.hub_version);
+  }
+
+  /** Goes on where the connections that are left, or came back, allow it. */
+  async function followLinks(next: Links) {
+    const before = links();
+    setLinks(next);
+    if (!connected()) return;
+    if (!next.hub) setPairings([]);
+    queueRefresh();
+    if (next.hub && !before.hub) greetHub().catch(fail);
+    const sessionId = selected();
+    openedOn = session()?.node_id ?? openedOn;
+    if (!sessionId || !viaOf(next, openedOn) || viaOf(next, openedOn) === viaOf(before, openedOn)) return;
+    const last = events().at(-1);
+    if (subscribed !== sessionId || !last) return openSession(sessionId);
+    try {
+      await rpc("sessions.subscribe", { session_id: sessionId, after_event_id: last.event_id });
+    } catch {
+      // The Hub may not have the latest yet. What is shown stays until the node is back.
+      if (selected() === sessionId && next.nodes[openedOn]) await openSession(sessionId);
+    }
+  }
+
   async function changeConfig(next: RunConfig) {
     const before = config();
     const sessionId = selected();
@@ -301,7 +345,7 @@ export default function App() {
     setError("");
     setLocalProblem("");
     try {
-      const reached = await invoke<{ state: string; hub_url: string; notice: string }>("connect", { url });
+      const reached = await invoke<{ state: string; hub_url: string; notice: string; online: boolean }>("connect", { url });
       setHubUrl(reached.hub_url);
       if (reached.state !== "connected") {
         setConnected(false);
@@ -310,10 +354,10 @@ export default function App() {
       }
       setEnrollment(null);
       subscribed = null;
-      const hello = await rpc<{ hub_version: string }>("hub.hello");
-      await Promise.all([refreshLists(), readPairings()]);
+      setLinks((current) => ({ ...current, hub: reached.online }));
+      flush();
+      await Promise.all([refreshLists(), reached.online ? greetHub() : undefined]);
       setCodesPending(localStorage.getItem(CODES_PENDING) !== null);
-      setHubVersion(hello.hub_version);
       setConnected(true);
       setEditConnection(false);
       const again = selected();
@@ -336,6 +380,7 @@ export default function App() {
     const turn = ++opening;
     setError("");
     setSelected(sessionId);
+    openedOn = sessions().find((item) => item.session_id === sessionId)?.node_id ?? openedOn;
     setEditConnection(false);
     setTab("chat");
     setEvents([]);
@@ -347,10 +392,10 @@ export default function App() {
     setRenaming(null);
     atEnd = eventId === undefined;
     try {
-      let page = await readPage(sessionId, Number.MAX_SAFE_INTEGER);
+      let page = await readPage(sessionId);
       let loaded = page;
       while (eventId && page.length === PAGE && !loaded.some((event) => event.event_id === eventId)) {
-        page = await readPage(sessionId, page[0].seq!);
+        page = await readPage(sessionId, page[0]);
         loaded = [...page, ...loaded];
       }
       if (turn !== opening) return;
@@ -377,7 +422,7 @@ export default function App() {
     const first = events()[0];
     if (!sessionId || !first) return;
     try {
-      const page = await readPage(sessionId, first.seq!);
+      const page = await readPage(sessionId, first);
       if (selected() !== sessionId || !scroller) return;
       const fromEnd = scroller.scrollHeight - scroller.scrollTop;
       atEnd = false;
@@ -405,7 +450,7 @@ export default function App() {
     setChosenPlace(place);
   }
 
-  /** The system's picker sees only this PC, so another PC's folders are walked through the Hub. */
+  /** The system's picker sees only this PC, so another PC's folders are walked by asking its node. */
   function pickFolder(nodeId: string): Promise<string | null> {
     if (nodeId === localNodeId()) return open({ directory: true });
     return new Promise((done) => setPicking({ nodeId, done }));
@@ -526,6 +571,7 @@ export default function App() {
           case "hub.nodes_changed":
           case "hub.sessions_changed":
           case "hub.projects_changed":
+          case "node_record.changed":
             queueRefresh();
             break;
           case "hub.pairings_changed":
@@ -537,17 +583,19 @@ export default function App() {
             if (message.params.kind === "thought") setThinking((current) => current + message.params.text);
             break;
           case "session.turn_settled":
-            // Only of a turn that a finished job began: no request of this GUI waits for its error.
+            // Only of a turn that this GUI did not ask for: no request waits for its error.
             if (message.params.session_id === selected() && message.params.error) setError(message.params.error);
         }
       });
-      await listen("hub-closed", () => {
+      await listen<Links>("links", ({ payload }) => void followLinks(payload).catch(fail));
+      await listen<string | null>("hub-closed", ({ payload: reason }) => {
         setConnected(false);
+        setLinks({ hub: false, nodes: {} });
         closeSettings();
         setOpenProject(null);
         setManagedSession(null);
         endPicking(null);
-        setError("Hub との接続が切れました");
+        setError(reason || "Hub との接続が切れました");
       });
       await listen<string>("node-stopped", ({ payload: reason }) => setLocalProblem(reason));
       await listen<string>("local-node", ({ payload: name }) => setLocalNodeId(name));
@@ -796,13 +844,19 @@ export default function App() {
         <footer class="sidebar-foot">
           <button
             class="foot-status row-btn"
-            title="接続先を変更"
+            title={
+              connected() && !links().hub
+                ? "Hub に接続していません。直接つながる PC での作業は続けられ、記録は次につながったときに送ります。押すと接続先を変更できます"
+                : "接続先を変更"
+            }
             aria-label="接続先を変更"
             disabled={!connected() || editConnection()}
             onClick={() => setEditConnection(true)}
           >
-            <Dot tone={connected() ? "ok" : "warn"} />
-            <span class="muted">{connected() ? "接続中" : busy() ? "接続しています" : "未接続"}</span>
+            <Dot tone={connected() && links().hub ? "ok" : "warn"} />
+            <span class="muted">
+              {connected() ? (links().hub ? "接続中" : "Hub に未接続") : busy() ? "接続しています" : "未接続"}
+            </span>
           </button>
           <span class="foot-nodes">
             <Show when={hasOtherNodes()}>
@@ -824,7 +878,7 @@ export default function App() {
                 hubUrl={hubUrl()}
                 setupCode={setupCode()}
                 connected={connected()}
-                hubVersion={hubVersion()}
+                hubVersion={links().hub ? hubVersion() : ""}
                 busy={busy()}
                 error={error()}
                 enrollment={enrollment()}
@@ -926,6 +980,11 @@ export default function App() {
               }
             >
               この PC で実行できません: {localProblem()}
+            </Banner>
+          </Show>
+          <Show when={links().hub && (sync().problem || sync().refused)}>
+            <Banner tone="warn">
+              {sync().problem || `Hub が受け取らなかった記録があります。記録はこの PC に残っています: ${sync().refused}`}
             </Banner>
           </Show>
           <Show when={error()}>

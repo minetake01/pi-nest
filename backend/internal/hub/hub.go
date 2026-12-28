@@ -1,6 +1,6 @@
 // Package hub keeps and shares what all nodes have in common — the event log,
-// projects, sessions, memory and definitions — and relays between the GUI and
-// the nodes.
+// projects, sessions, memory and definitions — and joins a GUI and a node that
+// cannot reach each other. A node uses the same code for its own record.
 package hub
 
 import (
@@ -25,6 +25,8 @@ import (
 var Version = "dev"
 
 type Options struct {
+	// Node is set when this is a node's own record instead of the Hub.
+	Node  *OwnNode
 	DB    *hubdb.DB
 	Blobs blob.Store
 	// Dir holds the access tokens.
@@ -36,13 +38,12 @@ type Options struct {
 	SetupCode string
 	// Models and Runner are the Hub's own model access and the Memory Runner
 	// that uses it.
-	Models             *modelhost.Host
-	Runner             *memoryrunner.Runner
-	Memory             *memory.Store
-	NodeRequestTimeout time.Duration
-	HeartbeatInterval  time.Duration
-	HeartbeatTimeout   time.Duration
-	Logger             func(string)
+	Models            *modelhost.Host
+	Runner            *memoryrunner.Runner
+	Memory            *memory.Store
+	HeartbeatInterval time.Duration
+	HeartbeatTimeout  time.Duration
+	Logger            func(string)
 }
 
 type Hub struct {
@@ -55,6 +56,7 @@ type Hub struct {
 	stream      *eventStream
 	turns       *Turns
 	relay       *relay
+	tunnels     *tunnels
 	startedAt   string
 }
 
@@ -199,14 +201,25 @@ func New(options Options, turns *Turns) (*Hub, error) {
 	hub := &Hub{
 		Options: options, tokens: tokens, pairings: &pairings{waiting: map[string]*pairing{}}, turns: turns,
 		definitions: &definitionStore{blobs: options.Blobs},
-		nodes:       &nodeRegistry{}, stream: newEventStream(options.DB),
+		nodes:       &nodeRegistry{}, stream: newEventStream(options.DB), tunnels: newTunnels(),
 		startedAt: domain.Now(),
 	}
 	hub.relay = newRelay(hub)
 	return hub, nil
 }
 
-func (h *Hub) Close() { h.relay.close() }
+func (h *Hub) Close() {
+	h.relay.close()
+	h.tunnels.close()
+}
+
+// ensure makes sure that a node's own record holds a session that is asked for.
+func (h *Hub) ensure(ctx context.Context, sessionID string) error {
+	if h.Node == nil {
+		return nil
+	}
+	return h.Node.Ensure(ctx, sessionID)
+}
 
 func (h *Hub) log(format string, args ...any) { h.Logger(fmt.Sprintf("[hub] "+format, args...)) }
 

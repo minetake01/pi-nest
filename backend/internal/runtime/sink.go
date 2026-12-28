@@ -134,6 +134,6 @@ func (s *hubSink) Stream(_ context.Context, session *agent.Session, notification
 	if notification.ToolStatus != "" {
 		params["tool_status"] = notification.ToolStatus
 	}
-	s.runtime.notify("session.stream", params)
+	s.runtime.tellOwn("session.stream", params)
 	return nil
 }

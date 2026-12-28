@@ -8,8 +8,13 @@ import (
 	"time"
 )
 
+// EventLog takes the events of a session.
+type EventLog interface {
+	AppendEvent(ctx context.Context, event CanonicalEvent) error
+}
+
 type Recorder struct {
-	Client    *Client
+	Client    EventLog
 	SessionID string
 	NodeID    string
 	HostOS    string

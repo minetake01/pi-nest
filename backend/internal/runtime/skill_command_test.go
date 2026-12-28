@@ -15,33 +15,13 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/project"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
 func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
-	var said []string
-	hubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/api/events" && r.Method == http.MethodPost:
-			var event struct {
-				Kind    string
-				Payload struct{ Text string }
-			}
-			_ = json.NewDecoder(r.Body).Decode(&event)
-			if event.Kind == "user_message" {
-				said = append(said, event.Payload.Text)
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer hubServer.Close()
-
 	var mu sync.Mutex
 	var requests [][]any
 	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,17 +51,14 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 	}
 
 	cfg := config.Config{
-		HubURL: hubServer.URL, NodeID: "node-1",
+		NodeID: "node-1",
 		HostOS: config.DetectHostOS(runtime.GOOS), StateDir: stateDir,
 		ApprovalMode: config.ApprovalAllowAll, ModelSettingsPath: filepath.Join(stateDir, "models.json"),
 		ModelsDevURL: "https://models.dev/api.json",
 	}
 	rt := New(cfg, nil)
-	rt.client = hubclient.NewClient(hubServer.URL, hubServer.Client())
+	openRecord(t, rt)
 	var err error
-	if rt.snapshots, err = snapshot.Open(filepath.Join(stateDir, "snapshots")); err != nil {
-		t.Fatal(err)
-	}
 	if rt.sessions, err = agent.OpenSessionStore(filepath.Join(stateDir, "sessions")); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +70,7 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 		}},
 	})
 	rt.toolbox = tools.NewRegistry()
-	rt.projects = project.NewResolver(rt.client, filepath.Join(stateDir, "projects.json"))
+	rt.projects = project.NewResolver(projectDirectory{rt}, filepath.Join(stateDir, "projects.json"))
 	rt.nodeCfg = nodeSettings{ThinkingLevel: "medium"}
 
 	created, err := rt.handleRequest(context.Background(), "agent.session_create", json.RawMessage(`{"model":"direct:openai-compatible/gpt-test"}`))
@@ -119,6 +96,14 @@ func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {
 	body := strings.Index(text, "<skill name=\"review\" path=\""+filepath.Join(skillDir, "SKILL.md")+"\">\nInspect the diff and report issues.\n</skill>")
 	if command < 0 || body < command {
 		t.Fatalf("the command and then the skill are not in the request: %s", text)
+	}
+	events, err := rt.recordDB.ReadEvents(context.Background(), hubdb.EventQuery{SessionID: &sessionID, Kinds: []string{"user_message"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := []string{}
+	for _, event := range events {
+		said = append(said, event.Text())
 	}
 	if len(said) != 1 || said[0] != "/review focus on auth" {
 		t.Fatalf("recorded as said by the user: %q", said)

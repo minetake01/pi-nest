@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 )
 
 type APIError struct {
@@ -189,6 +191,90 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 		return nil, fmt.Errorf("decode projects: %w", err)
 	}
 	return body.Projects, nil
+}
+
+// EnsureProject gives the Hub a project this node made while it was away.
+func (c *Client) EnsureProject(ctx context.Context, project Project) error {
+	return c.exchange(ctx, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": project.ProjectID, "name": project.Name, "aliases": project.Aliases,
+	}, nil)
+}
+
+// Session is a session with what a person set on it.
+type Session struct {
+	SessionID string  `json:"session_id"`
+	NodeID    string  `json:"node_id"`
+	ProjectID *string `json:"project_id"`
+	Cwd       *string `json:"cwd"`
+	Title     *string `json:"title"`
+	CreatedAt string  `json:"created_at,omitempty"`
+	Archived  bool    `json:"archived"`
+}
+
+func (c *Client) Session(ctx context.Context, id string) (Session, error) {
+	var body struct{ Session Session }
+	err := c.exchange(ctx, http.MethodGet, "/api/sessions/"+url.PathEscape(id), nil, &body)
+	return body.Session, err
+}
+
+// Sessions lists the latest sessions. An untitled one has its first message as
+// the title here.
+func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
+	var body struct{ Sessions []Session }
+	err := c.exchange(ctx, http.MethodGet, "/api/sessions?limit=1000", nil, &body)
+	return body.Sessions, err
+}
+
+func (c *Client) PutSession(ctx context.Context, session Session) error {
+	return c.exchange(ctx, http.MethodPut, "/api/sessions/"+url.PathEscape(session.SessionID), session, nil)
+}
+
+// Events reads a whole session.
+func (c *Client) Events(ctx context.Context, sessionID string) ([]domain.Event, error) {
+	const page = 1000
+	events := []domain.Event{}
+	query := url.Values{"session_id": {sessionID}, "limit": {fmt.Sprint(page)}}
+	for {
+		var body struct{ Events []domain.Event }
+		if err := c.exchange(ctx, http.MethodGet, "/api/events?"+query.Encode(), nil, &body); err != nil {
+			return nil, err
+		}
+		events = append(events, body.Events...)
+		if len(body.Events) < page {
+			return events, nil
+		}
+		query.Set("after_event_id", events[len(events)-1].EventID)
+	}
+}
+
+// Protocol is zero for a Hub from before it told.
+func (c *Client) Protocol(ctx context.Context) (int, error) {
+	var body struct {
+		Protocol int `json:"protocol_version"`
+	}
+	err := c.exchange(ctx, http.MethodGet, "/api/hub", nil, &body)
+	return body.Protocol, err
+}
+
+func (c *Client) exchange(ctx context.Context, method, path string, body, result any) error {
+	response, err := c.send(ctx, method, path, body, "")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return readAPIError(response)
+	}
+	if result == nil {
+		return nil
+	}
+	// Numbers stay as they were written.
+	decoder := json.NewDecoder(response.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(result); err != nil {
+		return &APIError{Message: err.Error(), Retryable: true}
+	}
+	return nil
 }
 
 // HarnessTool calls one read-only Hub harness tool natively for the node.

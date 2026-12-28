@@ -3,7 +3,7 @@
 The Tauri shell hosts the Hub client and the window; the UI is SolidJS 2.
 The Rust side owns the window, the tray, and two children it runs from the
 `pi-nest-node` program: the link, which holds this GUI's key and speaks with the
-Hub, and the node of this PC.
+Hub and with the nodes, and the node of this PC.
 
 ## Run
 
@@ -43,6 +43,13 @@ the one in `backend/bin/`; `PI_NEST_NODE_BIN` names another. It starts when the
 window connects to a Hub: the link registers its key, under the computer name,
 and hands it the device log. `--no-node` or `PI_NEST_NO_NODE` starts the app
 without it. Its output is in `node.log` in the app's log folder.
+
+The link connects to every node, directly or by a tunnel through the Hub, and
+asks each for what it keeps. The Hub is asked for the rest. So the window works
+while the Hub is away; the sidebar then says so, and the nodes bring their
+records to the Hub later. This PC's node says where it listens in
+`endpoint.json` in its state folder. The Hub tells where the others are, and the
+link remembers that in `node-addresses.json` beside its key.
 
 Closing the window hides it in the tray and leaves the node running; the tray
 menu quits both. A second launch shows the window of the first. A development
@@ -91,9 +98,9 @@ colours and sizes from the tokens rather than writing its own.
 - This GUI's key never reaches the webview or the Rust side. The link
   (`backend/internal/guilink`) signs instructions and checks what nodes answered,
   what they ask approval for, and who signed the definitions.
-- The frontend reaches the Hub only through `connect` and `link_call`.
-- An API key typed for a node is sealed for that node, which stores it; the Hub
-  only carries it, and keeps the keys typed for itself. No screen can read one
+- The frontend reaches the Hub and the nodes only through `connect` and `link_call`.
+- An API key typed for a node is sealed for that node, which stores it. The Hub
+  keeps the keys typed for itself. No screen can read one
   back.
 - Model references (`backend:provider/model`) are displayed as the Hub
   sends them; the GUI never calls a provider directly.

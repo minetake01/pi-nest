@@ -51,7 +51,14 @@ func (d *DB) CreateProject(ctx context.Context, name string, aliases []string) (
 			return nil, err
 		}
 	}
-	return project, tx.Commit()
+	if err := d.enqueue(ctx, tx, ParcelProject, id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	d.signal()
+	return project, nil
 }
 
 func addAlias(ctx context.Context, tx *sql.Tx, projectID, alias string) error {

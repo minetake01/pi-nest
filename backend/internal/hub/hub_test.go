@@ -28,16 +28,25 @@ import (
 
 type testHub struct {
 	*testing.T
-	hub      *Hub
-	url      string
+	hub *Hub
+	url string
+	// holder is the key that answers at the url.
+	holder   string
 	keys     map[string]*trust.Key
 	registry *trust.Registry
 }
 
-func startHub(t *testing.T) *testHub {
+func startHub(t *testing.T) *testHub { return start(t, nil) }
+
+// start runs the Hub or, with own, the record of node-a.
+func start(t *testing.T, own *OwnNode) *testHub {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := hubdb.Open(context.Background(), filepath.Join(dir, "hub.sqlite"))
+	open, holder := hubdb.Open, "hub"
+	if own != nil {
+		open, holder = hubdb.OpenNode, "node-a"
+	}
+	db, err := open(context.Background(), filepath.Join(dir, "hub.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,25 +89,29 @@ func startHub(t *testing.T) *testHub {
 		t.Fatal(err)
 	}
 	hub, err := New(Options{
-		DB: db, Blobs: blobs, Memory: memory.NewStore(blobs, db), Logger: func(string) {},
-		Dir: dir, Key: keys["hub"], Devices: devices, SetupCode: trust.NewCode(),
-		NodeRequestTimeout: 100 * time.Millisecond, HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
+		Node: own, DB: db, Blobs: blobs, Memory: memory.NewStore(blobs, db), Logger: func(string) {},
+		Dir: dir, Key: keys[holder], Devices: devices, SetupCode: trust.NewCode(),
+		HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
 	}, NewTurns())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(hub.Handler())
-	if server.TLS, err = keys["hub"].ServerTLS(); err != nil {
+	handler := hub.Handler()
+	if own != nil {
+		handler = hub.NodeHandler()
+	}
+	server := httptest.NewUnstartedServer(handler)
+	if server.TLS, err = keys[holder].ServerTLS(); err != nil {
 		t.Fatal(err)
 	}
 	server.StartTLS()
 	t.Cleanup(func() { hub.Close(); server.Close(); _ = db.Close() })
-	return &testHub{T: t, hub: hub, url: server.URL, keys: keys, registry: registry}
+	return &testHub{T: t, hub: hub, url: server.URL, holder: keys[holder].ID(), keys: keys, registry: registry}
 }
 
 func (h *testHub) client(name string) *hubconn.Client {
 	h.Helper()
-	client, err := hubconn.Dial(h.keys[name], h.url, h.keys["hub"].ID())
+	client, err := hubconn.Dial(h.keys[name], h.url, h.holder)
 	if err != nil {
 		h.Fatal(err)
 	}
@@ -201,13 +214,6 @@ func (p *peer) call(method string, params any) map[string]any {
 	return p.answer(p.start(method, params))
 }
 
-func (p *peer) reply(request map[string]any, result any) {
-	p.Helper()
-	if err := p.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": request["id"], "result": result}); err != nil {
-		p.Fatal(err)
-	}
-}
-
 func code(message map[string]any) any {
 	failure, _ := message["error"].(map[string]any)
 	return failure["code"]
@@ -221,20 +227,6 @@ func (h *testHub) instruction(signer, node, method, params string) any {
 		h.Fatal(err)
 	}
 	return map[string]any{"instruction": signed}
-}
-
-func (h *testHub) signedAnswer(node string, request map[string]any, result any) any {
-	h.Helper()
-	var instruction trust.Signed
-	data, _ := json.Marshal(request["params"].(map[string]any)["instruction"])
-	if err := json.Unmarshal(data, &instruction); err != nil {
-		h.Fatal(err)
-	}
-	answer, err := h.keys[node].SignAnswer(instruction, result, nil)
-	if err != nil {
-		h.Fatal(err)
-	}
-	return answer
 }
 
 func (h *testHub) session(id, node string) {
@@ -399,82 +391,13 @@ func TestTheFirstMessageAnnouncesTheNameItGivesTheSession(t *testing.T) {
 	}
 }
 
-func TestASessionHasOneTurnAtATimeAndItMayOutlastTheTimeout(t *testing.T) {
-	h := startHub(t)
-	h.session("s", "node-a")
-	node, first, second := h.node("node-a"), h.connect("ui"), h.connect("ui")
-	prompt := func() any { return h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`) }
-	running := first.start("nodes.instruct", prompt())
-	request := node.method("agent.instruct")
-	if got := code(second.call("nodes.instruct", prompt())); got != float64(domain.RPCWriterLockConflict) {
-		t.Fatalf("second prompt = %v", got)
-	}
-	if h.hub.turns.Idle() {
-		t.Fatal("the Hub looks idle during a turn")
-	}
-	if err := node.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": "session.permission_requested", "params": map[string]any{"session_id": "s", "request_id": "r"}}); err != nil {
-		t.Fatal(err)
-	}
-	first.method("session.permission_requested")
-	time.Sleep(200 * time.Millisecond)
-	node.reply(request, h.signedAnswer("node-a", request, map[string]any{"stop_reason": "end_turn"}))
-	if answer := first.answer(running); answer["error"] != nil {
-		t.Fatal(answer)
-	}
-	if !h.hub.turns.Idle() || len(h.hub.turns.waiting()) != 0 {
-		t.Fatal("the ended turn still holds the session")
-	}
-}
-
-func TestATurnTheNodeBeganHoldsTheSessionUntilItSettles(t *testing.T) {
-	h := startHub(t)
-	h.session("s", "node-a")
-	node, ui := h.node("node-a"), h.connect("ui")
-	prompt := func() any { return h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`) }
-	tell := func(method string, params map[string]any) {
-		t.Helper()
-		params["session_id"] = "s"
-		if err := node.ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": method, "params": params}); err != nil {
-			t.Fatal(err)
-		}
-		// What the node sends is handled in order, so this answer comes after.
-		node.call("node.heartbeat", map[string]any{"node_id": "node-a", "epoch": 1})
-	}
-	// It can begin before the answer to the last prompt arrives.
-	running := ui.start("nodes.instruct", prompt())
-	request := node.method("agent.instruct")
-	tell("session.turn_settled", map[string]any{"stop_reason": "end_turn"})
-	tell("session.turn_started", map[string]any{})
-	node.reply(request, h.signedAnswer("node-a", request, map[string]any{"stop_reason": "end_turn"}))
-	ui.answer(running)
-	if h.hub.turns.status("s") != "active" || h.hub.turns.Idle() {
-		t.Fatal("the node's turn ended with the prompt's")
-	}
-	if got := code(ui.call("nodes.instruct", prompt())); got != float64(domain.RPCWriterLockConflict) {
-		t.Fatalf("prompt during the node's turn = %v", got)
-	}
-	ui.call("sessions.subscribe", map[string]any{"session_id": "s"})
-	tell("session.turn_settled", map[string]any{"error": "no credit"})
-	if settled := ui.method("session.turn_settled"); settled["params"].(map[string]any)["error"] != "no credit" || !h.hub.turns.Idle() {
-		t.Fatalf("settled = %v", settled)
-	}
-
-	tell("session.turn_started", map[string]any{})
-	_ = node.ws.Close()
-	for deadline := time.Now().Add(3 * time.Second); !h.hub.turns.Idle(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the lost node still holds the session")
-		}
-	}
-}
-
-func TestAnArchivedSessionStaysReadableAndComesBackWhenContinued(t *testing.T) {
+func TestAnArchivedSessionStaysReadable(t *testing.T) {
 	h := startHub(t)
 	h.session("s", "node-a")
 	if status, body := h.request("node-a", "POST", "/api/events", event("e1", "s", "node-a", "Fix the login")); status != 201 {
 		t.Fatalf("status = %d: %s", status, body)
 	}
-	node, ui := h.node("node-a"), h.connect("ui")
+	ui := h.connect("ui")
 	archived := func() any {
 		listed := ui.call("sessions.list", map[string]any{})["result"].(map[string]any)["sessions"].([]any)
 		return listed[0].(map[string]any)["archived"]
@@ -492,32 +415,6 @@ func TestAnArchivedSessionStaysReadableAndComesBackWhenContinued(t *testing.T) {
 	}
 	if _, body := h.request("ui", "GET", "/api/events/search?q=login", nil); !bytes.Contains([]byte(body), []byte("e1")) {
 		t.Fatalf("search = %s", body)
-	}
-	running := ui.start("nodes.instruct", h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`))
-	request := node.method("agent.instruct")
-	if archived() != false {
-		t.Fatal("the continued session is still archived")
-	}
-	set("s", true)
-	node.reply(request, h.signedAnswer("node-a", request, map[string]any{"stop_reason": "end_turn"}))
-	ui.answer(running)
-	if archived() != true {
-		t.Fatal("a session archived during its turn came back when the turn ended")
-	}
-}
-
-func TestALostNodeEndsWhatWasWaitingForIt(t *testing.T) {
-	h := startHub(t)
-	h.session("s", "node-a")
-	node, ui := h.node("node-a"), h.connect("ui")
-	running := ui.start("nodes.instruct", h.instruction("ui", "node-a", "agent.session_prompt", `{"session_id":"s"}`))
-	node.method("agent.instruct")
-	_ = node.ws.Close()
-	if got := code(ui.answer(running)); got != float64(domain.RPCNodeOffline) {
-		t.Fatalf("answer = %v", got)
-	}
-	if !h.hub.turns.Idle() {
-		t.Fatal("the session stayed busy")
 	}
 }
 

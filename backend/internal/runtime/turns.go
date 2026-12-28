@@ -14,26 +14,42 @@ import (
 // not say it: the model reads whose words it is looking at.
 const notTheUser = "Added automatically by PiNest, not written by the user:\n"
 
-// begin claims the session for one turn. It says false while another runs. The
-// caller holds live.mu.
-func (live *liveSession) begin() (context.Context, bool) {
+// begin claims the session for one turn. It says false while another runs. asked
+// says that a GUI sent a prompt. The caller holds live.mu.
+func (r *Runtime) begin(live *liveSession, asked bool) (context.Context, bool) {
 	if live.running {
 		return nil, false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	live.running, live.steerable, live.cancel = true, true, cancel
+	r.turns.Add(1)
+	started := map[string]any{"session_id": live.session.SessionID}
+	// The record knows of a prompt already, as it passed it on.
+	if !asked {
+		r.tellOwn("session.turn_started", started)
+	}
+	r.tellHub("session.turn_started", started)
 	return ctx, true
 }
 
-// end releases the session. well says that the turn was neither stopped nor
-// failed. What jobs reported stays: the next turn reads it.
-func (live *liveSession) end(well bool) {
+// end releases the session and tells that nothing more will run on its own.
+// What jobs reported stays: the next turn reads it.
+func (r *Runtime) end(live *liveSession, stop model.StopReason, err error) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
+	defer r.turns.Done()
 	live.cancel()
 	live.running, live.steerable, live.woken, live.cancel = false, false, false, nil
 	live.steer, live.supplements = nil, nil
-	live.quiet = !well
+	live.quiet = err != nil || stop == model.StopCancelled
+	params := map[string]any{"session_id": live.session.SessionID}
+	if err != nil {
+		params["error"] = err.Error()
+	} else {
+		params["stop_reason"] = string(stop)
+	}
+	// Under the lock, so that it is told before the next turn begins.
+	r.notify("session.turn_settled", params)
 }
 
 // news drops what the session has learned by itself and returns the rest. The
@@ -94,20 +110,17 @@ func (r *Runtime) wake(live *liveSession) {
 	if live.quiet || len(live.news()) == 0 {
 		return
 	}
-	ctx, ok := live.begin()
+	ctx, ok := r.begin(live, false)
 	if !ok {
 		return
 	}
 	live.woken = true
 	go func() {
-		sessionID := live.session.SessionID
-		r.notify("session.turn_started", map[string]any{"session_id": sessionID})
 		stop, err := r.resume(ctx, live)
 		if err != nil {
-			r.logger(fmt.Sprintf("[jobs] continue session %s: %v", sessionID, err))
+			r.logger(fmt.Sprintf("[jobs] continue session %s: %v", live.session.SessionID, err))
 		}
-		live.end(err == nil && stop != model.StopCancelled)
-		r.notifyTurnSettled(sessionID, stop, err)
+		r.end(live, stop, err)
 		r.wake(live)
 	}()
 }

@@ -94,9 +94,9 @@ func (s *Store) Put(data []byte) (Digest, error) {
 	return s.finish(digest, data)
 }
 
-// SetUploader makes Put copy every snapshot to another write-once store (the
-// Hub) after the local copy is verified. A failed upload fails the Put: a
-// snapshot that exists only on this node does not survive the device.
+// SetUploader is told of every snapshot after the local copy is verified, so
+// that it also gets to the Hub. When it fails, so does the Put: a snapshot that
+// stays on this node alone does not survive the device.
 func (s *Store) SetUploader(uploader func(ctx context.Context, digest Digest, data []byte) error) {
 	s.uploader = uploader
 }
@@ -117,6 +117,14 @@ func (s *Store) Get(digest Digest) ([]byte, error) {
 		return nil, fmt.Errorf("invalid snapshot digest %q", digest)
 	}
 	return read(s.path(digest), digest)
+}
+
+// Packed returns the stored form of a snapshot, which is compressed.
+func (s *Store) Packed(digest Digest) ([]byte, error) {
+	if !validDigest(digest) {
+		return nil, fmt.Errorf("invalid snapshot digest %q", digest)
+	}
+	return os.ReadFile(s.path(digest))
 }
 
 func read(path string, digest Digest) ([]byte, error) {

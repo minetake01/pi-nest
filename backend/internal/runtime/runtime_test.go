@@ -15,7 +15,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
+	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
 	"github.com/minetake01/pi-nest/backend/internal/project"
@@ -24,30 +24,20 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
-func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
-	var hubMu sync.Mutex
-	events := make([]hubclient.CanonicalEvent, 0)
-	hubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/api/events" && r.Method == http.MethodPost:
-			var event hubclient.CanonicalEvent
-			if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			hubMu.Lock()
-			events = append(events, event)
-			hubMu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-		case r.URL.Path == "/api/projects" && r.Method == http.MethodPost:
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"project":{"project_id":"project-1","name":"workspace","aliases":[],"created_at":"2026-12-21T00:00:00Z"}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer hubServer.Close()
+// openRecord gives the runtime its own record, as Start does.
+func openRecord(t *testing.T, rt *Runtime) {
+	t.Helper()
+	var err error
+	if rt.snapshots, err = snapshot.Open(filepath.Join(rt.config.StateDir, "snapshots")); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.openRecord(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rt.closeRecord)
+}
 
+func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	var modelRequests sync.Map
 	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
@@ -71,7 +61,6 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 
 	stateDir := t.TempDir()
 	cfg := config.Config{
-		HubURL:            hubServer.URL,
 		NodeID:            "node-1",
 		HostOS:            config.DetectHostOS(runtime.GOOS),
 		StateDir:          stateDir,
@@ -80,12 +69,8 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		ModelsDevURL:      "https://models.dev/api.json",
 	}
 	rt := New(cfg, nil)
-	rt.client = hubclient.NewClient(hubServer.URL, hubServer.Client())
+	openRecord(t, rt)
 	var err error
-	rt.snapshots, err = snapshot.Open(filepath.Join(stateDir, "snapshots"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	rt.sessions, err = agent.OpenSessionStore(filepath.Join(stateDir, "sessions"))
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +89,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.toolbox = tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}, shell)
-	rt.projects = project.NewResolver(rt.client, filepath.Join(stateDir, "projects.json"))
+	rt.projects = project.NewResolver(projectDirectory{rt}, filepath.Join(stateDir, "projects.json"))
 	rt.nodeCfg = nodeSettings{ThinkingLevel: "medium"}
 
 	defaults, err := rt.handleRequest(context.Background(), "agent.node_set_defaults", json.RawMessage(`{"model":"direct:openai-compatible/gpt-test","thinking_level":"high"}`))
@@ -136,7 +121,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	createdMap := created.(map[string]any)
 	sessionID := createdMap["session_id"].(string)
 	projectID, _ := createdMap["project_id"].(*string)
-	if projectID == nil || *projectID != "project-1" || createdMap["cwd"] != cwd {
+	if projectID == nil || createdMap["cwd"] != cwd {
 		t.Fatalf("created = %+v", createdMap)
 	}
 	if len(createdMap["available_commands"].([]skills.Command)) == 0 {
@@ -165,8 +150,10 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 		t.Fatalf("assistant message = %+v", loaded.Messages[1])
 	}
 
-	hubMu.Lock()
-	defer hubMu.Unlock()
+	events, err := rt.recordDB.ReadEvents(context.Background(), hubdb.EventQuery{SessionID: &sessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
 	kinds := make([]string, 0, len(events))
 	for _, event := range events {
 		kinds = append(kinds, event.Kind)

@@ -115,8 +115,9 @@ func (l *Link) newCodes(ctx context.Context, s *session) (any, error) {
 }
 
 // prepareNode registers the node of this PC and hands it the device log. Only a
-// person may bring a revoked node back, as a new device.
-func (l *Link) prepareNode(ctx context.Context, s *session, renew bool) (any, error) {
+// person may bring a revoked node back, as a new device. A node that is registered
+// needs no Hub for this.
+func (l *Link) prepareNode(ctx context.Context, renew bool) (any, error) {
 	key, err := trust.OpenKey(l.NodeDir)
 	if err != nil {
 		return nil, err
@@ -130,6 +131,10 @@ func (l *Link) prepareNode(ctx context.Context, s *session, renew bool) (any, er
 		}
 	}
 	if _, ok := l.store.Registry().Active(key.ID()); !ok {
+		s, err := l.connected()
+		if err != nil {
+			return nil, err
+		}
 		device := trust.Device{Key: key.ID(), Role: trust.RoleNode, Name: l.NodeName, SealKey: key.SealID(), With: l.ownKey().ID()}
 		if err := l.change(ctx, s, func(registry *trust.Registry, own *trust.Key) (trust.Signed, error) {
 			return registry.SignAdd(own, device)
@@ -149,7 +154,27 @@ func (l *Link) prepareNode(ctx context.Context, s *session, renew bool) (any, er
 	if !ok || member.Role != trust.RoleNode {
 		return nil, errors.New("この PC のノードを登録できませんでした")
 	}
+	l.useNode(member)
 	return map[string]any{"name": member.Name}, nil
+}
+
+func (l *Link) useNode(node trust.Member) {
+	l.mu.Lock()
+	l.ownNode = node
+	l.mu.Unlock()
+	l.followNodes()
+	l.wakePeers()
+}
+
+// findNode looks for the node of this PC, which may be running already.
+func (l *Link) findNode() {
+	key, err := trust.OpenKey(l.NodeDir)
+	if err != nil {
+		return
+	}
+	if node, ok := l.store.Registry().Active(key.ID()); ok {
+		l.useNode(node)
+	}
 }
 
 // answeredPairing is a device as it was when this GUI answered it. What the Hub

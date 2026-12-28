@@ -18,14 +18,16 @@ type nodeConfig struct {
 }
 
 type nodeState struct {
-	NodeID       string        `json:"node_id"`
-	HostOS       string        `json:"host_os"`
-	Online       bool          `json:"online"`
-	Projects     []nodeProject `json:"projects"`
-	Epoch        int64         `json:"epoch"`
-	RegisteredAt string        `json:"registered_at"`
-	LastSeenAt   string        `json:"last_seen_at"`
-	Config       *nodeConfig   `json:"config"`
+	NodeID   string        `json:"node_id"`
+	HostOS   string        `json:"host_os"`
+	Online   bool          `json:"online"`
+	Projects []nodeProject `json:"projects"`
+	// Addresses are where a GUI can try to reach the node directly.
+	Addresses    []string    `json:"addresses"`
+	Epoch        int64       `json:"epoch"`
+	RegisteredAt string      `json:"registered_at"`
+	LastSeenAt   string      `json:"last_seen_at"`
+	Config       *nodeConfig `json:"config"`
 	// Run names the node's current run, which every instruction is for.
 	Run string `json:"run"`
 }
@@ -68,6 +70,16 @@ func (r *nodeRegistry) register(node nodeState) error {
 	return nil
 }
 
+// replace sets the only node of a node's own record. It has no connection that
+// could be lost.
+func (r *nodeRegistry) replace(node nodeState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	node.Online = true
+	node.RegisteredAt = domain.Now()
+	node.LastSeenAt = node.RegisteredAt
+	r.nodes = []*nodeState{&node}
+}
 func (r *nodeRegistry) markOffline(id string, epoch int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

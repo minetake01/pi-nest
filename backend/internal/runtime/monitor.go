@@ -79,7 +79,7 @@ func (r *Runtime) newMonitor(live *liveSession, monitorConfig sessionmonitor.Con
 }
 
 func (r *Runtime) queryMonitorMemory(ctx context.Context, projectID *string, query string, limit int) ([]sessionmonitor.Candidate, error) {
-	result, err := r.client.HarnessTool(ctx, "memory_search", map[string]any{"query": query, "limit": limit}, projectID)
+	result, err := r.HarnessTool(ctx, "memory_search", map[string]any{"query": query, "limit": limit}, projectID)
 	if err != nil {
 		return nil, err
 	}

@@ -16,7 +16,10 @@ import (
 const (
 	defaultHeartbeatInterval = 15 * time.Second
 	defaultRequestTimeout    = 30 * time.Second
-	maxReconnectDelay        = 30 * time.Second
+	// A Hub that lost its power says nothing: it counts as gone after this.
+	heartbeatTimeout  = 15 * time.Second
+	writeTimeout      = 30 * time.Second
+	maxReconnectDelay = 30 * time.Second
 )
 
 type Project struct {
@@ -37,10 +40,11 @@ type Options struct {
 	NextEpoch         func() (uint64, error)
 	GetProjects       func(context.Context) ([]Project, error)
 	GetConfig         func() RuntimeConfig
+	// GetAddresses is where GUIs can try to reach the node without the Hub.
+	GetAddresses func() []string
 	// OnRegistered follows every connection, so what was announced in between
 	// can be caught up with.
 	OnRegistered   func()
-	OnRequest      func(context.Context, string, json.RawMessage) (any, error)
 	OnNotification func(method string, params json.RawMessage)
 	Logger         func(string)
 }
@@ -50,21 +54,31 @@ type pendingCall struct {
 	method string
 }
 
+// outgoing is what waits to be written to one connection. One goroutine writes
+// it, so that a slow Hub never holds up the work of the node.
+type outgoing struct {
+	queue [][]byte
+	wake  chan struct{}
+	gone  chan struct{}
+}
+
 type Transport struct {
 	opts Options
 
 	mu            sync.Mutex
 	conn          *websocket.Conn
-	writeMu       sync.Mutex
+	out           *outgoing
+	registered    bool
 	pending       map[string]*pendingCall
 	nextID        int64
 	epoch         uint64
 	stopped       bool
 	reconnecting  bool
 	heartbeatStop chan struct{}
-	stopCh        chan struct{}
-	stopOnce      sync.Once
 	wg            sync.WaitGroup
+	// life ends with Stop, which so waits for no Hub.
+	life context.Context
+	stop context.CancelFunc
 }
 
 func New(opts Options) (*Transport, error) {
@@ -86,23 +100,36 @@ func New(opts Options) (*Transport, error) {
 	if opts.Logger == nil {
 		opts.Logger = func(string) {}
 	}
-	return &Transport{
-		opts:    opts,
-		pending: make(map[string]*pendingCall),
-		stopCh:  make(chan struct{}),
-	}, nil
+	life, stop := context.WithCancel(context.Background())
+	return &Transport{opts: opts, pending: make(map[string]*pendingCall), life: life, stop: stop}, nil
 }
 
-func (t *Transport) Start(ctx context.Context) error {
-	if err := t.connect(ctx); err != nil {
-		t.Stop()
-		return err
+// Start connects once. After a failure the caller decides between Retry and Stop.
+func (t *Transport) Start(ctx context.Context) error { return t.connect(ctx) }
+
+// Retry goes on trying to connect in the background.
+func (t *Transport) Retry() {
+	t.mu.Lock()
+	start := !t.stopped && !t.reconnecting && t.conn == nil
+	if start {
+		t.reconnecting = true
+		t.wg.Add(1)
 	}
-	return nil
+	t.mu.Unlock()
+	if start {
+		go t.reconnectLoop()
+	}
+}
+
+// Connected says whether the Hub knows this node right now.
+func (t *Transport) Connected() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.registered
 }
 
 func (t *Transport) Stop() {
-	t.stopOnce.Do(func() { close(t.stopCh) })
+	t.stop()
 	t.mu.Lock()
 	t.stopped = true
 	conn := t.conn
@@ -174,12 +201,20 @@ func (t *Transport) PublishStatus(ctx context.Context) error {
 		return fmt.Errorf("load node projects: %w", err)
 	}
 	_, err = t.Request(ctx, "node.status", map[string]any{
-		"node_id":  t.opts.NodeID,
-		"epoch":    t.Epoch(),
-		"projects": projects,
-		"config":   t.opts.GetConfig(),
+		"node_id":   t.opts.NodeID,
+		"epoch":     t.Epoch(),
+		"projects":  projects,
+		"config":    t.opts.GetConfig(),
+		"addresses": t.addresses(),
 	})
 	return err
+}
+
+func (t *Transport) addresses() []string {
+	if t.opts.GetAddresses == nil {
+		return []string{}
+	}
+	return t.opts.GetAddresses()
 }
 
 func (t *Transport) removePending(key string) {
@@ -206,13 +241,15 @@ func (t *Transport) connect(ctx context.Context) error {
 		_ = conn.Close()
 		return context.Canceled
 	}
-	t.conn = conn
+	out := &outgoing{wake: make(chan struct{}, 1), gone: make(chan struct{})}
+	t.conn, t.out = conn, out
 	t.epoch = epoch
 	t.heartbeatStop = heartbeatStop
 	t.mu.Unlock()
 
-	t.wg.Add(1)
+	t.wg.Add(2)
 	go t.readLoop(conn)
+	go t.writeLoop(conn, out)
 
 	projects := []Project{}
 	if t.opts.GetProjects != nil {
@@ -232,12 +269,13 @@ func (t *Transport) connect(ctx context.Context) error {
 
 	registerCtx, cancel := context.WithTimeout(ctx, defaultRequestTimeout)
 	raw, err := t.Request(registerCtx, "node.register", map[string]any{
-		"node_id":  t.opts.NodeID,
-		"host_os":  t.opts.HostOS,
-		"run":      t.opts.Run,
-		"epoch":    epoch,
-		"projects": projects,
-		"config":   config,
+		"node_id":   t.opts.NodeID,
+		"host_os":   t.opts.HostOS,
+		"run":       t.opts.Run,
+		"epoch":     epoch,
+		"projects":  projects,
+		"config":    config,
+		"addresses": t.addresses(),
 	})
 	cancel()
 	if err != nil {
@@ -257,6 +295,9 @@ func (t *Transport) connect(ctx context.Context) error {
 		return fmt.Errorf("Hub registered node %q, expected %q", result.NodeID, t.opts.NodeID)
 	}
 
+	t.mu.Lock()
+	t.registered = t.conn == conn
+	t.mu.Unlock()
 	if t.opts.OnRegistered != nil {
 		go t.opts.OnRegistered()
 	}
@@ -283,8 +324,6 @@ func (t *Transport) readLoop(conn *websocket.Conn) {
 		switch {
 		case message.IsResponse():
 			t.dispatchResponse(message)
-		case message.IsRequest():
-			go t.handleRequest(conn, message)
 		case message.IsNotification():
 			if t.opts.OnNotification != nil {
 				go t.opts.OnNotification(message.Method, message.Params)
@@ -312,35 +351,6 @@ func (t *Transport) dispatchResponse(message *protocol.Message) {
 	}
 }
 
-func (t *Transport) handleRequest(conn *websocket.Conn, message *protocol.Message) {
-	var result any
-	var err error
-	if t.opts.OnRequest == nil {
-		err = protocol.NewMethodNotFound(message.Method)
-	} else {
-		result, err = t.opts.OnRequest(context.Background(), message.Method, message.Params)
-	}
-
-	var data []byte
-	if err != nil {
-		rpcErr := &protocol.RPCError{Code: protocol.ServerError, Message: err.Error()}
-		var typed *protocol.RPCError
-		if errors.As(err, &typed) {
-			rpcErr = typed
-		}
-		data, err = protocol.MarshalError(message.ID, rpcErr)
-	} else {
-		data, err = protocol.MarshalResult(message.ID, result)
-	}
-	if err != nil {
-		t.opts.Logger(fmt.Sprintf("[node] encode RPC response: %v", err))
-		return
-	}
-	if err := t.write(data); err != nil {
-		t.opts.Logger(fmt.Sprintf("[node] write RPC response: %v", err))
-	}
-}
-
 func (t *Transport) heartbeatLoop(conn *websocket.Conn, stop <-chan struct{}) {
 	defer t.wg.Done()
 	ticker := time.NewTicker(t.opts.HeartbeatInterval)
@@ -350,7 +360,7 @@ func (t *Transport) heartbeatLoop(conn *websocket.Conn, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
 			_, err := t.Request(ctx, "node.heartbeat", map[string]any{
 				"node_id": t.opts.NodeID,
 				"epoch":   t.Epoch(),
@@ -358,6 +368,10 @@ func (t *Transport) heartbeatLoop(conn *websocket.Conn, stop <-chan struct{}) {
 			cancel()
 			if err != nil {
 				t.opts.Logger(fmt.Sprintf("[node] heartbeat failed: %v", err))
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.handleDisconnect(conn)
+				return
 			}
 		}
 	}
@@ -369,7 +383,8 @@ func (t *Transport) handleDisconnect(conn *websocket.Conn) {
 		t.mu.Unlock()
 		return
 	}
-	t.conn = nil
+	t.conn, t.registered = nil, false
+	close(t.out.gone)
 	heartbeatStop := t.heartbeatStop
 	t.heartbeatStop = nil
 	pending := t.pending
@@ -405,12 +420,12 @@ func (t *Transport) reconnectLoop() {
 	delay := time.Second
 	for {
 		select {
-		case <-t.stopCh:
+		case <-t.life.Done():
 			return
 		case <-time.After(delay):
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+		ctx, cancel := context.WithTimeout(t.life, defaultRequestTimeout)
 		err := t.connect(ctx)
 		cancel()
 		if err == nil {
@@ -435,19 +450,44 @@ func (t *Transport) reconnectLoop() {
 	}
 }
 
-func (t *Transport) write(data []byte) error {
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
+func (t *Transport) write(data []byte) error { return t.writeTo(nil, data) }
+
+// writeTo queues a message for the connection, or for whichever there is.
+func (t *Transport) writeTo(conn *websocket.Conn, data []byte) error {
 	t.mu.Lock()
-	conn := t.conn
-	t.mu.Unlock()
-	if conn == nil {
+	defer t.mu.Unlock()
+	if t.conn == nil || (conn != nil && conn != t.conn) {
 		return fmt.Errorf("node transport is not connected")
 	}
-	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		return fmt.Errorf("write Hub WebSocket: %w", err)
+	t.out.queue = append(t.out.queue, data)
+	select {
+	case t.out.wake <- struct{}{}:
+	default:
 	}
 	return nil
+}
+
+func (t *Transport) writeLoop(conn *websocket.Conn, out *outgoing) {
+	defer t.wg.Done()
+	for {
+		select {
+		case <-out.gone:
+			return
+		case <-out.wake:
+		}
+		t.mu.Lock()
+		queue := out.queue
+		out.queue = nil
+		t.mu.Unlock()
+		for _, data := range queue {
+			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+			if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+				t.opts.Logger(fmt.Sprintf("[node] write Hub WebSocket: %v", err))
+				t.handleDisconnect(conn)
+				return
+			}
+		}
+	}
 }
 
 func mustMarshalID(id int64) json.RawMessage {

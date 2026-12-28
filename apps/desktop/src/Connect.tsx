@@ -190,7 +190,7 @@ export default function Connect(props: {
           <Match when={true}>
             <div class="connect-title">Hub に接続</div>
             <Show when={props.connected}>
-              <Note>いまは PiNest Hub {props.hubVersion} に接続しています</Note>
+              <Note>{props.hubVersion ? `いまは PiNest Hub ${props.hubVersion} に接続しています` : "いまは Hub に接続していません"}</Note>
             </Show>
             <Field label="Hub の場所" hint="例: 192.168.1.10:8080">
               <input class="input" aria-label="Hub の場所" value={url()} onInput={(e) => setUrl(e.currentTarget.value)} />

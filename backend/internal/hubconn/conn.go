@@ -42,13 +42,18 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Client talks to one Hub whose key is known.
+// Client talks to one Hub, or to one node, whose key is known.
 type Client struct {
 	URL    string
 	HubKey string
 	tls    *tls.Config
+	dial   dialer
 	http   *http.Client
 }
+
+type dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+var network dialer = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}).DialContext
 
 // NormalizeURL accepts what a person types for the Hub: a host is enough.
 func NormalizeURL(text string) (string, error) {
@@ -69,25 +74,29 @@ func NormalizeURL(text string) (string, error) {
 
 // Dial prepares a client for the Hub with that key; any other is refused.
 func Dial(key *trust.Key, address, hub string) (*Client, error) {
-	config, err := key.ClientTLS(hub)
+	return newClient(key, address, hub, network)
+}
+
+func newClient(key *trust.Key, address, peer string, dial dialer) (*Client, error) {
+	config, err := key.ClientTLS(peer)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{URL: address, HubKey: hub, tls: config, http: &http.Client{Transport: transport(config)}}, nil
+	return &Client{URL: address, HubKey: peer, tls: config, dial: dial, http: &http.Client{Transport: transport(config, dial)}}, nil
 }
 
-func transport(config *tls.Config) *http.Transport {
+func transport(config *tls.Config, dial dialer) *http.Transport {
 	return &http.Transport{
 		TLSClientConfig: config, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
 		MaxConnsPerHost: maxConnections, MaxIdleConnsPerHost: maxConnections,
-		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
+		DialContext: dial,
 	}
 }
 
 func (c *Client) HTTP() *http.Client { return c.http }
 
 func (c *Client) WebSocket(ctx context.Context) (*websocket.Conn, error) {
-	dialer := websocket.Dialer{TLSClientConfig: c.tls, HandshakeTimeout: 20 * time.Second}
+	dialer := websocket.Dialer{TLSClientConfig: c.tls, HandshakeTimeout: 20 * time.Second, NetDialContext: c.dial}
 	ws, response, err := dialer.DialContext(ctx, "wss"+strings.TrimPrefix(c.URL, "https")+"/ws", nil)
 	if err != nil && response != nil {
 		return nil, readError(response)
@@ -191,7 +200,7 @@ func Probe(ctx context.Context, key *trust.Key, address string) (*Client, Status
 	if err != nil {
 		return nil, status, err
 	}
-	probe := &Client{URL: address, tls: config, http: &http.Client{Transport: transport(config)}}
+	probe := &Client{URL: address, tls: config, dial: network, http: &http.Client{Transport: transport(config, network)}}
 	defer probe.http.CloseIdleConnections()
 	if err := probe.JSON(ctx, http.MethodGet, "/api/setup", nil, &status); err != nil {
 		return nil, status, err

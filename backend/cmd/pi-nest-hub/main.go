@@ -33,7 +33,6 @@ type config struct {
 	modelsDevURL      string
 	setupCode         string
 	tools             toolsConfig
-	nodeTimeout       time.Duration
 	heartbeatInterval time.Duration
 	heartbeatTimeout  time.Duration
 }
@@ -112,7 +111,7 @@ func run(ctx context.Context) error {
 	}
 	service, err := hub.New(hub.Options{
 		DB: db, Blobs: blobs, Dir: cfg.dataDir, Key: key, Devices: devices, SetupCode: cfg.setupCode, Models: models, Runner: runner, Memory: memories,
-		NodeRequestTimeout: cfg.nodeTimeout, HeartbeatInterval: cfg.heartbeatInterval, HeartbeatTimeout: cfg.heartbeatTimeout,
+		HeartbeatInterval: cfg.heartbeatInterval, HeartbeatTimeout: cfg.heartbeatTimeout,
 		Logger: logger,
 	}, turns)
 	if err != nil {
@@ -218,7 +217,6 @@ func loadConfig() (config, error) {
 		fallback int
 		target   *time.Duration
 	}{
-		{"PI_NEST_HUB_NODE_TIMEOUT_MS", 30_000, &cfg.nodeTimeout},
 		{"PI_NEST_HUB_HEARTBEAT_INTERVAL_MS", 15_000, &cfg.heartbeatInterval},
 		{"PI_NEST_HUB_HEARTBEAT_TIMEOUT_MS", 45_000, &cfg.heartbeatTimeout},
 	} {

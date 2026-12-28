@@ -15,7 +15,7 @@ use link::Link;
 use node::LocalNode;
 
 /// Connects to the Hub, or tells what this GUI has to do first. The node of this
-/// PC serves the Hub the window is connected to.
+/// PC serves the Hub the window is connected to, and works while that is away.
 #[tauri::command]
 async fn connect(
     app: AppHandle,
@@ -23,7 +23,7 @@ async fn connect(
     node: State<'_, LocalNode>,
     url: String,
 ) -> Result<Value, String> {
-    let state = link.call(&app, "connect", json!({ "url": url })).await?;
+    let state = link.call(&app, "connect", json!({ "url": url, "node": node.name().is_some() })).await?;
     if state["state"] == "connected" {
         let hub = format!("{} {}", state["hub"], state["hub_url"]);
         node.serve(&app, &link, hub).await;

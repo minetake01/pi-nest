@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,6 +34,8 @@ type world struct {
 	dir, code, url string
 	blobs          blob.Store
 	devices        *trust.Store
+	// stop ends the Hub, start brings it back at the same address.
+	stop, start func()
 }
 
 func newWorld(t *testing.T) *world {
@@ -44,48 +47,71 @@ func newWorld(t *testing.T) *world {
 			t.Fatal(err)
 		}
 	}
-	db, err := hubdb.Open(context.Background(), filepath.Join(w.dir, "hub.sqlite"))
-	must(err)
+	var err error
 	w.blobs, err = blob.NewLocal(filepath.Join(w.dir, "blobs"))
 	must(err)
 	key, err := trust.OpenKey(w.dir)
 	must(err)
 	w.devices, err = trust.OpenStore(w.dir)
 	must(err)
-	service, err := hub.New(hub.Options{
-		DB: db, Blobs: w.blobs, Memory: memory.NewStore(w.blobs, db), Logger: func(string) {},
-		Dir: w.dir, Key: key, Devices: w.devices, SetupCode: w.code,
-		NodeRequestTimeout: 5 * time.Second, HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
-	}, hub.NewTurns())
-	must(err)
-	server := httptest.NewUnstartedServer(service.Handler())
-	server.TLS, err = key.ServerTLS()
-	must(err)
-	server.StartTLS()
-	w.url = server.URL
-	t.Cleanup(func() { service.Close(); server.Close(); _ = db.Close() })
+	address := "127.0.0.1:0"
+	w.start = func() {
+		t.Helper()
+		db, err := hubdb.Open(context.Background(), filepath.Join(w.dir, "hub.sqlite"))
+		must(err)
+		service, err := hub.New(hub.Options{
+			DB: db, Blobs: w.blobs, Memory: memory.NewStore(w.blobs, db), Logger: func(string) {},
+			Dir: w.dir, Key: key, Devices: w.devices, SetupCode: w.code,
+			HeartbeatInterval: time.Second, HeartbeatTimeout: time.Minute,
+		}, hub.NewTurns())
+		must(err)
+		server := httptest.NewUnstartedServer(service.Handler())
+		server.TLS, err = key.ServerTLS()
+		must(err)
+		_ = server.Listener.Close()
+		server.Listener, err = net.Listen("tcp", address)
+		must(err)
+		address = server.Listener.Addr().String()
+		server.StartTLS()
+		w.url = server.URL
+		w.stop = sync.OnceFunc(func() { service.Close(); server.CloseClientConnections(); server.Close(); _ = db.Close() })
+	}
+	w.start()
+	t.Cleanup(func() { w.stop() })
 	return w
 }
 
 type gui struct {
 	*testing.T
 	*guilink.Link
+	dir     string
 	nodeDir string
 	numbers chan string
 }
 
 func (w *world) gui(name string) *gui {
 	w.Helper()
-	g := &gui{T: w.T, nodeDir: w.TempDir(), numbers: make(chan string, 1)}
-	link, err := guilink.New(guilink.Options{Dir: w.TempDir(), NodeDir: g.nodeDir, Name: name, NodeName: name}, func(event string, payload any) {
+	g := &gui{T: w.T, dir: w.TempDir(), nodeDir: w.TempDir(), numbers: make(chan string, 1)}
+	return g.open(name)
+}
+
+// again is the same GUI after a restart.
+func (g *gui) again() *gui {
+	return (&gui{T: g.T, dir: g.dir, nodeDir: g.nodeDir, numbers: g.numbers}).open("PC-1")
+}
+
+func (g *gui) open(name string) *gui {
+	g.Helper()
+	link, err := guilink.New(guilink.Options{Dir: g.dir, NodeDir: g.nodeDir, Name: name, NodeName: name}, func(event string, payload any) {
 		if event == "pairing-number" {
 			g.numbers <- payload.(string)
 		}
 	})
 	if err != nil {
-		w.Fatal(err)
+		g.Fatal(err)
 	}
 	g.Link = link
+	g.Cleanup(link.Close)
 	return g
 }
 
@@ -146,7 +172,7 @@ func (g *gui) node() *runtime.Runtime {
 	catalog := httptest.NewServer(http.NotFoundHandler())
 	g.Cleanup(catalog.Close)
 	cfg, err := config.LoadFrom(func(name string) string {
-		return map[string]string{"PI_NEST_NODE_ID": "ignored", "PI_NEST_NODE_STATE_DIR": g.nodeDir, "PI_NEST_MODELS_DEV_URL": catalog.URL}[name]
+		return map[string]string{"PI_NEST_NODE_ID": "ignored", "PI_NEST_NODE_STATE_DIR": g.nodeDir, "PI_NEST_NODE_HOST": "127.0.0.1", "PI_NEST_NODE_PORT": "0", "PI_NEST_MODELS_DEV_URL": catalog.URL}[name]
 	})
 	if err != nil {
 		g.Fatal(err)
@@ -156,8 +182,29 @@ func (g *gui) node() *runtime.Runtime {
 		g.Fatal(err)
 	}
 	g.Cleanup(node.Stop)
-	g.rpcOK("nodes.list", map[string]any{})
+	eventually(g.T, "the direct connection", func() bool { return g.way("PC-1") == "direct" })
 	return node
+}
+
+// way is how the GUI reaches a node: "direct", "tunnel" or not at all.
+func (g *gui) way(name string) string {
+	var list struct {
+		Nodes []struct {
+			NodeID         string `json:"node_id"`
+			Online, Direct bool
+		}
+	}
+	_ = g.rpc("nodes.list", map[string]any{}, &list)
+	for _, node := range list.Nodes {
+		switch {
+		case node.NodeID != name || !node.Online:
+		case node.Direct:
+			return "direct"
+		default:
+			return "tunnel"
+		}
+	}
+	return ""
 }
 
 func (g *gui) rpcOK(method string, params any) {
@@ -212,7 +259,7 @@ func TestASecondGUIJoinsWhenTheNumbersMatch(t *testing.T) {
 
 	// The new GUI can use the node at once, and cannot after it is revoked.
 	first.node()
-	second.rpcOK("nodes.list", map[string]any{})
+	eventually(t, "the tunnel", func() bool { return second.way("PC-1") == "tunnel" })
 	if err := second.rpc("nodes.settings", map[string]any{"node_id": "PC-1"}, nil); err != nil {
 		t.Fatal(err)
 	}

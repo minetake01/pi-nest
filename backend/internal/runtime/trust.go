@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -39,30 +38,20 @@ func (r *Runtime) openTrust() error {
 
 var errRevoked = errors.New("この PC の登録は取り消されています")
 
-// handleHubRequest is the only way in for the Hub: it can hand over what a GUI
-// signed and nothing else.
-func (r *Runtime) handleHubRequest(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	if method != "agent.instruct" {
-		return nil, fmt.Errorf("Unknown node RPC method: %s", method)
-	}
-	var params struct {
-		Instruction trust.Signed `json:"instruction"`
-	}
-	if err := decodeParams(raw, &params); err != nil {
-		return nil, err
-	}
-	operation, arguments, err := r.inbox.Accept(r.devices.Registry(), params.Instruction)
+// obey carries out what a GUI signed and signs the answer. It is the only way in.
+func (r *Runtime) obey(ctx context.Context, instruction trust.Signed) (trust.Signed, error) {
+	operation, arguments, err := r.inbox.Accept(r.devices.Registry(), instruction)
 	if errors.Is(err, trust.ErrBehind) {
 		if err := r.syncDevices(ctx); err != nil {
-			return nil, err
+			return trust.Signed{}, err
 		}
-		operation, arguments, err = r.inbox.Accept(r.devices.Registry(), params.Instruction)
+		operation, arguments, err = r.inbox.Accept(r.devices.Registry(), instruction)
 	}
 	var result any
 	if err == nil {
 		result, err = r.handleRequest(ctx, operation, arguments)
 	}
-	return r.key.SignAnswer(params.Instruction, result, err)
+	return r.key.SignAnswer(instruction, result, err)
 }
 
 func (r *Runtime) syncDevices(ctx context.Context) error {
@@ -74,8 +63,12 @@ func (r *Runtime) syncDevices(ctx context.Context) error {
 }
 
 func (r *Runtime) followDevices(log []trust.Signed) error {
-	if _, err := r.devices.Follow(log); err != nil {
+	changed, err := r.devices.Follow(log)
+	if err != nil {
 		return err
+	}
+	if changed {
+		r.record.DevicesChanged()
 	}
 	if _, ok := r.devices.Registry().Active(r.key.ID()); !ok {
 		r.fail(errRevoked)

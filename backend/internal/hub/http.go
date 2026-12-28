@@ -72,7 +72,7 @@ func (h *Hub) mux(authenticate authenticator) *http.ServeMux {
 func (h *Hub) routes() map[string]methods {
 	return map[string]methods{
 		"/api/hub": {"GET": {anyone, func(c *call) error {
-			return c.send(200, map[string]any{"version": Version, "started_at": h.startedAt, "idle": h.turns.Idle()})
+			return c.send(200, map[string]any{"version": Version, "protocol_version": protocolVersion, "started_at": h.startedAt, "idle": h.turns.Idle()})
 		}}},
 		"/mcp":                          {"POST": {anyone, h.postMCP}},
 		"/api/devices":                  {"GET": {devices, h.getDevices}, "POST": {guiOnly, h.postDevice}},
@@ -82,7 +82,10 @@ func (h *Hub) routes() map[string]methods {
 		"/api/events/search":            {"GET": {anyone, h.searchEvents}},
 		"/api/events/{id}":              {"GET": {anyone, h.getEvent}},
 		"/api/sessions":                 {"GET": {anyone, h.getSessions}},
+		"/api/sessions/{id}":            {"GET": {devices, h.getSession}, "PUT": {nodeOnly, h.putSession}},
 		"/api/sessions/{id}/activity":   {"GET": {anyone, h.getActivity}},
+		"/api/tunnels":                  {"GET": {guiOnly, h.getTunnel}},
+		"/api/tunnels/{id}":             {"GET": {nodeOnly, h.attachTunnel}},
 		"/api/projects":                 {"GET": {anyone, h.getProjects}, "POST": {nodeOnly, h.postProject}},
 		"/api/projects/resolve":         {"GET": {anyone, h.resolveProject}},
 		"/api/projects/{id}/aliases":    {"POST": {nodeOnly, h.postAlias}},
@@ -295,7 +298,7 @@ func (h *Hub) postEvent(c *call) error {
 
 func (h *Hub) getEvents(c *call) error {
 	var query hubdb.EventQuery
-	var failures [8]error
+	var failures [9]error
 	query.SessionID, failures[0] = c.text("session_id")
 	query.ProjectID, failures[1] = c.text("project_id")
 	query.AfterEventID, failures[2] = c.text("after_event_id")
@@ -304,8 +307,14 @@ func (h *Hub) getEvents(c *call) error {
 	query.Kinds, failures[5] = c.list("kind", domain.EventKinds)
 	query.Actors, failures[6] = c.list("actor", domain.Actors)
 	query.Limit, failures[7] = c.limit(5000)
+	query.BeforeEventID, failures[8] = c.text("before_event_id")
 	for _, err := range failures {
 		if err != nil {
+			return err
+		}
+	}
+	if query.SessionID != nil {
+		if err := h.ensure(c.Context(), *query.SessionID); err != nil {
 			return err
 		}
 	}
@@ -371,6 +380,9 @@ func (h *Hub) getSessions(c *call) error {
 }
 
 func (h *Hub) getActivity(c *call) error {
+	if err := h.ensure(c.Context(), c.PathValue("id")); err != nil {
+		return err
+	}
 	activity, err := h.DB.SessionActivity(c.Context(), c.PathValue("id"))
 	if err != nil {
 		return err
@@ -398,13 +410,21 @@ func (h *Hub) postProject(c *call) error {
 	if value := domain.Field(record, "aliases"); !domain.IsMissing(value) {
 		aliases = check.Strings(value, "project.aliases")
 	}
+	// A node that was away from the Hub has already named the project.
+	id := check.Optional(domain.Field(record, "project_id"), "project.project_id")
 	if check.Err != nil {
 		return check.Err
 	}
-	project, err := h.DB.CreateProject(c.Context(), name, aliases)
+	var project *domain.Project
+	if id != nil {
+		project, err = h.DB.EnsureProject(c.Context(), domain.Project{ProjectID: *id, Name: name, Aliases: aliases})
+	} else {
+		project, err = h.DB.CreateProject(c.Context(), name, aliases)
+	}
 	if err != nil {
 		return err
 	}
+	h.relay.projectsChanged()
 	return c.send(201, map[string]any{"project": project})
 }
 

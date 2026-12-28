@@ -1,9 +1,13 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +18,10 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/harness"
+	"github.com/minetake01/pi-nest/backend/internal/hub"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/hubconn"
+	"github.com/minetake01/pi-nest/backend/internal/hubdb"
 	"github.com/minetake01/pi-nest/backend/internal/identity"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
@@ -87,13 +93,37 @@ type Runtime struct {
 	mcpToolNames []string
 	mcpMu        sync.Mutex
 	settingsMu   sync.Mutex
+
+	// The node's own record of its sessions, and what brings it to the Hub.
+	record   *hub.Hub
+	recordDB *hubdb.DB
+	server   *http.Server
+	// listener is nil when other PCs cannot connect directly.
+	ownListener, listener net.Listener
+	tunnels               *tunnelListener
+	// Each signal wakes one of the loops that startSync begins.
+	registered, hubChanged, statusChanged, importDue chan struct{}
+
+	stopSync context.CancelFunc
+	syncing  sync.WaitGroup
+	turns    sync.WaitGroup
+	// exchanging keeps what a person set on a session from passing in both
+	// directions at once.
+	exchanging sync.Mutex
+	importing  sync.Mutex
+	hubProblem string
+	readyEpoch uint64
 }
 
 func New(cfg config.Config, logger func(string)) *Runtime {
 	if logger == nil {
 		logger = func(string) {}
 	}
-	return &Runtime{config: cfg, logger: logger, live: map[string]*liveSession{}, pending: map[string]pendingPermission{}, failed: make(chan error, 1)}
+	signal := func() chan struct{} { return make(chan struct{}, 1) }
+	return &Runtime{
+		config: cfg, logger: logger, live: map[string]*liveSession{}, pending: map[string]pendingPermission{}, failed: make(chan error, 1),
+		registered: signal(), hubChanged: signal(), statusChanged: signal(), importDue: signal(),
+	}
 }
 
 // Failed delivers the reason for which the node cannot go on.
@@ -101,6 +131,7 @@ func (r *Runtime) Failed() <-chan error { return r.failed }
 
 func (r *Runtime) NodeID() string { return r.config.NodeID }
 
+// Start serves GUIs before it looks for the Hub, and goes on without one.
 func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.openTrust(); err != nil {
 		return err
@@ -113,18 +144,15 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if r.conn, err = hubconn.Dial(r.key, r.config.HubURL, r.devices.Registry().Hub()); err != nil {
 		return err
 	}
-	if err := r.syncDevices(ctx); err != nil {
-		return fmt.Errorf("Hub に接続できません: %w", err)
-	}
 	r.client = hubclient.NewClient(r.config.HubURL, r.conn.HTTP())
 
 	r.snapshots, err = snapshot.Open(filepath.Join(r.config.StateDir, "snapshots"))
 	if err != nil {
 		return err
 	}
-	r.snapshots.SetUploader(func(ctx context.Context, digest snapshot.Digest, data []byte) error {
-		return r.client.PutSnapshot(ctx, digest.String(), data)
-	})
+	if err := r.openRecord(ctx); err != nil {
+		return err
+	}
 	r.spills, err = spill.Open(filepath.Join(r.config.StateDir, "spills"))
 	if err != nil {
 		return err
@@ -151,14 +179,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return err
 	}
 	r.toolbox = tools.NewRegistry(tools.ReadTool{}, tools.WriteTool{}, tools.EditTool{}, shell, tools.JobsTool{})
-	for _, tool := range harness.NewTools(r.client) {
+	for _, tool := range harness.NewTools(r) {
 		r.toolbox.Register(tool)
 	}
-	r.projects = project.NewResolver(r.client, filepath.Join(r.config.StateDir, "projects.json"))
+	r.projects = project.NewResolver(projectDirectory{r}, filepath.Join(r.config.StateDir, "projects.json"))
 	if err := r.loadNodeSettings(); err != nil {
 		return err
 	}
-	r.syncDefinitions(ctx, true)
 	r.loadMCPServers(ctx)
 
 	tr, err := transport.New(transport.Options{
@@ -173,8 +200,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 		GetConfig: func() transport.RuntimeConfig {
 			return transport.RuntimeConfig{ApprovalMode: string(r.approvalMode())}
 		},
-		OnRequest:      r.handleHubRequest,
-		OnRegistered:   r.catchUp,
+		GetAddresses:   r.addresses,
+		OnRegistered:   func() { raise(r.registered) },
 		OnNotification: r.handleNotification,
 		Logger:         r.logger,
 	})
@@ -182,7 +209,53 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return err
 	}
 	r.transport = tr
-	return tr.Start(ctx)
+	if err := r.listen(); err != nil {
+		return err
+	}
+	if err := r.publishStatus(ctx); err != nil {
+		return err
+	}
+	if err := r.serve(); err != nil {
+		return err
+	}
+	r.startSync()
+	return r.meetHub(ctx)
+}
+
+// meetHub connects to the Hub, or leaves that to the background. Only a Hub that
+// no longer knows this node ends it.
+func (r *Runtime) meetHub(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := r.syncDevices(ctx)
+	var refused *hubconn.Error
+	if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
+		return errRevoked
+	}
+	if err == nil {
+		r.installDefinitions(ctx)
+		err = r.transport.Start(ctx)
+	}
+	if err != nil {
+		r.logger(fmt.Sprintf("[node] working without the Hub: %v", err))
+		r.transport.Retry()
+	}
+	return nil
+}
+
+// installDefinitions installs the definitions once more at the start, which
+// repairs what is missing. The MCP servers go on if they are the same.
+func (r *Runtime) installDefinitions(ctx context.Context) {
+	r.mcpMu.Lock()
+	defer r.mcpMu.Unlock()
+	path := filepath.Join(r.config.StateDir, "mcp-servers.json")
+	before, _ := os.ReadFile(path)
+	if !r.syncDefinitions(ctx, true) {
+		return
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		r.reloadMCPServers(ctx)
+	}
 }
 
 func (r *Runtime) Stop() {
@@ -195,6 +268,12 @@ func (r *Runtime) Stop() {
 		live.mu.Unlock()
 	}
 	r.mu.Unlock()
+	ended := make(chan struct{})
+	go func() { r.turns.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+	}
 	for _, connection := range r.mcpConns {
 		_ = connection.Close()
 	}
@@ -210,6 +289,11 @@ func (r *Runtime) Stop() {
 	if r.transport != nil {
 		r.transport.Stop()
 	}
+	if r.stopSync != nil {
+		r.stopSync()
+	}
+	r.syncing.Wait()
+	r.closeRecord()
 }
 
 func (r *Runtime) handleNotification(method string, raw json.RawMessage) {
@@ -227,15 +311,26 @@ func (r *Runtime) handleNotification(method string, raw json.RawMessage) {
 		}
 	case "definitions.changed":
 		r.refreshDefinitions()
+	case "projects.changed", "sessions.changed":
+		raise(r.hubChanged)
+	case "tunnel.open":
+		r.openTunnel(raw)
 	}
 }
 
-func (r *Runtime) catchUp() {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+// catchUp follows every connection to the Hub.
+func (r *Runtime) catchUp(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := r.syncDevices(ctx); err != nil {
 		r.logger(fmt.Sprintf("[node] device log: %v", err))
 	}
+	r.announce("")
+	if err := r.recordDB.RetryRefused(ctx); err != nil {
+		r.logger(fmt.Sprintf("[sync] %v", err))
+	}
+	raise(r.hubChanged)
+	raise(r.importDue)
 	r.refreshDefinitions()
 }
 
@@ -328,7 +423,7 @@ func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
 	}
 	git := project.InspectGit(session.Cwd)
 	recorder := &hubclient.Recorder{
-		Client:    r.client,
+		Client:    r.record,
 		SessionID: session.SessionID,
 		NodeID:    r.config.NodeID,
 		HostOS:    r.config.HostOS,
@@ -506,8 +601,21 @@ func (r *Runtime) configOptions(session *agent.Session) []map[string]any {
 	}
 }
 
+// notify tells the GUIs that are connected, and the Hub, which shows what runs
+// to the others.
 func (r *Runtime) notify(method string, params any) {
-	if r.transport != nil {
+	r.tellOwn(method, params)
+	r.tellHub(method, params)
+}
+
+func (r *Runtime) tellOwn(method string, params any) {
+	if err := r.record.NodeNotify(method, params); err != nil {
+		r.logger(fmt.Sprintf("[node] %s: %v", method, err))
+	}
+}
+
+func (r *Runtime) tellHub(method string, params any) {
+	if r.online() {
 		_ = r.transport.Notify(method, params)
 	}
 }

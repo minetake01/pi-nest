@@ -1,12 +1,22 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/protocol"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
+)
+
+const (
+	sidecarStart      = time.Minute
+	sessionCreateTime = time.Minute
+	// A local model may have to load first, and work without a GPU.
+	transcribeTime = 5 * time.Minute
 )
 
 // instructions are what a GUI can tell a node, with how long the answer may
@@ -54,8 +64,8 @@ var instructions = map[string]time.Duration{
 	"agent.permission_respond":        0,
 }
 
-// instruct carries a signed instruction to its node and the node's signed
-// answer back. The Hub reads both to keep its records, and can change neither.
+// instruct has the node carry out what a GUI signed. The turn of a prompt goes
+// on after the GUI that asked left.
 func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 	var params struct {
 		Instruction trust.Signed `json:"instruction"`
@@ -74,34 +84,9 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 	if !known {
 		return nil, &domain.Error{RPC: domain.RPCMethodNotFound, Message: "Unknown method: " + instruction.Method}
 	}
-	member, ok := r.hub.Devices.Registry().Active(instruction.To)
-	if !ok || member.Role != trust.RoleNode {
-		return nil, domain.Invalid("params.instruction", "it is for a node that is not registered")
-	}
-	node := member.Name
-	send := func() (trust.Answer, any, error) {
-		raw, err := r.callNode(node, "agent.instruct", params, timeout)
-		if err != nil {
-			return trust.Answer{}, nil, err
-		}
-		var signed trust.Signed
-		if err := json.Unmarshal(raw, &signed); err != nil {
-			return trust.Answer{}, nil, err
-		}
-		answer, err := trust.PeekAnswer(signed)
-		return answer, signed, err
-	}
-
-	if instruction.Method == "agent.session_create" {
-		answer, signed, err := send()
-		if err == nil && answer.Error == nil {
-			err = r.sessionCreated(node, answer.Result)
-		}
-		return signed, err
-	}
-	if !strings.HasPrefix(instruction.Method, "agent.session_") && instruction.Method != "agent.permission_respond" {
-		_, signed, err := send()
-		return signed, err
+	aboutSession := strings.HasPrefix(instruction.Method, "agent.session_") && instruction.Method != "agent.session_create"
+	if !aboutSession && instruction.Method != "agent.permission_respond" {
+		return r.carryOut(params.Instruction, instruction.Method, timeout)
 	}
 
 	var about struct {
@@ -110,12 +95,8 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(instruction.Params, &about); err != nil || about.SessionID == "" {
 		return nil, domain.Invalid("params.instruction", "it names no session")
 	}
-	owner, err := r.owner(about.SessionID)
-	if err != nil {
+	if err := r.hub.ensure(r.life, about.SessionID); err != nil {
 		return nil, err
-	}
-	if owner != node {
-		return nil, domain.SessionBindingConflict(about.SessionID, owner, node)
 	}
 	if instruction.Method == "agent.session_prompt" {
 		if err := r.hub.turns.begin(about.SessionID, c.id); err != nil {
@@ -131,28 +112,37 @@ func (r *relay) instruct(c *client, raw json.RawMessage) (any, error) {
 		}
 		r.sessionsChanged()
 	}
-	_, signed, err := send()
-	return signed, err
+	return r.carryOut(params.Instruction, instruction.Method, timeout)
 }
 
-func (r *relay) sessionCreated(node string, result json.RawMessage) error {
-	var created struct {
-		SessionID string  `json:"session_id"`
-		ProjectID *string `json:"project_id"`
-		Cwd       string  `json:"cwd"`
+// carryOut waits without a limit when timeout is negative: a turn takes as long
+// as it takes.
+func (r *relay) carryOut(instruction trust.Signed, method string, timeout time.Duration) (any, error) {
+	if timeout == 0 {
+		timeout = r.hub.Node.Timeout
 	}
-	if err := json.Unmarshal(result, &created); err != nil || created.SessionID == "" {
-		return domain.Invalid("session", "node "+node+" returned an invalid session")
+	type outcome struct {
+		answer trust.Signed
+		err    error
 	}
-	session, err := r.hub.DB.EnsureSession(r.life, domain.Session{
-		SessionID: created.SessionID, NodeID: node, ProjectID: created.ProjectID, Cwd: &created.Cwd, CreatedAt: domain.Now(),
-	})
-	if err != nil {
-		return err
+	done := make(chan outcome, 1)
+	go func() {
+		answer, err := r.hub.Node.Handle(context.Background(), instruction)
+		done <- outcome{answer, err}
+	}()
+	var expired <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		expired = timer.C
 	}
-	if session.NodeID != node {
-		return domain.SessionBindingConflict(created.SessionID, session.NodeID, node)
+	select {
+	case outcome := <-done:
+		if outcome.err != nil {
+			return nil, &protocol.RPCError{Code: domain.RPCHubError, Message: outcome.err.Error()}
+		}
+		return outcome.answer, nil
+	case <-expired:
+		return nil, &domain.Error{RPC: domain.RPCHubError, Message: fmt.Sprintf("Node %s timed out handling %s", r.hub.Node.Name, method)}
 	}
-	r.sessionsChanged()
-	return nil
 }

@@ -124,7 +124,11 @@ CREATE TABLE IF NOT EXISTS memory_runs (
 );
 `
 
-type DB struct{ sql *sql.DB }
+type DB struct {
+	sql *sql.DB
+	// queued is set for a node's own record, which has an outbox.
+	queued chan struct{}
+}
 
 func Open(ctx context.Context, path string) (*DB, error) {
 	absolute, err := filepath.Abs(path)
@@ -181,17 +185,23 @@ func isConstraint(err error) bool {
 	return errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_CONSTRAINT
 }
 
-func (d *DB) AppendEvent(ctx context.Context, event domain.Event) error {
+const insertEvent = `INSERT INTO canonical_events (
+	    event_id, session_id, parent_session_id, ts, actor, kind,
+	    payload_json, node_id, host_os, project_id, git_head
+	  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+func eventRow(event domain.Event) ([]any, error) {
 	payload, err := domain.Marshal(event.Payload)
+	return []any{event.EventID, event.SessionID, event.ParentSessionID, event.Ts, event.Actor, event.Kind,
+		string(payload), event.Meta.NodeID, event.Meta.HostOS, event.Meta.ProjectID, event.Meta.GitHead}, err
+}
+
+func (d *DB) AppendEvent(ctx context.Context, event domain.Event) error {
+	args, err := eventRow(event)
 	if err != nil {
 		return err
 	}
-	_, err = d.sql.ExecContext(ctx, `INSERT INTO canonical_events (
-	    event_id, session_id, parent_session_id, ts, actor, kind,
-	    payload_json, node_id, host_os, project_id, git_head
-	  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		event.EventID, event.SessionID, event.ParentSessionID, event.Ts, event.Actor, event.Kind,
-		string(payload), event.Meta.NodeID, event.Meta.HostOS, event.Meta.ProjectID, event.Meta.GitHead)
+	_, err = d.change(ctx, ParcelEvent, event.EventID, insertEvent, args...)
 	if isConstraint(err) {
 		return domain.DuplicateEvent(event.EventID)
 	}
@@ -238,17 +248,19 @@ func (d *DB) Event(ctx context.Context, id string) (*domain.Event, error) {
 	return &events[0], nil
 }
 
-// EventQuery selects a scan. BeforeSeq reads backwards: the closest Limit
-// events before it, still returned in append order.
+// EventQuery selects a scan. BeforeSeq and BeforeEventID read backwards: the
+// closest Limit events before it, still returned in append order. The number of
+// an event differs between the Hub and its node; its id does not.
 type EventQuery struct {
-	SessionID    *string
-	ProjectID    *string
-	AfterSeq     *int64
-	BeforeSeq    *int64
-	AfterEventID *string
-	Kinds        []string
-	Actors       []string
-	Limit        int
+	SessionID     *string
+	ProjectID     *string
+	AfterSeq      *int64
+	BeforeSeq     *int64
+	AfterEventID  *string
+	BeforeEventID *string
+	Kinds         []string
+	Actors        []string
+	Limit         int
 }
 
 const (
@@ -272,16 +284,35 @@ func (q EventQuery) check() error {
 	switch {
 	case q.AfterSeq != nil && q.AfterEventID != nil:
 		return domain.Invalid("after_seq", "cannot be combined with after_event_id")
-	case (q.AfterSeq != nil || q.AfterEventID != nil) && q.BeforeSeq != nil:
+	case (q.AfterSeq != nil || q.AfterEventID != nil) && (q.BeforeSeq != nil || q.BeforeEventID != nil):
 		return domain.Invalid("before_seq", "cannot be combined with after_seq or after_event_id")
+	case q.BeforeSeq != nil && q.BeforeEventID != nil:
+		return domain.Invalid("before_seq", "cannot be combined with before_event_id")
 	case q.AfterSeq != nil && *q.AfterSeq < 0:
 		return domain.Invalid("after_seq", "must be a non-negative integer")
 	case q.SessionID != nil && *q.SessionID == "":
 		return domain.Invalid("session_id", "must be a non-empty string")
 	case q.AfterEventID != nil && q.SessionID == nil:
 		return domain.Invalid("after_event_id", "requires session_id so the cursor is unambiguous")
+	case q.BeforeEventID != nil && q.SessionID == nil:
+		return domain.Invalid("before_event_id", "requires session_id so the cursor is unambiguous")
 	}
 	return nil
+}
+
+// seqOf is where an event stands in its session.
+func (d *DB) seqOf(ctx context.Context, sessionID, eventID string) (int64, error) {
+	cursor, err := d.Event(ctx, eventID)
+	if err != nil {
+		return 0, err
+	}
+	if cursor == nil {
+		return 0, domain.InvalidCursor(sessionID, eventID, "cursor event does not exist")
+	}
+	if cursor.SessionID != sessionID {
+		return 0, domain.InvalidCursor(sessionID, eventID, "cursor event belongs to another session")
+	}
+	return cursor.Seq, nil
 }
 
 // membership selects every event of the sessions a project owns: those that
@@ -349,21 +380,22 @@ func (d *DB) ReadEvents(ctx context.Context, query EventQuery) ([]domain.Event, 
 	if query.AfterSeq != nil {
 		f.add("seq > ?", *query.AfterSeq)
 	}
+	if query.BeforeEventID != nil {
+		seq, err := d.seqOf(ctx, *query.SessionID, *query.BeforeEventID)
+		if err != nil {
+			return nil, err
+		}
+		query.BeforeSeq = &seq
+	}
 	if query.BeforeSeq != nil {
 		f.add("seq < ?", *query.BeforeSeq)
 	}
 	if query.AfterEventID != nil {
-		cursor, err := d.Event(ctx, *query.AfterEventID)
+		seq, err := d.seqOf(ctx, *query.SessionID, *query.AfterEventID)
 		if err != nil {
 			return nil, err
 		}
-		if cursor == nil {
-			return nil, domain.InvalidCursor(*query.SessionID, *query.AfterEventID, "cursor event does not exist")
-		}
-		if cursor.SessionID != *query.SessionID {
-			return nil, domain.InvalidCursor(*query.SessionID, *query.AfterEventID, "cursor event belongs to another session")
-		}
-		f.add("seq > ?", cursor.Seq)
+		f.add("seq > ?", seq)
 	}
 	order := "ASC"
 	if query.BeforeSeq != nil {
@@ -484,7 +516,7 @@ func (d *DB) Session(ctx context.Context, id string) (*domain.Session, error) {
 // EnsureSession creates the session unless it exists and returns the record
 // that holds, which may belong to another node.
 func (d *DB) EnsureSession(ctx context.Context, session domain.Session) (*domain.Session, error) {
-	if _, err := d.sql.ExecContext(ctx, `INSERT OR IGNORE INTO sessions (session_id, node_id, project_id, cwd, title, created_at)
+	if _, err := d.change(ctx, ParcelSession, session.SessionID, `INSERT OR IGNORE INTO sessions (session_id, node_id, project_id, cwd, title, created_at)
 	  VALUES (?, ?, ?, ?, NULL, ?)`, session.SessionID, session.NodeID, session.ProjectID, session.Cwd, session.CreatedAt); err != nil {
 		return nil, err
 	}
@@ -503,17 +535,20 @@ func changed(result sql.Result, err error, missing error) error {
 }
 
 func (d *DB) SetSessionTitle(ctx context.Context, id, title string) error {
-	result, err := d.sql.ExecContext(ctx, "UPDATE sessions SET title = ? WHERE session_id = ?", title, id)
-	return changed(result, err, domain.SessionNotFound(id))
+	count, err := d.change(ctx, ParcelSession, id, "UPDATE sessions SET title = ? WHERE session_id = ?", title, id)
+	if err == nil && count == 0 {
+		return domain.SessionNotFound(id)
+	}
+	return err
 }
 
 // SetSessionArchived does nothing to a session that already is as asked.
 func (d *DB) SetSessionArchived(ctx context.Context, id string, archived bool) error {
 	if !archived {
-		_, err := d.sql.ExecContext(ctx, "DELETE FROM archived_sessions WHERE session_id = ?", id)
+		_, err := d.change(ctx, ParcelSession, id, "DELETE FROM archived_sessions WHERE session_id = ?", id)
 		return err
 	}
-	_, err := d.sql.ExecContext(ctx, "INSERT OR IGNORE INTO archived_sessions (session_id, archived_at) VALUES (?, ?)", id, domain.Now())
+	_, err := d.change(ctx, ParcelSession, id, "INSERT OR IGNORE INTO archived_sessions (session_id, archived_at) VALUES (?, ?)", id, domain.Now())
 	return err
 }
 

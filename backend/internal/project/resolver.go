@@ -33,13 +33,20 @@ type mapEntry struct {
 	LocalPath string `json:"local_path"`
 }
 
+// Projects is where the projects of all PCs are known.
+type Projects interface {
+	FindProjectByAlias(ctx context.Context, alias string) (*hubclient.Project, error)
+	CreateProject(ctx context.Context, name string, aliases []string) (*hubclient.Project, error)
+	ListProjects(ctx context.Context) ([]hubclient.Project, error)
+}
+
 type Resolver struct {
-	client  *hubclient.Client
+	client  Projects
 	mapPath string
 	mu      sync.Mutex
 }
 
-func NewResolver(client *hubclient.Client, mapPath string) *Resolver {
+func NewResolver(client Projects, mapPath string) *Resolver {
 	return &Resolver{client: client, mapPath: mapPath}
 }
 

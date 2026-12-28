@@ -10,6 +10,9 @@ import (
 )
 
 type pendingPermission struct {
+	sessionID string
+	// ask is what the GUIs were told.
+	ask     map[string]any
 	digest  string
 	decided chan approval.Result
 }
@@ -65,7 +68,8 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 	key := request.SessionID + ":" + request.RequestID
 	channel := make(chan approval.Result, 1)
 	r.mu.Lock()
-	r.pending[key] = pendingPermission{digest: signed.Digest(), decided: channel}
+	ask := map[string]any{"session_id": request.SessionID, "request_id": request.RequestID, "request": signed}
+	r.pending[key] = pendingPermission{sessionID: request.SessionID, ask: ask, digest: signed.Digest(), decided: channel}
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
@@ -76,9 +80,7 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 		// The mode changed before allowPending could see this request.
 		return approval.AllowedAll, nil
 	}
-	r.notify("session.permission_requested", map[string]any{
-		"session_id": request.SessionID, "request_id": request.RequestID, "request": signed,
-	})
+	r.notify("session.permission_requested", ask)
 
 	select {
 	case result := <-channel:

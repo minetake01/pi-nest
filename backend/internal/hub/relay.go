@@ -18,14 +18,10 @@ import (
 )
 
 const (
-	protocolVersion   = 4
-	maxMessageBytes   = 16 << 20
-	socketWriteLimit  = 30 * time.Second
-	sidecarInstall    = 10 * time.Minute
-	sidecarStart      = time.Minute
-	sessionCreateTime = time.Minute
-	// A local model may have to load first, and work without a GPU.
-	transcribeTime = 5 * time.Minute
+	protocolVersion  = 5
+	maxMessageBytes  = 16 << 20
+	socketWriteLimit = 30 * time.Second
+	sidecarInstall   = 10 * time.Minute
 )
 
 // client is one socket. Messages are queued and written by one goroutine, so
@@ -46,11 +42,6 @@ type client struct {
 	gone     chan struct{}
 }
 
-type pendingCall struct {
-	client *client
-	answer chan *protocol.Message
-}
-
 type relay struct {
 	hub      *Hub
 	upgrader websocket.Upgrader
@@ -61,15 +52,13 @@ type relay struct {
 	mu      sync.Mutex
 	clients map[*client]bool
 	nodes   map[string]*client
-	pending map[int64]pendingCall
-	nextID  int64
 }
 
 func newRelay(hub *Hub) *relay {
 	life, stop := context.WithCancel(context.Background())
 	r := &relay{
 		hub: hub, life: life, stop: stop,
-		clients: map[*client]bool{}, nodes: map[string]*client{}, pending: map[int64]pendingCall{},
+		clients: map[*client]bool{}, nodes: map[string]*client{},
 		// The device key authenticates the socket, and no browser page has it.
 		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 	}
@@ -92,7 +81,11 @@ func (r *relay) close() {
 }
 
 func (r *relay) upgrade(w http.ResponseWriter, request *http.Request) {
-	who, err := r.hub.device(request)
+	authenticate := r.hub.device
+	if r.hub.Node != nil {
+		authenticate = r.hub.gui
+	}
+	who, err := authenticate(request)
 	if err != nil {
 		r.hub.sendError(w, err)
 		return
@@ -179,12 +172,6 @@ func (r *relay) drop(c *client) {
 	if wasNode {
 		delete(r.nodes, nodeID)
 	}
-	for id, call := range r.pending {
-		if call.client == c {
-			delete(r.pending, id)
-			close(call.answer)
-		}
-	}
 	r.mu.Unlock()
 	for _, unsubscribe := range subs {
 		unsubscribe()
@@ -243,6 +230,18 @@ func (r *relay) notify(targets func(*client) bool, method string, params any) {
 	}
 }
 
+// tellNode says whether the node is there.
+func (r *relay) tellNode(name, method string, params any) bool {
+	r.mu.Lock()
+	node := r.nodes[name]
+	r.mu.Unlock()
+	if node == nil {
+		return false
+	}
+	r.notify(func(c *client) bool { return c == node }, method, params)
+	return true
+}
+
 func isUI(c *client) bool { return c.who.role == trust.RoleGUI }
 
 func (r *relay) nodesChanged() {
@@ -252,6 +251,13 @@ func (r *relay) nodesChanged() {
 // sessionsChanged says that a listing or a session's status changed; the GUI
 // reads the list again.
 func (r *relay) sessionsChanged() { r.notify(isUI, "hub.sessions_changed", map[string]any{}) }
+
+// projectsChanged also reaches the nodes, which keep the projects for when the
+// Hub is away.
+func (r *relay) projectsChanged() {
+	r.notify(isUI, "hub.projects_changed", map[string]any{})
+	r.notify(func(c *client) bool { return c.nodeID != "" }, "projects.changed", map[string]any{})
+}
 
 func (r *relay) pairingsChanged() { r.notify(isUI, "hub.pairings_changed", map[string]any{}) }
 
@@ -279,6 +285,7 @@ func (r *relay) devicesChanged() {
 		c.shut(4003, "Device revoked")
 		r.drop(c)
 	}
+	r.hub.tunnels.keep(r.hub.belongs)
 	r.hub.nodes.keep(func(id string) bool { _, ok := registry.Node(id); return ok })
 	r.nodesChanged()
 }
@@ -322,7 +329,7 @@ func (r *relay) read(c *client) {
 				r.hub.log("node notification failed: %v", err)
 			}
 		case message.IsResponse():
-			r.nodeAnswered(c, message)
+			// The Hub asks nothing.
 		default:
 			r.fail(c, null, &domain.Error{RPC: domain.RPCInvalidRequest, Message: "a JSON-RPC message needs a method or an id"})
 		}
@@ -365,70 +372,6 @@ func (r *relay) fail(c *client, id json.RawMessage, err error) {
 	c.enqueue(message)
 }
 
-func (r *relay) nodeAnswered(c *client, message *protocol.Message) {
-	var id int64
-	if json.Unmarshal(message.ID, &id) != nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	call, ok := r.pending[id]
-	if !ok || call.client != c {
-		return
-	}
-	delete(r.pending, id)
-	call.answer <- message
-}
-
-// callNode waits without a limit when timeout is negative: a turn takes as
-// long as it takes, and a lost node ends the wait.
-func (r *relay) callNode(nodeID, method string, params any, timeout time.Duration) (json.RawMessage, error) {
-	if timeout == 0 {
-		timeout = r.hub.NodeRequestTimeout
-	}
-	r.mu.Lock()
-	node := r.nodes[nodeID]
-	if node == nil {
-		r.mu.Unlock()
-		return nil, domain.NodeNotFound(nodeID)
-	}
-	r.nextID++
-	id := r.nextID
-	answer := make(chan *protocol.Message, 1)
-	r.pending[id] = pendingCall{client: node, answer: answer}
-	r.mu.Unlock()
-
-	message, err := protocol.MarshalRequest(id, method, params)
-	if err != nil {
-		return nil, err
-	}
-	node.enqueue(message)
-	var expired <-chan time.Time
-	if timeout > 0 {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		expired = timer.C
-	}
-	select {
-	case response, ok := <-answer:
-		if !ok {
-			return nil, domain.NodeDisconnected(nodeID)
-		}
-		if response.Error != nil {
-			return nil, response.Error
-		}
-		if response.Result == nil {
-			return json.RawMessage("null"), nil
-		}
-		return response.Result, nil
-	case <-expired:
-		r.mu.Lock()
-		delete(r.pending, id)
-		r.mu.Unlock()
-		return nil, &domain.Error{RPC: domain.RPCHubError, Message: fmt.Sprintf("Node %s timed out handling %s", nodeID, method)}
-	}
-}
-
 func (r *relay) nodeNotification(c *client, message *protocol.Message) error {
 	c.mu.Lock()
 	nodeID := c.nodeID
@@ -436,7 +379,23 @@ func (r *relay) nodeNotification(c *client, message *protocol.Message) error {
 	if nodeID == "" {
 		return nil
 	}
-	value, err := domain.Decode(message.Params)
+	err := r.nodeTold(nodeID, c.id, message.Method, message.Params)
+	if message.Method == "session.turn_started" {
+		r.mu.Lock()
+		gone := !r.clients[c]
+		r.mu.Unlock()
+		if gone && r.hub.turns.lose(c.id) {
+			// It was dropped before this message was read.
+			r.sessionsChanged()
+		}
+	}
+	return err
+}
+
+// nodeTold passes on what a node says about one of its sessions. connection is
+// what the turns it begins by itself last for.
+func (r *relay) nodeTold(nodeID, connection, method string, raw json.RawMessage) error {
+	value, err := domain.Decode(raw)
 	if err != nil {
 		return err
 	}
@@ -447,25 +406,18 @@ func (r *relay) nodeNotification(c *client, message *protocol.Message) error {
 		return err
 	}
 	if session == nil || session.NodeID != nodeID {
-		return fmt.Errorf("node %s cannot emit %s for session %s", nodeID, message.Method, sessionID)
+		return fmt.Errorf("node %s cannot emit %s for session %s", nodeID, method, sessionID)
 	}
-	switch message.Method {
+	switch method {
 	case "session.stream":
-		r.notify(func(c *client) bool { return c.subs[sessionID] != nil }, message.Method, message.Params)
+		r.notify(func(c *client) bool { return c.subs[sessionID] != nil }, method, raw)
 	case "session.turn_started":
-		r.hub.turns.resume(sessionID, c.id)
-		r.mu.Lock()
-		gone := !r.clients[c]
-		r.mu.Unlock()
-		if gone {
-			// It was dropped before this message was read.
-			r.hub.turns.lose(c.id)
-		}
+		r.hub.turns.resume(sessionID, connection)
 		r.sessionsChanged()
 	case "session.turn_settled":
 		// A prompt's turn ends with its answer, which also carries its error.
 		if r.hub.turns.settle(sessionID) {
-			r.notify(func(c *client) bool { return c.subs[sessionID] != nil }, message.Method, message.Params)
+			r.notify(func(c *client) bool { return c.subs[sessionID] != nil }, method, raw)
 			r.sessionsChanged()
 		}
 	case "session.permission_requested":
@@ -475,7 +427,7 @@ func (r *relay) nodeNotification(c *client, message *protocol.Message) error {
 			return check.Err
 		}
 		r.hub.turns.ask(sessionID, requestID, params)
-		r.notify(isUI, message.Method, message.Params)
+		r.notify(isUI, method, raw)
 		r.sessionsChanged()
 	}
 	return nil
@@ -508,6 +460,9 @@ func (r *relay) handle(c *client, message *protocol.Message) (any, error) {
 	if strings.HasPrefix(method, "sessions.") {
 		return r.handleSession(c, message, params)
 	}
+	if r.hub.Node != nil {
+		return r.handleOwn(c, message)
+	}
 	switch method {
 	case "hub.hello":
 		return map[string]any{"protocol_version": protocolVersion, "hub_version": Version}, nil
@@ -522,12 +477,8 @@ func (r *relay) handle(c *client, message *protocol.Message) (any, error) {
 		if err := r.hub.DB.SetProjectName(r.life, id, name); err != nil {
 			return nil, err
 		}
-		r.notify(isUI, "hub.projects_changed", map[string]any{})
+		r.projectsChanged()
 		return map[string]any{"ok": true}, nil
-	case "permissions.list":
-		return map[string]any{"permissions": r.hub.turns.waiting()}, nil
-	case "nodes.instruct":
-		return r.instruct(c, message.Params)
 	}
 	if result, ok, err := r.hub.handleTokens(method, params); ok {
 		return result, err
@@ -566,6 +517,10 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 		node.HostOS = check.Enum(domain.Field(params, "host_os"), "params.host_os", domain.HostOSes)
 	}
 	if method == "node.register" || method == "node.status" {
+		node.Addresses = []string{}
+		if value := domain.Field(params, "addresses"); !domain.IsMissing(value) {
+			node.Addresses = check.Strings(value, "params.addresses")
+		}
 		node.Projects = parseNodeProjects(check, domain.Field(params, "projects"))
 		node.Config = parseNodeConfig(check, domain.Field(params, "config"))
 	}
@@ -611,7 +566,9 @@ func (r *relay) handleNode(c *client, method string, params domain.Object) (any,
 		}
 		return map[string]any{"node_id": id, "online": true, "server_time": domain.Now()}, nil
 	case "node.status":
-		if err := r.hub.nodes.update(id, epoch, func(state *nodeState) { state.Config, state.Projects = node.Config, node.Projects }); err != nil {
+		if err := r.hub.nodes.update(id, epoch, func(state *nodeState) {
+			state.Config, state.Projects, state.Addresses = node.Config, node.Projects, node.Addresses
+		}); err != nil {
 			return nil, err
 		}
 		r.nodesChanged()
@@ -657,6 +614,11 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 	if check.Err != nil {
 		return nil, check.Err
 	}
+	if message.Method != "sessions.unsubscribe" {
+		if err := r.hub.ensure(r.life, id); err != nil {
+			return nil, err
+		}
+	}
 	switch message.Method {
 	case "sessions.subscribe":
 		after := check.Optional(domain.Field(params, "after_event_id"), "params.after_event_id")
@@ -681,6 +643,7 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 		if err := r.hub.DB.SetSessionTitle(r.life, id, title); err != nil {
 			return nil, err
 		}
+		r.tellOwner(id)
 		r.sessionsChanged()
 		return map[string]any{"ok": true}, nil
 	case "sessions.set_archived":
@@ -694,6 +657,7 @@ func (r *relay) handleSession(c *client, message *protocol.Message, params domai
 		if err := r.hub.DB.SetSessionArchived(r.life, id, archived); err != nil {
 			return nil, err
 		}
+		r.tellOwner(id)
 		r.sessionsChanged()
 		return map[string]any{"ok": true}, nil
 	default:

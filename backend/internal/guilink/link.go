@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"sync"
 
@@ -31,10 +30,26 @@ type Link struct {
 	store *trust.Store
 	emit  func(event string, payload any)
 
-	mu      sync.Mutex
-	key     *trust.Key
+	// life ends with Close.
+	life context.Context
+	end  context.CancelFunc
+
+	mu  sync.Mutex
+	key *trust.Key
+	// session is the connection to the Hub.
 	session *session
-	pairing context.CancelFunc
+	// ownNode is the node of this PC. It is empty while this GUI runs without one.
+	ownNode trust.Member
+	// peers, places and addresses go by the key of the node.
+	peers       map[string]*peer
+	places      map[string]place
+	addresses   map[string][]string
+	connections int
+	// attempt counts how often the person connected; an older one gives up.
+	attempt    int
+	subscribed map[string]*session
+	asked      map[string]askedPermission
+	pairing    context.CancelFunc
 	// answered are the devices this GUI is comparing numbers with.
 	answered map[string]answeredPairing
 	// changing serializes edits of the device log and the definitions.
@@ -46,13 +61,23 @@ func New(options Options, emit func(event string, payload any)) (*Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	link := &Link{Options: options, store: store, emit: emit, answered: map[string]answeredPairing{}}
+	link := &Link{Options: options, store: store, emit: emit, answered: map[string]answeredPairing{}, subscribed: map[string]*session{},
+		peers: map[string]*peer{}, places: map[string]place{}, addresses: readPlaces(options.Dir)}
+	link.life, link.end = context.WithCancel(context.Background())
 	if store.Registry() != nil {
 		if link.key, err = trust.OpenKey(options.Dir); err != nil {
 			return nil, err
 		}
 	}
 	return link, nil
+}
+
+// Close ends the connections.
+func (l *Link) Close() {
+	l.end()
+	for _, s := range l.sides() {
+		s.close()
+	}
 }
 
 type request struct {
@@ -77,6 +102,7 @@ func Serve(options Options, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer link.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reader := bufio.NewReader(input)
@@ -116,6 +142,8 @@ type params struct {
 	Value  json.RawMessage `json:"value"`
 	Renew  bool            `json:"renew"`
 	SHA256 string          `json:"sha256"`
+	// Node says that this GUI runs a node, which can do without the Hub.
+	Node bool `json:"node"`
 }
 
 func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -129,7 +157,7 @@ func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (
 	case "status":
 		return map[string]any{"registered": l.store.Registry() != nil, "hub_url": l.store.HubURL()}, nil
 	case "connect":
-		return l.connect(ctx, p.URL)
+		return l.connect(ctx, p.URL, p.Node)
 	case "set_up":
 		return l.setUp(ctx, p.URL, p.Code)
 	case "pair":
@@ -144,23 +172,21 @@ func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (
 		return nil, nil
 	case "recover":
 		return l.recover(ctx, p.URL, p.Code)
+	case "rpc":
+		return l.rpc(ctx, p.Method, p.Params)
+	case "http_get":
+		return l.get(ctx, p.Path)
+	case "image":
+		// Bytes become base64 in the JSON answer.
+		return l.image(ctx, p.SHA256)
+	case "prepare_node":
+		return l.prepareNode(ctx, p.Renew)
 	}
 	s, err := l.connected()
 	if err != nil {
 		return nil, err
 	}
 	switch method {
-	case "rpc":
-		return l.rpc(ctx, s, p.Method, p.Params)
-	case "http_get":
-		var result json.RawMessage
-		err := s.client.JSON(ctx, http.MethodGet, p.Path, nil, &result)
-		return result, err
-	case "image":
-		// Bytes become base64 in the JSON answer.
-		return s.client.Snapshot(ctx, p.SHA256)
-	case "prepare_node":
-		return l.prepareNode(ctx, s, p.Renew)
 	case "devices":
 		return l.devices(), nil
 	case "revoke":
@@ -189,7 +215,7 @@ func (l *Link) connected() (*session, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.session == nil {
-		return nil, errors.New("Hub に接続されていません")
+		return nil, errNoHub
 	}
 	return l.session, nil
 }
@@ -201,29 +227,39 @@ func (l *Link) ownKey() *trust.Key {
 }
 
 // connect opens the connection, or says what has to happen first: "set_up" for
-// a new Hub, "join" for one that does not know this GUI.
-func (l *Link) connect(ctx context.Context, address string) (any, error) {
+// a new Hub, "join" for one that does not know this GUI. While the known Hub is
+// away it also succeeds if there may be nodes, and connects when that is back.
+func (l *Link) connect(ctx context.Context, address string, withNode bool) (any, error) {
 	address, err := hubconn.NormalizeURL(address)
 	if err != nil {
 		return nil, err
 	}
 	notice := ""
 	if registry := l.store.Registry(); registry != nil {
-		err := l.open(ctx, address, registry)
-		var refused *hubconn.Error
-		var log trust.LogRefused
-		switch {
-		case err == nil:
-			registry = l.store.Registry()
-			return map[string]any{"state": "connected", "hub_url": address, "hub": registry.Hub()}, nil
-		case errors.Is(err, trust.ErrOtherHub):
-			notice = "この場所にあるのは、いままで使っていた Hub ではありません。Hub を入れ替えた覚えがなければ、登録せずに接続先を確かめてください"
-		case errors.As(err, &refused) && refused.Status == http.StatusUnauthorized:
-			notice = "この GUI の登録は取り消されています"
-		case errors.As(err, &log):
-			notice = err.Error() + "。Hub をバックアップから戻した覚えがなければ、登録せずに Hub を調べてください"
-		default:
+		l.mu.Lock()
+		l.attempt++
+		attempt := l.attempt
+		l.mu.Unlock()
+		known := address == l.store.HubURL()
+		if withNode {
+			l.findNode()
+		}
+		err := l.open(ctx, address, registry, attempt)
+		if err != nil {
+			notice = refusal(err)
+		}
+		l.mu.Lock()
+		stays := l.canStay()
+		l.mu.Unlock()
+		if err != nil && notice == "" && stays {
+			l.followNodes()
+			go l.reconnect(attempt)
+		}
+		if err != nil && notice == "" && !(stays && known) {
 			return nil, err
+		}
+		if notice == "" {
+			return map[string]any{"state": "connected", "hub_url": address, "hub": registry.Hub(), "online": err == nil}, nil
 		}
 	}
 	key, err := trust.NewKey()
@@ -272,11 +308,19 @@ func (l *Link) enroll(ctx context.Context, address string, way func(*hubconn.Cli
 		return err
 	}
 	l.mu.Lock()
-	old := l.session
-	l.session = nil
+	closing := []*session{}
+	if l.session != nil {
+		closing = append(closing, l.session)
+	}
+	for _, p := range l.peers {
+		closing = append(closing, l.forget(p)...)
+	}
+	l.session, l.ownNode = nil, trust.Member{}
+	l.places, l.addresses = map[string]place{}, map[string][]string{}
+	l.attempt++
 	l.mu.Unlock()
-	if old != nil {
-		old.close()
+	for _, s := range closing {
+		s.close()
 	}
 	if err := key.Save(l.Dir); err != nil {
 		return err

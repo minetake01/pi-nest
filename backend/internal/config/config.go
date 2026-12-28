@@ -19,6 +19,9 @@ const (
 	ApprovalAllowAll   ApprovalMode = "allow_all"
 )
 
+// DefaultNodePort is one that other programs seldom take.
+const DefaultNodePort = 47082
+
 // ParseApprovalMode accepts exactly the modes the gate implements.
 func ParseApprovalMode(value string) (ApprovalMode, error) {
 	switch mode := ApprovalMode(value); mode {
@@ -34,10 +37,14 @@ func ParseApprovalMode(value string) (ApprovalMode, error) {
 type Config struct {
 	// NodeID is the name the node asks for when it is registered. The
 	// registration then decides it, and HubURL.
-	NodeID            string
-	HubURL            string
-	HostOS            string
-	StateDir          string
+	NodeID   string
+	HubURL   string
+	HostOS   string
+	StateDir string
+	// ListenHost and ListenPort are where the node answers GUIs. An empty host
+	// means all networks of this PC.
+	ListenHost        string
+	ListenPort        int
 	ApprovalMode      ApprovalMode
 	ModelSettingsPath string
 	ModelsDevURL      string
@@ -99,6 +106,14 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_MODEL is required when PI_NEST_SESSION_MONITOR_TYPE is set")
 		}
 	}
+	listenPort := DefaultNodePort
+	if raw := strings.TrimSpace(getenv("PI_NEST_NODE_PORT")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 || value > 65535 {
+			return Config{}, fmt.Errorf("PI_NEST_NODE_PORT must be a port number, or 0 for any free one")
+		}
+		listenPort = value
+	}
 	monitorInterval := 30 * time.Second
 	if raw := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_INTERVAL_MS")); raw != "" {
 		value, err := strconv.Atoi(raw)
@@ -112,6 +127,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		NodeID:             nodeID,
 		HostOS:             DetectHostOS(runtime.GOOS),
 		StateDir:           stateDir,
+		ListenHost:         strings.TrimSpace(getenv("PI_NEST_NODE_HOST")),
+		ListenPort:         listenPort,
 		ApprovalMode:       approvalMode,
 		ModelSettingsPath:  modelSettingsPath,
 		ModelsDevURL:       modelsDevURL,

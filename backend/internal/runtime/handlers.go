@@ -142,10 +142,8 @@ func (r *Runtime) handleSetProjectFolder(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	if r.transport != nil {
-		if err := r.transport.PublishStatus(ctx); err != nil {
-			return nil, err
-		}
+	if err := r.publishStatus(ctx); err != nil {
+		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -204,11 +202,9 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 			return nil, err
 		}
 		projectID = resolved
-		if r.transport != nil {
-			// The Hub offers known projects for the next session.
-			if err := r.transport.PublishStatus(ctx); err != nil {
-				return nil, err
-			}
+		// The project is offered for the next session.
+		if err := r.publishStatus(ctx); err != nil {
+			return nil, err
 		}
 	}
 	modelString := params.Model
@@ -231,6 +227,9 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		session.ThinkingLevel = params.ThinkingLevel
 	}
 	if err := r.sessions.Save(session); err != nil {
+		return nil, err
+	}
+	if err := r.recordSession(ctx, sessionID, projectID, cwd, domain.Timestamp(session.CreatedAt)); err != nil {
 		return nil, err
 	}
 	if _, err := r.liveSession(sessionID); err != nil {
@@ -266,13 +265,13 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	live.mu.Lock()
-	runCtx, ok := live.begin()
+	runCtx, ok := r.begin(live, true)
 	live.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("Session %s already has a running turn", params.SessionID)
 	}
 	stop, err := r.prompt(runCtx, live, params.Blocks)
-	live.end(err == nil && stop != model.StopCancelled)
+	r.end(live, stop, err)
 	r.wake(live)
 	if err != nil {
 		return nil, err
@@ -282,7 +281,6 @@ func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) 
 
 // prompt runs the turn that answers what the user sent.
 func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []promptBlock) (model.StopReason, error) {
-	sessionID := live.session.SessionID
 	texts := make([]string, 0)
 	content := make([]model.Content, 0)
 	for _, block := range blocks {
@@ -321,13 +319,10 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 			}
 			if err := agentInstance.Compact(ctx, live.session); err != nil {
 				if ctx.Err() != nil {
-					r.notifyTurnSettled(sessionID, model.StopCancelled, nil)
 					return model.StopCancelled, nil
 				}
-				r.notifyTurnSettled(sessionID, "", err)
 				return "", err
 			}
-			r.notifyTurnSettled(sessionID, model.StopEndTurn, nil)
 			return model.StopEndTurn, nil
 		}
 		skill, ok := skills.Find(r.projectSkills(live.session.Cwd), commandName)
@@ -345,22 +340,7 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 	if err != nil {
 		return "", err
 	}
-	stop, err := agentInstance.RunTurn(ctx, live.session, model.Message{Role: model.RoleUser, Content: content})
-	r.notifyTurnSettled(sessionID, stop, err)
-	return stop, err
-}
-
-// notifyTurnSettled tells the GUI that a turn's automatic activity — retries,
-// compaction recoveries, steering — has ended and nothing more will run on its
-// own.
-func (r *Runtime) notifyTurnSettled(sessionID string, stop model.StopReason, err error) {
-	params := map[string]any{"session_id": sessionID}
-	if err != nil {
-		params["error"] = err.Error()
-	} else {
-		params["stop_reason"] = string(stop)
-	}
-	r.notify("session.turn_settled", params)
+	return agentInstance.RunTurn(ctx, live.session, model.Message{Role: model.RoleUser, Content: content})
 }
 
 func parseSlashCommand(text string) (name, args string, ok bool) {
@@ -472,7 +452,7 @@ func (r *Runtime) handleSessionGetConfig(raw json.RawMessage) (any, error) {
 }
 
 // handleSessionContext returns the context log. The contents it refers to are
-// read from the Hub's write-once store by digest.
+// read from the write-once store by digest.
 func (r *Runtime) handleSessionContext(raw json.RawMessage) (any, error) {
 	var params struct {
 		SessionID string `json:"session_id"`

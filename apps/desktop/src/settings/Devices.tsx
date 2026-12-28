@@ -2,7 +2,7 @@ import { For, Show, createSignal, onSettled } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import BackupCodes from "../BackupCodes";
 import { Badge, ConfirmButton, Note, Section, TaskNote } from "../design/components";
-import { CODES_PENDING, createTask, link, type HubEvent, type Pairing } from "../hub";
+import { CODES_PENDING, createTask, link, rpc, type HubEvent, type NodeSummary, type Pairing } from "../hub";
 
 type Device = { key: string; role: "gui" | "node"; name: string; with?: string; added_at: string; revoked: boolean; recovered: boolean };
 type View = { devices: Device[]; self: string; codes_left: number };
@@ -13,6 +13,7 @@ const day = (ts: string) => new Date(ts).toLocaleDateString("ja-JP");
 export default function Devices() {
   const [view, setView] = createSignal<View | null>(null);
   const [pairings, setPairings] = createSignal<Pairing[]>([]);
+  const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
   const [codes, setCodes] = createSignal<string[] | null>(null);
   const joining = createTask();
   const listing = createTask();
@@ -20,27 +21,39 @@ export default function Devices() {
 
   const load = async () => {
     setView(await link<View>("devices"));
+    setNodes((await rpc<{ nodes: NodeSummary[] }>("nodes.list")).nodes);
     setPairings((await link<{ pairings: Pairing[] }>("pairings")).pairings);
   };
   onSettled(() => {
     void listing.run(load);
-    const listening = listen<HubEvent>("hub-event", ({ payload }) => {
-      if (payload.method === "hub.pairings_changed" || payload.method === "devices.changed") {
-        load().catch((cause) => void joining.run(() => Promise.reject(cause)));
-      }
-    });
-    return () => void listening.then((stop) => stop());
+    const reload = () => void load().catch((cause) => void joining.run(() => Promise.reject(cause)));
+    const listening = [
+      listen<HubEvent>("hub-event", ({ payload }) => {
+        if (payload.method === "hub.pairings_changed" || payload.method === "devices.changed") reload();
+      }),
+      listen("links", reload),
+    ];
+    return () => listening.forEach((one) => void one.then((stop) => stop()));
   });
 
   const active = () => (view()?.devices ?? []).filter((device) => !device.revoked);
   /** The part that runs sessions came with the GUI on the same PC, so they are one row. */
   const rows = () => active().filter((device) => !device.with || !active().some((gui) => gui.key === device.with));
   const runs = (device: Device) => device.role === "node" || active().some((node) => node.with === device.key);
+  /** How this GUI reaches the part of another PC that runs sessions. */
+  const reached = (device: Device) => {
+    if (device.key === view()?.self) return "";
+    const part = device.role === "node" ? device : active().find((node) => node.with === device.key);
+    const node = part && nodes().find((item) => item.node_id === part.name);
+    if (!node?.online) return part ? "接続できません" : "";
+    return node.direct ? "直接接続" : "Hub を経由して接続";
+  };
   const describe = (device: Device) =>
     [
       device.role === "node" ? "実行のみ" : runs(device) ? "GUI と実行" : "GUI のみ",
       `${day(device.added_at)} に登録`,
       device.recovered ? "バックアップコードで登録" : "",
+      reached(device),
     ]
       .filter(Boolean)
       .join(" · ");
