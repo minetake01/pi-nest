@@ -14,7 +14,7 @@ func bigOutputCommand(name string) string {
 	if name == "pwsh" {
 		return "1..20000 | ForEach-Object { \"line $_\" }"
 	}
-	return "seq 1 20000"
+	return "seq -f 'line %.0f' 1 20000"
 }
 
 func TestAShellOutputThatOutgrowsTheAnswerIsSpilled(t *testing.T) {
