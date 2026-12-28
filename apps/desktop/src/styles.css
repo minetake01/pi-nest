@@ -181,6 +181,24 @@
   padding-left: 36px;
 }
 
+/* More sessions under a project line up with the session names above. */
+.more-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--control-sm);
+  margin-bottom: 2px;
+  padding: 0 10px 0 36px;
+  border-radius: var(--r-row);
+  font: var(--small);
+  color: var(--text-faint);
+}
+
+.more-row:hover {
+  background: var(--hover);
+  color: var(--text-muted);
+}
+
 /* The name folds the row; the buttons beside it act on the project. */
 .project-row {
   gap: 0;

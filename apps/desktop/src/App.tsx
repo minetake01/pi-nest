@@ -54,6 +54,7 @@ import {
 type InboxRow =
   | { kind: "section"; label: string; count?: number; warn?: boolean }
   | { kind: "project"; key: string; name: string; count: number; collapsed: boolean }
+  | { kind: "more"; project: string; remaining: number }
   | { kind: "archive"; count: number; collapsed: boolean }
   | { kind: "session"; session: SessionSummary; sub: boolean };
 
@@ -64,6 +65,8 @@ function rowKey(row: InboxRow): string {
       return `section:${row.label}`;
     case "project":
       return `project:${row.key}`;
+    case "more":
+      return `more:${row.project}`;
     case "archive":
       return "archive";
     case "session":
@@ -72,10 +75,13 @@ function rowKey(row: InboxRow): string {
 }
 const sectionRow = (row: InboxRow) => (row.kind === "section" ? row : null);
 const projectRow = (row: InboxRow) => (row.kind === "project" ? row : null);
+const moreRow = (row: InboxRow) => (row.kind === "more" ? row : null);
 const archiveRow = (row: InboxRow) => (row.kind === "archive" ? row : null);
 const sessionRow = (row: InboxRow) => (row.kind === "session" ? row : null);
 
 const PAGE = 500;
+/** Sessions shown under a project before the first press of "show more". */
+const PROJECT_PAGE = 5;
 const NO_PROJECT = "";
 /** A folder picked for a project that begins with the first message. */
 const PICKED_FOLDER = "folder";
@@ -666,6 +672,16 @@ export default function App() {
   }
 
   const [archiveOpen, setArchiveOpen] = createSignal(false);
+  /** How many sessions each project currently shows; absent means PROJECT_PAGE. */
+  const [shownInProjects, setShownInProjects] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const shownInProject = (key: string) => shownInProjects().get(key) ?? PROJECT_PAGE;
+  function showMoreInProject(key: string) {
+    setShownInProjects((current) => {
+      const next = new Map(current);
+      next.set(key, (next.get(key) ?? PROJECT_PAGE) + PROJECT_PAGE);
+      return next;
+    });
+  }
 
   /**
    * 要対応, 実行中, then 最近: what needs a person first. An archived session
@@ -708,7 +724,11 @@ export default function App() {
         const collapsed = collapsedProjects().has(group.key);
         rows.push({ kind: "project", key: group.key, name: group.name, count: group.sessions.length, collapsed });
         if (!collapsed) {
-          for (const item of group.sessions) rows.push({ kind: "session", session: item, sub: true });
+          const shown = shownInProject(group.key);
+          for (const item of group.sessions.slice(0, shown)) rows.push({ kind: "session", session: item, sub: true });
+          if (group.sessions.length > shown) {
+            rows.push({ kind: "more", project: group.key, remaining: group.sessions.length - shown });
+          }
         }
       }
     }
@@ -781,6 +801,13 @@ export default function App() {
                         <Icon name="plus" />
                       </button>
                     </div>
+                  )}
+                </Match>
+                <Match when={moreRow(row())}>
+                  {(more) => (
+                    <button class="more-row row-btn" onClick={() => showMoreInProject(more().project)}>
+                      さらに{more().remaining}件のセッションを表示
+                    </button>
                   )}
                 </Match>
                 <Match when={archiveRow(row())}>
