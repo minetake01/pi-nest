@@ -58,7 +58,6 @@ export default function Approval(props: { nodeId: string; onOpen: (section: "mod
           <Field label="判断モデル" hint={draft()!.judge_model ? undefined : "未設定の間は、すべて人に確認します"}>
             <ModelSelect
               label="判断モデル"
-              optional
               value={draft()!.judge_model}
               list={decisionModels()}
               onChange={(judge_model) => edit({ judge_model })}
