@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { currentQuota, remaining, slots, summarize, type Activity, type Quota } from "./activity.ts";
+import { currentQuota, remaining, summarize, type Activity, type Quota } from "./activity.ts";
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 let id = 0;
@@ -29,7 +29,6 @@ const tool = (start: number, seconds: number): Activity => ({
 test("the clock runs only while a model or a tool does", () => {
   // Two tools side by side, then an hour of waiting for the person.
   const summary = summarize([call(0, 10), tool(10, 20), tool(15, 20), call(3600, 10, { turn: 2 })]);
-  assert.equal(summary.runTime, 45_000);
   assert.equal(summary.modelTime, 20_000);
   assert.equal(summary.toolTime, 25_000);
   assert.deepEqual(
@@ -57,9 +56,9 @@ test("a call that came in one piece has no speed", () => {
   assert.equal(summarize([call(0, 5, { first_token_ms: null })]).firstToken, null);
 });
 
-test("a model change is marked where the new model began", () => {
+test("a model change is marked at the step where the new model began", () => {
   const summary = summarize([call(0, 10), call(100, 10), call(200, 10, { model: "direct:openai:b" })]);
-  assert.deepEqual(summary.changes, [{ at: 20_000, model: "direct:openai:b" }]);
+  assert.deepEqual(summary.changes, [{ step: 2, model: "direct:openai:b" }]);
 });
 
 test("only calls with an API key cost money, and an unknown price is not zero", () => {
@@ -69,11 +68,6 @@ test("only calls with an API key cost money, and an unknown price is not zero", 
     call(4, 1, { model: "sidecar:openai:c", cost_usd: null }),
   ]);
   assert.deepEqual(cost, { usd: 0.5, calls: 2, unpriced: 1 });
-});
-
-test("every call falls into one slot", () => {
-  const sizes = slots(summarize([call(0, 10), call(10, 10), call(20, 20)]), 4).map((part) => part.length);
-  assert.deepEqual(sizes, [0, 1, 1, 1]);
 });
 
 const quota = (account: string, windows: Quota["windows"] = []): Quota => ({ account, name: account, provider: "claude", windows });

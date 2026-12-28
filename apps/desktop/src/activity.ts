@@ -15,7 +15,7 @@ type Call = Span & {
   /** Null when the price is unknown or nothing is charged per token. */
   cost: number | null;
   account: string;
-  /** When it ended, on the clock that only runs while a model or a tool does. */
+  /** When it ended, on the clock that only runs while a model or a tool does; picks the recent calls. */
   at: number;
 };
 
@@ -24,13 +24,12 @@ export type Summary = {
   calls: Call[];
   modelTime: number;
   toolTime: number;
-  /** The whole clock: waits for approval and for the person do not count. */
-  runTime: number;
   /** Over the last minutes of the clock; null without a call in them. */
   speed: number | null;
   firstToken: number | null;
   tokens: { input: number; cached: number; output: number };
-  changes: { at: number; model: string }[];
+  /** Where the model changed, by the index of the first call with the new one. */
+  changes: { step: number; model: string }[];
   /** What the calls with an API key cost, and how many of them have no known price. */
   cost: { usd: number; calls: number; unpriced: number };
 };
@@ -103,7 +102,6 @@ export function summarize(activity: Activity[]): Summary {
     calls,
     modelTime: elapsed(merged(usage.map(spanOf))),
     toolTime: elapsed(merged(activity.filter((event) => event.kind === "tool_result").map(spanOf))),
-    runTime,
     speed: speedOf(recent),
     firstToken: firstTokenOf(recent),
     tokens: {
@@ -112,7 +110,7 @@ export function summarize(activity: Activity[]): Summary {
       output: sum(calls, (call) => call.output),
     },
     changes: calls.flatMap((call, index) =>
-      index > 0 && calls[index - 1].model !== call.model ? [{ at: elapsed(spans, call.start), model: call.model }] : [],
+      index > 0 && calls[index - 1].model !== call.model ? [{ step: index, model: call.model }] : [],
     ),
     cost: {
       usd: sum(charged, (call) => call.cost ?? 0),
@@ -120,16 +118,6 @@ export function summarize(activity: Activity[]): Summary {
       unpriced: charged.filter((call) => call.cost === null).length,
     },
   };
-}
-
-/** Sorts the calls into equal parts of the clock, so a long session stays readable. */
-export function slots(summary: Summary, count: number): Call[][] {
-  const result: Call[][] = Array.from({ length: count }, () => []);
-  for (const call of summary.calls) {
-    const part = summary.runTime === 0 ? 0 : Math.floor((call.at / summary.runTime) * count);
-    result[Math.min(count - 1, part)].push(call);
-  }
-  return result;
 }
 
 export type Quota = {

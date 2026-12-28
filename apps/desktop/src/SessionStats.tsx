@@ -6,7 +6,6 @@ import {
   firstTokenOf,
   isSubscription,
   remaining,
-  slots,
   speedOf,
   summarize,
   type Activity,
@@ -17,8 +16,6 @@ import { Kv, Note } from "./design/components";
 import { Icon, type IconName } from "./design/icons";
 import { rpc } from "./hub";
 
-/** How many parts of the running time a chart tells apart. */
-const PARTS = 54;
 /** An account is also used by other sessions and programs. */
 const QUOTA_INTERVAL = 60_000;
 
@@ -193,8 +190,8 @@ function CostStat(props: { summary: Summary }) {
   };
   const course = () => {
     let spent = 0;
-    return slots(props.summary, PARTS).map((calls) => {
-      for (const call of calls) spent += call.cost ?? 0;
+    return props.summary.calls.map((call) => {
+      spent += call.cost ?? 0;
       return spent;
     });
   };
@@ -207,7 +204,6 @@ function CostStat(props: { summary: Summary }) {
         <Chart
           title="料金の累計"
           series={[{ name: "料金", tone: "main", shape: "line", values: course() }]}
-          runTime={props.summary.runTime}
           changes={props.summary.changes}
           format={(value) => dollars(value)}
         />
@@ -224,35 +220,31 @@ function CostStat(props: { summary: Summary }) {
 /** The numbers of one session, and how they came about. */
 export default function SessionStats(props: { activity: Activity[]; model: string; nodeId: string; online: boolean }) {
   const summary = createMemo(() => summarize(props.activity));
-  const parts = createMemo(() => slots(summary(), PARTS));
-  const each = (value: (calls: Summary["calls"]) => number | null) =>
-    parts().map((calls) => (calls.length === 0 ? null : value(calls)));
-  const mean = (value: (call: Summary["calls"][number]) => number) =>
-    each((calls) => calls.reduce((total, call) => total + value(call), 0) / calls.length);
+  const each = (value: (call: Summary["calls"][number]) => number | null) => summary().calls.map(value);
   const counts = () => `${summary().turns}ターン ${summary().calls.length}ステップ`;
   const total = () => summary().tokens.input + summary().tokens.output;
   const share = () => (summary().tokens.input > 0 ? Math.round((summary().tokens.cached / summary().tokens.input) * 100) : 0);
-  const speeds = () => each(speedOf);
-  const waits = () => each(firstTokenOf);
+  const speeds = () => each((call) => speedOf([call]));
+  const waits = () => each((call) => firstTokenOf([call]));
   const tokenSeries = createMemo<Series[]>(() => [
-    { name: "キャッシュ", tone: "soft", shape: "area", values: mean((call) => call.cached) },
-    { name: "キャッシュ以外", tone: "main", shape: "area", values: mean((call) => call.input - call.cached) },
-    { name: "出力", tone: "third", shape: "line", own: true, values: mean((call) => call.output) },
+    { name: "キャッシュ", tone: "soft", shape: "area", values: each((call) => call.cached) },
+    { name: "キャッシュ以外", tone: "main", shape: "area", values: each((call) => call.input - call.cached) },
+    { name: "出力", tone: "third", shape: "line", own: true, values: each((call) => call.output) },
   ]);
   /** Input as a whole beside its cached part, then what the model wrote. */
-  const tokenReading = (at: number | null): string[] => {
+  const tokenReading = (step: number | null): string[] => {
     const [cached, uncached, output] = tokenSeries();
     const added = (index: number) => (cached.values[index] ?? 0) + (uncached.values[index] ?? 0);
     let input = 0;
-    if (at === null) {
+    if (step === null) {
       cached.values.forEach((value, index) => {
         if (value !== null) input = Math.max(input, added(index));
       });
     } else {
-      input = added(at);
+      input = added(step);
     }
-    const cache = at === null ? Math.max(...cached.values.map((value) => value ?? 0)) : (cached.values[at] ?? 0);
-    const writing = at === null ? Math.max(...output.values.map((value) => value ?? 0)) : (output.values[at] ?? 0);
+    const cache = step === null ? Math.max(...cached.values.map((value) => value ?? 0)) : (cached.values[step] ?? 0);
+    const writing = step === null ? Math.max(...output.values.map((value) => value ?? 0)) : (output.values[step] ?? 0);
     return [`入力 ${compact(input)} / キャッシュ ${compact(cache)}`, `出力 ${compact(writing)}`];
   };
   return (
@@ -279,7 +271,6 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
               title="出力速度"
               height={36}
               series={[{ name: "出力速度", tone: "main", shape: "line", values: speeds() }]}
-              runTime={summary().runTime}
               changes={summary().changes}
               format={(value) => speed(value)}
             />
@@ -289,7 +280,6 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
               title="初回応答時間"
               height={36}
               series={[{ name: "初回応答時間", tone: "third", shape: "line", values: waits() }]}
-              runTime={summary().runTime}
               changes={summary().changes}
               format={(value) => duration(value)}
             />
@@ -316,7 +306,6 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
             height={64}
             series={tokenSeries()}
             readout={tokenReading}
-            runTime={summary().runTime}
             changes={summary().changes}
             format={compact}
           />

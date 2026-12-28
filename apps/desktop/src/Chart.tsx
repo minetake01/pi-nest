@@ -32,24 +32,23 @@ function polyline(points: Point[]): string {
 }
 
 /**
- * Values over the running time, in equal parts of it. Areas stand on the areas
- * before them and are filled down to them; a line runs straight from part to
- * part that has a value. A part without one is not drawn: a shape goes on to
- * the next part that has one.
+ * Values over the steps of a session, one step to an equal width. Areas stand
+ * on the areas before them and are filled down to them; a line runs straight
+ * from step to step that has a value. A step without one is not drawn: a shape
+ * goes on to the next step that has one.
  */
 export default function Chart(props: {
   /** What the chart measures. */
   title: string;
   /**
-   * The values to show, one string per line, for the hovered part or for the
+   * The values to show, one string per line, for the hovered step or for the
    * whole chart when there is none. Without it each series is named in turn.
    */
   readout?: (index: number | null) => string[];
   series: Series[];
   /** How tall the drawing is, without its caption and legend. */
   height?: number;
-  runTime: number;
-  changes: { at: number; model: string }[];
+  changes: { step: number; model: string }[];
   /** Formats a value the way its series is measured. */
   format: (value: number, series: Series) => string;
 }) {
@@ -96,7 +95,7 @@ export default function Chart(props: {
     const room = size() - 2 * INSET;
     return size() - INSET - Math.min(1, value / scale) * room;
   };
-  /** Where an edge of a series lies, over the parts that have a value. */
+  /** Where an edge of a series lies, over the steps that have a value. */
   const edge = (series: Series, lift: (index: number) => number) =>
     series.values.flatMap((_, index): Point[] =>
       series.values[index] === null ? [] : [{ x: x(index), y: y(series, lift(index)) }],
@@ -114,7 +113,7 @@ export default function Chart(props: {
   };
   const linePath = (series: Series) =>
     polyline(series.values.flatMap((value, index): Point[] => (value === null ? [] : [{ x: x(index), y: y(series, value) }])));
-  /** The nearest part with a value: most parts of a short session have none. */
+  /** The nearest step with a value: a step without one is not drawn. */
   const nearest = (offset: number) => {
     let found: number | null = null;
     list()[0].values.forEach((value, index) => {
@@ -124,15 +123,15 @@ export default function Chart(props: {
   };
   const lines = () => {
     const index = hovered();
-    const at = index === null || list()[0].values[index] === null ? null : index;
-    if (props.readout) return props.readout(at);
-    const parts = list().map((series) => {
-      const shown = at === null ? undefined : series.values[at];
+    const step = index === null || list()[0].values[index] === null ? null : index;
+    if (props.readout) return props.readout(step);
+    const labels = list().map((series) => {
+      const shown = step === null ? undefined : series.values[step];
       const label = props.format(shown ?? peak(series), series);
       if (list().length > 1) return `${series.name} ${label}`;
       return shown == null ? `最大 ${label}` : label;
     });
-    return [parts.join(" / ")];
+    return [labels.join(" / ")];
   };
   return (
     <figure class="chart">
@@ -159,7 +158,7 @@ export default function Chart(props: {
         <line class="base" x1="0" x2={WIDTH} y1={size() - 0.5} y2={size() - 0.5} />
         <For each={props.changes}>
           {(change) => (
-            <line class="change" x1={(change.at / props.runTime) * WIDTH} x2={(change.at / props.runTime) * WIDTH} y1="0" y2={size()} />
+            <line class="change" x1={(change.step / count()) * WIDTH} x2={(change.step / count()) * WIDTH} y1="0" y2={size()} />
           )}
         </For>
         <Show when={hovered() !== null}>
