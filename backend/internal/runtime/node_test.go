@@ -51,7 +51,7 @@ func newNode(t *testing.T, modelURL string) *Runtime {
 		t.Fatal(err)
 	}
 	t.Cleanup(rt.closeRecord)
-	if rt.sessions, err = agent.OpenSessionStore(filepath.Join(dir, "sessions")); err != nil {
+	if rt.sessions, err = agent.OpenSessionStore(filepath.Join(dir, "sessions"), rt.snapshots); err != nil {
 		t.Fatal(err)
 	}
 	rt.models = openModels(t, dir, &model.Settings{

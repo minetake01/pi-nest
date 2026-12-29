@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
@@ -10,6 +11,7 @@ import (
 	"github.com/yuin/goldmark/util"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -27,8 +29,13 @@ func (a *Agent) storeImage(image *model.Image) error {
 // withStoredImages is the message as it is recorded: a stored image is named by
 // its digest.
 func withStoredImages(message model.Message) model.Message {
+	return referringTo(message, func(image model.Image) bool { return image.SHA256 != "" })
+}
+
+// referringTo leaves out the bytes of the images that are stored.
+func referringTo(message model.Message, stored func(model.Image) bool) model.Message {
 	refer := func(image model.Image) model.Image {
-		if image.SHA256 != "" {
+		if stored(image) {
 			image.Data = nil
 		}
 		return image
@@ -49,6 +56,40 @@ func withStoredImages(message model.Message) model.Message {
 		}
 	}
 	return message
+}
+
+func (s *SessionStore) hasImage(image model.Image) bool {
+	return image.SHA256 != "" && s.snapshots.Has(snapshot.Digest(image.SHA256))
+}
+
+// restoreImages puts back the bytes the journal only refers to. An image that is
+// lost is said to be, so that the conversation can still go on.
+func (s *SessionStore) restoreImages(message model.Message) {
+	const lost = "[image not shown: its stored file is missing or damaged]"
+	restore := func(image *model.Image) bool {
+		if image.SHA256 == "" || len(image.Data) > 0 {
+			return true
+		}
+		data, err := s.snapshots.Get(snapshot.Digest(image.SHA256))
+		image.Data = data
+		return err == nil
+	}
+	for at, part := range message.Content {
+		if part.Image != nil && !restore(part.Image) {
+			message.Content[at] = model.TextContent(lost)
+		}
+		if result := part.ToolResult; result != nil {
+			kept := result.Images[:0]
+			for _, image := range result.Images {
+				if restore(&image) {
+					kept = append(kept, image)
+				} else {
+					result.Text = strings.TrimSpace(result.Text + "\n" + lost)
+				}
+			}
+			result.Images = kept
+		}
+	}
 }
 
 // answerParser reads Markdown the way the GUI shows it: HTML is plain text.

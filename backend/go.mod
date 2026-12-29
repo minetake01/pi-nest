@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/gorilla/websocket v1.5.3
+	github.com/klauspost/compress v1.21.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/openai/openai-go/v4 v4.15.0
 	github.com/yuin/goldmark v1.8.8

@@ -53,6 +53,7 @@ func (r *Runtime) startSync() {
 	r.syncing.Go(func() { loop(r.hubChanged, r.adopt) })
 	r.syncing.Go(func() { loop(r.importDue, r.importSessions) })
 	r.syncing.Go(func() { loop(r.statusChanged, r.tellStatus) })
+	r.syncing.Go(func() { r.packResting(ctx) })
 }
 
 func (r *Runtime) tellStatus(ctx context.Context) {

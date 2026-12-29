@@ -84,11 +84,11 @@ func newTestAgent(t *testing.T, client model.Client, sink Sink) (*Agent, *Sessio
 func newTestAgentWith(t *testing.T, client model.Client, sink Sink, registry *tools.Registry, authorizer approval.Authorizer) (*Agent, *SessionStore, *snapshot.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	sessions, err := OpenSessionStore(filepath.Join(dir, "sessions"))
+	snapshots, err := snapshot.Open(filepath.Join(dir, "snapshots"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshots, err := snapshot.Open(filepath.Join(dir, "snapshots"))
+	sessions, err := OpenSessionStore(filepath.Join(dir, "sessions"), snapshots)
 	if err != nil {
 		t.Fatal(err)
 	}

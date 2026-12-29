@@ -97,10 +97,10 @@ func New(config Config) (*Runner, error) {
 			return nil, fmt.Errorf("parse Memory Runner settings: %w", err)
 		}
 	}
-	if runner.sessions, err = agent.OpenSessionStore(filepath.Join(config.Dir, "sessions")); err != nil {
+	if runner.snapshots, err = snapshot.Open(filepath.Join(config.Dir, "snapshots")); err != nil {
 		return nil, err
 	}
-	runner.snapshots, err = snapshot.Open(filepath.Join(config.Dir, "snapshots"))
+	runner.sessions, err = agent.OpenSessionStore(filepath.Join(config.Dir, "sessions"), runner.snapshots)
 	return runner, err
 }
 

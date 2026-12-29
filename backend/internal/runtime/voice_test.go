@@ -12,6 +12,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 )
 
 func voiceRuntime(t *testing.T) *Runtime {
@@ -65,7 +66,10 @@ func TestOnlyAModelThatCanHearIsTaken(t *testing.T) {
 func TestTheWordsOfASessionComeFromItsTalkAndItsFolder(t *testing.T) {
 	rt := voiceRuntime(t)
 	var err error
-	if rt.sessions, err = agent.OpenSessionStore(filepath.Join(rt.config.StateDir, "sessions")); err != nil {
+	if rt.snapshots, err = snapshot.Open(filepath.Join(rt.config.StateDir, "snapshots")); err != nil {
+		t.Fatal(err)
+	}
+	if rt.sessions, err = agent.OpenSessionStore(filepath.Join(rt.config.StateDir, "sessions"), rt.snapshots); err != nil {
 		t.Fatal(err)
 	}
 	folder := t.TempDir()

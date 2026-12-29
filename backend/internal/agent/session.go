@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/packed"
+	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -73,20 +75,25 @@ func (s *Session) Said() []string {
 
 type SessionStore struct {
 	root string
-	mu   sync.Mutex
+	// snapshots holds the images, to which the journal only refers.
+	snapshots *snapshot.Store
+	mu        sync.Mutex
 	// written says how many of a session's messages the journal already
 	// holds. The messages only grow, so saving means appending the new ones.
 	written map[string]int
 }
 
-func OpenSessionStore(root string) (*SessionStore, error) {
+func OpenSessionStore(root string, snapshots *snapshot.Store) (*SessionStore, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, fmt.Errorf("session root is required")
+	}
+	if snapshots == nil {
+		return nil, fmt.Errorf("a snapshot store is required")
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, fmt.Errorf("create session root: %w", err)
 	}
-	return &SessionStore{root: root, written: map[string]int{}}, nil
+	return &SessionStore{root: root, snapshots: snapshots, written: map[string]int{}}, nil
 }
 
 // Save writes the session's state: the small file whole, the messages as the
@@ -121,78 +128,94 @@ func (s *SessionStore) saveLocked(session *Session) error {
 		return fmt.Errorf("write session: %w", err)
 	}
 
-	journal, written, err := s.openJournal(session.SessionID)
-	if err != nil {
+	written, known := s.written[session.SessionID]
+	if !known {
+		messages, err := s.readMessages(session.SessionID)
+		if err != nil {
+			return err
+		}
+		written = len(messages)
+	}
+	if written < len(session.Messages) {
+		if err := s.appendMessages(session.SessionID, session.Messages[written:]); err != nil {
+			// Part of it may be there: the next save looks.
+			delete(s.written, session.SessionID)
+			return err
+		}
+		written = len(session.Messages)
+	}
+	s.written[session.SessionID] = written
+	return nil
+}
+
+func (s *SessionStore) appendMessages(sessionID string, messages []model.Message) error {
+	var lines []byte
+	for _, message := range messages {
+		line, err := json.Marshal(referringTo(message, s.hasImage))
+		if err != nil {
+			return fmt.Errorf("encode message: %w", err)
+		}
+		lines = append(append(lines, line...), '\n')
+	}
+	if err := s.unpackJournal(sessionID); err != nil {
 		return err
 	}
+	journal, err := os.OpenFile(s.journalPath(sessionID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open the message journal: %w", err)
+	}
 	defer journal.Close()
-	for index := written; index < len(session.Messages); index++ {
-		line, err := json.Marshal(session.Messages[index])
-		if err != nil {
-			return fmt.Errorf("encode message %d: %w", index, err)
-		}
-		if _, err := journal.Write(append(line, '\n')); err != nil {
-			return fmt.Errorf("append message %d: %w", index, err)
-		}
+	if _, err := journal.Write(lines); err != nil {
+		return fmt.Errorf("append messages: %w", err)
 	}
 	if err := journal.Sync(); err != nil {
 		return fmt.Errorf("sync the message journal: %w", err)
 	}
-	s.written[session.SessionID] = len(session.Messages)
 	return nil
 }
 
-// openJournal opens the message journal for appending and says how many
-// lines it already holds.
-func (s *SessionStore) openJournal(sessionID string) (*os.File, int, error) {
+// readMessages drops a torn tail from the journal: the next save writes it again.
+func (s *SessionStore) readMessages(sessionID string) ([]model.Message, error) {
 	path := s.journalPath(sessionID)
-	count, err := countLines(path)
-	if err != nil {
-		return nil, 0, err
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if data, err = s.readPacked(sessionID); err != nil {
+			return nil, err
+		}
+		messages, _ := parseJournal(data)
+		return messages, nil
 	}
-	journal, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, 0, fmt.Errorf("open the message journal: %w", err)
+		return nil, fmt.Errorf("read the message journal: %w", err)
 	}
-	return journal, count, nil
+	messages, whole := parseJournal(data)
+	if whole < len(data) {
+		if err := os.Truncate(path, int64(whole)); err != nil {
+			return nil, fmt.Errorf("drop the torn tail of the message journal: %w", err)
+		}
+	}
+	return messages, nil
 }
 
-// countLines reads the journal and drops a torn tail: a line the node did
-// not finish writing is not a message, and the next save writes it again.
-func countLines(path string) (int, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("open the message journal: %w", err)
-	}
-	defer file.Close()
-	count, offset, torn := 0, int64(0), false
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var message model.Message
-		if err := json.Unmarshal(line, &message); err != nil {
-			torn = true
+// parseJournal also says how many bytes the messages take. A line the node did
+// not finish writing, up to its line break, is not a message.
+func parseJournal(data []byte) (messages []model.Message, whole int) {
+	messages = []model.Message{}
+	for whole < len(data) {
+		length := bytes.IndexByte(data[whole:], '\n')
+		if length < 0 {
 			break
 		}
-		count++
-		offset += int64(len(line) + 1)
-	}
-	if err := scanner.Err(); err != nil {
-		return 0, fmt.Errorf("read the message journal: %w", err)
-	}
-	if torn {
-		if err := os.Truncate(path, offset); err != nil {
-			return 0, fmt.Errorf("drop the torn tail of the message journal: %w", err)
+		if length > 0 {
+			var message model.Message
+			if err := json.Unmarshal(data[whole:whole+length], &message); err != nil {
+				break
+			}
+			messages = append(messages, message)
 		}
+		whole += length + 1
 	}
-	return count, nil
+	return messages, whole
 }
 
 // Load reads the session back: the small state file and the journal's lines.
@@ -215,36 +238,12 @@ func (s *SessionStore) Load(sessionID string) (*Session, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	// The journal's torn tail goes before the read, so the line the node did
-	// not finish is written again by the next save.
-	if _, err := countLines(s.journalPath(sessionID)); err != nil {
+	messages, err := s.readMessages(sessionID)
+	if err != nil {
 		return nil, err
 	}
-	journal, err := os.Open(s.journalPath(sessionID))
-	if errors.Is(err, os.ErrNotExist) {
-		session.Messages = nil
-		s.written[sessionID] = 0
-		return session, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("open the message journal: %w", err)
-	}
-	defer journal.Close()
-	messages := make([]model.Message, 0)
-	scanner := bufio.NewScanner(journal)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		if len(scanner.Bytes()) == 0 {
-			continue
-		}
-		var message model.Message
-		if err := json.Unmarshal(scanner.Bytes(), &message); err != nil {
-			return nil, fmt.Errorf("parse the message journal: %w", err)
-		}
-		messages = append(messages, message)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read the message journal: %w", err)
+	for _, message := range messages {
+		s.restoreImages(message)
 	}
 	session.Messages = messages
 	if session.Reads == nil {
@@ -356,7 +355,7 @@ func (s *SessionStore) Remove(sessionID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, path := range []string{s.contextLogPath(sessionID), s.journalPath(sessionID), s.legacyPath(sessionID), s.statePath(sessionID)} {
+	for _, path := range []string{s.contextLogPath(sessionID), s.journalPath(sessionID), s.packedPath(sessionID), s.legacyPath(sessionID), s.statePath(sessionID)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove session: %w", err)
 		}

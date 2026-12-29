@@ -157,7 +157,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	}
 	r.background = jobs.NewRegistry(r.spills)
 	r.background.OnEnd = r.jobEnded
-	r.sessions, err = agent.OpenSessionStore(filepath.Join(r.config.StateDir, "sessions"))
+	r.sessions, err = agent.OpenSessionStore(filepath.Join(r.config.StateDir, "sessions"), r.snapshots)
 	if err != nil {
 		return err
 	}
