@@ -356,14 +356,7 @@
   justify-content: flex-end;
   flex: none;
   height: var(--head);
-  padding: 0 var(--s2);
-}
-
-/* Below the button that closes the window. */
-.draft-bar > .icon-btn {
-  width: var(--control);
-  height: var(--control);
-  border-radius: var(--r-control);
+  padding: 0 var(--s4);
 }
 
 /* Nothing said yet: the place and the composer stand together mid-page. */
