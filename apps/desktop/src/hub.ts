@@ -18,6 +18,8 @@ export type SessionSummary = {
   updated_at: string;
   cwd: string | null;
   archived: boolean;
+  /** Nothing said in it becomes a memory. */
+  no_memory: boolean;
 };
 
 export const titleOf = (session: SessionSummary) => session.title || session.session_id;

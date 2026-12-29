@@ -147,6 +147,17 @@
   --press: 140ms;
   --enter: 220ms;
 }
+
+/* The page of a session that is kept out of memory: every surface on it leans to violet alike. */
+.unremembered {
+  --page: #17141b;
+  --layer-01: #211e25;
+  --layer-02: #29262d;
+  --layer-03: #2d2a31;
+  --layer-04: #3b383f;
+  --border-base: #36333a;
+  --border-strong: #4d4a51;
+}
 * {
   box-sizing: border-box;
 }

@@ -117,6 +117,11 @@ CREATE TABLE IF NOT EXISTS archived_sessions (
   archived_at TEXT NOT NULL
 );
 
+-- What was said in one of these sessions is never made into memories.
+CREATE TABLE IF NOT EXISTS no_memory_sessions (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(session_id)
+);
+
 CREATE TABLE IF NOT EXISTS memory_runs (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL UNIQUE,
@@ -260,7 +265,9 @@ type EventQuery struct {
 	BeforeEventID *string
 	Kinds         []string
 	Actors        []string
-	Limit         int
+	// ForMemory leaves out the sessions that are kept out of memory.
+	ForMemory bool
+	Limit     int
 }
 
 const (
@@ -385,6 +392,9 @@ func (d *DB) ReadEvents(ctx context.Context, query EventQuery) ([]domain.Event, 
 		f.in("kind", query.Kinds)
 	}
 	f.in("actor", query.Actors)
+	if query.ForMemory {
+		f.add("session_id NOT IN (SELECT session_id FROM no_memory_sessions)")
+	}
 	if query.AfterSeq != nil {
 		f.add("seq > ?", *query.AfterSeq)
 	}
@@ -491,7 +501,8 @@ const listSessions = `SELECT s.session_id, s.project_id, s.node_id, s.cwd,
 	      SELECT e.ts FROM canonical_events e
 	      WHERE e.session_id = s.session_id ORDER BY e.seq DESC LIMIT 1
 	    ), s.created_at),
-	    s.session_id IN (SELECT session_id FROM archived_sessions)
+	    s.session_id IN (SELECT session_id FROM archived_sessions),
+	    s.session_id IN (SELECT session_id FROM no_memory_sessions)
 	  FROM sessions s`
 
 func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
@@ -503,7 +514,7 @@ func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
 	sessions := []domain.SessionSummary{}
 	for rows.Next() {
 		session := domain.SessionSummary{Status: "idle"}
-		if err := rows.Scan(&session.SessionID, &session.ProjectID, &session.NodeID, &session.Cwd, &session.Title, &session.UpdatedAt, &session.Archived); err != nil {
+		if err := rows.Scan(&session.SessionID, &session.ProjectID, &session.NodeID, &session.Cwd, &session.Title, &session.UpdatedAt, &session.Archived, &session.NoMemory); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
@@ -514,9 +525,10 @@ func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
 func (d *DB) Session(ctx context.Context, id string) (*domain.Session, error) {
 	var session domain.Session
 	err := d.sql.QueryRowContext(ctx, `SELECT session_id, node_id, project_id, cwd, title, created_at,
-	    session_id IN (SELECT session_id FROM archived_sessions)
+	    session_id IN (SELECT session_id FROM archived_sessions),
+	    session_id IN (SELECT session_id FROM no_memory_sessions)
 	  FROM sessions WHERE session_id = ?`, id).
-		Scan(&session.SessionID, &session.NodeID, &session.ProjectID, &session.Cwd, &session.Title, &session.CreatedAt, &session.Archived)
+		Scan(&session.SessionID, &session.NodeID, &session.ProjectID, &session.Cwd, &session.Title, &session.CreatedAt, &session.Archived, &session.NoMemory)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -529,11 +541,45 @@ func (d *DB) Session(ctx context.Context, id string) (*domain.Session, error) {
 // EnsureSession creates the session unless it exists and returns the record
 // that holds, which may belong to another node.
 func (d *DB) EnsureSession(ctx context.Context, session domain.Session) (*domain.Session, error) {
-	if _, err := d.change(ctx, ParcelSession, session.SessionID, `INSERT OR IGNORE INTO sessions (session_id, node_id, project_id, cwd, title, created_at)
-	  VALUES (?, ?, ?, ?, NULL, ?)`, session.SessionID, session.NodeID, session.ProjectID, session.Cwd, session.CreatedAt); err != nil {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sessions (session_id, node_id, project_id, cwd, title, created_at)
+	  VALUES (?, ?, ?, ?, NULL, ?)`, session.SessionID, session.NodeID, session.ProjectID, session.Cwd, session.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	created, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if session.NoMemory {
+		// In the same transaction, so that nobody sees the session without it.
+		if err := keepOutOfMemory(ctx, tx, session); err != nil {
+			return nil, err
+		}
+	}
+	if created > 0 {
+		if err := d.enqueue(ctx, tx, ParcelSession, session.SessionID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if created > 0 {
+		d.signal()
+	}
 	return d.Session(ctx, session.SessionID)
+}
+
+// keepOutOfMemory does nothing to a session of another node.
+func keepOutOfMemory(ctx context.Context, tx *sql.Tx, session domain.Session) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO no_memory_sessions (session_id)
+	  SELECT session_id FROM sessions WHERE session_id = ? AND node_id = ?`, session.SessionID, session.NodeID)
+	return err
 }
 
 func changed(result sql.Result, err error, missing error) error {

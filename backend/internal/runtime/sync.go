@@ -360,7 +360,7 @@ func (r *Runtime) ensureRecorded(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		return r.recordSession(ctx, id, stored.ProjectID, stored.Cwd, domain.Timestamp(stored.CreatedAt))
+		return r.recordSession(ctx, domain.Session{SessionID: id, ProjectID: stored.ProjectID, Cwd: &stored.Cwd, CreatedAt: domain.Timestamp(stored.CreatedAt)})
 	}
 	if err != nil {
 		return err
@@ -379,8 +379,10 @@ func (r *Runtime) ensureRecorded(ctx context.Context, id string) error {
 	return nil
 }
 
-func (r *Runtime) recordSession(ctx context.Context, id string, projectID *string, cwd, createdAt string) error {
-	_, err := r.recordDB.EnsureSession(ctx, domain.Session{SessionID: id, NodeID: r.config.NodeID, ProjectID: projectID, Cwd: &cwd, CreatedAt: createdAt})
+// recordSession records a session of this node.
+func (r *Runtime) recordSession(ctx context.Context, session domain.Session) error {
+	session.NodeID = r.config.NodeID
+	_, err := r.recordDB.EnsureSession(ctx, session)
 	if err == nil {
 		r.record.SessionsChanged()
 	}

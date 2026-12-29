@@ -186,7 +186,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	if cursor != nil {
 		after, expected = cursor.Seq, &cursor.LastProcessedEventID
 	}
-	events, err := r.config.DB.ReadEvents(ctx, recorddb.EventQuery{AfterSeq: &after, Kinds: []string{"user_message"}, Limit: batchSize})
+	events, err := r.config.DB.ReadEvents(ctx, recorddb.EventQuery{AfterSeq: &after, Kinds: []string{"user_message"}, ForMemory: true, Limit: batchSize})
 	if err != nil || len(events) == 0 {
 		return err
 	}

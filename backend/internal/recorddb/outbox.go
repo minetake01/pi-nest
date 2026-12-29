@@ -162,6 +162,11 @@ func (d *DB) ImportSession(ctx context.Context, session domain.Session, events [
 			return err
 		}
 	}
+	if session.NoMemory {
+		if err := keepOutOfMemory(ctx, tx, session); err != nil {
+			return err
+		}
+	}
 	for _, event := range events {
 		args, err := eventRow(event)
 		if err != nil {

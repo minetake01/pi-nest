@@ -349,6 +349,23 @@
   width: 320px;
 }
 
+/* Where a session has its title bar. */
+.draft-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  height: var(--head);
+  padding: 0 var(--s2);
+}
+
+/* Below the button that closes the window. */
+.draft-bar > .icon-btn {
+  width: var(--control);
+  height: var(--control);
+  border-radius: var(--r-control);
+}
+
 /* Nothing said yet: the place and the composer stand together mid-page. */
 .stage {
   display: flex;

@@ -268,6 +268,7 @@ func (h *Hub) putSession(c *serve.Call) error {
 		ProjectID: check.Nullable(domain.Field(record, "project_id"), "session.project_id"),
 		Cwd:       check.Nullable(domain.Field(record, "cwd"), "session.cwd"),
 		CreatedAt: check.Time(domain.Field(record, "created_at"), "session.created_at"),
+		NoMemory:  check.Bool(domain.Field(record, "no_memory"), "session.no_memory"),
 	}
 	var title *string
 	if value := domain.Field(record, "title"); value != nil && !domain.IsMissing(value) {

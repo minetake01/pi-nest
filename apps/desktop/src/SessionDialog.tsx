@@ -70,6 +70,11 @@ export default function SessionDialog(props: {
             <span class="project-alias mono">{props.session.cwd}</span>
           </Field>
         </Show>
+        <Show when={props.session.no_memory}>
+          <Field label="記憶">
+            <span class="project-alias">この会話は記憶に残しません</span>
+          </Field>
+        </Show>
         <Field label="ID">
           <div class="inline-fields">
             <span class="project-alias mono">{sessionId}</span>

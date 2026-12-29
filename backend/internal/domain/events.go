@@ -53,6 +53,9 @@ type Session struct {
 	Title     *string `json:"title"`
 	CreatedAt string  `json:"created_at"`
 	Archived  bool    `json:"archived"`
+	// NoMemory keeps what is said in the session out of memory. It is chosen when
+	// the session begins and does not change.
+	NoMemory bool `json:"no_memory"`
 }
 
 type SessionSummary struct {
@@ -65,6 +68,7 @@ type SessionSummary struct {
 	Cwd             *string `json:"cwd"`
 	Title           *string `json:"title"`
 	Archived        bool    `json:"archived"`
+	NoMemory        bool    `json:"no_memory"`
 }
 
 type Project struct {

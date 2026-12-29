@@ -179,6 +179,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		ProjectID     string `json:"project_id"`
 		Model         string `json:"model"`
 		ThinkingLevel string `json:"thinking_level"`
+		NoMemory      bool   `json:"no_memory"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, fmt.Errorf("invalid session create params: %w", err)
@@ -242,7 +243,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	if err := r.sessions.Save(session); err != nil {
 		return nil, err
 	}
-	if err := r.recordSession(ctx, sessionID, projectID, cwd, domain.Timestamp(session.CreatedAt)); err != nil {
+	if err := r.recordSession(ctx, domain.Session{SessionID: sessionID, ProjectID: projectID, Cwd: &cwd, CreatedAt: domain.Timestamp(session.CreatedAt), NoMemory: params.NoMemory}); err != nil {
 		return nil, err
 	}
 	if _, err := r.liveSession(sessionID); err != nil {

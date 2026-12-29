@@ -66,6 +66,7 @@ type listed struct {
 	Title     string
 	Status    string
 	Archived  bool
+	NoMemory  bool `json:"no_memory"`
 }
 
 func (g *gui) find(session string) (found listed) {
@@ -118,7 +119,7 @@ func TestWorkGoesOnWhileTheHubIsAwayAndReachesItLater(t *testing.T) {
 	w.stop()
 	g.sayOK(before, "two")
 	folder := t.TempDir()
-	during, project := g.session(map[string]any{"local_path": folder})
+	during, project := g.session(map[string]any{"local_path": folder, "no_memory": true})
 	if project == nil {
 		t.Fatal("the folder got no project")
 	}
@@ -167,6 +168,9 @@ func TestWorkGoesOnWhileTheHubIsAwayAndReachesItLater(t *testing.T) {
 	}
 	if item := other.find(during); item.Title != "Named offline" || item.ProjectID == nil || *item.ProjectID != *project {
 		t.Fatalf("on the Hub: %+v", item)
+	}
+	if !other.find(during).NoMemory || other.find(before).NoMemory {
+		t.Fatal("the Hub does not know which session is kept out of memory")
 	}
 	if !other.find(before).Archived {
 		t.Fatal("the Hub does not know of the archive")
@@ -224,7 +228,7 @@ func TestTheRecordOfOlderSessionsComesFromTheHub(t *testing.T) {
 	g, _ := w.founder()
 	node := g.node()
 	g.useModel(answering(t))
-	session, _ := g.session(map[string]any{})
+	session, _ := g.session(map[string]any{"no_memory": true})
 	g.sayOK(session, "one")
 	g.rpcOK("sessions.set_title", map[string]any{"session_id": session, "title": "Old"})
 	eventually(t, "the delivery", func() bool { return g.waiting() == 0 })
@@ -239,6 +243,9 @@ func TestTheRecordOfOlderSessionsComesFromTheHub(t *testing.T) {
 	})
 	time.Sleep(500 * time.Millisecond)
 	w.stop()
+	if !g.find(session).NoMemory {
+		t.Fatal("the import forgot that the session is kept out of memory")
+	}
 	if said := g.recorded(session, "user_message"); len(said) != 1 || said[0] != "one" {
 		t.Fatalf("imported %q", said)
 	}

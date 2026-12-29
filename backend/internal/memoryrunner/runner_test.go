@@ -186,6 +186,39 @@ func TestEachMessageIsDealtWithOnceAndAFailureIsRepeated(t *testing.T) {
 	}
 }
 
+func TestWhatIsSaidInASessionKeptOutOfMemoryIsNotRead(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	ctx := context.Background()
+	if _, err := f.db.EnsureSession(ctx, domain.Session{SessionID: "private", NodeID: "n", CreatedAt: domain.Now(), NoMemory: true}); err != nil {
+		t.Fatal(err)
+	}
+	private := func(id string) {
+		t.Helper()
+		if err := f.db.AppendEvent(ctx, domain.Event{EventID: id, SessionID: "private", Ts: "2026-01-01T00:00:00Z", Actor: "user", Kind: "user_message",
+			Payload: domain.Object{"text": "the secret rule"}, Meta: domain.EventMeta{NodeID: "n", HostOS: "linux"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	private("p1")
+	if runs := f.run(t); len(runs) != 0 || len(f.prompts) != 0 {
+		t.Fatalf("runs = %+v, prompts = %q", runs, f.prompts)
+	}
+	f.say(t, "e1", "user_message", "the tabs rule")
+	private("p2")
+	f.answers = [][]call{{draftOf("e1", "the tabs rule", "The tabs rule")}, {review}, {saveOf("d1")}}
+	runs := f.run(t)
+	if len(runs) != 1 || runs[0].Status != "completed" || runs[0].EventCount != 1 {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if runs := f.run(t); len(runs) != 1 {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if all := strings.Join(f.prompts, ""); !strings.Contains(all, "the tabs rule") || strings.Contains(all, "the secret rule") {
+		t.Fatalf("prompts = %s", all)
+	}
+}
+
 func TestARunThatLeavesAMessageUndoneFails(t *testing.T) {
 	f := newFixture(t)
 	f.enable(t)

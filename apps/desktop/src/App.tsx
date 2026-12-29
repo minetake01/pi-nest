@@ -17,6 +17,7 @@ import Settings, { type SectionId } from "./settings/Settings";
 import Sidebar from "./Sidebar";
 import WindowBar from "./WindowBar";
 import { Banner } from "./design/components";
+import { Icon } from "./design/icons";
 import {
   CODES_PENDING,
   link,
@@ -82,6 +83,10 @@ export default function App() {
   });
   const onlineNodes = createMemo(() => lists.nodes().filter((node) => node.online));
   const place = createNewPlace({ onlineNodes, localNodeId, pickFolder, fail });
+  /** Whether the next session is kept out of memory. */
+  const [noMemory, setNoMemory] = createSignal(false);
+  /** Whether what is on the page, begun or not, is kept out of memory. */
+  const unremembered = () => connected() && !editConnection() && (opened.selected() ? opened.session()?.no_memory === true : noMemory());
 
   const permission = () => lists.permissions().find((request) => request.session_id === opened.selected());
   const targetNode = createMemo(() => (opened.selected() ? (opened.session()?.node_id ?? "") : place.node()));
@@ -209,11 +214,14 @@ export default function App() {
           ...place.params(),
           ...(model ? { model } : {}),
           ...(thinking ? { thinking_level: thinking } : {}),
+          no_memory: noMemory(),
         });
         sessionId = created.session_id;
         place.begun(created.project_id);
         await lists.refresh();
         await opened.open(sessionId);
+        // Only now: when something above fails, the next try must not forget it.
+        setNoMemory(false);
       }
       opened.atEnd = true;
       // The prompt RPC answers when the turn ends, so it must not hold the
@@ -312,7 +320,7 @@ export default function App() {
         onSettings={() => setShowSettings("models")}
         onError={fail}
       />
-      <main class="main">
+      <main class={`main${unremembered() ? " unremembered" : ""}`}>
         <Show
           when={connected() && !editConnection()}
           fallback={
@@ -337,6 +345,23 @@ export default function App() {
             </Show>
           }
         >
+          <Show when={!opened.selected()}>
+            <div class="draft-bar">
+              <button
+                class="icon-btn"
+                aria-label="記憶に残さない"
+                aria-pressed={noMemory() ? "true" : "false"}
+                title={
+                  noMemory()
+                    ? "この会話は記憶に残しません。会話の記録は残り、今ある記憶は使います。始めた後は変えられません"
+                    : "押すと、この会話を記憶に残しません"
+                }
+                onClick={() => setNoMemory(!noMemory())}
+              >
+                <Icon name={noMemory() ? "memory-off" : "memory"} size={18} />
+              </button>
+            </div>
+          </Show>
           <Show when={opened.session()}>
             {(session) => (
               <SessionTitle
