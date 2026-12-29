@@ -136,7 +136,7 @@ function ManualModelForm(props: {
           </label>
         </div>
       </Field>
-      <Field label="文脈の長さ" hint="トークン数。残りが 1 割か 32,768 トークンを切ると、自動で要約します。0 は不明で、自動では要約しません">
+      <Field label="文脈の長さ" hint="トークン数。残りが少なくなると（長さに応じて 1〜2 割）、自動で要約します。0 は不明で、自動では要約しません">
         <input
           class="input"
           type="number"
@@ -146,7 +146,7 @@ function ManualModelForm(props: {
           onInput={(e) => capability({ context_window: Math.max(0, Math.trunc(Number(e.currentTarget.value))) })}
         />
       </Field>
-      <Field label="最大出力" hint="1 回の応答の上限のトークン数。0 なら指定しません">
+      <Field label="最大出力" hint="1 回の応答の上限のトークン数。文脈の残りが少ないときは、収まるように下げます。0 なら指定しません">
         <input
           class="input"
           type="number"

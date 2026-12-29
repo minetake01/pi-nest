@@ -253,17 +253,22 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 			}
 		}
 		response, measured, err := a.call(ctx, session, request, true)
-		if err == nil && response.StopReason == model.StopMaxTokens && stoppedByContext(session, request, response, limits) {
-			// The provider ended the call because the input reached the
-			// window, not because the answer ran out of output room.
-			err = &model.OverflowError{Err: fmt.Errorf("the model stopped with its context window full")}
+		if err == nil && response.StopReason == model.StopMaxTokens &&
+			(stoppedByContext(session, request, response, limits) ||
+				recoveries < maxOverflowRecoveries && a.cutByContext(session, request, limits)) {
+			// The input took the room of the answer. The answer is dropped, but
+			// it costs like the rest.
+			if err := a.recordUsage(ctx, session, measured); err != nil {
+				return "", err
+			}
+			err = &model.OverflowError{Err: fmt.Errorf("the context left too little room for the answer")}
 		}
 		if err != nil {
 			if model.IsOverflow(err) && recoveries < maxOverflowRecoveries {
 				recoveries++
 				if recordErr := a.record(ctx, session, Event{
 					Kind:    EventRetry,
-					Text:    fmt.Sprintf("The model refused the request as too large for its context: %v. The conversation is being compacted and the call will be tried again.", err),
+					Text:    fmt.Sprintf("The context is too full for the model call: %v. The conversation is being compacted and the call will be tried again.", err),
 					Attempt: recoveries,
 				}); recordErr != nil {
 					return "", recordErr

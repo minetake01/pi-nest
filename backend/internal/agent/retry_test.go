@@ -204,6 +204,28 @@ func TestRunTurnRecoversASecondTimeAfterToolWork(t *testing.T) {
 	}
 }
 
+func TestATurnGivesUpAfterTwoRecoveries(t *testing.T) {
+	full := fails(errors.New("your prompt is too long"))
+	client := &scriptedCalls{outcomes: []callOutcome{
+		says("an earlier answer", model.StopEndTurn),
+		full, says("summary one", model.StopEndTurn), callsTool("read", `{}`),
+		full, says("summary two", model.StopEndTurn), callsTool("read", `{}`),
+		full, says("summary three", model.StopEndTurn), says("done", model.StopEndTurn),
+	}}
+	agent, sessions, _ := newTestAgent(t, client, &recordingSink{})
+	agent.options.Retry = fastRetry()
+	session := newTestSession(t, sessions)
+	if _, err := agent.RunTurn(context.Background(), session, userTurn("begin work")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.RunTurn(context.Background(), session, userTurn("hi")); !model.IsOverflow(err) {
+		t.Fatalf("err = %v, want the overflow", err)
+	}
+	if len(client.requests) != 8 {
+		t.Fatalf("the model was called %d times, want 8", len(client.requests))
+	}
+}
+
 func TestRunTurnRefusesCallsOfALengthStoppedResponse(t *testing.T) {
 	cut := says("", model.StopMaxTokens)
 	cut.response.Message.Content = append(cut.response.Message.Content, model.Content{
@@ -231,6 +253,84 @@ func TestRunTurnRefusesCallsOfALengthStoppedResponse(t *testing.T) {
 			if part.ToolResult != nil && !part.ToolResult.IsError {
 				t.Fatal("a truncated call was answered without an error")
 			}
+		}
+	}
+}
+
+func TestAnAnswerCutForTheContextIsAskedForAgain(t *testing.T) {
+	earlier := []model.Message{userTurn("begin"), {Role: model.RoleAssistant, Content: []model.Content{model.TextContent("done")}}}
+	for name, c := range map[string]struct {
+		messages        []model.Message
+		measured, limit int
+		prompt          string
+		again           bool
+	}{
+		"the limit was lowered":        {earlier, 7000, 4000, "on", true},
+		"the answer reached the limit": {earlier, 7000, 2000, "on", false},
+		"the context is half empty":    {earlier, 4000, 8000, "on", false},
+		"nothing to summarize":         {nil, 0, 4000, strings.Repeat("x", 4*7000), false},
+	} {
+		client := &scriptedCalls{outcomes: []callOutcome{
+			says("half an ans", model.StopMaxTokens), says("summary", model.StopEndTurn), says("a whole answer", model.StopEndTurn),
+		}}
+		sink := &recordingSink{}
+		agent, sessions, _ := newTestAgent(t, client, sink)
+		agent.options.Limits = func(model.Reference) *model.Capabilities {
+			return &model.Capabilities{ContextWindow: 10_000, MaxOutputTokens: c.limit}
+		}
+		session := newTestSession(t, sessions)
+		session.Messages = append(session.Messages, c.messages...)
+		session.MeasuredTokens, session.MeasuredMessages = c.measured, len(c.messages)
+		stop, err := agent.RunTurn(context.Background(), session, userTurn(c.prompt))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		said, calls := "half an ans", 1
+		if c.again {
+			said, calls = "a whole answer", 3
+		}
+		if len(client.requests) != calls || (stop == model.StopMaxTokens) == c.again {
+			t.Errorf("%s: %d model calls, want %d; stop = %s", name, len(client.requests), calls, stop)
+			continue
+		}
+		if got := joinText(session.Messages[len(session.Messages)-1].Content); got != said {
+			t.Errorf("%s: answered %q", name, got)
+		}
+		if last := client.requests[calls-1].MaxOutputTokens; c.again && last != c.limit {
+			t.Errorf("%s: %d tokens offered after the summary, want %d", name, last, c.limit)
+		}
+		usages := 0
+		for _, event := range sinkEvents(sink) {
+			if event.Kind == EventTurnUsage {
+				usages++
+			}
+			if c.again && event.Text == "half an ans" {
+				t.Errorf("%s: the dropped answer was recorded", name)
+			}
+		}
+		if usages != calls {
+			t.Errorf("%s: %d of %d calls were counted", name, usages, calls)
+		}
+	}
+}
+
+func TestAFullWindowIsToldFromALongAnswer(t *testing.T) {
+	window := func(tokens int) *model.Capabilities { return &model.Capabilities{ContextWindow: tokens} }
+	for name, c := range map[string]struct {
+		limits          *model.Capabilities
+		input, measured int
+		want            bool
+	}{
+		"unknown limits":             {nil, 5000, 5000, false},
+		"unknown window":             {window(0), 5000, 5000, false},
+		"the input fills it":         {window(1000), 990, 0, true},
+		"the input leaves room":      {window(1000), 989, 0, false},
+		"the context fills it":       {window(1000), 0, 1000, true},
+		"the context leaves a token": {window(1000), 0, 999, false},
+	} {
+		response := &model.Response{Usage: model.Usage{InputTokens: c.input}}
+		if got := stoppedByContext(&Session{MeasuredTokens: c.measured}, model.Request{}, response, c.limits); got != c.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

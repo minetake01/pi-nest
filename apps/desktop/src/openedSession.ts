@@ -124,6 +124,8 @@ export function createOpenedSession(options: {
     // The complete record replaces the transient streamed text.
     if (event.kind === "assistant_message") setStreaming("");
     if (event.kind === "thought") setThinking("");
+    // The answer starts over.
+    if (event.kind === "retry") clearLive();
     const added = <T extends { event_id: string }>(current: T[], item: T) =>
       current.some((known) => known.event_id === item.event_id) ? current : [...current, item];
     setEvents((current) => added(current, event));

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -17,9 +16,12 @@ const (
 	// compactHeadroom is kept out of the compaction line, so the answer and
 	// one more round of tool results still fit before the model's limit.
 	compactHeadroom = 32768
-	// compactRatio is how full the context may get before the next call is
-	// preceded by a summary.
-	compactRatio = 0.9
+	// outputMargin is how much of the room beside the input is not offered to
+	// the answer at most, because the size of the input is an estimate.
+	outputMargin = 32768
+	// minOutputTokens is the least an answer is offered. With less, a wrong
+	// estimate would leave the model without a word to say.
+	minOutputTokens = 1024
 	// keepRecentTokens is how much of the end of the conversation may stay
 	// word for word past a summary. Recent work survives a summary poorly,
 	// so it is kept as it was written.
@@ -32,19 +34,29 @@ const (
 )
 
 // compactionThreshold says at how many tokens the next call is preceded by
-// a summary. The headroom is subtracted before the ratio bites, so a model
-// whose window is not much bigger than the headroom falls back to eight
-// tenths of itself.
+// a summary: when the headroom or a tenth of the window is left, whichever is
+// more. The headroom takes no more than a fifth of the window, or a small one
+// would be compacted almost empty.
 func compactionThreshold(limits *model.Capabilities) int {
 	if limits == nil || limits.ContextWindow <= 0 {
 		return 0
 	}
 	window := limits.ContextWindow
-	threshold := int(math.Min(compactRatio*float64(window), float64(window-compactHeadroom)))
-	if threshold <= 0 {
-		threshold = int(0.8 * float64(window))
+	return max(window*8/10, min(window*9/10, window-compactHeadroom))
+}
+
+// fittedOutput is the output limit for a call with that much input. Many
+// providers refuse a call whose input and output limit exceed the window
+// together, however short the answer would be.
+func fittedOutput(limits *model.Capabilities, input int) int {
+	if limits == nil {
+		return 0
 	}
-	return threshold
+	if limits.MaxOutputTokens <= 0 || limits.ContextWindow <= 0 {
+		return limits.MaxOutputTokens
+	}
+	room := limits.ContextWindow - input
+	return min(limits.MaxOutputTokens, max(minOutputTokens, room-min(outputMargin, room/4)))
 }
 
 func contextMessages(session *Session) []model.Message {
@@ -91,6 +103,10 @@ func (s *Session) contextTokens(request model.Request) int {
 	if s.MeasuredTokens > 0 && s.MeasuredMessages <= len(s.Messages) {
 		return s.MeasuredTokens + messageTokens(s.Messages[s.MeasuredMessages:])
 	}
+	return requestTokens(request)
+}
+
+func requestTokens(request model.Request) int {
 	total := textTokens(request.System) + messageTokens(request.Messages)
 	for _, tool := range request.Tools {
 		total += textTokens(tool.Description) + textTokens(string(tool.Parameters))
@@ -119,7 +135,6 @@ func (a *Agent) request(session *Session) (model.Request, *model.Capabilities, e
 	if limits == nil {
 		return request, nil, nil
 	}
-	request.MaxOutputTokens = limits.MaxOutputTokens
 	if !limits.Tools {
 		request.Tools = nil
 	}
@@ -127,6 +142,7 @@ func (a *Agent) request(session *Session) (model.Request, *model.Capabilities, e
 	if !limits.Images {
 		request.Messages = withoutImages(request.Messages)
 	}
+	request.MaxOutputTokens = fittedOutput(limits, session.contextTokens(request))
 	return request, limits, nil
 }
 
@@ -252,13 +268,22 @@ func (a *Agent) Compact(ctx context.Context, session *Session) error {
 // context to it. Earlier messages and the context log stay as they are.
 func (a *Agent) compact(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities, kept []model.Message) error {
 	summarized := withoutThinking(request.Messages[:len(request.Messages)-len(kept)])
-	if limits != nil && limits.ContextWindow > 0 && float64(session.contextTokens(request)) > 0.95*float64(limits.ContextWindow) {
+	tokens := session.contextTokens(request)
+	clip := limits != nil && limits.ContextWindow > 0 && float64(tokens) > 0.95*float64(limits.ContextWindow)
+	if clip {
 		summarized = clipped(summarized)
 	}
 	request.Messages = append(slices.Clone(summarized), model.Message{
 		Role:    model.RoleUser,
 		Content: []model.Content{model.TextContent(summaryInstruction)},
 	})
+	if clip {
+		// What was measured is no longer what is sent.
+		tokens = requestTokens(request)
+	} else {
+		tokens += textTokens(summaryInstruction) - messageTokens(kept)
+	}
+	request.MaxOutputTokens = fittedOutput(limits, tokens)
 	response, measured, err := a.call(ctx, session, request, false)
 	if err != nil {
 		return fmt.Errorf("文脈を圧縮できません: %w", err)

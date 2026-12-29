@@ -41,6 +41,16 @@ func stoppedByContext(session *Session, request model.Request, response *model.R
 	return float64(session.contextTokens(request)) >= float64(limits.ContextWindow)
 }
 
+// cutByContext says a length-stopped answer would have more room after a
+// summary: its limit was lowered to fit beside the input, and there is
+// something to summarize. While the context is not even half full, the answer
+// is simply long, and a summary would gain little.
+func (a *Agent) cutByContext(session *Session, request model.Request, limits *model.Capabilities) bool {
+	return limits != nil && request.MaxOutputTokens < limits.MaxOutputTokens &&
+		session.contextTokens(request) >= limits.ContextWindow/2 &&
+		a.keptWindow(contextMessages(session)) >= 2
+}
+
 // recoverOverflow compacts the context so a call the model refused as full can
 // be tried again. It says false when the context is already at its shortest.
 func (a *Agent) recoverOverflow(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities) (bool, error) {
