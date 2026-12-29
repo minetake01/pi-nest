@@ -38,6 +38,27 @@ func TestLoadDirReadsFrontmatterAndDefaults(t *testing.T) {
 	}
 }
 
+func TestOnlyAPairOfQuotesIsTakenOffAValue(t *testing.T) {
+	for value, want := range map[string]string{
+		`"quoted"`: `quoted`,
+		`'quoted'`: `quoted`,
+		`""`:       ``,
+		`''`:       ``,
+		`"`:        `"`,
+		`'`:        `'`,
+		`"opened`:  `"opened`,
+		`closed"`:  `closed"`,
+		`'opened`:  `'opened`,
+		`closed'`:  `closed'`,
+		`"mixed'`:  `"mixed'`,
+		`'mixed"`:  `'mixed"`,
+	} {
+		if got := parseFrontmatter("description: " + value)["description"]; got != want {
+			t.Errorf("%s is read as %s, want %s", value, got, want)
+		}
+	}
+}
+
 func TestInvocationFlagsAreHonored(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, root, "hidden", "name: hidden\ndescription: background\nuser-invocable: false", "body")
@@ -83,6 +104,67 @@ func TestMergeLetsProjectOverrideHub(t *testing.T) {
 	merged := Merge(LoadDir(hubRoot, "hub"), LoadDir(projectRoot, "project"))
 	if len(merged) != 1 || merged[0].Description != "project version" || merged[0].Body != "project body" {
 		t.Fatalf("merged = %+v", merged)
+	}
+}
+
+func names(skills []Skill) string {
+	result := []string{}
+	for _, skill := range skills {
+		result = append(result, skill.Name)
+	}
+	return strings.Join(result, " ")
+}
+
+func TestANameThatIsAPathIsRefused(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "slash", "name: ../other", "body")
+	writeSkill(t, root, "backslash", `name: ..\other`, "body")
+	writeSkill(t, root, "good", "name: good", "body")
+	for _, folder := range []string{"slash", "backslash"} {
+		if skill, err := Load(filepath.Join(root, folder)); err == nil {
+			t.Errorf("a skill is named %q", skill.Name)
+		}
+	}
+	if got := names(LoadDir(root, "hub")); got != "good" {
+		t.Fatalf("skills = %q", got)
+	}
+}
+
+func TestSkillsAreInTheOrderOfTheirNames(t *testing.T) {
+	// The folders are in another order than the names.
+	hub, project := t.TempDir(), t.TempDir()
+	writeSkill(t, hub, "1", "name: delta", "body")
+	writeSkill(t, hub, "2", "name: bravo", "body")
+	writeSkill(t, hub, "3", "name: echo", "body")
+	writeSkill(t, project, "1", "name: charlie", "body")
+	writeSkill(t, project, "2", "name: alpha", "body")
+	if got := names(LoadDir(hub, "hub")); got != "bravo delta echo" {
+		t.Errorf("loaded = %q", got)
+	}
+	if got := names(Merge(LoadDir(hub, "hub"), LoadDir(project, "project"))); got != "alpha bravo charlie delta echo" {
+		t.Errorf("merged = %q", got)
+	}
+}
+
+func TestAFolderAddsItsOwnSkills(t *testing.T) {
+	hub, cwd := t.TempDir(), t.TempDir()
+	writeSkill(t, hub, "review", "name: review\ndescription: hub version", "body")
+	writeSkill(t, filepath.Join(cwd, ".agents", "skills"), "review", "name: review\ndescription: project version", "body")
+	writeSkill(t, filepath.Join(cwd, ".agents", "skills"), "deploy", "name: deploy", "body")
+	if got := For(hub, ""); names(got) != "review" || got[0].Description != "hub version" {
+		t.Errorf("without a folder: %+v", got)
+	}
+	if got := For(hub, cwd); names(got) != "deploy review" || got[1].Description != "project version" {
+		t.Errorf("in the folder: %+v", got)
+	}
+}
+
+func TestAnEmptyFrontmatterIsNotPartOfTheBody(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "plain", "", "body")
+	skill, err := Load(filepath.Join(root, "plain"))
+	if err != nil || skill.Name != "plain" || skill.Body != "body" {
+		t.Fatalf("skill = %+v, err = %v", skill, err)
 	}
 }
 

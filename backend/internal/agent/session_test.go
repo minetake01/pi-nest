@@ -28,6 +28,26 @@ func openTestStore(t *testing.T, root string) *SessionStore {
 	return store
 }
 
+func TestOnlyTheWordsOfAConversationAreSaid(t *testing.T) {
+	session := &Session{Messages: []model.Message{
+		say("a question"),
+		{Role: model.RoleAssistant, Content: []model.Content{{Type: model.ContentThinking, Thinking: "a thought"}, model.TextContent(""), model.TextContent("an answer")}},
+		{Role: model.RoleTool, Content: []model.Content{model.TextContent("a result")}},
+	}}
+	if got := strings.Join(session.Said(), "|"); got != "a question|an answer" {
+		t.Fatalf("said = %q", got)
+	}
+}
+
+func TestASessionIDIsNoPath(t *testing.T) {
+	store := openTestStore(t, t.TempDir())
+	for _, id := range []string{"", " ", "a/b", `a\b`, "../a"} {
+		if err := store.Save(NewSession(id, "node", "", nil, testModel)); err == nil {
+			t.Errorf("a session was saved as %q", id)
+		}
+	}
+}
+
 func TestASessionGrowsByAppendingToItsJournal(t *testing.T) {
 	store := openTestStore(t, t.TempDir())
 	session := NewSession("s1", "node", t.TempDir(), nil, testModel)

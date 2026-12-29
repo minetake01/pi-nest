@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
@@ -172,6 +173,51 @@ func TestUnpromisedCallRunsAlone(t *testing.T) {
 	close(slow.release)
 	if err := <-done; err != nil {
 		t.Fatalf("RunTurn: %v", err)
+	}
+}
+
+func TestARefusedCallDoesNotHoldBackItsSiblings(t *testing.T) {
+	registry := tools.NewRegistry(delayedTool{}, verboseTool{})
+	calls := []model.ToolCall{}
+	for _, name := range []string{"delayed", "delayed", "delayed", "verbose", "delayed", "delayed"} {
+		calls = append(calls, model.ToolCall{Name: name, Arguments: []byte(`{}`)})
+	}
+	runs := planRuns(calls, []bool{false, true, true, true, true, false}, registry)
+	if got := fmt.Sprint(runs); got != "[[0] [1 2] [3] [4] [5]]" {
+		t.Fatalf("runs = %s", got)
+	}
+}
+
+func TestASpilledResultIsCutBetweenCharacters(t *testing.T) {
+	spills, err := spill.Open(filepath.Join(t.TempDir(), "spills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &Agent{options: Options{Spills: spills}}
+	cut := func(result tools.Result) string {
+		return agent.spillResult(model.ToolCall{Name: "verbose"}, &tools.Environment{SessionID: "s"}, result).Text
+	}
+	// Both cuts fall into a character of three bytes.
+	text := "a" + strings.Repeat("日", 20_000) + "b"
+	got := cut(tools.Result{Text: text})
+	end := "a" + strings.Repeat("日", 4095)
+	if !utf8.ValidString(got) || !strings.HasPrefix(got, end+"\n\n[... ") || !strings.HasSuffix(got, " ...]\n\n"+strings.Repeat("日", 4095)+"b") {
+		t.Errorf("the preview is cut badly: %d bytes", len(got))
+	}
+	if omitted := fmt.Sprintf("[... %d bytes omitted", len(text)-2*len(end)); !strings.Contains(got, omitted) {
+		t.Errorf("the preview does not say %q", omitted)
+	}
+
+	fits := strings.Repeat("x", 4*(maxInlineTokens-1))
+	if cut(tools.Result{Text: fits}) != fits {
+		t.Error("a result that fits was spilled")
+	}
+	if cut(tools.Result{Text: text, IsError: true}) != text {
+		t.Error("an error was spilled")
+	}
+	agent.options.Spills = nil
+	if cut(tools.Result{Text: text}) != text {
+		t.Error("a result was cut without a place for the rest")
 	}
 }
 

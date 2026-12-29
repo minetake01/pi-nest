@@ -389,6 +389,59 @@ func TestStoppingATurnIsNotAnErrorAndAnswersEveryToolCall(t *testing.T) {
 	}
 }
 
+// stoppingTool is stopped by the person while it runs.
+type stoppingTool struct{ cancel context.CancelFunc }
+
+func (stoppingTool) Name() string { return "stopping" }
+func (stoppingTool) Definition() model.ToolDefinition {
+	return model.ToolDefinition{Name: "stopping", Parameters: json.RawMessage(`{}`)}
+}
+func (s stoppingTool) Execute(context.Context, json.RawMessage, *tools.Environment) (tools.Result, error) {
+	s.cancel()
+	return tools.Result{}, nil
+}
+
+func TestAStoppedCallSaysWhetherItRan(t *testing.T) {
+	call := func(id string) model.Content {
+		return model.ToolCallContent(model.ToolCall{ID: id, Name: "stopping", Arguments: json.RawMessage(`{}`)})
+	}
+	client := &scriptedClient{responses: []model.Response{{
+		Model: testModel, StopReason: model.StopToolUse,
+		Message: model.Message{Role: model.RoleAssistant, Content: []model.Content{call("call-1"), call("call-2")}},
+	}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent, _, _ := newTestAgentWith(t, client, nil, tools.NewRegistry(stoppingTool{cancel}), nil)
+	session := NewSession("s", "n", t.TempDir(), nil, testModel)
+	if stop, err := agent.RunTurn(ctx, session, say("go")); err != nil || stop != model.StopCancelled {
+		t.Fatalf("stop = %q, err = %v", stop, err)
+	}
+	if len(session.Messages) != 4 {
+		t.Fatalf("messages = %s", allText(session.Messages))
+	}
+	if got := session.Messages[2].Content[0].ToolResult.Text; !strings.Contains(got, "may have taken effect") {
+		t.Errorf("the call that ran = %q", got)
+	}
+	if got := session.Messages[3].Content[0].ToolResult.Text; !strings.Contains(got, "before this call ran") {
+		t.Errorf("the call that did not run = %q", got)
+	}
+}
+
+func TestARefusalSaysWhoRefused(t *testing.T) {
+	for _, c := range []struct {
+		result approval.Result
+		want   string
+	}{
+		{approval.Result{Decision: approval.DecisionRejectOnce, DecidedBy: "user"}, "Rejected by the user"},
+		{approval.Result{Decision: approval.DecisionRejectOnce, DecidedBy: "judge", Reason: "too risky"}, "without an answer from the user, so the call was not run: too risky."},
+		{approval.Result{Decision: approval.DecisionCancelled, DecidedBy: "user"}, "without an answer from the user, so the call was not run: no approval was given."},
+	} {
+		if got := refusal(c.result); !strings.Contains(got, c.want) {
+			t.Errorf("%+v is told as %q", c.result, got)
+		}
+	}
+}
+
 func TestASupplementReachesTheModelButIsNotRecordedAsSaid(t *testing.T) {
 	client := &scriptedClient{responses: []model.Response{textResponse(testModel, "done")}}
 	sink := &recordingSink{}
