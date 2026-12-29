@@ -1285,16 +1285,21 @@
 }
 
 .account,
-.others {
+.others,
+.charges {
   display: flex;
   flex-direction: column;
   gap: var(--s3);
 }
 
-.others {
-  gap: var(--s2);
+.others,
+.charges {
   padding-top: var(--s3);
   border-top: 1px solid var(--border-base);
+}
+
+.others {
+  gap: var(--s2);
 }
 
 .account-name,

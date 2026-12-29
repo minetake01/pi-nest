@@ -100,6 +100,7 @@ function Gauges(props: { quota: Quota }) {
   );
 }
 
+/** What is left of a subscription, and what the calls beside the conversation cost, if there are any. */
 function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; modelId: string }) {
   const [quotas, setQuotas] = createSignal<Quota[] | null>(null);
   const [problem, setProblem] = createSignal("");
@@ -135,16 +136,22 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
 
   const current = () => currentQuota(quotas() ?? [], props.summary.calls);
   const others = () => (quotas() ?? []).filter((quota) => quota !== current());
-  const label = () => {
+  const charged = () => props.summary.side.some((part) => part.cost.calls > 0);
+  const left = () => {
     if (problem()) return "残量 不明";
     if (quotas() === null) return "残量 …";
     const quota = current();
     if (!quota) return "残量 未使用";
-    const left = remaining(quota, props.modelId);
-    return left === null ? "残量 不明" : `残り ${percent(left)}`;
+    const share = remaining(quota, props.modelId);
+    return share === null ? "残量 不明" : `残り ${percent(share)}`;
   };
   return (
-    <Stat id="stat-quota" icon="card" label={label()} title="クォータの残量">
+    <Stat
+      id="stat-quota"
+      icon="card"
+      label={charged() ? `${left()} · ${totalLabel(props.summary)}` : left()}
+      title={charged() ? "クォータの残量と API 料金" : "クォータの残量"}
+    >
       <Show when={problem()}>
         <Note>残量を取得できません: {problem()}</Note>
       </Show>
@@ -180,6 +187,15 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
           </For>
         </div>
       </Show>
+      <Show when={charged()}>
+        <div class="charges">
+          <div class="account-name">
+            <span>API 料金</span>
+            <span>{totalLabel(props.summary)}</span>
+          </div>
+          <CostDetails summary={props.summary} />
+        </div>
+      </Show>
     </Stat>
   );
 }
@@ -191,10 +207,16 @@ const allUnknown = (cost: Cost) => cost.calls > 0 && cost.unpriced === cost.call
 const costLabel = (cost: Cost) =>
   allUnknown(cost) ? "不明" : `${dollars(cost.usd)}${cost.unpriced > 0 ? " + 不明分" : ""}`;
 
-function CostStat(props: { summary: Summary }) {
-  const total = () => totalOf([props.summary.cost, ...props.summary.side.map((part) => part.cost)]);
+const totalCost = (summary: Summary) => totalOf([summary.cost, ...summary.side.map((part) => part.cost)]);
+
+const totalLabel = (summary: Summary) => {
+  const total = totalCost(summary);
+  return allUnknown(total) ? "料金 不明" : costLabel(total);
+};
+
+function CostDetails(props: { summary: Summary }) {
+  const total = () => totalCost(props.summary);
   const side = () => props.summary.side.filter((part) => part.cost.calls > 0);
-  const label = () => (allUnknown(total()) ? "料金 不明" : costLabel(total()));
   const course = () => {
     let spent = 0;
     return props.summary.calls.map((call) => {
@@ -203,7 +225,7 @@ function CostStat(props: { summary: Summary }) {
     });
   };
   return (
-    <Stat id="stat-cost" icon="card" label={label()} title="API 料金" aside={label()}>
+    <>
       <Show when={side().length > 0}>
         <Kv
           rows={[
@@ -228,6 +250,15 @@ function CostStat(props: { summary: Summary }) {
         <Note>料金が分からない呼び出しが {total().unpriced} 回あり、合計に含まれていません</Note>
       </Show>
       <div class="dim">models.dev の価格表から計算した目安です</div>
+    </>
+  );
+}
+
+function CostStat(props: { summary: Summary }) {
+  const label = () => totalLabel(props.summary);
+  return (
+    <Stat id="stat-cost" icon="card" label={label()} title="API 料金" aside={label()}>
+      <CostDetails summary={props.summary} />
     </Stat>
   );
 }
@@ -328,12 +359,8 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
         </Show>
       </Stat>
       <Show when={props.model}>
-        <Show when={isSubscription(props.model)}>
+        <Show when={isSubscription(props.model)} fallback={<CostStat summary={summary()} />}>
           <QuotaStat summary={summary()} nodeId={props.nodeId} online={props.online} modelId={modelName(props.model)} />
-        </Show>
-        {/* Beside a conversation with a subscription, there can be calls that cost money. */}
-        <Show when={!isSubscription(props.model) || summary().side.some((part) => part.cost.calls > 0)}>
-          <CostStat summary={summary()} />
         </Show>
       </Show>
     </div>
