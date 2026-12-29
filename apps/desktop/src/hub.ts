@@ -109,7 +109,7 @@ export const defaultModelRef = (models: NodeModels) =>
   models.defaults.provider && models.defaults.model ? `${models.defaults.provider}/${models.defaults.model}` : "";
 
 export const modelOptions = (models: ModelInfo[]) =>
-  models.map((model) => ({ value: modelRef(model), label: model.name || model.id, group: model.provider }));
+  models.map((model) => ({ value: modelRef(model), label: model.name || model.id, group: model.provider, also: modelRef(model) }));
 
 const THINKING_LABELS: Record<string, string> = {
   off: "思考なし",

@@ -113,12 +113,13 @@ export default function NewSession(props: {
           <Select
             class="picker"
             label="作業場所"
+            search={{ placeholder: "プロジェクトを検索…", nothing: "一致するプロジェクトはありません" }}
             value={props.place.choice()}
             options={[
               { value: NO_PROJECT, label: "プロジェクトなし" },
-              ...props.projects.map((project) => ({ value: project.project_id, label: project.name })),
+              ...props.projects.map((project) => ({ value: project.project_id, label: project.name, also: project.aliases.join(" ") })),
               ...(props.place.newFolder() ? [{ value: PICKED_FOLDER, label: folderName(props.place.newFolder()) }] : []),
-              { value: NEW_PROJECT, label: "新規プロジェクト" },
+              { value: NEW_PROJECT, label: "新規プロジェクト", always: true },
             ]}
             disabled={!props.place.node()}
             onChange={(place) => void props.place.choose(place)}

@@ -34,7 +34,7 @@ function ModelEntry(props: { list: ModelList | null; value: string; onDone: (ref
             <input
               class="input"
               aria-label="モデル ID"
-              // The list of the select takes the focus back when it closes.
+              // The dialog takes the focus first when it opens.
               ref={(element) => requestAnimationFrame(() => element.focus())}
               value={id()}
               onInput={(e) => setId(e.currentTarget.value)}
@@ -75,8 +75,8 @@ export default function ModelSelect(props: {
     const { connection, id } = splitRef(props.value);
     return [
       ...(props.optional ? [{ value: "", label: "使わない" }] : []),
-      { value: ENTER, label: "モデル ID を入力…" },
-      ...(id && !models.some((model) => modelRef(model) === props.value) ? [{ value: props.value, label: id, group: connection }] : []),
+      { value: ENTER, label: "モデル ID を入力…", always: true },
+      ...(id && !models.some((model) => modelRef(model) === props.value) ? [{ value: props.value, label: id, group: connection, also: props.value }] : []),
       ...modelOptions(models),
     ];
   };
@@ -86,6 +86,7 @@ export default function ModelSelect(props: {
         class={props.class}
         label={props.label}
         placeholder="モデルを選択"
+        search={{ placeholder: "モデルを検索…", nothing: "一致するモデルはありません" }}
         disabled={props.disabled}
         value={props.value}
         options={options()}
