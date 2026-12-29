@@ -7,16 +7,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-// jobTurn runs a turn whose command moves to the background and ends after the
-// turn did. The model's second answer is an error when failing is set.
-func jobTurn(t *testing.T, failing bool) (g *gui, session string, requests func() []string) {
+// jobTurn runs a turn whose command moves to the background and goes on until
+// finish is called. The model's second answer is an error when failing is set.
+func jobTurn(t *testing.T, failing bool) (g *gui, session string, requests func() []string, finish func()) {
 	t.Helper()
+	done := filepath.Join(t.TempDir(), "done")
 	var mu sync.Mutex
 	var bodies []string
 	model := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -29,20 +31,20 @@ func jobTurn(t *testing.T, failing bool) (g *gui, session string, requests func(
 			http.Error(rw, `{"error":{"message":"no credit"}}`, http.StatusBadRequest)
 			return
 		}
-		delta, finish := fmt.Sprintf(`{"role":"assistant","content":"answer %d"}`, call), "stop"
+		delta, reason := fmt.Sprintf(`{"role":"assistant","content":"answer %d"}`, call), "stop"
 		if call == 1 {
-			name, command := "bash", "sleep 3; echo build-finished"
+			name, command := "bash", "until [ -e '"+done+"' ]; do sleep 0.05; done; echo build-finished"
 			if os.PathSeparator == '\\' {
-				name, command = "pwsh", "Start-Sleep -Seconds 3; 'build-finished'"
+				name, command = "pwsh", "while (!(Test-Path -LiteralPath '"+done+"')) { Start-Sleep -Milliseconds 50 }; 'build-finished'"
 			}
-			args, _ := json.Marshal(map[string]any{"command": command, "timeout": 1})
+			args, _ := json.Marshal(map[string]any{"command": command, "timeout": 0.2})
 			delta = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":%q,"arguments":%q}}]}`, name, args)
-			finish = "tool_calls"
+			reason = "tool_calls"
 		}
 		rw.Header().Set("Content-Type", "text/event-stream")
 		chunk := `data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":%s,"finish_reason":%s}]}` + "\n\n"
 		fmt.Fprintf(rw, chunk, delta, "null")
-		fmt.Fprintf(rw, chunk, "{}", `"`+finish+`"`)
+		fmt.Fprintf(rw, chunk, "{}", `"`+reason+`"`)
 		fmt.Fprint(rw, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(model.Close)
@@ -63,11 +65,18 @@ func jobTurn(t *testing.T, failing bool) (g *gui, session string, requests func(
 	if err := g.say(created.SessionID, "build it"); (err != nil) != failing {
 		t.Fatalf("the first turn: %v", err)
 	}
-	return g, created.SessionID, func() []string {
+	requests = func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), bodies...)
 	}
+	finish = func() {
+		t.Helper()
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return g, created.SessionID, requests, finish
 }
 
 func (g *gui) say(session, text string) error {
@@ -117,10 +126,11 @@ const (
 )
 
 func TestAFinishedJobContinuesItsSession(t *testing.T) {
-	g, session, requests := jobTurn(t, false)
+	g, session, requests, finish := jobTurn(t, false)
 	if got := len(requests()); got != 2 {
 		t.Fatalf("%d model calls before the job ended, want 2", got)
 	}
+	finish()
 	eventually(t, "the answer to the end of the job", func() bool {
 		said := g.recorded(session, "assistant_message")
 		return len(said) == 2 && said[1] == oneCall
@@ -142,7 +152,8 @@ func TestAFinishedJobContinuesItsSession(t *testing.T) {
 }
 
 func TestAfterAFailedTurnTheEndOfAJobWaitsForTheUser(t *testing.T) {
-	g, session, requests := jobTurn(t, true)
+	g, session, requests, finish := jobTurn(t, true)
+	finish()
 	eventually(t, "the record of the end", func() bool { return len(g.recorded(session, "job_ended")) == 1 })
 	time.Sleep(500 * time.Millisecond)
 	if got := len(requests()); got != 2 || !g.idle(session) {

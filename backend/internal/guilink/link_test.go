@@ -216,13 +216,13 @@ func (g *gui) rpcOK(method string, params any) {
 	}
 }
 
+// eventually waits long, because a busy machine can take many times as long.
 func eventually(t *testing.T, what string, check func() bool) {
 	t.Helper()
-	for range 100 {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if check() {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("never happened: %s", what)
 }
