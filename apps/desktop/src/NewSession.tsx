@@ -1,6 +1,6 @@
 import { Show, createMemo, createSignal, type Accessor } from "solid-js";
 import { Select } from "./design/components";
-import { BrandMark, Icon } from "./design/icons";
+import { BrandMark } from "./design/icons";
 import { folderName, projectFolder, rpc, type NodeSummary, type ProjectSummary } from "./hub";
 
 const NO_PROJECT = "";
@@ -96,35 +96,31 @@ export default function NewSession(props: {
       </h1>
       <div class="draft-place">
         <Show when={props.hasOtherNodes}>
-          <span class="place">
-            <Icon name="computer" />
-            <Select
-              class="picker"
-              label="ノード"
-              placeholder="オンラインのノードがありません"
-              value={props.place.node()}
-              options={props.onlineNodes.map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
-              onChange={props.place.setNode}
-            />
-          </span>
-        </Show>
-        <span class="place">
-          <Icon name="folder" />
           <Select
-            class="picker"
-            label="作業場所"
-            search={{ placeholder: "プロジェクトを検索…", nothing: "一致するプロジェクトはありません" }}
-            value={props.place.choice()}
-            options={[
-              { value: NO_PROJECT, label: "プロジェクトなし" },
-              ...props.projects.map((project) => ({ value: project.project_id, label: project.name, also: project.aliases.join(" ") })),
-              ...(props.place.newFolder() ? [{ value: PICKED_FOLDER, label: folderName(props.place.newFolder()) }] : []),
-              { value: NEW_PROJECT, label: "新規プロジェクト", always: true },
-            ]}
-            disabled={!props.place.node()}
-            onChange={(place) => void props.place.choose(place)}
+            class="picker place"
+            icon="computer"
+            label="ノード"
+            placeholder="オンラインのノードがありません"
+            value={props.place.node()}
+            options={props.onlineNodes.map((node) => ({ value: node.node_id, label: `${node.node_id}（${node.host_os}）` }))}
+            onChange={props.place.setNode}
           />
-        </span>
+        </Show>
+        <Select
+          class="picker place"
+          icon="folder"
+          label="作業場所"
+          search={{ placeholder: "プロジェクトを検索…", nothing: "一致するプロジェクトはありません" }}
+          value={props.place.choice()}
+          options={[
+            { value: NO_PROJECT, label: "プロジェクトなし" },
+            ...props.projects.map((project) => ({ value: project.project_id, label: project.name, also: project.aliases.join(" ") })),
+            ...(props.place.newFolder() ? [{ value: PICKED_FOLDER, label: folderName(props.place.newFolder()) }] : []),
+            { value: NEW_PROJECT, label: "新規プロジェクト", always: true },
+          ]}
+          disabled={!props.place.node()}
+          onChange={(place) => void props.place.choose(place)}
+        />
         <Show
           when={props.place.node() && props.place.lacksFolder()}
           fallback={

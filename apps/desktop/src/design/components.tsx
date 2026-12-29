@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, createUniqueId, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { matcher } from "../search";
-import { Icon } from "./icons";
+import { Icon, type IconName } from "./icons";
 
 export type Tone = "plain" | "active" | "warn" | "error" | "ok";
 
@@ -175,6 +175,8 @@ export function Select(props: {
   /** Said while nothing is chosen, and when there is nothing to choose. */
   placeholder?: string;
   search?: { placeholder: string; nothing: string };
+  /** Stands before the choice and names what is chosen. */
+  icon?: IconName;
   class?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
@@ -282,6 +284,9 @@ export function Select(props: {
           panel.showPopover({ source: e.currentTarget });
         }}
       >
+        <Show when={props.icon}>
+          <Icon name={props.icon!} />
+        </Show>
         <span class="chosen">{current()}</span>
         <Icon name="chevron-down" size={14} />
       </button>
