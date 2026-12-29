@@ -332,6 +332,10 @@ const membership = `session_id IN (
     )
 )`
 
+// sessionKind is the kind where a session is asked for as well. The plus keeps
+// SQLite from going through all events of that kind instead of the session's.
+const sessionKind = "+kind"
+
 type filter struct {
 	conditions []string
 	args       []any
@@ -375,7 +379,11 @@ func (d *DB) ReadEvents(ctx context.Context, query EventQuery) ([]domain.Event, 
 	if query.ProjectID != nil {
 		f.add(membership, *query.ProjectID, *query.ProjectID)
 	}
-	f.in("kind", query.Kinds)
+	if query.SessionID != nil {
+		f.in(sessionKind, query.Kinds)
+	} else {
+		f.in("kind", query.Kinds)
+	}
 	f.in("actor", query.Actors)
 	if query.AfterSeq != nil {
 		f.add("seq > ?", *query.AfterSeq)
@@ -472,11 +480,11 @@ func (d *DB) SearchEvents(ctx context.Context, query SearchQuery) ([]domain.Even
 	return d.events(ctx, "SELECT "+eventColumns+" FROM canonical_events"+f.where()+" ORDER BY seq DESC LIMIT ?", append(f.args, limit)...)
 }
 
-func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT s.session_id, s.project_id, s.node_id, s.cwd,
+// The plus is there for the reason sessionKind gives.
+const listSessions = `SELECT s.session_id, s.project_id, s.node_id, s.cwd,
 	    COALESCE(s.title, (
 	      SELECT json_extract(q.payload_json, '$.text') FROM canonical_events q
-	      WHERE q.session_id = s.session_id AND q.actor = 'user' AND q.kind = 'user_message'
+	      WHERE q.session_id = s.session_id AND q.actor = 'user' AND +q.kind = 'user_message'
 	      ORDER BY q.seq ASC LIMIT 1
 	    )),
 	    COALESCE((
@@ -484,7 +492,10 @@ func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
 	      WHERE e.session_id = s.session_id ORDER BY e.seq DESC LIMIT 1
 	    ), s.created_at),
 	    s.session_id IN (SELECT session_id FROM archived_sessions)
-	  FROM sessions s`)
+	  FROM sessions s`
+
+func (d *DB) Sessions(ctx context.Context) ([]domain.SessionSummary, error) {
+	rows, err := d.sql.QueryContext(ctx, listSessions)
 	if err != nil {
 		return nil, err
 	}

@@ -82,6 +82,45 @@ func TestReadingBackwardsReturnsTheClosestEventsInOrder(t *testing.T) {
 	}
 }
 
+// Going through all events of a kind takes longer with every session there is.
+func TestWhatIsAskedOfASessionIsFoundByTheSession(t *testing.T) {
+	db := open(t)
+	for name, query := range map[string]string{
+		"list": listSessions,
+		"read": "SELECT event_id FROM canonical_events WHERE session_id = 's' AND " + sessionKind + " IN ('user_message') ORDER BY seq LIMIT 5",
+	} {
+		rows, err := db.sql.Query("EXPLAIN QUERY PLAN " + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := ""
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			plan += step + "\n"
+		}
+		_ = rows.Close()
+		if !strings.Contains(plan, "canonical_events_session_seq") || strings.Contains(plan, "canonical_events_kind_seq") {
+			t.Errorf("%s:\n%s", name, plan)
+		}
+	}
+}
+
+func TestReadingOneKindOfASession(t *testing.T) {
+	db := open(t)
+	add(t, db, "a", "s", "", "x")
+	add(t, db, "b", "other", "", "x")
+	session := "s"
+	for kind, want := range map[string]string{"user_message": "a", "thought": ""} {
+		if got := ids(db.ReadEvents(context.Background(), EventQuery{SessionID: &session, Kinds: []string{kind}})); got != want {
+			t.Errorf("%s = %q", kind, got)
+		}
+	}
+}
+
 func TestACursorMovesOnlyForwardAndOnlyFromWhereItWas(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()
