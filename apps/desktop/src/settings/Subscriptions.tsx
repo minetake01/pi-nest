@@ -136,7 +136,7 @@ export default function Subscriptions(props: { target: string }) {
         </div>
       </Show>
       <Show when={status() && !status()!.supported}>
-        <Note>このノードの OS と CPU に対応する版がありません。</Note>
+        <Note>このノードの OS と CPU に対応するバージョンがありません。</Note>
       </Show>
       <Show when={task.busy()}>
         <Note>処理しています…</Note>

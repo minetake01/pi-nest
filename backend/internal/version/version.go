@@ -22,9 +22,9 @@ func Hello() About { return About{Version: Version, Protocol: Protocol} }
 func Mismatch(hub int, own string) string {
 	switch {
 	case hub < Protocol:
-		return "Hub の版が古いため、接続できません。Hub を更新してください"
+		return "Hub のバージョンが古いため、接続できません。Hub を更新してください"
 	case hub > Protocol:
-		return own + "の版が Hub より古いため、接続できません。" + own + "を更新してください"
+		return own + "のバージョンが Hub より古いため、接続できません。" + own + "を更新してください"
 	}
 	return ""
 }

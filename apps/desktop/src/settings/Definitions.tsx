@@ -260,7 +260,7 @@ export default function Definitions() {
                     <span class="list-name">{skill.name}</span>
                     <span class="list-desc">{skill.description}</span>
                     <span class="dim">
-                      第 {skill.version} 版 · {skill.source === "command" ? "コマンドで導入" : `${skill.files.length} ファイル`}
+                      バージョン {skill.version} · {skill.source === "command" ? "コマンドで導入" : `${skill.files.length} ファイル`}
                     </span>
                   </div>
                   <button
@@ -308,7 +308,7 @@ export default function Definitions() {
                   <div class="list-main">
                     <span class="list-name">{server.name}</span>
                     <span class="list-desc mono">{server.url ?? server.command.join(" ")}</span>
-                    <span class="dim">第 {server.version} 版</span>
+                    <span class="dim">バージョン {server.version}</span>
                   </div>
                   <button class="btn sm" aria-label={`MCP ${server.name} を変更`} onClick={() => setEditing(`mcp:${server.id}`)}>
                     変更

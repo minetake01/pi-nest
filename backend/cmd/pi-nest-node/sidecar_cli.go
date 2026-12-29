@@ -33,7 +33,7 @@ func runSidecar(args []string) error {
 			fmt.Println("CLIProxyAPI", status.Version)
 		}
 		if status.UpdateAvailable {
-			fmt.Printf("新しい版 %s があります\n", status.Latest)
+			fmt.Printf("新しいバージョン %s があります\n", status.Latest)
 		}
 		return err
 	}

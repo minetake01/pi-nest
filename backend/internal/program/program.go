@@ -153,7 +153,7 @@ func (p *Program) published(ctx context.Context, which string) (published, error
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	failed := func(err error) (published, error) {
-		return found, fmt.Errorf("%s の最新版を確認できません: %w", p.Name, err)
+		return found, fmt.Errorf("%s の最新バージョンを確認できません: %w", p.Name, err)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.API+"/repos/"+p.Repository+"/releases/"+which, nil)
 	if err != nil {
@@ -177,7 +177,7 @@ func (p *Program) published(ctx context.Context, which string) (published, error
 // Check asks for the newest release.
 func (p *Program) Check(ctx context.Context) (Release, error) {
 	if !p.Supported() {
-		return Release{}, fmt.Errorf("%s には %s/%s 用の版がありません", p.Name, p.GOOS, p.GOARCH)
+		return Release{}, fmt.Errorf("%s には %s/%s 用のバージョンがありません", p.Name, p.GOOS, p.GOARCH)
 	}
 	found, err := p.published(ctx, "latest")
 	if err != nil {
@@ -193,7 +193,7 @@ func (p *Program) Check(ctx context.Context) (Release, error) {
 	version := strings.TrimPrefix(found.Tag, "v")
 	// It becomes the name of a folder.
 	if version == "" || version == ".." || !filepath.IsLocal(version) || strings.ContainsAny(version, `/\`) {
-		return Release{}, fmt.Errorf("%s の最新版の名前 %q を読めません", p.Name, found.Tag)
+		return Release{}, fmt.Errorf("%s の最新バージョンの名前 %q を読めません", p.Name, found.Tag)
 	}
 	p.mu.Lock()
 	p.latest = version

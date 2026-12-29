@@ -284,7 +284,7 @@ func (l *Link) connect(ctx context.Context, address string, withNode bool) (any,
 
 func explain(err error) error {
 	if strings.Contains(err.Error(), "does not look like a TLS handshake") {
-		return errors.New("接続先は、この版の PiNest Hub ではありません。Hub を更新してください")
+		return errors.New("接続先は、このバージョンの PiNest Hub ではありません。Hub を更新してください")
 	}
 	return err
 }

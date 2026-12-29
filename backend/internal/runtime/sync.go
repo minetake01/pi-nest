@@ -349,7 +349,7 @@ func (r *Runtime) ensureRecorded(ctx context.Context, id string) error {
 		return err
 	}
 	if !r.online() || !r.hubReady(ctx) {
-		return errors.New("このセッションの記録は、まだこのノードにありません。この版の Hub に一度接続すると、取り込んで続けられます")
+		return errors.New("このセッションの記録は、まだこのノードにありません。このバージョンの Hub に一度接続すると、取り込んで続けられます")
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubTransfer)
 	defer cancel()
