@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { review } from "./notify.ts";
+import { test, type TestContext } from "node:test";
+import { createReminders, review, type Notice } from "./notify.ts";
 
 const session = (session_id: string, status: "idle" | "active" | "awaiting_approval", title: string | null = null) => ({
   session_id,
@@ -23,7 +23,7 @@ test("the first read only remembers what is there", () => {
 test("a new approval request is told, once", () => {
   const first = review(null, [session("a", "active", "調べもの")], []);
   const second = review(first.state, [session("a", "awaiting_approval", "調べもの")], [ask("a", "r1", "read")]);
-  assert.deepEqual(second.notices, [{ title: "承認が求められています", body: "調べもの（read）", sessionId: "a" }]);
+  assert.deepEqual(second.notices, [{ title: "承認が求められています", body: "調べもの（read）", sessionId: "a", requestId: "r1" }]);
   const third = review(second.state, [session("a", "awaiting_approval", "調べもの")], [ask("a", "r1", "read")]);
   assert.deepEqual(third.notices, []);
 });
@@ -60,7 +60,75 @@ test("approval and the end of another session are both told", () => {
     [ask("a", "r1")],
   );
   assert.deepEqual(second.notices, [
-    { title: "承認が求められています", body: "調べもの（shell）", sessionId: "a" },
+    { title: "承認が求められています", body: "調べもの（shell）", sessionId: "a", requestId: "r1" },
     { title: "作業が終わりました", body: "直しもの", sessionId: "b" },
   ]);
+});
+
+const MINUTE = 60_000;
+const ended: Notice = { title: "作業が終わりました", body: "調べもの", sessionId: "a" };
+const asked: Notice = { title: "承認が求められています", body: "調べもの（shell）", sessionId: "a", requestId: "r1" };
+const lists = (status: "idle" | "active" | "awaiting_approval", waiting: string[] = []) => ({
+  waiting: new Set(waiting),
+  statuses: new Map([["a", status]]),
+});
+
+/** What was told so far, each with whether nobody seemed to be there. */
+function reminding(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const told: [string, boolean][] = [];
+  const reminders = createReminders((notice, away) => told.push([notice.title, away]));
+  return { told, reminders, pass: (minutes: number) => t.mock.timers.tick(minutes * MINUTE) };
+}
+
+test("what nobody reacts to is told again every five minutes", (t) => {
+  const { told, reminders, pass } = reminding(t);
+  pass(9);
+  reminders.update(lists("idle"), [ended]);
+  assert.deepEqual(told, [[ended.title, false]]);
+  pass(4);
+  assert.equal(told.length, 1);
+  pass(1);
+  assert.deepEqual(told.slice(1), [[ended.title, true]]);
+  pass(5);
+  pass(5);
+  assert.equal(told.length, 4);
+});
+
+test("after ten minutes without use nobody is taken to be there", (t) => {
+  const { told, reminders, pass } = reminding(t);
+  pass(10);
+  reminders.update(lists("idle"), [ended]);
+  assert.deepEqual(told, [[ended.title, true]]);
+  reminders.used();
+  reminders.update(lists("idle"), [ended]);
+  assert.deepEqual(told.at(-1), [ended.title, false]);
+});
+
+test("using the window ends the reminders", (t) => {
+  const { told, reminders, pass } = reminding(t);
+  reminders.update(lists("idle"), [ended]);
+  pass(4);
+  reminders.used();
+  pass(60);
+  assert.equal(told.length, 1);
+});
+
+test("what no longer holds is not told again", (t) => {
+  const { told, reminders, pass } = reminding(t);
+  reminders.update(lists("awaiting_approval", ["a:r1"]), [asked]);
+  reminders.update(lists("awaiting_approval", ["a:r1"]), []);
+  pass(5);
+  assert.equal(told.length, 2);
+  // Answered from another PC.
+  reminders.update(lists("active"), []);
+  pass(60);
+  assert.equal(told.length, 2);
+  reminders.update(lists("idle"), [ended]);
+  pass(5);
+  assert.equal(told.length, 4);
+  // The session works again.
+  reminders.update(lists("active"), []);
+  pass(60);
+  assert.equal(told.length, 4);
 });

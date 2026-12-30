@@ -23,8 +23,9 @@ settings dialog holds what outlives a session.
 
 - `src/hub.ts` — the Hub calls and the types the screens share.
 - `src/notify.ts` — what a fresh read of the lists adds: a new approval request,
-  or a session that stopped running. The Rust side shows it as a system
-  notification unless the window is in front on that very session.
+  or a session that stopped running, and when to tell it again. The Rust side
+  shows it as a system notification unless the window is in front on that very
+  session and someone is there.
 - `src/App.tsx` — the window: what is connected, what is open, and what is sent.
 - `src/lists.ts` — the nodes, sessions, projects and approval requests, read anew
   whenever a change is announced.
@@ -76,8 +77,10 @@ Closing the window hides it in the tray and leaves the node running; the tray
 menu quits both. A second launch shows the window of the first. A development
 build has an identifier of its own, so it runs beside an installed PiNest.
 A new approval request or the end of a turn is shown as a system notification
-unless the window is in front on that session; a click on a notification brings
-the window back.
+unless the window is in front on that session and was used in the last ten
+minutes. It is shown again every five minutes, whatever is in front, until
+someone uses the window, the request is answered or the session works again. A
+click on a notification brings the window back and opens that session.
 
 No screen asks the user to manage the node. If it stops by itself, a banner says
 why and offers to start it again. PCs are named only when there is more than

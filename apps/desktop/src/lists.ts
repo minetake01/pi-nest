@@ -10,7 +10,7 @@ import {
   type SessionSummary,
   type SyncState,
 } from "./hub";
-import { review, type Seen } from "./notify";
+import { createReminders, review, type Seen } from "./notify";
 
 /** What there is on all PCs, read anew whenever something is announced. */
 export function createLists(options: {
@@ -28,6 +28,9 @@ export function createLists(options: {
 
   /** What the last lists said, to tell what a new read adds to them. */
   let seen: Seen | null = null;
+  const reminders = createReminders(({ title, body, sessionId }, away) => {
+    void invoke("notify", { title, body, sessionId, openSession: options.selected(), away }).catch(() => {});
+  });
   /** Reads overlap, and an older answer that comes late must not undo a newer one. */
   let lastRead = 0;
   let shownRead = 0;
@@ -55,9 +58,7 @@ export function createLists(options: {
     setSync(syncResult);
     const reviewed = review(seen, sessionResult.sessions, permissionResult.permissions);
     seen = reviewed.state;
-    for (const notice of reviewed.notices) {
-      void invoke("notify", { ...notice, openSession: options.selected() }).catch(() => {});
-    }
+    reminders.update(reviewed.state, reviewed.notices);
     options.onRead(sessionResult.sessions);
   }
 
@@ -84,6 +85,8 @@ export function createLists(options: {
     forgetSeen: () => {
       seen = null;
     },
+    /** Someone uses the window, so nothing needs to be told again. */
+    windowUsed: reminders.used,
     /** Takes an answered request away before the node says so. */
     answered: (requestId: string) => setPermissions((current) => current.filter((item) => item.request_id !== requestId)),
     projectName: (projectId: string | null) =>

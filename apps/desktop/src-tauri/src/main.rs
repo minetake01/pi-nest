@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri::{AppHandle, Manager, State, WindowEvent};
-use tauri_plugin_notification::NotificationExt;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_notification::{ActionPerformed, NotificationExt};
 
 use link::Link;
 use node::LocalNode;
@@ -44,8 +44,12 @@ async fn link_call(app: AppHandle, link: State<'_, Link>, method: String, params
     link.call(&app, &method, params).await
 }
 
+/// Under this name a notification carries the session it tells of.
+const SESSION: &str = "session_id";
+
 /// Tells the person something they do not see in front of them. The window and
-/// the session open there decide, so a notification never repeats what is open.
+/// the session open there decide, so a notification never repeats what is open,
+/// unless nobody has used the window for a while (`away`).
 #[tauri::command]
 fn notify(
     app: AppHandle,
@@ -53,12 +57,13 @@ fn notify(
     body: String,
     session_id: String,
     open_session: Option<String>,
+    away: bool,
 ) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         let focused = window.is_focused().unwrap_or(false);
         let visible = window.is_visible().unwrap_or(false);
         let minimized = window.is_minimized().unwrap_or(false);
-        if !should_notify(focused, visible, minimized, &session_id, open_session.as_deref()) {
+        if !should_notify(away, focused, visible, minimized, &session_id, open_session.as_deref()) {
             return Ok(());
         }
     }
@@ -66,11 +71,13 @@ fn notify(
         .builder()
         .title(title)
         .body(body)
+        .extra(SESSION, session_id)
         .show()
         .map_err(|error| error.to_string())
 }
 
 fn should_notify(
+    away: bool,
     focused: bool,
     visible: bool,
     minimized: bool,
@@ -78,7 +85,12 @@ fn should_notify(
     open_session: Option<&str>,
 ) -> bool {
     // In front, only what belongs to the session open there is already seen.
-    !(focused && visible && !minimized) || open_session != Some(session_id)
+    away || !(focused && visible && !minimized) || open_session != Some(session_id)
+}
+
+/// The session of a notification that was clicked.
+fn clicked_session(action: &ActionPerformed) -> Option<&str> {
+    action.notification()?.extra().get(SESSION)?.as_str()
 }
 
 /// Opens an authorization URL in the system browser. The URL only carries the
@@ -207,11 +219,15 @@ fn main() {
         .manage(options)
         .setup(|app| {
             add_tray(app)?;
-            // A click on a notification brings the window forward, like the tray does.
+            // A click on a notification brings the window forward, like the tray does,
+            // and opens the session it tells of.
             let handle = app.handle().clone();
             let _ = app.notification().on_action(move |action| {
                 if action.action_id() == "tap" {
                     show_window(&handle);
+                    if let Some(session) = clicked_session(action) {
+                        let _ = handle.emit("open-session", session);
+                    }
                 }
             });
             Ok(())
@@ -251,24 +267,44 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_notify;
+    use super::{clicked_session, should_notify, SESSION};
+    use serde_json::json;
+    use tauri_plugin_notification::{ActionPerformed, NotificationData};
+
+    fn click(notification: serde_json::Value) -> ActionPerformed {
+        serde_json::from_value(json!({ "actionId": "tap", "inputValue": null, "notification": notification })).unwrap()
+    }
+
+    #[test]
+    fn a_click_names_the_session_the_notification_tells_of() {
+        // As the plugin reports it: everything the notification was made of.
+        let mut shown = serde_json::to_value(NotificationData::default()).unwrap();
+        assert_eq!(clicked_session(&click(shown.clone())), None);
+        shown["extra"] = json!({ SESSION: "a" });
+        assert_eq!(clicked_session(&click(shown)), Some("a"));
+    }
+
+    #[test]
+    fn what_the_open_session_says_is_told_when_nobody_is_there() {
+        assert!(should_notify(true, true, true, false, "a", Some("a")));
+    }
 
     #[test]
     fn what_the_open_session_says_in_front_is_not_told() {
-        assert!(!should_notify(true, true, false, "a", Some("a")));
+        assert!(!should_notify(false, true, true, false, "a", Some("a")));
     }
 
     #[test]
     fn another_session_is_told_even_in_front() {
-        assert!(should_notify(true, true, false, "b", Some("a")));
-        assert!(should_notify(true, true, false, "a", None));
+        assert!(should_notify(false, true, true, false, "b", Some("a")));
+        assert!(should_notify(false, true, true, false, "a", None));
     }
 
     #[test]
     fn away_or_hidden_in_the_tray_is_told() {
-        assert!(should_notify(false, true, false, "a", Some("a")));
-        assert!(should_notify(true, false, false, "a", Some("a")));
-        assert!(should_notify(true, true, true, "a", Some("a")));
-        assert!(should_notify(false, false, true, "a", Some("a")));
+        assert!(should_notify(false, false, true, false, "a", Some("a")));
+        assert!(should_notify(false, true, false, false, "a", Some("a")));
+        assert!(should_notify(false, true, true, true, "a", Some("a")));
+        assert!(should_notify(false, false, false, true, "a", Some("a")));
     }
 }

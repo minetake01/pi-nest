@@ -177,6 +177,16 @@ export default function App() {
     await invoke("restart_node").catch(fail);
   }
 
+  /** Opens the session of a notification that was clicked, with nothing left in front of it. */
+  function openNotified(sessionId: string) {
+    lists.windowUsed();
+    closeSettings();
+    setOpenProject(null);
+    setManagedSession(null);
+    endPicking(null);
+    void opened.open(sessionId);
+  }
+
   function newSession(projectId?: string) {
     opened.close();
     setEditConnection(false);
@@ -273,6 +283,11 @@ export default function App() {
   }
 
   onSettled(() => {
+    for (const kind of ["pointerdown", "keydown", "wheel"]) {
+      window.addEventListener(kind, lists.windowUsed, { capture: true, passive: true });
+    }
+    // Not captured: that would also hear of elements that the page itself focuses.
+    window.addEventListener("focus", lists.windowUsed);
     void (async () => {
       await listen<HubEvent>("hub-event", ({ payload }) => heard(payload));
       await listen<Links>("links", ({ payload }) => void followLinks(payload).catch(fail));
@@ -286,6 +301,7 @@ export default function App() {
         endPicking(null);
         setError(reason || "Hub との接続が切れました");
       });
+      await listen<string>("open-session", ({ payload: sessionId }) => openNotified(sessionId));
       await listen<string>("node-stopped", ({ payload: reason }) => setLocalProblem(reason));
       await listen<string>("local-node", ({ payload: name }) => setLocalNodeId(name));
       await listen<string>("problem", ({ payload: reason }) => setError(reason));
