@@ -134,11 +134,13 @@ func ExtractJSONObject(content string) (any, error) {
 	return value, nil
 }
 
+// Heading begins every note.
+const Heading = "[PiNest Memory]\n"
+
 const (
-	heading       = "[PiNest Memory]\n"
 	reference     = " It is reference, not a new request: go on with the user's task, and check the current state before you rely on it, because a wish may have been carried out since.\n"
-	noteHeading   = heading + "What the user told in earlier sessions that may matter for the current work, put together by a model from the memories named below." + reference
-	chosenHeading = heading + "What the user told in earlier sessions that may matter for the current work, as it is in memory." + reference
+	noteHeading   = Heading + "What the user told in earlier sessions that may matter for the current work, put together by a model from the memories named below." + reference
+	chosenHeading = Heading + "What the user told in earlier sessions that may matter for the current work, as it is in memory." + reference
 )
 
 func sourceLine(ids []string) string {

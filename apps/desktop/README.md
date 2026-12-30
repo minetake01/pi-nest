@@ -109,10 +109,9 @@ edge are one frame, and the page is a rounded sheet laid on it.
   is a character in a label.
 
 Motion follows <https://aiforui.dev/skills>: a press answers, a disclosure
-turns, the context bar zooms with it, and the dialog, a banner and an approval
-request ease in. All of it uses `--ease-out`. What is used all day (lists, tabs,
-hovers, choices, the command menu) does not move, and the reduced-motion
-setting leaves only the fades.
+turns, and the dialog, a banner and an approval request ease in. All of it uses
+`--ease-out`. What is used all day (lists, tabs, hovers, choices, the command
+menu) does not move, and the reduced-motion setting leaves only the fades.
 
 The fonts are bundled under `src/assets/fonts/` with their licences
 (Inter and Noto Sans JP: OFL; IBM Plex Mono: OFL). A view takes its

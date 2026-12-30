@@ -27,7 +27,7 @@ const present = <T extends { tokens: number }>(parts: T[]) => parts.filter((part
 /** With what the part belongs to, a share is also given of that. */
 type Amount = (tokens: number, whole?: number) => string;
 
-/** One line of a group. The results of tools open into the tools. */
+/** One line of a group. What has parts opens into them. */
 function Item(props: { item: UsageItem; shade: number; group: number; amount: Amount; onPoint: (item: string) => void }) {
   const point = () => props.onPoint(itemKey(props.item));
   const leave = () => props.onPoint("");
@@ -144,7 +144,7 @@ function Bar(props: {
 }) {
   const layout = createMemo(() => barLayout(props.usage, props.open));
   return (
-    <div class={`context-bar${props.open ? " zoomed" : ""}`} style={{ width: `${BAR_WIDTH}px` }}>
+    <div class="context-bar" style={{ width: `${BAR_WIDTH}px` }}>
       <For each={present(props.usage.groups)} keyed={(group) => group.kind}>
         {(group) => {
           const items = () => present(group().items);

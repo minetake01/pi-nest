@@ -3,7 +3,7 @@ export type UsageItem = {
   /** Tells items of one kind apart: a path, an MCP server, a tool. */
   name?: string;
   tokens: number;
-  /** The tools whose results these are, the largest first. */
+  /** What it is made of, such as the tools whose results these are; the largest first. */
   parts?: UsageItem[];
 };
 
@@ -88,10 +88,12 @@ export const GROUP_NAMES: Record<string, string> = {
 
 const ITEM_NAMES: Record<string, string> = {
   base: "基本の指示",
-  tools: "標準ツール",
-  record_tools: "記憶とセッションの検索",
+  tools: "標準ツールの定義",
   skills: "スキルの一覧",
-  added: "自動で追加された内容",
+  added: "注入",
+  memory: "記憶",
+  skill: "スキル",
+  job: "ジョブの通知",
   said: "発言",
   attached: "添付した画像",
   answers: "回答",
@@ -115,8 +117,7 @@ export const itemKey = (item: UsageItem) => `${item.kind} ${item.name ?? ""}`;
 const SHADES: Record<string, number[]> = {
   base: [0],
   tools: [1],
-  record_tools: [2],
-  added: [3],
+  added: [2],
   instructions: [0, 1],
   skills: [2],
   mcp: [3, 4, 5, 6],

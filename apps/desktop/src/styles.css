@@ -1260,7 +1260,7 @@
   background: var(--layer-04);
 }
 
-/* As long as the bar, and scaled to its place in it: moving it lays nothing out. */
+/* As long as the bar, and scaled to its place in it. */
 .context-bar > div {
   position: absolute;
   inset: 0;
@@ -1272,17 +1272,11 @@
   flex-basis: 0;
 }
 
-.context-bar:not(.zoomed):has(> .told) > :not(.told),
+.context-bar:has(> .told) > :not(.told),
 .context-bar .faded {
   opacity: 0.35;
 }
 
-/* It zooms together with the disclosure that turns. */
-@media (prefers-reduced-motion: no-preference) {
-  .context-bar > div {
-    transition: transform var(--press) var(--ease-out);
-  }
-}
 .context-parts {
   display: flex;
   flex-direction: column;

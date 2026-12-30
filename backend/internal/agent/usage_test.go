@@ -9,6 +9,8 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/prompt"
+	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
+	"github.com/minetake01/pi-nest/backend/internal/skills"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -73,10 +75,10 @@ func TestTheUsageSaysWhereTheContextComesFrom(t *testing.T) {
 		t.Fatalf("usage = %+v", usage)
 	}
 	want := []UsageGroup{
-		{UsageSystem, 8, []UsageItem{{Kind: "base", Tokens: 4}, {Kind: "tools", Tokens: 2}, {Kind: "record_tools", Tokens: 2}}},
+		{UsageSystem, 8, []UsageItem{{Kind: "base", Tokens: 4}, {Kind: "tools", Tokens: 4}}},
 		{UsageCustom, 13, []UsageItem{
-			{Kind: "instructions", Name: "/AGENTS.md", Tokens: 2}, {Kind: "instructions", Name: "/p/AGENTS.md", Tokens: 3},
-			{Kind: "skills", Tokens: 2}, {Kind: "mcp", Name: "a", Tokens: 4}, {Kind: "mcp", Name: "b", Tokens: 2},
+			{Kind: "mcp", Name: "a", Tokens: 4}, {Kind: "instructions", Name: "/p/AGENTS.md", Tokens: 3},
+			{Kind: "instructions", Name: "/AGENTS.md", Tokens: 2}, {Kind: "skills", Tokens: 2}, {Kind: "mcp", Name: "b", Tokens: 2},
 		}},
 		{UsageSummary, 0, []UsageItem{}},
 		{UsageUser, 79, []UsageItem{{Kind: "said", Tokens: 79}}},
@@ -112,28 +114,38 @@ func TestMessagesAreCountedByWhatTheyAre(t *testing.T) {
 	}
 	added := say("abcd")
 	added.Origin = model.OriginAdded
+	memory := say("Not the user:\n" + sessionmonitor.Heading + "abcd")
+	memory.Origin = model.OriginAdded
+	skill := say(skills.Skill{Name: "review", Dir: "/skills/review", Body: strings.Repeat("abcd", 100)}.Invoked())
+	skill.Origin = model.OriginAdded
 	summary := say("abcdefgh")
 	summary.Origin = model.OriginSummary
 	user, agent, noted, summarized := messageItems([]model.Message{
 		summary,
 		{Role: model.RoleUser, Content: []model.Content{model.TextContent("abcd"), model.ImageContent(picture)}},
-		added,
+		added, memory, skill,
 		{Role: model.RoleAssistant, Content: []model.Content{{Type: model.ContentThinking, Thinking: "abcdefghijkl"}, model.TextContent("abcdefgh")}},
 		toolCallMessage("read", `{"path":"a"}`),
 		result("read", "abcd"), result("shell", "abcdefgh", picture), result("read", "abcd"),
 	})
-	if want := (tally{{Kind: "said", Tokens: 2}, {Kind: "attached", Tokens: imageTokens}}); !reflect.DeepEqual(user, want) {
+	if want := (tally{{Kind: "attached", Tokens: imageTokens}, {Kind: "said", Tokens: 2}}); !reflect.DeepEqual(user, want) {
 		t.Errorf("user = %+v", user)
 	}
 	if want := (tally{
-		{Kind: "answers", Tokens: 3}, {Kind: "thinking", Tokens: 4}, {Kind: "calls", Tokens: 4},
-		{Kind: "results", Tokens: 7, Parts: []UsageItem{{Kind: "tool", Name: "read", Tokens: 4}, {Kind: "tool", Name: "shell", Tokens: 3}}},
 		{Kind: "result_images", Tokens: imageTokens},
+		{Kind: "results", Tokens: 7, Parts: []UsageItem{{Kind: "tool", Name: "read", Tokens: 4}, {Kind: "tool", Name: "shell", Tokens: 3}}},
+		{Kind: "thinking", Tokens: 4}, {Kind: "calls", Tokens: 4}, {Kind: "answers", Tokens: 3},
 	}); !reflect.DeepEqual(agent, want) {
 		t.Errorf("agent = %+v", agent)
 	}
-	if noted != 2 || summarized != 3 {
-		t.Errorf("added = %d, summary = %d", noted, summarized)
+	remembered, loaded := textTokens(memory.Content[0].Text), textTokens(skill.Content[0].Text)
+	if want := (tally{{Kind: "added", Tokens: loaded + remembered + 2, Parts: []UsageItem{
+		{Kind: "skill", Tokens: loaded}, {Kind: "memory", Tokens: remembered}, {Kind: "job", Tokens: 2},
+	}}}); !reflect.DeepEqual(noted, want) {
+		t.Errorf("added = %+v", noted)
+	}
+	if summarized != 3 {
+		t.Errorf("summary = %d", summarized)
 	}
 }
 

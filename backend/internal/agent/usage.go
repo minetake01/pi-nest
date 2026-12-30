@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/prompt"
+	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
 
 // ContextUsage is how full the context of a session is. The groups add up to
@@ -44,7 +44,8 @@ type UsageItem struct {
 	// Name tells items of one kind apart: a path, an MCP server, a tool.
 	Name   string `json:"name,omitempty"`
 	Tokens int    `json:"tokens"`
-	// Parts are the tools whose results these are, the largest first.
+	// Parts are what the item is made of, such as the tools whose results these
+	// are, the largest first.
 	Parts []UsageItem `json:"parts,omitempty"`
 }
 
@@ -72,6 +73,10 @@ func (t tally) total() int {
 	return total
 }
 
+func (t tally) largestFirst() {
+	slices.SortStableFunc(t, func(a, b UsageItem) int { return b.Tokens - a.Tokens })
+}
+
 // fit scales the items so that they add up to the total.
 func (t tally) fit(total int) {
 	sum, seen, given := t.total(), 0, 0
@@ -92,6 +97,9 @@ func (t tally) fit(total int) {
 //
 // Providers count only the whole. What stands before the conversation is
 // estimated, and the messages share the rest by their estimates.
+//
+// What every session has in the system group comes first; other items are in
+// the order of their size.
 func (a *Agent) Usage(session *Session, sections []prompt.Section) (ContextUsage, error) {
 	request, limits, err := a.request(session)
 	if err != nil {
@@ -112,19 +120,17 @@ func (a *Agent) Usage(session *Session, sections []prompt.Section) (ContextUsage
 	}
 	for _, tool := range request.Tools {
 		tokens := toolTokens([]model.ToolDefinition{tool})
-		switch {
-		case tool.Server != "":
+		if tool.Server != "" {
 			custom.add("mcp", tool.Server, tokens)
-		case harness.Has(tool.Name):
-			system.add("record_tools", "", tokens)
-		default:
+		} else {
 			system.add("tools", "", tokens)
 		}
 	}
 	user, agent, added, summary := messageItems(request.Messages)
 
+	custom.largestFirst()
 	fixed := slices.Concat(system, custom)
-	said := slices.Concat(user, agent, tally{{Kind: "added", Tokens: added}, {Kind: UsageSummary, Tokens: summary}})
+	said := slices.Concat(user, agent, added, tally{{Kind: UsageSummary, Tokens: summary}})
 	before := min(fixed.total(), usage.Tokens)
 	if said.total() == 0 {
 		before = usage.Tokens
@@ -133,12 +139,11 @@ func (a *Agent) Usage(session *Session, sections []prompt.Section) (ContextUsage
 	said.fit(usage.Tokens - before)
 
 	messages := len(user) + len(agent)
-	system = slices.Clone(fixed[:len(system)])
-	system.add("added", "", said[messages].Tokens)
+	system = slices.Concat(fixed[:len(system)], said[messages:len(said)-1])
 	usage.Groups = []UsageGroup{
 		group(UsageSystem, system),
 		group(UsageCustom, fixed[len(fixed)-len(custom):]),
-		{Kind: UsageSummary, Tokens: said[messages+1].Tokens, Items: []UsageItem{}},
+		{Kind: UsageSummary, Tokens: said[len(said)-1].Tokens, Items: []UsageItem{}},
 		group(UsageUser, said[:len(user)]),
 		group(UsageAgent, said[len(user):messages]),
 	}
@@ -151,8 +156,8 @@ func group(kind string, items tally) UsageGroup {
 
 // messageItems estimates the messages by who made them and what they are. What
 // PiNest added and the summary are nobody's words.
-func messageItems(messages []model.Message) (user, agent tally, added, summary int) {
-	var results tally
+func messageItems(messages []model.Message) (user, agent, added tally, summary int) {
+	var results, additions tally
 	said, attached, answers, thinking, calls, images := 0, 0, 0, 0, 0, 0
 	for _, message := range messages {
 		origin := originOf(message)
@@ -178,7 +183,7 @@ func messageItems(messages []model.Message) (user, agent tally, added, summary i
 			case origin == model.OriginSummary:
 				summary += tokens
 			case origin == model.OriginAdded:
-				added += tokens
+				additions.add(addedKind(part.Text), "", tokens)
 			case message.Role == model.RoleAssistant:
 				answers += tokens
 			default:
@@ -192,11 +197,31 @@ func messageItems(messages []model.Message) (user, agent tally, added, summary i
 	agent.add("thinking", "", thinking)
 	agent.add("calls", "", calls)
 	if len(results) > 0 {
-		slices.SortStableFunc(results, func(a, b UsageItem) int { return b.Tokens - a.Tokens })
+		results.largestFirst()
 		agent = append(agent, UsageItem{Kind: "results", Tokens: results.total(), Parts: results})
 	}
 	agent.add("result_images", "", images)
+	if len(additions) > 0 {
+		additions.largestFirst()
+		added = tally{{Kind: "added", Tokens: additions.total(), Parts: additions}}
+	}
+	user.largestFirst()
+	agent.largestFirst()
 	return user, agent, added, summary
+}
+
+const skillBeginning = "The user loaded the skill below with /"
+
+// addedKind tells apart what PiNest adds: a loaded skill, a note of the Session
+// Monitor below the line that says who wrote it, and the end of a job.
+func addedKind(text string) string {
+	if strings.HasPrefix(text, skillBeginning) {
+		return "skill"
+	}
+	if _, note, _ := strings.Cut(text, "\n"); strings.HasPrefix(note, sessionmonitor.Heading) {
+		return "memory"
+	}
+	return "job"
 }
 
 // unmarked is how the texts begin that were saved before messages had an origin.
@@ -206,7 +231,7 @@ var unmarked = []struct {
 }{
 	{"The earlier conversation was replaced by the summary below", model.OriginSummary},
 	{"Added automatically by PiNest, not written by the user:", model.OriginAdded},
-	{"The user loaded the skill below with /", model.OriginAdded},
+	{skillBeginning, model.OriginAdded},
 }
 
 func originOf(message model.Message) model.Origin {
