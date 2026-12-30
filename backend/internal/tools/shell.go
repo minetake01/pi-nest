@@ -118,8 +118,12 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	outputPath := output.Name()
 	cmd := exec.Command(path, shellArgv(s.name, args.Command)...)
 	cmd.Dir = env.Cwd
+	// On Windows, Python before 3.15 writes to a file in the system's code page
+	// and fails at a character that is not in it. It comes first, so that a value
+	// set on this PC wins.
+	cmd.Env = append([]string{"PYTHONUTF8=1"}, os.Environ()...)
 	// Nobody sees the colors, and not every program notices that by itself.
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	cmd.Env = append(cmd.Env, "NO_COLOR=1")
 	proc.Configure(cmd)
 	cmd.Stdout = output
 	cmd.Stderr = output

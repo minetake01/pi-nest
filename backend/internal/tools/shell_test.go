@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -80,6 +81,40 @@ func TestEverySystemHasItsShell(t *testing.T) {
 		if got := ShellNameForOS(domain.HostOS(goos)); got != want {
 			t.Errorf("the shell of %s is %s, want %s", goos, got, want)
 		}
+	}
+}
+
+func TestPythonWritesUTF8UnlessThisPCSaysOtherwise(t *testing.T) {
+	name, _, _ := testShell(t)
+	tool, _ := NewShellTool(name)
+	show := `echo "utf8:$PYTHONUTF8"`
+	if name == "pwsh" {
+		show = `"utf8:$env:PYTHONUTF8"`
+	}
+	run := func(command string) Result {
+		return executeTool(t, tool, testEnvironment(t), mustJSON(t, map[string]any{"command": command}))
+	}
+	t.Setenv("PYTHONUTF8", "0")
+	if result := run(show); result.IsError || result.Text != "utf8:0" {
+		t.Fatalf("with a value of this PC: %+v", result)
+	}
+	os.Unsetenv("PYTHONUTF8")
+	if result := run(show); result.IsError || result.Text != "utf8:1" {
+		t.Fatalf("without one: %+v", result)
+	}
+
+	python := "python3"
+	if name == "pwsh" {
+		python = "python"
+	}
+	// Windows has a python.exe that only opens the store.
+	if err := exec.Command(python, "--version").Run(); err != nil {
+		t.Skipf("%s does not run: %v", python, err)
+	}
+	// The check mark is not in code page 932, nor in 1252.
+	result := run(python + ` -c "print('\u2713 \u65e5\u672c\u8a9e'); print('after')"`)
+	if result.IsError || result.Text != "✓ 日本語\nafter" {
+		t.Fatalf("python result = %+v", result)
 	}
 }
 
