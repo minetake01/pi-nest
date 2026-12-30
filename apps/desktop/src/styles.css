@@ -359,6 +359,43 @@
   padding: 0 var(--s4);
 }
 
+/* Grows leftwards out of the button beside it, and goes back into it. */
+.no-memory-note {
+  interpolate-size: allow-keywords;
+  width: 0;
+  overflow: hidden;
+  font: var(--small);
+  color: var(--text-muted);
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--enter) var(--ease-out),
+    visibility var(--enter);
+}
+
+.no-memory-note.shown {
+  width: max-content;
+  opacity: 1;
+  visibility: visible;
+}
+
+/* The gap to the button is inside what is clipped, so that nothing is left of it when closed. */
+.no-memory-note::after {
+  content: "";
+  display: inline-block;
+  width: var(--s2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .no-memory-note {
+    transition:
+      width var(--enter) var(--ease-out),
+      opacity var(--enter) var(--ease-out),
+      visibility var(--enter);
+  }
+}
+
 /* Nothing said yet: the place and the composer stand together mid-page. */
 .stage {
   display: flex;

@@ -347,6 +347,7 @@ export default function App() {
         >
           <Show when={!opened.selected()}>
             <div class="draft-bar">
+              <span class={`no-memory-note${noMemory() ? " shown" : ""}`}>このセッションは記憶が残りません</span>
               <button
                 class="icon-btn"
                 aria-label="記憶に残さない"
