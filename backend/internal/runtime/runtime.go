@@ -39,7 +39,11 @@ import (
 )
 
 type liveSession struct {
-	session  *agent.Session
+	// session belongs to the turn while one runs.
+	session *agent.Session
+	// seen is a copy for others to read meanwhile, as of the last event. It
+	// shares the messages, which only grow.
+	seen     agent.Session
 	recorder *recorder
 	mu       sync.Mutex
 	running  bool
@@ -399,9 +403,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Jobs:      r.background,
 		Sink:      &recordSink{runtime: r, live: live},
 		SystemPrompt: func(session *agent.Session) (string, error) {
-			return prompt.System(prompt.Place{
-				Model: session.Model.Model, Cwd: session.Cwd, HostOS: r.config.HostOS, Skills: r.skillsIn(session.Cwd),
-			}), nil
+			return prompt.System(r.place(session)), nil
 		},
 		Supplements: func(*agent.Session) []string { return live.takeSupplements() },
 		Steer: func(*agent.Session) []model.Message {
@@ -424,6 +426,10 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 			return live.steerable
 		},
 	})
+}
+
+func (r *Runtime) place(session *agent.Session) prompt.Place {
+	return prompt.Place{Model: session.Model.Model, Cwd: session.Cwd, HostOS: r.config.HostOS, Skills: r.skillsIn(session.Cwd)}
 }
 
 func (r *Runtime) skillsIn(cwd string) []skills.Skill {

@@ -473,7 +473,14 @@ export default function App() {
                   onError={setError}
                 />
                 <Show when={opened.selected()}>
-                  <SessionStats activity={opened.activity()} model={run.config().model} nodeId={targetNode()} online={targetOnline()} />
+                  <SessionStats
+                    sessionId={opened.selected()!}
+                    activity={opened.activity()}
+                    model={run.config().model}
+                    nodeId={targetNode()}
+                    online={targetOnline()}
+                    progress={`${opened.events().length} ${opened.session()?.status} ${run.changes()}`}
+                  />
                 </Show>
               </div>
             </div>

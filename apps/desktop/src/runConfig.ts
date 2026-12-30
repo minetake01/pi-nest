@@ -12,6 +12,8 @@ export function createRunConfig(options: {
 }) {
   const [models, setModels] = createSignal<ModelList | null>(null);
   const [config, setConfig] = createSignal<RunConfig>({ model: "", thinking: "" });
+  /** How many changes the node has taken over. */
+  const [changes, setChanges] = createSignal(0);
 
   createEffect(
     () => (options.ready() ? `${options.nodeId()}\n${options.sessionId() ?? ""}` : ""),
@@ -45,11 +47,12 @@ export function createRunConfig(options: {
     if (!sessionId) return;
     try {
       await rpc("sessions.set_config", { session_id: sessionId, model: next.model, thinking_level: next.thinking });
+      setChanges((count) => count + 1);
     } catch (cause) {
       setConfig(before);
       options.fail(cause);
     }
   }
 
-  return { models, config, change };
+  return { models, config, change, changes };
 }

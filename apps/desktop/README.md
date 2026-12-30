@@ -49,6 +49,8 @@ settings dialog holds what outlives a session.
 - `src/drafts.ts` — what was typed for a session and not sent yet. Each session
   keeps its own, including the session that is not created yet; closing the app
   lets them go.
+- `src/contextUsage.ts`, `src/ContextStat.tsx` — how full the context of a session
+  is, as its node measures it.
 - `src/VoiceInput.tsx`, `src/recorder.ts` — the microphone of the composer. The
   recording goes to a node, which turns it into text.
 - `src/Markdown.tsx` — an agent's answer. It shows no HTML; web links open in the
@@ -107,9 +109,10 @@ edge are one frame, and the page is a rounded sheet laid on it.
   is a character in a label.
 
 Motion follows <https://aiforui.dev/skills>: a press answers, a disclosure
-turns, and the dialog, a banner and an approval request ease in. What is used
-all day (lists, tabs, hovers, choices, the command menu) does not move, and
-the reduced-motion setting leaves only the fades.
+turns, the context bar zooms with it, and the dialog, a banner and an approval
+request ease in. All of it uses `--ease-out`. What is used all day (lists, tabs,
+hovers, choices, the command menu) does not move, and the reduced-motion
+setting leaves only the fades.
 
 The fonts are bundled under `src/assets/fonts/` with their licences
 (Inter and Noto Sans JP: OFL; IBM Plex Mono: OFL). A view takes its

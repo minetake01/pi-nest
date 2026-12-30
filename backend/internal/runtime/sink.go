@@ -14,6 +14,9 @@ type recordSink struct {
 }
 
 func (s *recordSink) Record(ctx context.Context, session *agent.Session, event agent.Event) error {
+	s.live.mu.Lock()
+	s.live.seen = *session
+	s.live.mu.Unlock()
 	s.live.observeMonitor(event)
 	recorder := s.live.recorder
 	switch event.Kind {

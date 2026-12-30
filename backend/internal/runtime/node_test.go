@@ -308,6 +308,37 @@ func TestASessionHasOneTurnAtATime(t *testing.T) {
 	}
 }
 
+func TestTheContextUsageCanBeReadDuringATurn(t *testing.T) {
+	s := serveNode(t)
+	ui := s.connect()
+	usage := func() map[string]any {
+		t.Helper()
+		result, err := ui.instruct("sessions.context_usage", map[string]any{"session_id": s.session})()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	said := func(usage map[string]any) any { return usage["groups"].([]any)[3].(map[string]any)["tokens"] }
+	fresh := usage()
+	if fresh["window"] != 128000.0 || said(fresh) != 0.0 || fresh["tokens"] == 0.0 {
+		t.Fatalf("a new session: %v", fresh)
+	}
+	running := ui.prompt()
+	end := <-s.asked
+	if during := usage(); said(during) == 0.0 {
+		t.Fatalf("during the turn: %v", during)
+	}
+	close(end)
+	if _, err := running(); err != nil {
+		t.Fatal(err)
+	}
+	// The model server says that its call took 6 tokens.
+	if after := usage(); after["tokens"] != 6.0 {
+		t.Fatalf("after the turn: %v", after)
+	}
+}
+
 func TestOnlyATurnNobodyAskedForTellsItsEnd(t *testing.T) {
 	s := serveNode(t)
 	ui := s.connect()

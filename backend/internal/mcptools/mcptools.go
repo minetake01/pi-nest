@@ -182,7 +182,7 @@ type toolAdapter struct {
 func (t *toolAdapter) Name() string { return t.name }
 
 func (t *toolAdapter) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: t.name, Description: t.description, Parameters: t.schema}
+	return model.ToolDefinition{Name: t.name, Description: t.description, Parameters: t.schema, Server: t.connection.server}
 }
 
 func (t *toolAdapter) Execute(ctx context.Context, args json.RawMessage, _ *tools.Environment) (tools.Result, error) {

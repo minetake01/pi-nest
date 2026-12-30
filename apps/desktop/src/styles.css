@@ -1149,6 +1149,205 @@
   flex: none;
 }
 
+.ring {
+  flex: none;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke: var(--layer-04);
+  stroke-width: 2.5;
+}
+
+.ring .used {
+  stroke: currentColor;
+}
+
+.context-usage {
+  width: 350px;
+}
+
+.context-usage b {
+  font: var(--small-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-total {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  white-space: nowrap;
+}
+
+.context-total > span {
+  margin-right: auto;
+  color: var(--text-muted);
+}
+
+/* As high as the line, so that the panel does not grow by it. */
+.context-total > .icon-btn {
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px -2px 0;
+  border-radius: var(--r-mark);
+}
+
+.context-total > .icon-btn[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text-base);
+}
+
+.context-total > span > b {
+  color: var(--text-base);
+}
+
+.context-usage .system {
+  --tone: var(--text-muted);
+}
+
+.context-usage .custom {
+  --tone: var(--monitor-ink);
+}
+
+.context-usage .user {
+  --tone: var(--active-ink);
+}
+
+.context-usage .agent {
+  --tone: var(--accent);
+}
+
+.context-usage .summary {
+  --tone: var(--success-fg);
+}
+
+.context-usage i {
+  background: var(--tone);
+}
+
+/* The items of a group share its colour until it is pointed at or opened. */
+.context-usage .told .shade-0 {
+  --tone: var(--accent);
+}
+
+.context-usage .told .shade-1 {
+  --tone: var(--success-fg);
+}
+
+.context-usage .told .shade-2 {
+  --tone: var(--monitor-ink);
+}
+
+.context-usage .told .shade-3 {
+  --tone: var(--warning-fg);
+}
+
+.context-usage .told .shade-4 {
+  --tone: var(--failure-ink);
+}
+
+.context-usage .told .shade-5 {
+  --tone: var(--active-ink);
+}
+
+.context-usage .told .shade-6 {
+  --tone: var(--text-faint);
+}
+
+.context-bar {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--r-round);
+  background: var(--layer-04);
+}
+
+/* As long as the bar, and scaled to its place in it: moving it lays nothing out. */
+.context-bar > div {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  transform-origin: left;
+}
+
+.context-bar i {
+  flex-basis: 0;
+}
+
+.context-bar:not(.zoomed):has(> .told) > :not(.told),
+.context-bar .faded {
+  opacity: 0.35;
+}
+
+/* It zooms together with the disclosure that turns. */
+@media (prefers-reduced-motion: no-preference) {
+  .context-bar > div {
+    transition: transform var(--press) var(--ease-out);
+  }
+}
+.context-parts {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--s2));
+}
+
+.context-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 3px var(--s2);
+}
+
+.context-parts summary {
+  border-radius: var(--r-mark);
+  list-style: none;
+  cursor: pointer;
+}
+
+.context-parts summary:hover {
+  background: var(--hover);
+}
+
+.context-parts summary:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.context-parts i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.context-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-parts b {
+  flex: none;
+  margin-left: auto;
+}
+
+.context-items {
+  padding: 0 0 var(--s1) var(--s4);
+}
+
+.context-items .context-line {
+  padding-block: 2px;
+  color: var(--text-muted);
+}
+
+.context-items b {
+  font: var(--small);
+}
+
+.context-items .context-line.part {
+  padding-left: calc(8px + 2 * var(--s2));
+  color: var(--text-faint);
+}
+
 .stat-panel > header {
   display: flex;
   align-items: center;

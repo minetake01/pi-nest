@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -22,6 +23,7 @@ func (r *Runtime) begin(live *liveSession) (context.Context, bool) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	live.running, live.steerable, live.cancel = true, true, cancel
+	live.seen = *live.session
 	r.turns.Add(1)
 	r.tellHub("session.turn_started", map[string]any{"session_id": live.session.SessionID})
 	r.record.SessionsChanged()
@@ -54,6 +56,17 @@ func (r *Runtime) end(live *liveSession, asked bool, stop model.StopReason, err 
 		r.record.Tell(live.session.SessionID, "session.turn_settled", params)
 	}
 	r.record.SessionsChanged()
+}
+
+// view is the session as others may read it at any time.
+func (live *liveSession) view() *agent.Session {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	view := live.seen
+	if !live.running {
+		view = *live.session
+	}
+	return &view
 }
 
 // news drops what the session has learned by itself and returns the rest. The

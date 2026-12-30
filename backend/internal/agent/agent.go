@@ -225,7 +225,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		if a.options.Supplements != nil {
 			for _, text := range a.options.Supplements(session) {
 				session.Messages = append(session.Messages, model.Message{
-					Role: model.RoleUser, Content: []model.Content{model.TextContent(text)},
+					Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}, Origin: model.OriginAdded,
 				})
 			}
 		}

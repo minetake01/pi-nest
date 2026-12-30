@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import Chart, { duration, type Series } from "./Chart";
+import ContextStat from "./ContextStat";
 import {
   currentQuota,
   firstTokenOf,
@@ -264,7 +265,15 @@ function CostStat(props: { summary: Summary }) {
 }
 
 /** The numbers of one session, and how they came about. */
-export default function SessionStats(props: { activity: Activity[]; model: string; nodeId: string; online: boolean }) {
+export default function SessionStats(props: {
+  sessionId: string;
+  activity: Activity[];
+  model: string;
+  nodeId: string;
+  online: boolean;
+  /** Changes whenever the context or the model may have. */
+  progress: string;
+}) {
   const summary = createMemo(() => summarize(props.activity));
   const each = (value: (call: Summary["calls"][number]) => number | null) => summary().calls.map(value);
   const counts = () => `${summary().turns}ターン ${summary().calls.length}ステップ`;
@@ -363,6 +372,7 @@ export default function SessionStats(props: { activity: Activity[]; model: strin
           <QuotaStat summary={summary()} nodeId={props.nodeId} online={props.online} modelId={modelName(props.model)} />
         </Show>
       </Show>
+      <ContextStat sessionId={props.sessionId} online={props.online} progress={props.progress} />
     </div>
   );
 }

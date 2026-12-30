@@ -69,7 +69,19 @@ type Content struct {
 type Message struct {
 	Role    Role      `json:"role"`
 	Content []Content `json:"content"`
+	// Origin is set on a user message that the user did not write. No provider
+	// is told.
+	Origin Origin `json:"origin,omitempty"`
 }
+
+type Origin string
+
+const (
+	// OriginAdded is what PiNest added: notes, a loaded skill, the end of a job.
+	OriginAdded Origin = "added"
+	// OriginSummary is what a compaction put in the place of what was said.
+	OriginSummary Origin = "summary"
+)
 
 // ReasoningSource is where thinking came from and the message field it came in.
 // The Chat Completions shape has no standard field for it, so only the endpoint
@@ -88,6 +100,8 @@ type ToolDefinition struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters"`
+	// Server is the MCP server the tool is from; empty for PiNest's own.
+	Server string `json:"-"`
 }
 
 // Usage counts every token once per direction: the input includes what was read

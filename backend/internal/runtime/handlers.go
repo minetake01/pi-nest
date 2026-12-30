@@ -15,6 +15,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/operation"
 	"github.com/minetake01/pi-nest/backend/internal/project"
+	"github.com/minetake01/pi-nest/backend/internal/prompt"
 	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
 )
@@ -63,6 +64,8 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSessionGetConfig(raw)
 	case "sessions.context":
 		return r.handleSessionContext(raw)
+	case "sessions.context_usage":
+		return r.handleSessionContextUsage(raw)
 	case "permissions.respond":
 		return r.handlePermissionRespond(raw)
 	default:
@@ -481,6 +484,26 @@ func (r *Runtime) handleSessionContext(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"records": records}, nil
+}
+
+// handleSessionContextUsage says how full the context is, also during a turn.
+func (r *Runtime) handleSessionContextUsage(raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	live, err := r.liveSession(params.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	agentInstance, err := r.newAgent(live)
+	if err != nil {
+		return nil, err
+	}
+	session := live.view()
+	return agentInstance.Usage(session, prompt.Sections(r.place(session)))
 }
 
 func (r *Runtime) handleCommands(raw json.RawMessage) (any, error) {

@@ -107,8 +107,12 @@ func (s *Session) contextTokens(request model.Request) int {
 }
 
 func requestTokens(request model.Request) int {
-	total := textTokens(request.System) + messageTokens(request.Messages)
-	for _, tool := range request.Tools {
+	return textTokens(request.System) + toolTokens(request.Tools) + messageTokens(request.Messages)
+}
+
+func toolTokens(definitions []model.ToolDefinition) int {
+	total := 0
+	for _, tool := range definitions {
 		total += textTokens(tool.Description) + textTokens(string(tool.Parameters))
 	}
 	return total
@@ -316,7 +320,7 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 		text += "\n\nThe messages after this one are the most recent part of the conversation, word for word. Where they differ from the summary, they are right."
 	}
 	session.ContextStart = len(session.Messages)
-	session.Messages = append(session.Messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}})
+	session.Messages = append(session.Messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}, Origin: model.OriginSummary})
 	session.Messages = append(session.Messages, kept...)
 	session.MeasuredTokens, session.MeasuredMessages = 0, 0
 	return a.options.Sessions.Save(session)

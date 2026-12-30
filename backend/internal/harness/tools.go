@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
@@ -31,6 +32,11 @@ var Definitions = []model.ToolDefinition{
 		Parameters: json.RawMessage(`{"type":"object","properties":{"event_id":{"type":"string","description":"The event at the center of the window."},"before":{"type":"integer","minimum":0,"maximum":20,"description":"Number of preceding events to include. Defaults to 3."},"after":{"type":"integer","minimum":0,"maximum":20,"description":"Number of following events to include. Defaults to 3."}},"required":["event_id"]}`)},
 	{Name: "event_get", Description: "Fetch one session event by id with its complete text and data. The event is null when the id does not exist.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"event_id":{"type":"string"}},"required":["event_id"]}`)},
+}
+
+// Has says whether the tool is one of these.
+func Has(name string) bool {
+	return slices.ContainsFunc(Definitions, func(definition model.ToolDefinition) bool { return definition.Name == name })
 }
 
 func NewTools(caller Caller) []tools.Tool {
