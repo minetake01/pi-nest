@@ -52,12 +52,16 @@ func ShellNameForOS(hostOS string) string {
 func (s *ShellTool) Name() string { return s.name }
 
 func (s *ShellTool) Definition() model.ToolDefinition {
+	encoding := ""
+	if s.name == "pwsh" {
+		encoding = " The console is already set to UTF-8: do not set [Console]::OutputEncoding yourself."
+	}
 	return model.ToolDefinition{
 		Name: s.name,
 		Description: fmt.Sprintf(
 			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Of output over %dKB only the end is returned, with the path of a file that holds all of it. Colors and other terminal control sequences are left out of what is returned. A command still running at its timeout moves to the background: you are told when it ends, and the jobs tool can read its output or stop it. Before you delete or move something by a computed path, check what the path resolves to.",
 			s.name, defaultMaxShellBytes/1024,
-		),
+		) + encoding,
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

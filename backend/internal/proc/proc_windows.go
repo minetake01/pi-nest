@@ -5,9 +5,20 @@ package proc
 import (
 	"os/exec"
 	"strconv"
+
+	"golang.org/x/sys/windows"
 )
 
-func configure(*exec.Cmd) {}
+// utf8 is the number of the code page.
+const utf8 = 65001
+
+// configure sets the code page of the console that the command will share with
+// this process. It does so for every command, because each of them can change it
+// for all that follow. Without a console there is nothing to set.
+func configure(*exec.Cmd) {
+	_ = windows.SetConsoleCP(utf8)
+	_ = windows.SetConsoleOutputCP(utf8)
+}
 
 // KillTree ends the command and everything it left running. The tree kill is
 // the primary: with it done, the process itself is already gone, and a kill

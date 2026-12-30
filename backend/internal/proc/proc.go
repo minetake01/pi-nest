@@ -6,6 +6,7 @@ import (
 	"os/exec"
 )
 
-// Configure asks the OS to give the command its own process group, so a tree
-// can be ended as one.
+// Configure prepares a command right before its start. On Unix it gets its own
+// process group, so a tree can be ended as one. On Windows its console is set to
+// UTF-8, which is what its output is read as.
 func Configure(cmd *exec.Cmd) { configure(cmd) }
