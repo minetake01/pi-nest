@@ -782,6 +782,10 @@
   color: var(--text-base);
 }
 
+.tool-detail.live {
+  max-height: 200px;
+}
+
 .tool-detail.failed {
   color: var(--failure-text);
 }

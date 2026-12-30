@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/proc"
+	"github.com/minetake01/pi-nest/backend/internal/termtext"
 )
 
 const (
@@ -56,7 +55,7 @@ func (s *ShellTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name: s.name,
 		Description: fmt.Sprintf(
-			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Of output over %dKB only the end is returned, with the path of a file that holds all of it. A command still running at its timeout moves to the background: you are told when it ends, and the jobs tool can read its output or stop it. Before you delete or move something by a computed path, check what the path resolves to.",
+			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Of output over %dKB only the end is returned, with the path of a file that holds all of it. Colors and other terminal control sequences are left out of what is returned. A command still running at its timeout moves to the background: you are told when it ends, and the jobs tool can read its output or stop it. Before you delete or move something by a computed path, check what the path resolves to.",
 			s.name, defaultMaxShellBytes/1024,
 		),
 		Parameters: json.RawMessage(`{
@@ -115,7 +114,8 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	outputPath := output.Name()
 	cmd := exec.Command(path, shellArgv(s.name, args.Command)...)
 	cmd.Dir = env.Cwd
-	cmd.Env = os.Environ()
+	// Nobody sees the colors, and not every program notices that by itself.
+	cmd.Env = append(os.Environ(), "NO_COLOR=1")
 	proc.Configure(cmd)
 	cmd.Stdout = output
 	cmd.Stderr = output
@@ -127,6 +127,10 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	unwatch := func() {}
+	if env.Output != nil {
+		unwatch = env.Output.Watch(env.SessionID, env.CallID, outputPath)
+	}
 
 	var timeoutChannel <-chan time.Time
 	var timer *time.Timer
@@ -139,14 +143,16 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	var waitErr error
 	select {
 	case waitErr = <-done:
+		unwatch()
 		output.Close()
 		return s.finish(env, outputPath, waitErr)
 	case <-timeoutChannel:
 		output.Close()
 		if env.Jobs != nil {
 			// Read before the handover: the job moves the file when it ends.
-			soFar := outputSoFar(outputPath)
-			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd, done); promoteErr == nil {
+			soFar, _ := lastOutput(outputPath)
+			soFar = truncateShellLines(soFar)
+			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd, done, unwatch); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
 				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends; use the jobs tool to read its output before that or to stop it.", timeout.Seconds(), jobID)
@@ -161,10 +167,12 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		}
 		_ = proc.KillTree(cmd)
 		<-done
+		unwatch()
 		return s.finish(env, outputPath, fmt.Errorf("Command timed out after %g seconds and was stopped. What it did until then remains.", timeout.Seconds()))
 	case <-ctx.Done():
 		_ = proc.KillTree(cmd)
 		<-done
+		unwatch()
 		output.Close()
 		text, _ := s.collected(env, outputPath)
 		text = appendStatus(text, "Command stopped because the turn was cancelled. What it did until then remains.")
@@ -209,8 +217,7 @@ func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Out
 	if err != nil {
 		return fmt.Sprintf("Could not size the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
 	}
-	size := info.Size()
-	if size > defaultMaxShellBytes {
+	if info.Size() > defaultMaxShellBytes {
 		spilled := ""
 		if env.Spills != nil {
 			if moved, spillErr := env.Spills.Adopt(outputPath, env.SessionID, "shell-output"); spillErr == nil {
@@ -218,64 +225,38 @@ func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Out
 				outputPath = moved
 			}
 		}
-		file, err := os.Open(outputPath)
+		text, err := lastOutput(outputPath)
 		if err != nil {
 			return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
 		}
-		defer file.Close()
-		text := tailOf(file, size)
 		text = truncateShellLines(text)
 		if spilled != "" {
 			return appendStatus(text, fmt.Sprintf("[Only the end of the output is shown. Full output: %s]", spilled)), &Outcome{Kind: OutcomeCompleted}
 		}
 		return appendStatus(text, "[Only the end of the output is shown, and the rest was not kept. Narrow the command to see more.]"), &Outcome{Kind: OutcomeCompleted}
 	}
-	file, err := os.Open(outputPath)
+	text, err := lastOutput(outputPath)
 	if err != nil {
 		return fmt.Sprintf("Could not read the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
 	}
-	data := make([]byte, size)
-	_, readErr := file.ReadAt(data, 0)
-	// Close before removing: Windows will not remove a file a handle holds.
-	file.Close()
-	if readErr != nil && readErr != io.EOF {
-		return fmt.Sprintf("Could not read the command's output: %v", readErr), &Outcome{Kind: OutcomeFailed}
-	}
 	os.Remove(outputPath)
-	return strings.TrimRight(string(data), "\n"), &Outcome{Kind: OutcomeCompleted}
+	return text, &Outcome{Kind: OutcomeCompleted}
 }
 
-// outputSoFar reads the end of what a running command has written. It is empty
-// when there is nothing to show: the job still has the whole output.
-func outputSoFar(path string) string {
+// lastOutput reads what a command has written, or the end of it, as plain text.
+// The file is closed again: Windows does not remove or move an open one.
+func lastOutput(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return truncateShellLines(tailOf(file, info.Size()))
-}
-
-// tailOf reads the last maxShellBytes of an open file, minding the UTF-8
-// cut.
-func tailOf(file *os.File, size int64) string {
-	readFrom := size - defaultMaxShellBytes
-	if readFrom < 0 {
-		readFrom = 0
-	}
-	data := make([]byte, size-readFrom)
-	if _, err := file.ReadAt(data, readFrom); err != nil && err != io.EOF {
-		return ""
-	}
-	text := string(data)
-	for len(text) > 0 && !utf8.ValidString(text) {
-		text = text[1:]
-	}
-	return strings.TrimRight(text, "\n")
+	text, err := termtext.ReadTail(file, info.Size(), defaultMaxShellBytes)
+	return strings.TrimRight(text, "\n"), err
 }
 
 // truncateShellLines keeps the last lines of an already byte-limited tail.

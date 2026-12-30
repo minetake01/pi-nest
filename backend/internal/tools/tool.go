@@ -48,21 +48,33 @@ type Environment struct {
 	Cwd       string
 	ReadState *ReadState
 	ProjectID *string
-	// SessionID names the conversation the call belongs to.
+	// SessionID names the conversation the call belongs to, and CallID the call.
 	SessionID string
+	CallID    string
 	// Spills keeps oversized output on disk. nil says the node keeps none.
 	Spills *spill.Store
 	// Jobs answers for the commands that outlived their calls. nil says a
 	// timed-out command is killed instead of left running.
 	Jobs BackgroundJobs
+	// Output shows people what a command writes while it runs. nil shows it to
+	// nobody.
+	Output LiveOutput
+}
+
+// LiveOutput shows people what a command writes while it runs.
+type LiveOutput interface {
+	// Watch follows the file the command of a call writes to, until stop is
+	// called, once. The file is not open any more when stop returns.
+	Watch(sessionID, callID, path string) (stop func())
 }
 
 // BackgroundJobs answers for the commands that outlived their calls.
 type BackgroundJobs interface {
 	// Promote hands a running command over to the background and names the
 	// job it became. done is the caller's one and only wait for the command:
-	// a process can be waited for once, and the caller already does.
-	Promote(sessionID, command, outputPath string, cmd *exec.Cmd, done <-chan error) (string, error)
+	// a process can be waited for once, and the caller already does. unwatch
+	// stops whoever follows the output, which the job then does at its end.
+	Promote(sessionID, command, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error)
 	// List says what the node keeps, oldest first.
 	List() []JobView
 	// Output reads the end of a job's output. The path is where the whole of

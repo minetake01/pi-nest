@@ -1,6 +1,7 @@
 import { createMemo, createSignal, type Accessor } from "solid-js";
 import { isMeasured, type Activity } from "./activity";
 import { httpGet, rpc, viaOf, type CanonicalEvent, type Links, type SessionSummary } from "./hub";
+import { withPiece, type LiveOutputs, type OutputPiece } from "./liveOutput";
 
 const PAGE = 500;
 
@@ -29,6 +30,8 @@ export function createOpenedSession(options: {
   const [marked, setMarked] = createSignal<string | null>(null);
   const [streaming, setStreaming] = createSignal("");
   const [thinking, setThinking] = createSignal("");
+  /** Of the commands that run, also as jobs after the turn. */
+  const [outputs, setOutputs] = createSignal<LiveOutputs>(new Map());
   const session = createMemo(() => options.sessions().find((item) => item.session_id === selected()));
 
   /** The session this connection is subscribed to; a second subscription is refused. */
@@ -54,6 +57,7 @@ export function createOpenedSession(options: {
     setHasOlder(false);
     setMarked(eventId ?? null);
     clearLive();
+    setOutputs(new Map());
     opened.atEnd = eventId === undefined;
     try {
       let page = await readPage(sessionId);
@@ -111,6 +115,8 @@ export function createOpenedSession(options: {
     if (!sessionId || !viaOf(next, openedOn) || viaOf(next, openedOn) === viaOf(before, openedOn)) return;
     const last = events().at(-1);
     if (subscribed !== sessionId || !last) return open(sessionId);
+    // The subscription begins with the output of what still runs.
+    setOutputs(new Map());
     try {
       await rpc("sessions.subscribe", { session_id: sessionId, after_event_id: last.event_id });
     } catch {
@@ -132,10 +138,11 @@ export function createOpenedSession(options: {
     if (isMeasured(event)) setActivity((current) => added<Activity>(current, event));
   }
 
-  function stream(piece: { session_id: string; kind: string; text: string }) {
+  function stream(piece: { session_id: string; kind: string; text: string } & Partial<OutputPiece>) {
     if (piece.session_id !== selected()) return;
     if (piece.kind === "text") setStreaming((current) => current + piece.text);
     if (piece.kind === "thought") setThinking((current) => current + piece.text);
+    if (piece.kind === "tool_output") setOutputs((current) => withPiece(current, piece as OutputPiece));
   }
 
   const opened = {
@@ -148,6 +155,7 @@ export function createOpenedSession(options: {
     marked,
     streaming,
     thinking,
+    outputs,
     /** Whether the end stays in view as the session grows. */
     atEnd: true,
     open,

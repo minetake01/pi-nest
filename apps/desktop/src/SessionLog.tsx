@@ -21,7 +21,12 @@ export default function SessionLog(props: {
   });
 
   createEffect(
-    () => [props.opened.events(), props.opened.marked(), props.opened.streaming(), props.opened.thinking(), props.asking] as const,
+    () => [props.opened.streaming(), props.opened.thinking(), props.opened.outputs(), props.asking] as const,
+    toEnd,
+  );
+
+  createEffect(
+    () => [props.opened.events(), props.opened.marked()] as const,
     ([loaded, target]) => {
       toEnd();
       if (target && loaded.length > 0 && !props.opened.atEnd) {
@@ -62,6 +67,7 @@ export default function SessionLog(props: {
         events={props.opened.events()}
         streaming={props.opened.streaming()}
         thinking={props.opened.thinking()}
+        outputs={props.opened.outputs()}
         marked={props.opened.marked()}
         onOpenUrl={props.onOpenUrl}
       />

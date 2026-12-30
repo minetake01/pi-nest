@@ -98,6 +98,8 @@ type Options struct {
 	// Jobs answers for the commands that outlived their calls. nil says a
 	// timed-out command is killed instead of left running.
 	Jobs tools.BackgroundJobs
+	// Output shows what commands write while they run. nil shows it to nobody.
+	Output tools.LiveOutput
 }
 
 type Agent struct {
@@ -219,6 +221,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		SessionID: session.SessionID,
 		Spills:    a.options.Spills,
 		Jobs:      a.options.Jobs,
+		Output:    a.options.Output,
 	}
 	recoveries := 0
 	for {

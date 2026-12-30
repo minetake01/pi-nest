@@ -6,15 +6,14 @@ package jobs
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/proc"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
+	"github.com/minetake01/pi-nest/backend/internal/termtext"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -94,8 +93,8 @@ func (j *Job) ended() Ended {
 	return Ended{ID: j.ID, Session: j.Session, Command: j.Command, Status: status, ExitCode: j.exitCode, Text: text, job: j}
 }
 
-// Text returns the last bytes of the job's output, where the whole of it is
-// kept, and where it stands.
+// Text returns the last bytes of the job's output as plain text, where the whole
+// of it is kept, and where it stands.
 func (j *Job) Text(tail int64) (string, string, Status, error) {
 	j.mu.Lock()
 	outputPath, status := j.outputPath, j.status
@@ -109,19 +108,11 @@ func (j *Job) Text(tail int64) (string, string, Status, error) {
 	if err != nil {
 		return "", "", status, fmt.Errorf("size the job's output: %w", err)
 	}
-	readFrom := info.Size() - tail
-	if readFrom < 0 {
-		readFrom = 0
-	}
-	data := make([]byte, info.Size()-readFrom)
-	if _, err := file.ReadAt(data, readFrom); err != nil && err != io.EOF {
+	text, err := termtext.ReadTail(file, info.Size(), tail)
+	if err != nil {
 		return "", "", status, fmt.Errorf("read the job's output: %w", err)
 	}
-	// The tail may begin inside a character.
-	for cut := 0; readFrom > 0 && cut < utf8.UTFMax && len(data) > 0 && !utf8.RuneStart(data[0]); cut++ {
-		data = data[1:]
-	}
-	return string(data), outputPath, status, nil
+	return text, outputPath, status, nil
 }
 
 // Registry owns the jobs of one node.
@@ -144,8 +135,9 @@ func NewRegistry(spills *spill.Store) *Registry {
 // its output keeps going to the file it already writes to; when it ends, the
 // file moves into the session's spill store. It names the job it became.
 // done is the caller's wait for the command: the caller started it, so the
-// job listens to that wait instead of starting a second one.
-func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd, done <-chan error) (string, error) {
+// job listens to that wait instead of starting a second one. unwatch is called
+// before the file moves, which Windows refuses while somebody reads it.
+func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("the node keeps no background jobs")
 	}
@@ -170,6 +162,7 @@ func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd,
 	r.mu.Unlock()
 	go func() {
 		waitErr := <-done
+		unwatch()
 		job.mu.Lock()
 		switch {
 		case waitErr == nil:

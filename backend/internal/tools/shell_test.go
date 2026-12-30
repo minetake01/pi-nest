@@ -82,3 +82,16 @@ func TestEverySystemHasItsShell(t *testing.T) {
 		}
 	}
 }
+
+func TestShellOutputIsPlainText(t *testing.T) {
+	name, _, _ := testShell(t)
+	tool, _ := NewShellTool(name)
+	command := `printf '\033[31mred\033[0m\n10%%\r50%%\r100%%\n'; echo "color:$NO_COLOR"`
+	if name == "pwsh" {
+		command = "[Console]::Write(\"`e[31mred`e[0m`n10%`r50%`r100%`n\"); \"color:$env:NO_COLOR\""
+	}
+	result := executeTool(t, tool, testEnvironment(t), mustJSON(t, map[string]any{"command": command}))
+	if result.IsError || result.Text != "red\n100%\ncolor:1" {
+		t.Fatalf("result = %+v", result)
+	}
+}

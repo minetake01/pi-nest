@@ -25,7 +25,10 @@ type Options struct {
 	// nil means that none is.
 	Ensure func(ctx context.Context, sessionID string) error
 	// Edited is told of a session whose name or archive a person changed here.
-	Edited  func(sessionID string)
+	Edited func(sessionID string)
+	// Joined tells a new subscriber of a session what is not in its record. nil
+	// means that there is nothing.
+	Joined  func(sessionID string, tell func(method string, params any))
 	Sockets *serve.Sockets
 	Log     serve.Logger
 }

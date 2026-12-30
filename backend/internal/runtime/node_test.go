@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -392,5 +393,50 @@ func TestOnlyWorkWithALimitIsGivenUp(t *testing.T) {
 	}
 	if result, err := within(-1, slow); err != nil || result != "done" {
 		t.Fatalf("result = %v, %v", result, err)
+	}
+}
+
+func TestAGUIThatComesLaterSeesTheOutputSoFar(t *testing.T) {
+	s := serveNode(t)
+	path := filepath.Join(t.TempDir(), "output")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	piece := func(ui *screen) map[string]any {
+		t.Helper()
+		message := ui.next(func(message map[string]any) bool { return message["method"] == "session.stream" })
+		return message["params"].(map[string]any)
+	}
+	first := s.connect()
+	first.call("sessions.subscribe", map[string]any{"session_id": s.session})
+	write("one\n")
+	stop := s.rt.output.Watch(s.session, "call-1", path)
+	if got := piece(first); got["kind"] != "tool_output" || got["tool_call_id"] != "call-1" || got["text"] != "one\n" || got["reset"] != true {
+		t.Fatalf("got %v", got)
+	}
+	second := s.connect()
+	second.call("sessions.subscribe", map[string]any{"session_id": s.session})
+	if got := piece(second); got["text"] != "one\n" || got["reset"] != true || got["seq"] != float64(1) {
+		t.Fatalf("got %v", got)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString("two\n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ui := range []*screen{first, second} {
+		if got := piece(ui); got["text"] != "two\n" || got["reset"] != nil || got["seq"] != float64(2) {
+			t.Fatalf("got %v", got)
+		}
+	}
+	stop()
+	if got := piece(second); got["ended"] != true {
+		t.Fatalf("got %v", got)
 	}
 }

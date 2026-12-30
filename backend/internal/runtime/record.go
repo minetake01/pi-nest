@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/liveoutput"
 	"github.com/minetake01/pi-nest/backend/internal/record"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/serve"
@@ -29,7 +30,11 @@ func (r *Runtime) openRecord(ctx context.Context) error {
 	r.sockets = serve.NewSockets(r.devices, r.onlyGUIs(), r, r.log)
 	r.record = record.New(record.Options{
 		DB: db, Snapshot: r.snapshot, Status: r.sessionStatus, Ensure: r.ensureRecorded, Sockets: r.sockets, Log: r.log,
+		Joined: func(sessionID string, tell func(method string, params any)) {
+			r.output.Show(sessionID, func(piece liveoutput.Piece) { tell("session.stream", piece) })
+		},
 	})
+	r.output = liveoutput.New(func(piece liveoutput.Piece) { r.record.Tell(piece.SessionID, "session.stream", piece) })
 	r.snapshots.OnStored(func(ctx context.Context, digest snapshot.Digest) error {
 		return db.QueueSnapshot(ctx, digest.String())
 	})

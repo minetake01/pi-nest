@@ -1,7 +1,8 @@
-import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Spinner } from "./design/components";
 import { Disclosure, Icon, type IconName } from "./design/icons";
 import type { CanonicalEvent, StoredImage } from "./hub";
+import { shownOutput, type LiveOutput, type LiveOutputs } from "./liveOutput";
 import Markdown from "./Markdown";
 import Thumbnail from "./Thumbnail";
 import { itemEvents, items, type Item, type ToolItem } from "./toolRows";
@@ -46,12 +47,39 @@ function ToolMark(props: { icon: IconName; label: string; tone?: "ok" | "error" 
   );
 }
 
-function ToolLine(props: { item: ToolItem; opened: Opened }) {
+/** What a running command writes. It stays at its end while that is in view. */
+function RunningOutput(props: { output: LiveOutput }) {
+  let element: HTMLPreElement | undefined;
+  let atEnd = true;
+  const text = () => props.output.text + props.output.line;
+  createEffect(text, () => {
+    if (element && atEnd) element.scrollTop = element.scrollHeight;
+  });
+  return (
+    <pre
+      class="tool-detail output live"
+      ref={(created) => {
+        element = created;
+      }}
+      onScroll={(e) => {
+        const { scrollHeight, scrollTop, clientHeight } = e.currentTarget;
+        atEnd = scrollHeight - scrollTop - clientHeight < 20;
+      }}
+    >
+      {text()}
+    </pre>
+  );
+}
+
+function ToolLine(props: { item: ToolItem; output: LiveOutput | undefined; opened: Opened }) {
   const open = () => props.opened.has(props.item.id);
   const setOpen = (value: boolean) => props.opened.set(props.item.id, value);
   const failed = () => props.item.result?.payload.status === "failed";
   const cancelled = () => props.item.result?.payload.status === "cancelled";
   const approval = () => (props.item.approval?.payload.decided_by === "user" ? "ユーザーが許可" : "ゲートが許可");
+  const output = () => shownOutput(props.output, props.item.result !== undefined);
+  /** The call was answered, but its command goes on. */
+  const job = () => props.item.result !== undefined && output() !== undefined;
   return (
     <div class="tool">
       <button class={`tool-line${failed() ? " failed" : ""}`} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
@@ -60,6 +88,11 @@ function ToolLine(props: { item: ToolItem; opened: Opened }) {
         <span class="tool-summary">{toolSummary(props.item.call.payload)}</span>
         <Show when={props.item.result} fallback={<Spinner />}>
           <span class="dim">{callDuration(props.item.call.ts, props.item.result!.ts)}</span>
+        </Show>
+        <Show when={job()}>
+          <span class="tool-mark" role="img" aria-label="バックグラウンドで実行中" title="バックグラウンドで実行中">
+            <Spinner />
+          </span>
         </Show>
         <Show when={props.item.approval}>
           <ToolMark icon="check" tone="ok" label={approval()} />
@@ -82,6 +115,8 @@ function ToolLine(props: { item: ToolItem; opened: Opened }) {
           </div>
         </Show>
       </Show>
+      {/* A job can run for as long as the session, so it shows its output only when asked. */}
+      <Show when={(open() || !job()) && output()}>{(shown) => <RunningOutput output={shown()} />}</Show>
     </div>
   );
 }
@@ -215,6 +250,7 @@ export default function Transcript(props: {
   events: CanonicalEvent[];
   streaming: string;
   thinking: string;
+  outputs: LiveOutputs;
   /** The event a search hit or a memory source points at. */
   marked: string | null;
   onOpenUrl: (url: string) => void;
@@ -243,7 +279,7 @@ export default function Transcript(props: {
               when={toolItem(item())}
               fallback={<EventRow event={(item() as { event: CanonicalEvent }).event} opened={opened} onOpenUrl={props.onOpenUrl} />}
             >
-              {(tool) => <ToolLine item={tool()} opened={opened} />}
+              {(tool) => <ToolLine item={tool()} output={props.outputs.get(tool().call.payload.tool_call_id)} opened={opened} />}
             </Show>
           </div>
         )}

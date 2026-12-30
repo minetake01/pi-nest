@@ -20,6 +20,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
+	"github.com/minetake01/pi-nest/backend/internal/liveoutput"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
@@ -83,6 +84,7 @@ type Runtime struct {
 	snapshots  *snapshot.Store
 	spills     *spill.Store
 	background *jobs.Registry
+	output     *liveoutput.Board
 	models     *modelhost.Host
 	voice      *voice.Local
 	toolbox    *tools.Registry
@@ -401,6 +403,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		Approval:  r,
 		Spills:    r.spills,
 		Jobs:      r.background,
+		Output:    r.output,
 		Sink:      &recordSink{runtime: r, live: live},
 		SystemPrompt: func(session *agent.Session) (string, error) {
 			return prompt.System(r.place(session)), nil

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/liveoutput"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
@@ -201,4 +202,52 @@ func TestAFinishedJobKeepsItsWholeOutput(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("the job did not settle: status=%s text=%q path=%q", status, text, path)
+}
+
+func TestTheOutputOfAJobIsShownUntilItsEnd(t *testing.T) {
+	name := testShellName(t)
+	spills, err := spill.Open(filepath.Join(t.TempDir(), "spills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := make(chan liveoutput.Piece, 100)
+	registry := NewRegistry(spills)
+	told := make(chan Ended, 1)
+	registry.OnEnd = func(ended Ended) { told <- ended }
+	command := "sleep 2; echo late; sleep 2"
+	if name == "pwsh" {
+		command = "Start-Sleep -Seconds 2; 'late'; Start-Sleep -Seconds 2"
+	}
+	env := &tools.Environment{
+		Cwd: t.TempDir(), ReadState: tools.NewReadState(), SessionID: "session-job", CallID: "call-1", Spills: spills, Jobs: registry,
+		Output: liveoutput.New(func(piece liveoutput.Piece) { pieces <- piece }),
+	}
+	if result := runShell(t, env, name, command, 0.2); !strings.Contains(result.Text, "background job") {
+		t.Fatalf("promotion result = %+v", result)
+	}
+	var text string
+	for ended := false; !ended; {
+		select {
+		case piece := <-pieces:
+			if piece.SessionID != "session-job" || piece.ToolCallID != "call-1" {
+				t.Fatalf("piece = %+v", piece)
+			}
+			text += piece.Text
+			ended = piece.Ended
+		case <-time.After(20 * time.Second):
+			t.Fatal("the output does not end")
+		}
+	}
+	if text != "late\n" {
+		t.Fatalf("shown %q", text)
+	}
+	select {
+	case <-told:
+	case <-time.After(20 * time.Second):
+		t.Fatal("nobody was told of the end")
+	}
+	// The file could move, so nobody had it open.
+	if _, path, _, err := registry.Output("session-job", "job-1", 100); err != nil || !strings.Contains(filepath.Base(path), "-shell-") {
+		t.Fatalf("path = %q, %v", path, err)
+	}
 }

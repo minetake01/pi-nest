@@ -148,6 +148,9 @@ func (r *Record) subscribe(c *serve.Client, message *protocol.Message, params do
 		r.subscribed[c][id] = unsubscribe
 	}
 	r.mu.Unlock()
+	if err == nil && r.Joined != nil {
+		r.Joined(id, func(method string, params any) { r.Sockets.Tell(c, method, params) })
+	}
 	if c.Closed() {
 		r.Gone(c)
 	}
