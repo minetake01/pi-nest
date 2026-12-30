@@ -689,6 +689,8 @@ func TestAnotherPCSeesTheImagesOfASession(t *testing.T) {
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
+	// The other GUI sees what the Hub has, which gets the record after the turn.
+	eventually(t, "the delivery", func() bool { return g.waiting() == 0 })
 
 	other := w.gui("PC-2")
 	other.do("recover", map[string]any{"url": w.url, "code": codes[0]}, nil)
