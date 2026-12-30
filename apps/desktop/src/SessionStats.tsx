@@ -282,13 +282,13 @@ export default function SessionStats(props: {
   const speeds = () => each((call) => speedOf([call]));
   const waits = () => each((call) => firstTokenOf([call]));
   const tokenSeries = createMemo<Series[]>(() => [
+    { name: "入力", tone: "main", shape: "area", values: each((call) => call.input - call.cached) },
     { name: "キャッシュ", tone: "soft", shape: "area", values: each((call) => call.cached) },
-    { name: "キャッシュ以外", tone: "main", shape: "area", values: each((call) => call.input - call.cached) },
     { name: "出力", tone: "third", shape: "line", own: true, values: each((call) => call.output) },
   ]);
   /** Input as a whole beside its cached part, then what the model wrote. */
   const tokenReading = (step: number | null): string[] => {
-    const [cached, uncached, output] = tokenSeries();
+    const [uncached, cached, output] = tokenSeries();
     const added = (index: number) => (cached.values[index] ?? 0) + (uncached.values[index] ?? 0);
     let input = 0;
     if (step === null) {
