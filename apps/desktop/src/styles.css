@@ -1027,10 +1027,43 @@
 }
 
 .boundary .label {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
   max-width: 60%;
+  min-height: var(--event);
+  margin: -7px 0;
+  padding: 0 var(--s3);
+  border-radius: var(--r-row);
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.boundary .label:hover {
+  background: var(--hover);
+}
+
+.boundary .label-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.compaction-body {
+  margin-bottom: var(--s5);
+  padding: var(--s4) var(--s5);
+  border-radius: var(--r-control);
+  background: var(--layer-01);
+  font: var(--body);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Code needs a surface of its own on the summary's. */
+.compaction-body .markdown pre {
+  background: var(--layer-02);
 }
 
 .system-line {

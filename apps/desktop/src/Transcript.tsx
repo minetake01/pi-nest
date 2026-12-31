@@ -163,6 +163,33 @@ function Thought(props: { event: CanonicalEvent; opened: Opened }) {
   );
 }
 
+/** Where the context was compacted. It opens to the whole summary that took the place of what was said. */
+function Compaction(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (url: string) => void }) {
+  const open = () => props.opened.has(props.event.event_id);
+  const summary = () => String(props.event.payload.summary ?? "");
+  return (
+    <div>
+      <div class="boundary">
+        <span class="rule" />
+        <button
+          class="label row-btn"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => props.opened.set(props.event.event_id, !open())}
+        >
+          <Disclosure />
+          <span class="label-text">compaction · {summary().replace(/\s+/g, " ")}</span>
+        </button>
+        <span class="rule" />
+      </div>
+      <Show when={open()}>
+        <div class="compaction-body">
+          <Markdown text={summary()} images={[]} onOpenUrl={props.onOpenUrl} />
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (url: string) => void }) {
   const p = () => props.event.payload;
   return (
@@ -230,13 +257,7 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
         </div>
       </Match>
       <Match when={props.event.kind === "compaction"}>
-        <div class="boundary">
-          <span class="rule" />
-          <span class="label" title={p().summary}>
-            compaction · {String(p().summary ?? "").replace(/\s+/g, " ")}
-          </span>
-          <span class="rule" />
-        </div>
+        <Compaction event={props.event} opened={props.opened} onOpenUrl={props.onOpenUrl} />
       </Match>
     </Switch>
   );
