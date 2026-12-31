@@ -60,24 +60,6 @@ func (r *Runtime) startMonitor(live *liveSession, prompt string) error {
 	return nil
 }
 
-// recordSide records a model call beside the conversation; call is nil when it
-// failed.
-func (r *Runtime) recordSide(live *liveSession, purpose string, call *model.Call) {
-	if call == nil {
-		return
-	}
-	payload := domain.SideUsagePayload{
-		Purpose: purpose, Model: call.Model.String(), CostUSD: call.CostUSD, Account: call.Account,
-		StartedAt: domain.Timestamp(call.StartedAt), DurationMS: call.Duration.Milliseconds(),
-	}
-	if usage := call.Usage; usage != nil {
-		payload.InputTokens, payload.OutputTokens, payload.CacheReadTokens = &usage.InputTokens, &usage.OutputTokens, &usage.CacheReadTokens
-	}
-	if err := live.recorder.append(context.Background(), domain.ActorSystem, "side_usage", payload); err != nil {
-		r.logger(fmt.Sprintf("[node] %v", err))
-	}
-}
-
 // deliverMonitorNote records a note the Session Monitor wrote and offers it to
 // the running turn. It says false when no turn is running or the note could not
 // be kept.
@@ -163,6 +145,6 @@ func (live *liveSession) observeMonitor(event agent.Event) {
 	case agent.EventThought:
 		monitor.Thought(event.Text)
 	case agent.EventToolCall:
-		monitor.Used(sessionmonitor.ToolUse{Name: event.ToolName, Title: tools.Title(event.ToolInput), Input: string(event.ToolInput)})
+		monitor.Used(sessionmonitor.ToolUse{Name: event.ToolName, Title: tools.Subject(event.ToolInput), Input: string(event.ToolInput)})
 	}
 }

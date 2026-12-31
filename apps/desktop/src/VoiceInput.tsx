@@ -1,11 +1,15 @@
 import { Match, Show, Switch, createEffect, createSignal, onSettled } from "solid-js";
 import { Spinner } from "./design/components";
 import { Icon } from "./design/icons";
+import { reasonOf } from "./format";
 import { rpc } from "./hub";
 import { MAX_SECONDS, record, type Recording } from "./recorder";
 
 type Term = { text: string; reading?: string };
 type Phase = "idle" | "starting" | "recording" | "writing" | "failed";
+
+/** What a provider was asked to hear, as the record of a session keeps it. */
+export type HeardCall = Record<string, unknown>;
 
 /** Where the speech is about: its node knows the words, whoever hears it. */
 export type VoiceContext = { nodeId: string; sessionId: string | null; cwd: string };
@@ -22,6 +26,8 @@ export default function VoiceInput(props: {
   written: () => { text: string; selected: string };
   /** Hands over the text. `replaced` is what the speech said how to change. */
   onText: (text: string, replaced: string) => void;
+  /** A call was made that may cost something, for the session the speech began in. */
+  onHeard: (sessionId: string | null, call: HeardCall) => void;
   onBusy: (busy: boolean) => void;
   onSetUp: (nodeId: string) => void;
   onError: (message: string) => void;
@@ -31,7 +37,7 @@ export default function VoiceInput(props: {
   const [level, setLevel] = createSignal(0);
   let recording: Recording | null = null;
   /** What is being written, kept until it is: nobody wants to say it twice. */
-  let spoken: { nodeId: string; audio: string; terms: Promise<Term[]>; source: string } | null = null;
+  let spoken: { nodeId: string; sessionId: string | null; audio: string; terms: Promise<Term[]>; source: string } | null = null;
   /** Which attempt is current, so that a cancelled one leaves no trace. */
   let attempt = 0;
 
@@ -59,7 +65,7 @@ export default function VoiceInput(props: {
   }
 
   function fail(cause: unknown, next: Phase) {
-    props.onError(cause instanceof Error ? cause.message : String(cause));
+    props.onError(reasonOf(cause));
     if (next === "idle") reset();
     else enter(next);
   }
@@ -105,7 +111,7 @@ export default function VoiceInput(props: {
         .then((result) => result.terms)
         // Without them the text is only spelled less well.
         .catch(() => []);
-      spoken = { nodeId: chosen.nodeId, audio: "", terms, source: chosen.edits ? selected : "" };
+      spoken = { nodeId: chosen.nodeId, sessionId: context.sessionId, audio: "", terms, source: chosen.edits ? selected : "" };
       setSeconds(0);
       setLevel(0);
       enter("recording");
@@ -124,15 +130,17 @@ export default function VoiceInput(props: {
   async function write() {
     if (!spoken) return;
     const turn = attempt;
-    const { nodeId, audio, terms, source } = spoken;
+    const { nodeId, sessionId, audio, terms, source } = spoken;
     enter("writing");
     try {
-      const { text } = await rpc<{ text: string }>("nodes.voice_transcribe", {
+      const { text, call } = await rpc<{ text: string; call: HeardCall | null }>("nodes.voice_transcribe", {
         node_id: nodeId,
         audio,
         terms: await terms,
         source_text: source,
       });
+      // Also when nobody waits for the text any more.
+      if (call) props.onHeard(sessionId, call);
       if (turn !== attempt) return;
       reset();
       // An order to delete the selected text leaves none.

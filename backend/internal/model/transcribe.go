@@ -36,8 +36,10 @@ type TranscriptionRequest struct {
 	SourceText string
 }
 
+// Transcriber turns speech into text. The usage is nil when the model did not
+// say it in tokens.
 type Transcriber interface {
-	Transcribe(ctx context.Context, request TranscriptionRequest) (string, error)
+	Transcribe(ctx context.Context, request TranscriptionRequest) (string, *Usage, error)
 }
 
 // Transcriber returns the client of a provider that turns speech into text, and
@@ -66,7 +68,7 @@ var googleLanguages = map[string]string{
 	"fr": "fr-FR", "es": "es-419", "pt": "pt-BR", "it": "it-IT", "ru": "ru-RU",
 }
 
-func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (string, error) {
+func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (string, *Usage, error) {
 	config := &genai.AudioTranscriptionConfig{Mode: genai.AudioTranscriptionConfigModeVerbatim}
 	if request.Language != "" {
 		code := request.Language
@@ -80,7 +82,7 @@ func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (
 	}
 	if request.Smart {
 		if len(request.SourceText) > googleSourceMax {
-			return "", errors.New("声で直せる文章は 64 KiB までです")
+			return "", nil, errors.New("声で直せる文章は 64 KiB までです")
 		}
 		config.Mode = genai.AudioTranscriptionConfigModeSmart
 		config.SourceText = request.SourceText
@@ -93,17 +95,17 @@ func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (
 			HTTPOptions: &genai.HTTPOptions{APIVersion: "v1beta"},
 		})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(response.Candidates) == 0 {
-		return "", errors.New("文字起こしが拒否されました")
+		return "", nil, errors.New("文字起こしが拒否されました")
 	}
 	candidate := response.Candidates[0]
 	switch candidate.FinishReason {
 	case "", genai.FinishReasonStop:
 	default:
 		// Part of a text must not pass for the whole.
-		return "", fmt.Errorf("文字起こしが途中で終わりました: %s", candidate.FinishReason)
+		return "", nil, fmt.Errorf("文字起こしが途中で終わりました: %s", candidate.FinishReason)
 	}
 	text := ""
 	if candidate.Content != nil {
@@ -118,7 +120,12 @@ func (g *Google) Transcribe(ctx context.Context, request TranscriptionRequest) (
 			text = joinSpoken(text, spoken)
 		}
 	}
-	return strings.TrimSpace(text), nil
+	var used *Usage
+	if response.UsageMetadata != nil {
+		usage := usageFromGoogle(response.UsageMetadata)
+		used = &usage
+	}
+	return strings.TrimSpace(text), used, nil
 }
 
 // joinSpoken puts a space between two parts, except where the script has none.
@@ -137,7 +144,7 @@ func unspaced(r rune) bool {
 
 // Transcribe speaks to the endpoint OpenAI made for it. What the models behind
 // it take as context differs, and only the name tells them apart.
-func (c *OpenAICompatible) Transcribe(ctx context.Context, request TranscriptionRequest) (string, error) {
+func (c *OpenAICompatible) Transcribe(ctx context.Context, request TranscriptionRequest) (string, *Usage, error) {
 	params := openai.AudioTranscriptionNewParams{
 		File:  openai.File(bytes.NewReader(request.Audio), "speech.wav", "audio/wav"),
 		Model: openai.AudioModel(request.Model),
@@ -160,9 +167,13 @@ func (c *OpenAICompatible) Transcribe(ctx context.Context, request Transcription
 	}
 	response, err := c.client.Audio.Transcriptions.New(ctx, params)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return strings.TrimSpace(response.Text), nil
+	var used *Usage
+	if usage := response.Usage; usage.Type == "tokens" {
+		used = &Usage{InputTokens: int(usage.InputTokens), OutputTokens: int(usage.OutputTokens), TotalTokens: int(usage.TotalTokens)}
+	}
+	return strings.TrimSpace(response.Text), used, nil
 }
 
 // keywords are literal, and one the API does not like fails the whole request.

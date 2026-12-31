@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import Composer, { type Attachment } from "./Composer";
+import type { HeardCall } from "./VoiceInput";
+import { reasonOf } from "./format";
 import Connect, { type Enrollment } from "./Connect";
 import Context from "./Context";
 import FolderDialog from "./FolderDialog";
@@ -62,7 +64,7 @@ export default function App() {
   /** The other node whose folders are being walked, and who waits for the answer. */
   const [picking, setPicking] = createSignal<{ nodeId: string; done: (path: string | null) => void } | null>(null);
 
-  const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
+  const fail = (cause: unknown) => setError(reasonOf(cause));
 
   const lists = createLists({
     links,
@@ -87,6 +89,13 @@ export default function App() {
   const [noMemory, setNoMemory] = createSignal(false);
   /** Whether what is on the page, begun or not, is kept out of memory. */
   const unremembered = () => connected() && !editConnection() && (opened.selected() ? opened.session()?.no_memory === true : noMemory());
+
+  /** What was heard before the session it is for exists. */
+  const heardEarly: HeardCall[] = [];
+  function recordHeard(sessionId: string | null, call: HeardCall) {
+    if (sessionId) rpc("sessions.record_speech", { session_id: sessionId, call }).catch(fail);
+    else heardEarly.push(call);
+  }
 
   const permission = () => lists.permissions().find((request) => request.session_id === opened.selected());
   const targetNode = createMemo(() => (opened.selected() ? (opened.session()?.node_id ?? "") : place.node()));
@@ -227,6 +236,7 @@ export default function App() {
           no_memory: noMemory(),
         });
         sessionId = created.session_id;
+        for (const call of heardEarly.splice(0)) recordHeard(sessionId, call);
         place.begun(created.project_id);
         await lists.refresh();
         await opened.open(sessionId);
@@ -487,6 +497,7 @@ export default function App() {
                     setSettingsNode(nodeId);
                     setShowSettings("voice");
                   }}
+                  onHeard={recordHeard}
                   models={run.models()}
                   config={run.config()}
                   onConfig={(next) => void run.change(next)}

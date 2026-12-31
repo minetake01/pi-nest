@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/modelhost"
 	"github.com/minetake01/pi-nest/backend/internal/voice"
@@ -59,17 +60,38 @@ func (r *Runtime) openVoice() {
 	r.voice.CheckSoon()
 }
 
-// transcriber returns what the reference names, with the id the model has there.
-func (r *Runtime) transcriber(ctx context.Context, value string) (client model.Transcriber, id string, smart bool, err error) {
+// hearing is a model that can turn speech into text now.
+type hearing struct {
+	// local is its id among the models of this PC; empty for one of a provider.
+	local     string
+	reference model.Reference
+	smart     bool
+}
+
+func (r *Runtime) hearing(value string) (hearing, error) {
 	if id, ok := strings.CutPrefix(value, localVoice+"/"); ok {
-		return r.voice, id, false, r.voice.Usable(id)
+		return hearing{local: id}, r.voice.Usable(id)
 	}
 	reference, err := model.ParseReference(value)
 	if err != nil {
-		return nil, "", false, err
+		return hearing{}, err
 	}
-	client, how, err := r.models.Transcriber(ctx, reference)
-	return client, reference.Model, how.Smart, err
+	how, err := r.models.Transcription(reference)
+	return hearing{reference: reference, smart: how.Smart}, err
+}
+
+// hear returns also the call that a provider may charge.
+func (r *Runtime) hear(ctx context.Context, with hearing, request model.TranscriptionRequest) (string, *domain.SideUsagePayload, error) {
+	if with.local != "" {
+		request.Model = with.local
+		text, err := r.voice.Transcribe(ctx, request)
+		return text, nil, err
+	}
+	text, call, err := r.models.Transcribe(ctx, with.reference, request)
+	if err != nil {
+		return "", nil, err
+	}
+	return text, sideUsage(domain.SideSpeech, call), nil
 }
 
 // handleVoice runs what a person asks about speech. It reports false for an
@@ -89,7 +111,7 @@ func (r *Runtime) handleVoice(ctx context.Context, method string, raw json.RawMe
 	case "nodes.voice":
 		return view(nil)
 	case "nodes.voice_save":
-		return view(r.saveVoice(ctx, raw))
+		return view(r.saveVoice(raw))
 	case "nodes.voice_install":
 		if err = decodeParams(raw, &params); err == nil {
 			err = r.voice.Install(params.Model)
@@ -109,7 +131,7 @@ func (r *Runtime) handleVoice(ctx context.Context, method string, raw json.RawMe
 		}
 		return view(err)
 	case "nodes.voice_prepare":
-		result, err := r.prepareVoice(ctx)
+		result, err := r.prepareVoice()
 		return result, true, err
 	case "nodes.voice_terms":
 		result, err := r.voiceTerms(ctx, raw)
@@ -148,13 +170,13 @@ func (r *Runtime) voiceView() map[string]any {
 	return map[string]any{"settings": r.voiceConfig(), "models": models, "connections": connections, "local": status}
 }
 
-func (r *Runtime) saveVoice(ctx context.Context, raw json.RawMessage) error {
+func (r *Runtime) saveVoice(raw json.RawMessage) error {
 	var next voiceSettings
 	if err := decodeParams(raw, &next); err != nil {
 		return err
 	}
 	if next.Model != "" {
-		if _, _, _, err := r.transcriber(ctx, next.Model); err != nil {
+		if _, err := r.hearing(next.Model); err != nil {
 			return err
 		}
 	}
@@ -171,26 +193,26 @@ func (r *Runtime) saveVoice(ctx context.Context, raw json.RawMessage) error {
 
 // prepareVoice says at once what the next recording will meet, and loads a
 // local model meanwhile.
-func (r *Runtime) prepareVoice(ctx context.Context) (any, error) {
+func (r *Runtime) prepareVoice() (any, error) {
 	settings := r.voiceConfig()
 	if settings.Model == "" {
 		return map[string]any{"ready": false, "edits": false}, nil
 	}
-	_, id, smart, err := r.transcriber(ctx, settings.Model)
+	with, err := r.hearing(settings.Model)
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(settings.Model, localVoice+"/") {
+	if with.local != "" {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			if err := r.voice.Prepare(ctx, id); err != nil {
+			if err := r.voice.Prepare(ctx, with.local); err != nil {
 				// The transcription meets the same failure and reports it.
 				r.logger(fmt.Sprintf("[voice] prepare: %v", err))
 			}
 		}()
 	}
-	return map[string]any{"ready": true, "edits": smart && settings.Smart}, nil
+	return map[string]any{"ready": true, "edits": with.smart && settings.Smart}, nil
 }
 
 func (r *Runtime) transcribe(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -206,7 +228,7 @@ func (r *Runtime) transcribe(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, errors.New("録音が WAV 形式ではありません")
 	}
 	settings := r.voiceConfig()
-	client, id, smart, err := r.transcriber(ctx, settings.Model)
+	with, err := r.hearing(settings.Model)
 	if err != nil {
 		return nil, err
 	}
@@ -220,15 +242,15 @@ func (r *Runtime) transcribe(ctx context.Context, raw json.RawMessage) (any, err
 			terms = append(terms, term)
 		}
 	}
-	request := model.TranscriptionRequest{Model: id, Audio: params.Audio, Language: settings.Language, Terms: terms, Smart: smart && settings.Smart}
+	request := model.TranscriptionRequest{Audio: params.Audio, Language: settings.Language, Terms: terms, Smart: with.smart && settings.Smart}
 	if request.Smart {
 		request.SourceText = params.SourceText
 	}
-	text, err := client.Transcribe(ctx, request)
+	text, call, err := r.hear(ctx, with, request)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"text": text}, nil
+	return map[string]any{"text": text, "call": call}, nil
 }
 
 // voiceTerms collects the vocabulary of a session: what was said in it, and

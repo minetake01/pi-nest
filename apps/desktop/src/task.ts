@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { reasonOf } from "./format";
 
 export type Task = ReturnType<typeof createTask>;
 
@@ -23,7 +24,7 @@ export function createTask() {
         const result = await work();
         setNotice(typeof done === "string" ? done : done(result));
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setError(reasonOf(cause));
       } finally {
         setBusy(false);
       }

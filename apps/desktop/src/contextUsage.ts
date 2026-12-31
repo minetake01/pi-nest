@@ -17,13 +17,6 @@ export type ContextUsage = {
   groups: UsageGroup[];
 };
 
-const short = (value: number) => String(Number(value.toFixed(value < 100 ? 1 : 0)));
-
-export function tokenCount(value: number): string {
-  if (value >= 999_500) return `${short(value / 1_000_000)}M`;
-  return value >= 1000 ? `${short(value / 1000)}K` : String(value);
-}
-
 /** May exceed 100, after a change to a model that takes less. Null when the length is unknown. */
 export const usedPercent = (usage: ContextUsage): number | null =>
   usage.window > 0 ? Math.round((usage.tokens / usage.window) * 100) : null;

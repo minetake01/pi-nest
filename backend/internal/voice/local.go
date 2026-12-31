@@ -239,7 +239,7 @@ func (l *Local) Remove(id string) error {
 	return nil
 }
 
-// Transcribe implements model.Transcriber with the model the request names.
+// Transcribe uses the model the request names.
 func (l *Local) Transcribe(ctx context.Context, request model.TranscriptionRequest) (string, error) {
 	l.serving.Lock()
 	defer l.serving.Unlock()
@@ -264,7 +264,7 @@ func (l *Local) transcribe(ctx context.Context, request model.TranscriptionReque
 			return "", err
 		}
 	}
-	text, err := running.client.Transcribe(ctx, request)
+	text, _, err := running.client.Transcribe(ctx, request)
 	running.used = time.Now()
 	return text, err
 }

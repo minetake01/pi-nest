@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 )
@@ -24,12 +26,16 @@ func voiceRuntime(t *testing.T) *Runtime {
 }
 
 func TestSpeechReachesTheChosenModelWithTheWordsOfThePersonFirst(t *testing.T) {
-	prompt := ""
+	prompt, tries := "", 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseMultipartForm(1 << 20)
 		prompt = r.FormValue("prompt")
+		if tries++; tries == 1 {
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"text":"heard"}`))
+		_, _ = w.Write([]byte(`{"text":"heard","usage":{"type":"tokens","input_tokens":14,"output_tokens":3,"total_tokens":17}}`))
 	}))
 	defer server.Close()
 	rt := voiceRuntime(t)
@@ -43,8 +49,33 @@ func TestSpeechReachesTheChosenModelWithTheWordsOfThePersonFirst(t *testing.T) {
 	}
 	wav := base64.StdEncoding.EncodeToString(append([]byte("RIFF"), make([]byte, 60)...))
 	got := mustRequest(t, rt, "nodes.voice_transcribe", `{"audio":"`+wav+`","terms":[{"text":"pinest"},{"text":"Hub"}]}`)
-	if got != `{"text":"heard"}` || prompt != "PiNest, Hub." {
-		t.Fatalf("answer = %s, prompt = %q", got, prompt)
+	var answer struct {
+		Text string
+		Call domain.SideUsagePayload
+	}
+	if err := json.Unmarshal([]byte(got), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if answer.Text != "heard" || prompt != "PiNest, Hub." || tries != 2 || answer.Call.InputTokens == nil || *answer.Call.InputTokens != 14 {
+		t.Fatalf("answer = %s, prompt = %q after %d tries", got, prompt, tries)
+	}
+}
+
+func TestTheGUIRecordsWhatHeardTheWordsOfASession(t *testing.T) {
+	rt := newNode(t, "http://127.0.0.1:1")
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(mustRequest(t, rt, "sessions.create", `{}`)), &created); err != nil {
+		t.Fatal(err)
+	}
+	mustRequest(t, rt, "sessions.record_speech", `{"session_id":"`+created.SessionID+`","call":{"purpose":"approval","model":"direct:openai/gpt-transcribe","input_tokens":14,"output_tokens":3,"cache_read_tokens":0,"cost_usd":null,"started_at":"2026-12-31T00:00:00.000Z","duration_ms":800}}`)
+	if _, err := request(t, rt, "sessions.record_speech", `{"session_id":"`+created.SessionID+`","call":{}}`); err == nil {
+		t.Fatal("a call without a model was recorded")
+	}
+	activity, err := rt.recordDB.SessionActivity(context.Background(), created.SessionID)
+	if err != nil || len(activity) != 1 || !strings.Contains(string(activity[0].Payload), `"purpose":"speech"`) {
+		t.Fatalf("activity = %+v, %v", activity, err)
 	}
 }
 

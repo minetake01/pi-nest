@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { reasonOf } from "./format";
 
 export type NodeSummary = {
   node_id: string;
@@ -102,7 +103,7 @@ export async function loadImage(element: HTMLImageElement, image: StoredImage) {
   try {
     element.src = `data:${image.mime_type};base64,${await link<string>("image", { sha256: image.sha256 })}`;
   } catch (cause) {
-    element.alt = `${element.alt}（画像を読み込めません: ${cause instanceof Error ? cause.message : String(cause)}）`;
+    element.alt = `${element.alt}（画像を読み込めません: ${reasonOf(cause)}）`;
   }
 }
 

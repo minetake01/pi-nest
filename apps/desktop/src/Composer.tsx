@@ -3,7 +3,8 @@ import { Select } from "./design/components";
 import { Icon } from "./design/icons";
 import { modelRef, rpc, thinkingOptions, type ModelList, type SlashCommand } from "./hub";
 import ModelSelect from "./ModelSelect";
-import VoiceInput from "./VoiceInput";
+import VoiceInput, { type HeardCall } from "./VoiceInput";
+import { reasonOf } from "./format";
 import { clearDraft, readDraft, writeDraft } from "./drafts";
 
 export type Attachment = { name: string; mime_type: string; data: string; size: number };
@@ -38,6 +39,7 @@ export default function Composer(props: {
   /** The nodes that may turn speech into text, the preferred one first. */
   voiceNodes: string[];
   onVoiceSetUp: (nodeId: string) => void;
+  onHeard: (sessionId: string | null, call: HeardCall) => void;
   models: ModelList | null;
   config: RunConfig;
   onConfig: (config: RunConfig) => void;
@@ -102,7 +104,7 @@ export default function Composer(props: {
       const [nodeId, cwd] = key.split("\n");
       rpc<{ commands: SlashCommand[] }>("nodes.commands", { node_id: nodeId, local_path: cwd })
         .then((result) => setCommands(result.commands))
-        .catch((cause) => props.onError(String(cause)));
+        .catch((cause) => props.onError(reasonOf(cause)));
     },
   );
 
@@ -130,7 +132,7 @@ export default function Composer(props: {
       if (props.sessionId !== at) return;
       setAttached([...images(), ...read]);
     } catch (cause) {
-      props.onError(String(cause));
+      props.onError(reasonOf(cause));
     }
   }
 
@@ -305,6 +307,7 @@ export default function Composer(props: {
           disabled={!!props.blocked}
           written={() => ({ text: field.value, selected: field.value.slice(field.selectionStart, field.selectionEnd) })}
           onText={insert}
+          onHeard={props.onHeard}
           onBusy={setSpeaking}
           onSetUp={props.onVoiceSetUp}
           onError={props.onError}

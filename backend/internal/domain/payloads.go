@@ -127,9 +127,10 @@ type TurnUsagePayload struct {
 const (
 	SideSessionMonitor = "session_monitor"
 	SideApproval       = "approval"
+	SideSpeech         = "speech"
 )
 
-var SidePurposes = []string{SideSessionMonitor, SideApproval}
+var SidePurposes = []string{SideSessionMonitor, SideApproval, SideSpeech}
 
 // SideUsagePayload is about a model call beside the conversation, made for the
 // purpose. The numbers are null when the model did not say.

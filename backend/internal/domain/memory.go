@@ -99,7 +99,9 @@ type LeftOut struct {
 }
 
 type MemoryRunTurn struct {
-	Model       string         `json:"model"`
-	TotalTokens int            `json:"total_tokens"`
-	Tools       map[string]int `json:"tools"`
+	Model       string `json:"model"`
+	TotalTokens int    `json:"total_tokens"`
+	// CostUSD is null when the price is unknown or nothing is charged per token.
+	CostUSD *float64       `json:"cost_usd"`
+	Tools   map[string]int `json:"tools"`
 }

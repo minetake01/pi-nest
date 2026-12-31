@@ -1,8 +1,10 @@
 import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { Badge, ConfirmButton, Field, Kv, Note, Section, Select, TaskNote } from "../design/components";
+import { fileSize } from "../format";
 import { rpc, type ModelList } from "../hub";
 import { createTask } from "../task";
 import ModelSelect from "../ModelSelect";
+import { Progress, versionRows, type ProgramStatus } from "./Installation";
 
 type Term = { text: string; reading?: string };
 type VoiceSettings = { model: string; language: string; smart: boolean; terms: Term[] };
@@ -11,16 +13,7 @@ type VoiceView = Omit<ModelList, "connections"> & {
   /** Smart says that the models of the connection can tidy up what was said. */
   connections: { id: string; name: string; smart: boolean }[];
   settings: VoiceSettings;
-  local: {
-    supported: boolean;
-    version: string;
-    latest: string;
-    update_available: boolean;
-    models: LocalModel[];
-    /** The download that runs. Its model is empty while it is only the program. */
-    job: { model: string; done: number; total: number } | null;
-    problem: string;
-  };
+  local: ProgramStatus & { models: LocalModel[] };
 };
 type Draft = Omit<VoiceSettings, "terms"> & { terms: string };
 
@@ -42,8 +35,6 @@ const TRAITS: Record<string, string> = {
   "qwen3-asr-1.7b": "精度を優先",
   "qwen3-asr-0.6b": "軽さを優先。GPU のない PC 向け",
 };
-
-const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)}GB` : `${Math.round(bytes / 1e6)}MB`);
 
 const draftOf = ({ terms, ...rest }: VoiceSettings): Draft => ({
   ...rest,
@@ -89,17 +80,14 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
   onSettled(() => {
     void run("voice");
     const watch = setInterval(() => {
-      if (view()?.local.job && !task.busy()) call("voice").then(show).catch(() => undefined);
+      if (view()?.local.installation && !task.busy()) call("voice").then(show).catch(() => undefined);
     }, 1000);
     return () => clearInterval(watch);
   });
 
   const local = () => view()!.local;
   const smartModel = () => view()!.connections.some((connection) => connection.smart && draft()!.model.startsWith(`${connection.id}/`));
-  const progress = () => {
-    const job = local().job!;
-    return job.total > 0 ? `${size(job.done)} / ${size(job.total)}` : "準備しています";
-  };
+  const progress = () => <Progress status={local()} disabled={task.busy()} onCancel={() => void run("voice_cancel")} />;
 
   return (
     <>
@@ -159,10 +147,10 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
                 <div class="list-row">
                   <div class="list-main">
                     <span class="list-name">{model().name}</span>
-                    <span class="list-desc">{[TRAITS[model().id], size(model().size)].filter(Boolean).join(" · ")}</span>
+                    <span class="list-desc">{[TRAITS[model().id], fileSize(model().size)].filter(Boolean).join(" · ")}</span>
                   </div>
                   <Show
-                    when={local().job?.model === model().id}
+                    when={local().installation?.item === model().id}
                     fallback={
                       <Show
                         when={model().installed}
@@ -170,7 +158,7 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
                           <button
                             class="btn sm"
                             aria-label={`${model().name} をダウンロード`}
-                            disabled={task.busy() || local().job !== null}
+                            disabled={task.busy() || local().installation !== null}
                             onClick={() => void run("voice_install", { model: model().id })}
                           >
                             ダウンロード
@@ -187,10 +175,7 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
                       </Show>
                     }
                   >
-                    <span class="dim">{progress()}</span>
-                    <button class="btn sm" disabled={task.busy()} onClick={() => void run("voice_cancel")}>
-                      中止
-                    </button>
+                    {progress()}
                   </Show>
                 </div>
               )}
@@ -200,25 +185,9 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
             <Note tone="error">ダウンロードできませんでした: {local().problem}</Note>
           </Show>
           <Show when={local().version}>
-            <Kv
-              formKeys
-              rows={[
-                { key: "llama.cpp", value: local().version },
-                { key: "更新", value: local().update_available ? `${local().latest} があります` : local().latest ? "最新です" : "未確認" },
-              ]}
-            />
+            <Kv formKeys rows={versionRows("llama.cpp", local())} />
             <div class="actions start">
-              <Show
-                when={local().job?.model !== ""}
-                fallback={
-                  <>
-                    <span class="dim">{progress()}</span>
-                    <button class="btn sm" onClick={() => void run("voice_cancel")}>
-                      中止
-                    </button>
-                  </>
-                }
-              >
+              <Show when={local().installation?.item !== ""} fallback={progress()}>
                 <Show
                   when={local().update_available}
                   fallback={
@@ -227,7 +196,7 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
                     </button>
                   }
                 >
-                  <button class="btn" disabled={task.busy() || local().job !== null} onClick={() => void run("voice_install", { model: "" })}>
+                  <button class="btn" disabled={task.busy() || local().installation !== null} onClick={() => void run("voice_install", { model: "" })}>
                     更新を適用
                   </button>
                 </Show>

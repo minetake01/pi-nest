@@ -1,6 +1,8 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { Badge, ConfirmButton, Kv, Note, Quote, SearchField, Section, TaskNote } from "../design/components";
 import { Disclosure } from "../design/icons";
+import { isSubscription } from "../activity";
+import { dollars, duration } from "../format";
 import { httpGet, rpc, type CanonicalEvent, type EventTarget } from "../hub";
 import { createTask } from "../task";
 import MemoryRunner from "./MemoryRunner";
@@ -28,7 +30,8 @@ type Run = {
   session_count: number;
   started_at: string;
   finished_at: string;
-  turn?: { model: string; total_tokens: number };
+  /** The cost is null, or missing in older runs, when it is not known. */
+  turn?: { model: string; total_tokens: number; cost_usd?: number | null };
   left_out?: { event_id: string; reason: string }[];
   error?: string;
 };
@@ -73,12 +76,15 @@ function RunRow(props: { run: Run; scopeName: (scope: string) => string; onOpenE
         <div class="list-form">
           <Kv
             rows={[
-              { key: "所要", value: `${((Date.parse(props.run.finished_at) - Date.parse(props.run.started_at)) / 1000).toFixed(1)} 秒` },
+              { key: "所要", value: duration(Date.parse(props.run.finished_at) - Date.parse(props.run.started_at)) },
               { key: "セッション", value: `${props.run.session_count} 件` },
               ...(props.run.turn
                 ? [
                     { key: "モデル", value: props.run.turn.model },
                     { key: "トークン", value: props.run.turn.total_tokens.toLocaleString() },
+                    ...(isSubscription(props.run.turn.model)
+                      ? []
+                      : [{ key: "API 料金", value: props.run.turn.cost_usd == null ? "不明" : dollars(props.run.turn.cost_usd) }]),
                   ]
                 : []),
             ]}

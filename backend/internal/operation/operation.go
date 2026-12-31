@@ -67,6 +67,7 @@ var All = map[string]Operation{
 	"sessions.get_config":             {Session: true},
 	"sessions.context":                {Session: true},
 	"sessions.context_usage":          {Session: true},
+	"sessions.record_speech":          {Session: true},
 	"permissions.respond":             {Session: true},
 	"jobs.stop":                       {Session: true},
 }

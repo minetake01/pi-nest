@@ -2,10 +2,10 @@ import { For, Show, createSignal, onSettled, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { Badge, ConfirmButton, Field, Kv, Note, Section, Select, TaskNote } from "../design/components";
 import { createTask } from "../task";
+import { Progress, versionRows, type ProgramStatus } from "./Installation";
 import { callHost } from "./node-settings";
 
-/** The version is empty while it is not installed. */
-type Status = { supported: boolean; version: string; running: boolean; latest: string; update_available: boolean };
+type Status = ProgramStatus & { running: boolean };
 type Credential = {
   name: string;
   provider: string;
@@ -78,11 +78,15 @@ export default function Subscriptions(props: { target: string }) {
     const watchStatus = setInterval(() => {
       if (status() && !task.busy() && !signIn.busy()) refresh().catch(() => undefined);
     }, 3000);
+    const watchInstallation = setInterval(() => {
+      if (status()?.installation && !task.busy()) refresh().catch(() => undefined);
+    }, 1000);
     const watchLogin = setInterval(() => {
       if (login() && !signIn.busy()) checkLogin().catch((cause) => void signIn.run(() => Promise.reject(cause)));
     }, 1000);
     return () => {
       clearInterval(watchStatus);
+      clearInterval(watchInstallation);
       clearInterval(watchLogin);
     };
   });
@@ -101,34 +105,29 @@ export default function Subscriptions(props: { target: string }) {
                 <Badge>{status()!.version ? "停止" : "未インストール"}</Badge>
               ),
             },
-            ...(status()!.version
-              ? [
-                  { key: "バージョン", value: status()!.version },
-                  {
-                    key: "更新",
-                    value: status()!.update_available ? `${status()!.latest} があります` : status()!.latest ? "最新です" : "未確認",
-                  },
-                ]
-              : []),
+            ...versionRows("バージョン", status()!),
           ]}
         />
         <div class="actions start">
-          <Show when={!status()!.version && status()!.supported}>
-            <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install", "インストールしました")}>
+          <Show when={!status()!.version && status()!.supported && !status()!.installation}>
+            <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install")}>
               インストール
             </button>
           </Show>
-          <Show when={status()!.version && !status()!.running}>
+          <Show when={status()!.version && !status()!.running && !status()!.installation}>
             <button class="btn primary" disabled={task.busy()} onClick={() => void applyStatus("sidecar_start", "起動しました")}>
               起動
             </button>
           </Show>
-          <Show when={status()!.update_available}>
-            <button class="btn" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install", "更新しました")}>
+          <Show when={status()!.installation}>
+            <Progress status={status()!} disabled={task.busy()} onCancel={() => void applyStatus("sidecar_cancel")} />
+          </Show>
+          <Show when={status()!.update_available && !status()!.installation}>
+            <button class="btn" disabled={task.busy()} onClick={() => void applyStatus("sidecar_install")}>
               更新を適用
             </button>
           </Show>
-          <Show when={status()!.version && !status()!.update_available}>
+          <Show when={status()!.version && !status()!.update_available && !status()!.installation}>
             <button class="btn ghost muted" disabled={task.busy()} onClick={() => void applyStatus("sidecar_check_update", "更新を確認しました")}>
               更新を確認
             </button>
@@ -137,6 +136,9 @@ export default function Subscriptions(props: { target: string }) {
       </Show>
       <Show when={status() && !status()!.supported}>
         <Note>このノードの OS と CPU に対応するバージョンがありません。</Note>
+      </Show>
+      <Show when={status()?.problem}>
+        <Note tone="error">インストールできませんでした: {status()!.problem}</Note>
       </Show>
       <Show when={task.busy()}>
         <Note>処理しています…</Note>

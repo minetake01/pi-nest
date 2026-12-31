@@ -223,7 +223,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		FromSeq: first.Seq, ToSeq: last.Seq, FromEventID: first.EventID, FromSessionID: first.SessionID, ToEventID: last.EventID,
 		EventCount: len(events), SessionCount: len(sessions), StartedAt: domain.Now(),
 	}
-	used := &usage{tools: map[string]int{}}
+	used := &usage{turn: domain.MemoryRunTurn{Model: reference.String(), Tools: map[string]int{}}}
 	desk := newDesk(r.config.Memory, r.config.DB, run.RunID, projects, events)
 	stop, err := r.write(ctx, desk, reference, BuildPrompt(projects, events), used)
 	if err == nil && stop == model.StopCancelled {
@@ -233,7 +233,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		_, err = r.config.DB.SetCursor(ctx, cursorName, last.EventID, expected)
 	}
 	run.FinishedAt = domain.Now()
-	run.Turn = &domain.MemoryRunTurn{Model: reference.String(), TotalTokens: used.tokens, Tools: used.tools}
+	run.Turn = &used.turn
 	run.LeftOut = desk.leftOut
 	if err != nil {
 		run.Status, run.Error = "failed", err.Error()
@@ -260,6 +260,7 @@ func (r *Runner) write(ctx context.Context, desk *desk, reference model.Referenc
 		Tools:        tools.NewRegistry(desk.tools()...),
 		ClientFor:    r.config.Models.Client,
 		Limits:       r.config.Models.Limits,
+		Price:        r.config.Models.Price,
 		Approval:     rejectAll{},
 		Sink:         used,
 		SystemPrompt: func(*agent.Session) (string, error) { return systemPrompt, nil },
@@ -347,17 +348,22 @@ func (rejectAll) Authorize(context.Context, approval.Request) (approval.Result, 
 	return approval.Result{Decision: approval.DecisionRejectOnce, DecidedBy: "gate", Reason: "Memory Runner has no local side-effect tools"}, nil
 }
 
-type usage struct {
-	tokens int
-	tools  map[string]int
-}
+// usage adds up what the calls of a run took.
+type usage struct{ turn domain.MemoryRunTurn }
 
 func (u *usage) Record(_ context.Context, _ *agent.Session, event agent.Event) error {
 	if event.Kind == agent.EventToolCall {
-		u.tools[event.ToolName]++
+		u.turn.Tools[event.ToolName]++
 	}
 	if event.Kind == agent.EventTurnUsage {
-		u.tokens += event.Call.Usage.TotalTokens
+		u.turn.TotalTokens += event.Call.Usage.TotalTokens
+		// One model makes all of the calls, so all of them have a price or none.
+		if cost := event.Call.CostUSD; cost != nil {
+			if u.turn.CostUSD != nil {
+				*cost += *u.turn.CostUSD
+			}
+			u.turn.CostUSD = cost
+		}
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import Chart, { duration, type Series } from "./Chart";
+import Chart, { type Series } from "./Chart";
 import ContextStat from "./ContextStat";
 import {
   currentQuota,
@@ -17,38 +17,30 @@ import {
 } from "./activity";
 import { Kv, Note } from "./design/components";
 import { Icon, type IconName } from "./design/icons";
+import { dollars, duration, reasonOf, tokenCount } from "./format";
 import { rpc } from "./hub";
+import Stat from "./Stat";
 
 /** An account is also used by other sessions and programs. */
 const QUOTA_INTERVAL = 60_000;
 
-const compact = (value: number) =>
-  value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : value.toFixed(1);
-const tokens = (value: number) => `${compact(value)} tok`;
+const tokens = (value: number) => `${tokenCount(value)} tok`;
 const speed = (value: number) => `${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
-/** A single call often costs less than a cent. */
-const dollars = (value: number) => `$${value.toFixed(value > 0 && value < 0.1 ? 4 : 2)}`;
 const percent = (value: number) => `${Math.floor(value)}%`;
 /** "direct:openai:gpt-5" and "direct:openai/gpt-5" both name the model last. */
 const modelName = (reference: string) => reference.replace(/^[^:]+:[^:/]+[:/]/, "");
 
-/** A fact under the composer that opens what is behind it. */
-function Stat(props: { id: string; icon: IconName; label: string; title: string; aside?: string; children: JSX.Element }) {
+/** One whose panel says at its top what it is about. */
+function TitledStat(props: { id: string; icon: IconName; label: string; title: string; aside?: string; children: JSX.Element }) {
   return (
-    <>
-      <button class="stat" popovertarget={props.id} title={props.title}>
-        <Icon name={props.icon} size={14} />
-        {props.label}
-      </button>
-      <section id={props.id} class="stat-panel" popover="auto" aria-label={props.title}>
-        <header>
-          <Icon name={props.icon} />
-          <span>{props.title}</span>
-          <span class="aside">{props.aside}</span>
-        </header>
-        {props.children}
-      </section>
-    </>
+    <Stat id={props.id} mark={<Icon name={props.icon} size={14} />} label={props.label} title={props.title}>
+      <header>
+        <Icon name={props.icon} />
+        <span>{props.title}</span>
+        <span class="aside">{props.aside}</span>
+      </header>
+      {props.children}
+    </Stat>
   );
 }
 
@@ -117,7 +109,7 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
     } catch (cause) {
       if (target() !== key) return;
       setQuotas(null);
-      setProblem(cause instanceof Error ? cause.message : String(cause));
+      setProblem(reasonOf(cause));
     }
   }
   createEffect(target, (key) => {
@@ -147,7 +139,7 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
     return share === null ? "残量 不明" : `残り ${percent(share)}`;
   };
   return (
-    <Stat
+    <TitledStat
       id="stat-quota"
       icon="card"
       label={charged() ? `${left()} · ${totalLabel(props.summary)}` : left()}
@@ -197,11 +189,11 @@ function QuotaStat(props: { summary: Summary; nodeId: string; online: boolean; m
           <CostDetails summary={props.summary} />
         </div>
       </Show>
-    </Stat>
+    </TitledStat>
   );
 }
 
-const SIDE_NAMES: Record<string, string> = { session_monitor: "Session Monitor", approval: "承認の判断" };
+const SIDE_NAMES: Record<string, string> = { session_monitor: "Session Monitor", approval: "承認の判断", speech: "音声入力" };
 
 const allUnknown = (cost: Cost) => cost.calls > 0 && cost.unpriced === cost.calls;
 
@@ -258,9 +250,9 @@ function CostDetails(props: { summary: Summary }) {
 function CostStat(props: { summary: Summary }) {
   const label = () => totalLabel(props.summary);
   return (
-    <Stat id="stat-cost" icon="card" label={label()} title="API 料金" aside={label()}>
+    <TitledStat id="stat-cost" icon="card" label={label()} title="API 料金" aside={label()}>
       <CostDetails summary={props.summary} />
-    </Stat>
+    </TitledStat>
   );
 }
 
@@ -300,11 +292,11 @@ export default function SessionStats(props: {
     }
     const cache = step === null ? Math.max(...cached.values.map((value) => value ?? 0)) : (cached.values[step] ?? 0);
     const writing = step === null ? Math.max(...output.values.map((value) => value ?? 0)) : (output.values[step] ?? 0);
-    return [`入力 ${compact(input)} / キャッシュ ${compact(cache)}`, `出力 ${compact(writing)}`];
+    return [`入力 ${tokenCount(input)} / キャッシュ ${tokenCount(cache)}`, `出力 ${tokenCount(writing)}`];
   };
   return (
     <div class="under">
-      <Stat
+      <TitledStat
         id="stat-speed"
         icon="gauge"
         label={summary().speed === null ? counts() : `${counts()} · ${speed(summary().speed!)}`}
@@ -341,8 +333,8 @@ export default function SessionStats(props: {
           </Show>
           <ModelChanges summary={summary()} />
         </Show>
-      </Stat>
-      <Stat
+      </TitledStat>
+      <TitledStat
         id="stat-tokens"
         icon="memory"
         label={`${tokens(total())} · キャッシュ ${share()}%`}
@@ -362,11 +354,11 @@ export default function SessionStats(props: {
             series={tokenSeries()}
             readout={tokenReading}
             changes={summary().changes}
-            format={compact}
+            format={tokenCount}
           />
           <ModelChanges summary={summary()} />
         </Show>
-      </Stat>
+      </TitledStat>
       <Show when={props.model}>
         <Show when={isSubscription(props.model)} fallback={<CostStat summary={summary()} />}>
           <QuotaStat summary={summary()} nodeId={props.nodeId} online={props.online} modelId={modelName(props.model)} />

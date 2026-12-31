@@ -119,19 +119,30 @@ func (h *Host) Choose(ctx context.Context, reference model.Reference, question m
 		return model.DecisionAnswer{}, nil, err
 	}
 	var answer model.DecisionAnswer
-	call := &model.Call{Model: reference}
-	err = model.Retry(ctx, model.DefaultRetry, func() (err error) {
-		call.StartedAt = time.Now()
+	call, err := h.measured(ctx, reference, func() (_ *model.Usage, err error) {
 		answer, err = client.Choose(ctx, question)
-		call.Duration = time.Since(call.StartedAt)
-		return err
-	}, nil)
+		return answer.Usage, err
+	})
 	if err != nil {
 		return model.DecisionAnswer{}, nil, err
 	}
-	call.Usage = answer.Usage
-	call.Charge(h.Price(reference))
 	return answer, call, nil
+}
+
+// measured makes a call that has no stream to measure. It lasts as long as the
+// try that worked, and there is none after a failure.
+func (h *Host) measured(ctx context.Context, reference model.Reference, work func() (*model.Usage, error)) (*model.Call, error) {
+	call := &model.Call{Model: reference}
+	if err := model.Retry(ctx, model.DefaultRetry, func() (err error) {
+		call.StartedAt = time.Now()
+		call.Usage, err = work()
+		call.Duration = time.Since(call.StartedAt)
+		return err
+	}, nil); err != nil {
+		return nil, err
+	}
+	call.Charge(h.Price(reference))
+	return call, nil
 }
 
 // Limits says what a request to the model may contain. It is nil for a model
@@ -292,14 +303,31 @@ func (h *Host) TranscriptionConnections() []Connection {
 	return h.connections(func(value string) (model.Reference, error) {
 		reference, err := model.ParseReference(value)
 		if err == nil {
-			_, _, err = h.Transcriber(context.Background(), reference)
+			_, err = h.Transcription(reference)
 		}
 		return reference, err
 	})
 }
 
-func (h *Host) Transcriber(ctx context.Context, reference model.Reference) (model.Transcriber, model.Transcription, error) {
-	return h.factory.Transcriber(ctx, reference)
+// Transcription says how the model turns speech into text, when it can.
+func (h *Host) Transcription(reference model.Reference) (model.Transcription, error) {
+	_, how, err := h.factory.Transcriber(context.Background(), reference)
+	return how, err
+}
+
+// Transcribe turns speech into text, and tries again after a temporary failure.
+func (h *Host) Transcribe(ctx context.Context, reference model.Reference, request model.TranscriptionRequest) (string, *model.Call, error) {
+	client, _, err := h.factory.Transcriber(ctx, reference)
+	if err != nil {
+		return "", nil, err
+	}
+	request.Model = reference.Model
+	text := ""
+	call, err := h.measured(ctx, reference, func() (usage *model.Usage, err error) {
+		text, usage, err = client.Transcribe(ctx, request)
+		return usage, err
+	})
+	return text, call, err
 }
 
 func (h *Host) connections(usable func(string) (model.Reference, error)) []Connection {

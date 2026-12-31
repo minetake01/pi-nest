@@ -11,7 +11,9 @@ func TestATitleSaysWhatACallIsAbout(t *testing.T) {
 		`{"path":"a.go","edits":[]}`:                     "a.go",
 		`{"command":" go test ./...\necho done"}`:        "go test ./...…",
 		`{"command":"` + strings.Repeat("長", 300) + `"}`: strings.Repeat("長", titleLength) + "…",
-		`{"action":"list"}`:                              "",
+		`{"pattern":"*.go"}`:                             "*.go",
+		`{"action": "stop", "id": "job-1"}`:              `{"action":"stop","id":"job-1"}`,
+		`{}`:                                             "",
 		`[1]`:                                            "",
 	} {
 		if got := Title(json.RawMessage(input)); got != want {

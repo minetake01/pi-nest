@@ -9,7 +9,6 @@ import {
   shareOf,
   shownParts,
   spread,
-  tokenCount,
   usedPercent,
   type ContextUsage,
   type UsageGroup,
@@ -17,7 +16,9 @@ import {
 } from "./contextUsage";
 import { Note } from "./design/components";
 import { Disclosure, Icon } from "./design/icons";
+import { reasonOf, tokenCount } from "./format";
 import { rpc } from "./hub";
+import Stat from "./Stat";
 
 /** Set while the parts are shown as shares of the window. */
 const AS_SHARES = "pinest.contextShares";
@@ -221,7 +222,7 @@ export default function ContextStat(props: {
     } catch (cause) {
       if (reading !== latest) return;
       setUsage(null);
-      setProblem(cause instanceof Error ? cause.message : String(cause));
+      setProblem(reasonOf(cause));
     }
   }
   createEffect(target, (sessionId) => {
@@ -260,70 +261,64 @@ export default function ContextStat(props: {
     return percent() === null ? `~${tokenCount(current.tokens)}` : `${percent()}%`;
   };
   return (
-    <>
-      <button class="stat" popovertarget="stat-context" title="コンテキストの使用量" aria-label={`コンテキストの使用量 ${label()}`}>
-        <Ring percent={percent() ?? 0} />
-        {label()}
-      </button>
-      <section id="stat-context" class="stat-panel context-usage" popover="auto" aria-label="コンテキストの使用量">
-        <Show
-          when={usage()}
-          fallback={<Note>{problem() ? `コンテキストの使用量を取得できません: ${problem()}` : "コンテキストの使用量を調べています"}</Note>}
-        >
-          {(current) => (
-            <>
-              <div class="context-total">
-                <Show when={percent() !== null} fallback={<span>コンテキストの使用量</span>}>
-                  <span>
-                    コンテキストの <b>{percent()}%</b> を使用中
-                  </span>
-                </Show>
-                <b>
-                  ~{tokenCount(current().tokens)}
-                  {current().window > 0 ? ` / ${tokenCount(current().window)}` : ""}
-                </b>
-                <Show when={current().window > 0}>
-                  <button
-                    class="icon-btn"
-                    aria-label="内訳を % で表示"
-                    aria-pressed={asShares() ? "true" : "false"}
-                    title={asShares() ? "内訳をトークン数で表示" : "内訳を % で表示（コンテキスト長に対する割合。括弧内は 1 つ上の分類の中での割合）"}
-                    onClick={toggleShares}
-                  >
-                    <Icon name="percent" size={14} />
-                  </button>
-                </Show>
-              </div>
-              <Show when={current().window > 0} fallback={<Note>このモデルのコンテキスト長は分かりません</Note>}>
-                <Bar
-                  usage={current()}
-                  told={told()}
-                  open={open()}
-                  pointedItem={pointedItem()}
-                  amount={amount}
-                  onPoint={setPointed}
-                  onPointItem={setPointedItem}
-                />
+    <Stat id="stat-context" class="context-usage" mark={<Ring percent={percent() ?? 0} />} label={label()} title="コンテキストの使用量">
+      <Show
+        when={usage()}
+        fallback={<Note>{problem() ? `コンテキストの使用量を取得できません: ${problem()}` : "コンテキストの使用量を調べています"}</Note>}
+      >
+        {(current) => (
+          <>
+            <div class="context-total">
+              <Show when={percent() !== null} fallback={<span>コンテキストの使用量</span>}>
+                <span>
+                  コンテキストの <b>{percent()}%</b> を使用中
+                </span>
               </Show>
-              <div class="context-parts">
-                <For each={present(current().groups)} keyed={(group) => group.kind}>
-                  {(group) => (
-                    <Group
-                      group={group()}
-                      told={told() === group().kind}
-                      open={open() === group().kind}
-                      amount={amount}
-                      onPoint={setPointed}
-                      onPointItem={setPointedItem}
-                      onToggle={() => setChosen(open() === group().kind ? "" : group().kind)}
-                    />
-                  )}
-                </For>
-              </div>
-            </>
-          )}
-        </Show>
-      </section>
-    </>
+              <b>
+                ~{tokenCount(current().tokens)}
+                {current().window > 0 ? ` / ${tokenCount(current().window)}` : ""}
+              </b>
+              <Show when={current().window > 0}>
+                <button
+                  class="icon-btn"
+                  aria-label="内訳を % で表示"
+                  aria-pressed={asShares() ? "true" : "false"}
+                  title={asShares() ? "内訳をトークン数で表示" : "内訳を % で表示（コンテキスト長に対する割合。括弧内は 1 つ上の分類の中での割合）"}
+                  onClick={toggleShares}
+                >
+                  <Icon name="percent" size={14} />
+                </button>
+              </Show>
+            </div>
+            <Show when={current().window > 0} fallback={<Note>このモデルのコンテキスト長は分かりません</Note>}>
+              <Bar
+                usage={current()}
+                told={told()}
+                open={open()}
+                pointedItem={pointedItem()}
+                amount={amount}
+                onPoint={setPointed}
+                onPointItem={setPointedItem}
+              />
+            </Show>
+            <div class="context-parts">
+              <For each={present(current().groups)} keyed={(group) => group.kind}>
+                {(group) => (
+                  <Group
+                    group={group()}
+                    told={told() === group().kind}
+                    open={open() === group().kind}
+                    amount={amount}
+                    onPoint={setPointed}
+                    onPointItem={setPointedItem}
+                    onToggle={() => setChosen(open() === group().kind ? "" : group().kind)}
+                  />
+                )}
+              </For>
+            </div>
+          </>
+        )}
+      </Show>
+    </Stat>
   );
 }

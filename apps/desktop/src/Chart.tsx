@@ -13,16 +13,6 @@ export type Series = {
   own?: boolean;
 };
 
-/** "33分34秒"; tenths while they still matter. */
-export function duration(ms: number): string {
-  const seconds = ms / 1000;
-  if (seconds < 10) return `${Math.round(seconds * 10) / 10}秒`;
-  const whole = Math.round(seconds);
-  if (whole < 60) return `${whole}秒`;
-  if (whole < 3600) return `${Math.floor(whole / 60)}分${whole % 60}秒`;
-  return `${Math.floor(whole / 3600)}時間${Math.floor((whole % 3600) / 60)}分`;
-}
-
 type Point = { x: number; y: number };
 
 /** A course from point to point in straight pieces. */

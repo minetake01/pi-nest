@@ -66,6 +66,8 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSessionContext(raw)
 	case "sessions.context_usage":
 		return r.handleSessionContextUsage(raw)
+	case "sessions.record_speech":
+		return r.handleRecordSpeech(ctx, raw)
 	case "permissions.respond":
 		return r.handlePermissionRespond(raw)
 	case "jobs.stop":

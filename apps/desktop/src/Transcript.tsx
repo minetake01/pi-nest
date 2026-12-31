@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Spinner } from "./design/components";
 import { Disclosure, Icon, type IconName } from "./design/icons";
+import { duration } from "./format";
 import type { CanonicalEvent, RunningJob, StoredImage } from "./hub";
 import { StopJob } from "./Jobs";
 import { shownOutput, type LiveOutput, type LiveOutputs } from "./liveOutput";
@@ -12,27 +13,6 @@ import { itemEvents, items, type Item, type ToolItem } from "./toolRows";
 type Opened = { has: (id: string) => boolean; set: (id: string, open: boolean) => void };
 
 const toolItem = (item: Item) => (item.kind === "tool" ? item : null);
-
-/** "0.8s" — tenths under a minute, where calls live. */
-function callDuration(from: string, to: string): string {
-  const seconds = Math.max(0, (Date.parse(to) - Date.parse(from)) / 1000);
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m${String(Math.floor(seconds % 60)).padStart(2, "0")}s`;
-  return `${Math.floor(seconds / 3600)}h${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}m`;
-}
-
-/** What a call was about, in the words its input already has. */
-function toolSummary(payload: Record<string, any>): string {
-  if (payload.title && payload.title !== payload.name) return String(payload.title);
-  const input = payload.input;
-  if (input && typeof input === "object") {
-    for (const key of ["command", "path", "file_path", "pattern", "query", "url"]) {
-      if (typeof input[key] === "string") return input[key];
-    }
-    return JSON.stringify(input);
-  }
-  return input === undefined ? "" : String(input);
-}
 
 /** A mark on a tool row: its colour carries the tone, its tooltip the fact. */
 function ToolMark(props: { icon: IconName; label: string; tone?: "ok" | "error" }) {
@@ -82,6 +62,8 @@ function ToolLine(props: {
 }) {
   const open = () => props.opened.has(props.item.id);
   const setOpen = (value: boolean) => props.opened.set(props.item.id, value);
+  /** How long the tool worked, without the wait before it. A call that never ran has none. */
+  const ran = (): number | undefined => props.item.result?.payload.duration_ms;
   const failed = () => props.item.result?.payload.status === "failed";
   const cancelled = () => props.item.result?.payload.status === "cancelled";
   const approval = () => (props.item.approval?.payload.decided_by === "user" ? "ユーザーが許可" : "ゲートが許可");
@@ -94,9 +76,9 @@ function ToolLine(props: {
         <button class={`tool-line${failed() ? " failed" : ""}`} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
           <Disclosure />
           <span class="tool-name">{props.item.call.payload.name ?? "tool"}</span>
-          <span class="tool-summary">{toolSummary(props.item.call.payload)}</span>
+          <span class="tool-summary">{props.item.call.payload.title}</span>
           <Show when={props.item.result} fallback={<Spinner />}>
-            <span class="dim">{callDuration(props.item.call.ts, props.item.result!.ts)}</span>
+            <span class="dim">{ran() === undefined ? "" : duration(ran()!)}</span>
           </Show>
           <Show when={props.item.approval}>
             <ToolMark icon="check" tone="ok" label={approval()} />
@@ -240,7 +222,7 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
           </div>
           <div class="dim">
             {p().phase === "initial" ? "初回" : "定期"} · {p().model_type === "llm" ? "LLM" : "判定"} / {p().model} ·{" "}
-            {(Number(p().duration_ms ?? 0) / 1000).toFixed(1)}s
+            {duration(p().duration_ms)}
           </div>
           <Show when={(p().unit_ids ?? []).length > 0}>
             <div class="dim">Memory: {p().unit_ids.join(", ")}</div>

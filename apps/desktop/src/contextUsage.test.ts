@@ -8,28 +8,11 @@ import {
   shareOf,
   shownParts,
   spread,
-  tokenCount,
   usedPercent,
   type ContextUsage,
 } from "./contextUsage.ts";
 
 const usage = (tokens: number, window: number): ContextUsage => ({ tokens, window, groups: [] });
-
-test("token counts are short", () => {
-  for (const [value, want] of [
-    [0, "0"],
-    [999, "999"],
-    [2000, "2K"],
-    [11_300, "11.3K"],
-    [437_200, "437K"],
-    [999_499, "999K"],
-    [999_500, "1M"],
-    [1_048_576, "1M"],
-    [1_250_000, "1.3M"],
-  ] as const) {
-    assert.equal(tokenCount(value), want);
-  }
-});
 
 test("the share is of the window, and unknown without one", () => {
   assert.equal(usedPercent(usage(437_000, 1_000_000)), 44);
