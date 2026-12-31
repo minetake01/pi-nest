@@ -33,9 +33,10 @@ function polyline(points: Point[]): string {
 
 /**
  * Values over the steps of a session, one step to an equal width. Areas stand
- * on the areas before them and are filled down to them; a line runs straight
- * from step to step that has a value. A step without one is not drawn: a shape
- * goes on to the next step that has one.
+ * on the areas after them and are filled down to them, so the series name a
+ * pile from its top down; a line runs straight from step to step that has a
+ * value. A step without one is not drawn: a shape goes on to the next step that
+ * has one.
  */
 export default function Chart(props: {
   /** What the chart measures. */
@@ -62,8 +63,8 @@ export default function Chart(props: {
    */
   const list = createMemo(() => props.series);
   const count = () => list()[0].values.length;
-  /** The areas that come before one, whose heights it stands on. */
-  const beneath = (series: Series) => list().slice(0, list().indexOf(series)).filter((item) => item.shape === "area");
+  /** The areas that come after one, whose heights it stands on. */
+  const beneath = (series: Series) => list().slice(list().indexOf(series) + 1).filter((item) => item.shape === "area");
   const valueOf = (series: Series, index: number) => series.values[index] ?? 0;
   /** How high the top of a series is: its own value over the areas beneath it. */
   const height = (series: Series, index: number) =>
@@ -149,7 +150,8 @@ export default function Chart(props: {
         onPointerMove={(e) => setHovered(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left))}
         onPointerLeave={() => setHovered(null)}
       >
-        <For each={list().filter((series) => series.shape === "area")}>
+        {/* From the bottom of the pile up, so that a thin layer is not covered by the edge of the one beneath it. */}
+        <For each={list().filter((series) => series.shape === "area").reverse()}>
           {(series) => <path class={`${series.tone} area`} d={areaPath(series)} />}
         </For>
         <For each={list().filter((series) => series.shape === "line")}>
