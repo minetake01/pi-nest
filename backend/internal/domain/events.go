@@ -64,16 +64,15 @@ type Session struct {
 }
 
 type SessionSummary struct {
-	SessionID       string  `json:"session_id"`
-	ParentSessionID *string `json:"parent_session_id"`
-	ProjectID       *string `json:"project_id"`
-	NodeID          string  `json:"node_id"`
-	Status          string  `json:"status"`
-	UpdatedAt       string  `json:"updated_at"`
-	Cwd             *string `json:"cwd"`
-	Title           *string `json:"title"`
-	Archived        bool    `json:"archived"`
-	NoMemory        bool    `json:"no_memory"`
+	SessionID string  `json:"session_id"`
+	ProjectID *string `json:"project_id"`
+	NodeID    string  `json:"node_id"`
+	Status    string  `json:"status"`
+	UpdatedAt string  `json:"updated_at"`
+	Cwd       *string `json:"cwd"`
+	Title     *string `json:"title"`
+	Archived  bool    `json:"archived"`
+	NoMemory  bool    `json:"no_memory"`
 }
 
 type Project struct {

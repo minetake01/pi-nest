@@ -2,45 +2,39 @@ package runtime
 
 import (
 	"context"
-	"runtime"
-	"strings"
+	"encoding/json"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
+	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
 
-func TestTheMonitorDoesNotGiveASessionTheSameMemoryTwice(t *testing.T) {
+func TestANodeRemembersAfterARestartWhichMemoriesASessionWasGiven(t *testing.T) {
 	rt := newNode(t, "")
-	live := &liveSession{
-		session:   &agent.Session{SessionID: "s1"},
-		recorder:  &recorder{log: rt.record, sessionID: "s1", meta: domain.EventMeta{NodeID: "node-1", HostOS: domain.HostOS(runtime.GOOS)}},
-		running:   true,
-		delivered: map[string]bool{},
+	var created struct {
+		SessionID string `json:"session_id"`
 	}
-	note := sessionmonitor.Delivery{
-		Phase: sessionmonitor.PhaseInitial, ModelType: "decision", Model: "direct:openai/judge",
-		Content: "Use tabs.", UnitIDs: []string{"u1"}, DurationMS: 12,
+	if err := json.Unmarshal([]byte(mustRequest(t, rt, "sessions.create", `{}`)), &created); err != nil {
+		t.Fatal(err)
 	}
-	if !rt.deliverMonitorNote(live, note) {
-		t.Fatal("the note was not delivered")
+	session, err := rt.live.Get(created.SessionID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !live.delivered["u1"] || len(live.supplements) != 1 || !strings.Contains(live.supplements[0].Text, "Use tabs.") {
-		t.Fatalf("live = %+v", live)
+	if _, err := rt.live.Turn(session, func(context.Context) (model.StopReason, error) {
+		_, err := session.Deliver(sessionmonitor.Delivery{
+			Phase: sessionmonitor.PhaseInitial, ModelType: "decision", Model: "direct:openai/judge",
+			Content: "Use tabs.", UnitIDs: []string{"u1"}, DurationMS: 12,
+		})
+		return model.StopEndTurn, err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	events, err := rt.recordDB.ReadEvents(context.Background(), recorddb.EventQuery{
-		SessionID: &live.session.SessionID, Kinds: []string{"session_monitor_note"},
-	})
-	if err != nil || len(events) != 1 {
-		t.Fatalf("events = %+v, %v", events, err)
+	again, err := rt.loadSession(created.SessionID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if restarted := rt.deliveredMemories("s1"); !restarted["u1"] || len(restarted) != 1 {
-		t.Fatalf("delivered after a restart = %v", restarted)
-	}
-	notRunning := &liveSession{session: live.session, recorder: live.recorder, delivered: map[string]bool{}}
-	if rt.deliverMonitorNote(notRunning, note) || len(notRunning.delivered) != 0 || len(notRunning.supplements) != 0 {
-		t.Fatalf("a note was delivered while no turn was running: %+v", notRunning)
+	if delivered := again.Delivered(); !delivered["u1"] || len(delivered) != 1 {
+		t.Fatalf("delivered after a restart = %v", delivered)
 	}
 }

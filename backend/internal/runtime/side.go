@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/live"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
@@ -23,11 +24,11 @@ func sideUsage(purpose string, call *model.Call) *domain.SideUsagePayload {
 
 // recordSide records a model call beside the conversation; call is nil when it
 // failed.
-func (r *Runtime) recordSide(live *liveSession, purpose string, call *model.Call) {
+func (r *Runtime) recordSide(session *live.Session, purpose string, call *model.Call) {
 	if call == nil {
 		return
 	}
-	if err := live.recorder.append(context.Background(), domain.ActorSystem, "side_usage", sideUsage(purpose, call)); err != nil {
+	if err := session.Record(context.Background(), domain.ActorSystem, "side_usage", sideUsage(purpose, call)); err != nil {
 		r.logger(fmt.Sprintf("[node] %v", err))
 	}
 }
@@ -42,12 +43,12 @@ func (r *Runtime) handleRecordSpeech(ctx context.Context, raw json.RawMessage) (
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	params.Call.Purpose = domain.SideSpeech
-	if err := live.recorder.append(ctx, domain.ActorSystem, "side_usage", params.Call); err != nil {
+	if err := session.Record(ctx, domain.ActorSystem, "side_usage", params.Call); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil

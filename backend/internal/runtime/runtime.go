@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
@@ -20,6 +19,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/hubclient"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
+	"github.com/minetake01/pi-nest/backend/internal/live"
 	"github.com/minetake01/pi-nest/backend/internal/liveoutput"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -29,7 +29,6 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/record"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 	"github.com/minetake01/pi-nest/backend/internal/shell"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
@@ -39,38 +38,6 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 	"github.com/minetake01/pi-nest/backend/internal/voice"
 )
-
-type liveSession struct {
-	// session belongs to the turn while one runs.
-	session *agent.Session
-	// seen is a copy for others to read meanwhile, as of the last event. It
-	// shares the messages, which only grow.
-	seen     agent.Session
-	recorder *recorder
-	mu       sync.Mutex
-	running  bool
-	cancel   context.CancelFunc
-	steer    []string
-	// supplements are the monitor's notes and the skill a command loaded. They
-	// ride along with the next step but never cause one.
-	supplements []agent.Supplement
-	steerable   bool
-	// ended are the jobs whose end the model has not read of. They cause a step,
-	// and a turn when none is running.
-	ended []jobs.Ended
-	// woken says that the running turn began with such an end, until the model
-	// is told.
-	woken bool
-	// quiet says that the last turn was stopped or failed, so that nothing but
-	// the user starts the next.
-	quiet bool
-
-	// The monitor lives for one turn, so a changed setting applies to the next.
-	monitor *sessionmonitor.Monitor
-	// delivered are the memories the Session Monitor has already given this
-	// session, in this turn or an earlier one.
-	delivered map[string]bool
-}
 
 type Runtime struct {
 	config     config.Config
@@ -93,10 +60,11 @@ type Runtime struct {
 	toolbox     *tools.Registry
 	projects    *project.Resolver
 
+	// live are the sessions in use.
+	live *live.Sessions
+
 	mu         sync.Mutex
-	live       map[string]*liveSession
 	nodeCfg    nodeSettings
-	pending    map[string]pendingPermission
 	settingsMu sync.Mutex
 	// definitions keeps one installation of them from meeting another.
 	definitions sync.Mutex
@@ -115,7 +83,6 @@ type Runtime struct {
 
 	stopSync context.CancelFunc
 	syncing  sync.WaitGroup
-	turns    sync.WaitGroup
 	// exchanging keeps what a person set on a session from passing in both
 	// directions at once.
 	exchanging sync.Mutex
@@ -129,10 +96,12 @@ func New(cfg config.Config, logger func(string)) *Runtime {
 		logger = func(string) {}
 	}
 	signal := func() chan struct{} { return make(chan struct{}, 1) }
-	return &Runtime{
-		config: cfg, logger: logger, live: map[string]*liveSession{}, pending: map[string]pendingPermission{}, failed: make(chan error, 1),
+	r := &Runtime{
+		config: cfg, logger: logger, failed: make(chan error, 1),
 		registered: signal(), hubChanged: signal(), statusChanged: signal(), importDue: signal(),
 	}
+	r.live = live.New(live.Options{Load: r.loadSession, Resume: r.resume, Started: r.turnStarted, Settled: r.turnSettled})
+	return r
 }
 
 // Failed delivers the reason for which the node cannot go on.
@@ -251,21 +220,7 @@ func (r *Runtime) installDefinitions(ctx context.Context) {
 }
 
 func (r *Runtime) Stop() {
-	r.mu.Lock()
-	for _, live := range r.live {
-		live.mu.Lock()
-		if live.cancel != nil {
-			live.cancel()
-		}
-		live.mu.Unlock()
-	}
-	r.mu.Unlock()
-	ended := make(chan struct{})
-	go func() { r.turns.Wait(); close(ended) }()
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-	}
+	r.live.Stop()
 	if r.mcp != nil {
 		r.mcp.Close()
 	}
@@ -346,89 +301,6 @@ func (r *Runtime) nodeStatus(context.Context) (domain.NodeStatus, error) {
 		status.Projects = append(status.Projects, domain.NodeProject{ProjectID: entry.ProjectID, LocalPath: &entry.LocalPath})
 	}
 	return status, err
-}
-
-func (r *Runtime) liveSession(sessionID string) (*liveSession, error) {
-	r.mu.Lock()
-	live := r.live[sessionID]
-	r.mu.Unlock()
-	if live != nil {
-		return live, nil
-	}
-	session, err := r.sessions.Load(sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("セッション %s を読めません: %w", sessionID, err)
-	}
-	git := project.InspectGit(session.Cwd)
-	recorder := &recorder{log: r.record, sessionID: session.SessionID, meta: domain.EventMeta{
-		NodeID: r.config.NodeID, HostOS: r.config.HostOS, ProjectID: session.ProjectID, GitHead: git.Head,
-	}}
-	live = &liveSession{session: session, recorder: recorder, delivered: r.deliveredMemories(sessionID)}
-	r.mu.Lock()
-	if existing := r.live[sessionID]; existing != nil {
-		r.mu.Unlock()
-		return existing, nil
-	}
-	r.live[sessionID] = live
-	r.mu.Unlock()
-	return live, nil
-}
-
-func (r *Runtime) judge(sessionID string) approval.Judge {
-	reference, err := model.ParseReference(r.nodeConfig().JudgeModel)
-	if err != nil {
-		// None is chosen.
-		return nil
-	}
-	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
-		answer, call, err := r.models.Choose(ctx, reference, question)
-		if live, err := r.liveSession(sessionID); err == nil {
-			r.recordSide(live, domain.SideApproval, call)
-		}
-		if err != nil {
-			r.logger(fmt.Sprintf("[approval] %s: %v", reference.String(), err))
-		}
-		return answer, err
-	}}
-}
-
-func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
-	return agent.NewAgent(agent.Options{
-		Sessions:  r.sessions,
-		Snapshots: r.snapshots,
-		Tools:     r.toolbox,
-		ClientFor: r.models.Client,
-		Limits:    r.models.Limits,
-		Price:     r.models.Price,
-		Approval:  r,
-		Spills:    r.spills,
-		Jobs:      r.background,
-		Output:    r.output,
-		Sink:      &recordSink{runtime: r, live: live},
-		SystemPrompt: func(session *agent.Session) (string, error) {
-			return prompt.System(r.place(session)), nil
-		},
-		Supplements: func(*agent.Session) []agent.Supplement { return live.takeSupplements() },
-		Steer: func(*agent.Session) []model.Message {
-			live.mu.Lock()
-			defer live.mu.Unlock()
-			texts := live.steer
-			live.steer = nil
-			messages := make([]model.Message, 0, len(texts))
-			for _, text := range texts {
-				messages = append(messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}})
-			}
-			return messages
-		},
-		SteerPending: func() bool {
-			live.mu.Lock()
-			defer live.mu.Unlock()
-			// Nothing waiting means the turn is ending: refuse later messages
-			// rather than accept one nobody will read.
-			live.steerable = len(live.steer) > 0 || live.newsToAnswer()
-			return live.steerable
-		},
-	})
 }
 
 func (r *Runtime) place(session *agent.Session) prompt.Place {

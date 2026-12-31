@@ -31,30 +31,11 @@ func (r *Runtime) packSessions(ctx context.Context, since time.Time) {
 		return
 	}
 	for _, id := range ids {
-		if ctx.Err() != nil || !r.idle() {
+		if ctx.Err() != nil || !r.live.Idle() {
 			return
 		}
 		if err := r.sessions.Pack(id); err != nil {
 			r.logger(fmt.Sprintf("[node] session %s: %v", id, err))
 		}
 	}
-}
-
-// idle says that no session has a turn running.
-func (r *Runtime) idle() bool {
-	r.mu.Lock()
-	sessions := make([]*liveSession, 0, len(r.live))
-	for _, live := range r.live {
-		sessions = append(sessions, live)
-	}
-	r.mu.Unlock()
-	for _, live := range sessions {
-		live.mu.Lock()
-		running := live.running
-		live.mu.Unlock()
-		if running {
-			return false
-		}
-	}
-	return true
 }

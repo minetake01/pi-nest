@@ -3,21 +3,19 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"maps"
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/live"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
 // startMonitor begins watching one turn, unless the monitor is off. The end of the
 // turn closes it.
-func (r *Runtime) startMonitor(live *liveSession, prompt string) error {
+func (r *Runtime) startMonitor(session *live.Session, prompt string) error {
 	settings := r.monitorConfig()
 	if settings.Type == "" {
 		return nil
@@ -26,68 +24,37 @@ func (r *Runtime) startMonitor(live *liveSession, prompt string) error {
 	if err != nil {
 		return fmt.Errorf("Session Monitor のモデル: %w", err)
 	}
-	session := live.session
-	monitor := sessionmonitor.Watch(sessionmonitor.Options{
+	project := session.View().ProjectID
+	session.Watch(sessionmonitor.Watch(sessionmonitor.Options{
 		Config: sessionmonitor.Config{
 			Type: settings.Type, Model: reference, Interval: time.Duration(settings.IntervalMS) * time.Millisecond,
 		},
-		SessionID: session.SessionID,
+		SessionID: session.ID,
 		Prompt:    strings.TrimSpace(prompt),
 		Ask: func(ctx context.Context, request model.Request) (*model.Response, error) {
 			response, call, err := r.models.Ask(ctx, request)
-			r.recordSide(live, domain.SideSessionMonitor, call)
+			r.recordSide(session, domain.SideSessionMonitor, call)
 			return response, err
 		},
 		Choose: func(ctx context.Context, reference model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error) {
 			answer, call, err := r.models.Choose(ctx, reference, question)
-			r.recordSide(live, domain.SideSessionMonitor, call)
+			r.recordSide(session, domain.SideSessionMonitor, call)
 			return answer, err
 		},
 		QueryMemory: func(ctx context.Context, query string, limit int) ([]sessionmonitor.Candidate, error) {
-			return r.queryMonitorMemory(ctx, session.SessionID, session.ProjectID, query, limit)
+			return r.queryMonitorMemory(ctx, session.ID, project, query, limit)
 		},
-		Delivered: func() map[string]bool {
-			live.mu.Lock()
-			defer live.mu.Unlock()
-			return maps.Clone(live.delivered)
+		Delivered: session.Delivered,
+		Deliver: func(note sessionmonitor.Delivery) bool {
+			taken, err := session.Deliver(note)
+			if err != nil {
+				r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
+			}
+			return taken
 		},
-		Deliver: func(delivery sessionmonitor.Delivery) bool { return r.deliverMonitorNote(live, delivery) },
-		Logger:  r.logger,
-	})
-	live.mu.Lock()
-	live.monitor = monitor
-	live.mu.Unlock()
+		Logger: r.logger,
+	}))
 	return nil
-}
-
-// deliverMonitorNote records a note the Session Monitor wrote and offers it to
-// the running turn. It says false when no turn is running or the note could not
-// be kept.
-func (r *Runtime) deliverMonitorNote(live *liveSession, delivery sessionmonitor.Delivery) bool {
-	live.mu.Lock()
-	defer live.mu.Unlock()
-	if !live.running {
-		return false
-	}
-	if err := live.recorder.append(context.Background(), domain.ActorMonitor, "session_monitor_note", domain.SessionMonitorNotePayload{
-		Phase:      string(delivery.Phase),
-		ModelType:  delivery.ModelType,
-		Model:      delivery.Model,
-		Content:    delivery.Content,
-		UnitIDs:    delivery.UnitIDs,
-		DurationMS: delivery.DurationMS,
-	}); err != nil {
-		r.logger(fmt.Sprintf("[session-monitor] record note: %v", err))
-		return false
-	}
-	if live.delivered == nil {
-		live.delivered = map[string]bool{}
-	}
-	for _, id := range delivery.UnitIDs {
-		live.delivered[id] = true
-	}
-	live.supplements = append(live.supplements, agent.Supplement{Origin: model.OriginMemory, Text: notTheUser + delivery.Content})
-	return true
 }
 
 // deliveredMemories reads which memories the Session Monitor has already given
@@ -130,21 +97,4 @@ func (r *Runtime) queryMonitorMemory(ctx context.Context, sessionID string, proj
 		candidates = append(candidates, sessionmonitor.Candidate{UnitID: memory.ID, StatedAt: memory.StatedAt, Content: memory.Content})
 	}
 	return candidates, nil
-}
-
-// observeMonitor shows the monitor the thinking and the tool calls of its turn. It
-// does not get the results of tools.
-func (live *liveSession) observeMonitor(event agent.Event) {
-	live.mu.Lock()
-	monitor := live.monitor
-	live.mu.Unlock()
-	if monitor == nil {
-		return
-	}
-	switch event.Kind {
-	case agent.EventThought:
-		monitor.Thought(event.Text)
-	case agent.EventToolCall:
-		monitor.Used(sessionmonitor.ToolUse{Name: event.ToolName, Title: tools.Subject(event.ToolInput), Input: string(event.ToolInput)})
-	}
 }

@@ -49,7 +49,7 @@ func TestADecisionIsTriedAgainAndRecordedBesideTheConversation(t *testing.T) {
 	}
 	asking, cancel := context.WithCancel(ctx)
 	go func() {
-		for len(rt.waitingPermissions()) == 0 {
+		for len(rt.live.Waiting("")) == 0 {
 			time.Sleep(time.Millisecond)
 		}
 		cancel()

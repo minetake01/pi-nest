@@ -1,4 +1,4 @@
-package runtime
+package live
 
 import (
 	"context"
@@ -8,17 +8,20 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
-type recordSink struct {
-	runtime *Runtime
-	live    *liveSession
+// sink takes what happens in a turn: the record keeps it, and those who watch are
+// told what is being written.
+type sink struct {
+	session *Session
+	tell    func(sessionID, method string, params any)
 }
 
-func (s *recordSink) Record(ctx context.Context, session *agent.Session, event agent.Event) error {
-	s.live.mu.Lock()
-	s.live.seen = *session
-	s.live.mu.Unlock()
-	s.live.observeMonitor(event)
-	recorder := s.live.recorder
+// Sink is for the agent that runs the turns of the session.
+func (s *Session) Sink(tell func(sessionID, method string, params any)) agent.Sink {
+	return &sink{session: s, tell: tell}
+}
+
+func (s *sink) Record(ctx context.Context, session *agent.Session, event agent.Event) error {
+	s.session.follow(session, event)
 	switch event.Kind {
 	case agent.EventUserMessage:
 		payload := domain.UserMessagePayload{Text: event.Text}
@@ -27,13 +30,13 @@ func (s *recordSink) Record(ctx context.Context, session *agent.Session, event a
 				Name: image.Name, MIMEType: image.MIMEType, Kind: "image", Size: len(image.Data), SHA256: image.SHA256,
 			})
 		}
-		return recorder.append(ctx, domain.ActorUser, "user_message", payload)
+		return s.session.Record(ctx, domain.ActorUser, "user_message", payload)
 	case agent.EventThought:
-		return recorder.append(ctx, domain.ActorAgent, "thought", domain.ThoughtPayload{Text: event.Text})
+		return s.session.Record(ctx, domain.ActorAgent, "thought", domain.ThoughtPayload{Text: event.Text})
 	case agent.EventAssistantMessage:
-		return recorder.append(ctx, domain.ActorAgent, "assistant_message", domain.AssistantMessagePayload{Text: event.Text, Images: imagesOf(event)})
+		return s.session.Record(ctx, domain.ActorAgent, "assistant_message", domain.AssistantMessagePayload{Text: event.Text, Images: imagesOf(event)})
 	case agent.EventToolCall:
-		return recorder.append(ctx, domain.ActorAgent, "tool_call", domain.ToolCallPayload{
+		return s.session.Record(ctx, domain.ActorAgent, "tool_call", domain.ToolCallPayload{
 			ToolCallID: event.ToolCallID,
 			Name:       event.ToolName,
 			Kind:       tools.KindOf(event.ToolName),
@@ -55,13 +58,13 @@ func (s *recordSink) Record(ctx context.Context, session *agent.Session, event a
 			took := event.Ran.Duration.Milliseconds()
 			payload.StartedAt, payload.DurationMS = domain.Timestamp(event.Ran.StartedAt), &took
 		}
-		return recorder.append(ctx, domain.ActorAgent, "tool_result", payload)
+		return s.session.Record(ctx, domain.ActorAgent, "tool_result", payload)
 	case agent.EventPermission:
 		actor := domain.ActorGate
 		if event.DecidedBy == "user" {
 			actor = domain.ActorUser
 		}
-		return recorder.append(ctx, actor, "permission", domain.PermissionPayload{
+		return s.session.Record(ctx, actor, "permission", domain.PermissionPayload{
 			RequestID: event.RequestID,
 			ToolName:  event.ToolName,
 			Title:     event.Title,
@@ -71,9 +74,9 @@ func (s *recordSink) Record(ctx context.Context, session *agent.Session, event a
 			Reason:    event.Reason,
 		})
 	case agent.EventCompaction:
-		return recorder.append(ctx, domain.ActorSystem, "compaction", domain.CompactionPayload{Summary: event.Text})
+		return s.session.Record(ctx, domain.ActorSystem, "compaction", domain.CompactionPayload{Summary: event.Text})
 	case agent.EventRetry:
-		return recorder.append(ctx, domain.ActorSystem, "retry", domain.RetryPayload{
+		return s.session.Record(ctx, domain.ActorSystem, "retry", domain.RetryPayload{
 			Text:    event.Text,
 			Attempt: event.Attempt,
 			DelayMS: event.DelayMS,
@@ -99,7 +102,7 @@ func (s *recordSink) Record(ctx context.Context, session *agent.Session, event a
 			first := call.FirstToken.Milliseconds()
 			payload.FirstTokenMS = &first
 		}
-		return recorder.append(ctx, domain.ActorSystem, "turn_usage", payload)
+		return s.session.Record(ctx, domain.ActorSystem, "turn_usage", payload)
 	}
 	return nil
 }
@@ -112,8 +115,8 @@ func imagesOf(event agent.Event) []domain.Image {
 	return images
 }
 
-func (s *recordSink) Stream(_ context.Context, session *agent.Session, notification agent.StreamNotification) error {
-	s.runtime.record.Tell(session.SessionID, "session.stream", map[string]any{
+func (s *sink) Stream(_ context.Context, session *agent.Session, notification agent.StreamNotification) error {
+	s.tell(session.SessionID, "session.stream", map[string]any{
 		"session_id": session.SessionID, "kind": notification.Kind, "text": notification.Text,
 	})
 	return nil

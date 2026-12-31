@@ -222,28 +222,9 @@ func (r *Runtime) send(ctx context.Context, parcel recorddb.Parcel) error {
 // announce tells the Hub again of the turns that run and of what they ask: it
 // forgets both with a connection. An empty id means all sessions.
 func (r *Runtime) announce(sessionID string) {
-	r.mu.Lock()
-	sessions := []*liveSession{}
-	for id, live := range r.live {
-		if sessionID == "" || sessionID == id {
-			sessions = append(sessions, live)
-		}
-	}
-	r.mu.Unlock()
-	for _, live := range sessions {
-		live.mu.Lock()
-		if live.running {
-			// Under the lock, so that the end of the turn is told after it.
-			r.tellHub("session.turn_started", map[string]any{"session_id": live.session.SessionID})
-		}
-		live.mu.Unlock()
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, pending := range r.pending {
-		if sessionID == "" || sessionID == pending.sessionID {
-			r.tellAsk(pending)
-		}
+	r.live.Running(sessionID, r.tellTurn)
+	for _, ask := range r.live.Waiting(sessionID) {
+		r.tellAsk(ask)
 	}
 }
 

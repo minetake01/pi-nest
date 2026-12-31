@@ -92,7 +92,7 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Messages) != 2 || rt.sessionStatus(sessionID) != domain.SessionIdle {
+	if len(loaded.Messages) != 2 || rt.live.Status(sessionID) != domain.SessionIdle {
 		t.Fatalf("session = %+v", loaded)
 	}
 	if loaded.Messages[1].Content[0].Text != "hello" {
@@ -116,12 +116,13 @@ func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {
 }
 
 func TestSlashCommandParsing(t *testing.T) {
-	name, args, ok := parseSlashCommand("/review the diff")
-	if !ok || name != "review" || args != "the diff" {
-		t.Fatalf("parseSlashCommand = %q %q %v", name, args, ok)
+	if name, ok := slashCommand(" /review\nthe diff"); !ok || name != "review" {
+		t.Fatalf("command = %q %v", name, ok)
 	}
-	if _, _, ok := parseSlashCommand("hello /review"); ok {
-		t.Fatal("ordinary message parsed as command")
+	for _, text := range []string{"hello /review", "/", "/ review", ""} {
+		if name, ok := slashCommand(text); ok {
+			t.Errorf("%q was taken for the command %q", text, name)
+		}
 	}
 }
 

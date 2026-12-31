@@ -354,17 +354,7 @@ func TestOnlyATurnNobodyAskedForTellsItsEnd(t *testing.T) {
 	if _, err := running(); err != nil {
 		t.Fatal(err)
 	}
-	live, err := s.rt.liveSession(s.session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	live.mu.Lock()
-	_, ok := s.rt.begin(live)
-	live.mu.Unlock()
-	if !ok {
-		t.Fatal("the prompt still holds the session")
-	}
-	s.rt.end(live, false, "", errors.New("no credit"))
+	s.rt.turnSettled(s.session, false, "", errors.New("no credit"))
 	settled := ui.next(func(message map[string]any) bool { return message["method"] == "session.turn_settled" })
 	if settled["params"].(map[string]any)["error"] != "no credit" {
 		t.Fatalf("the end of the prompt was told: %v", settled)

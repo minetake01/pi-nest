@@ -26,13 +26,19 @@ func TestSessionsArePackedOnlyWhileNoTurnRuns(t *testing.T) {
 		return len(ids)
 	}
 
-	other := &liveSession{session: session, running: true}
-	rt.live["other"] = other
-	rt.packSessions(context.Background(), later)
-	if resting() != 1 {
-		t.Fatal("a session was packed while a turn was running")
+	other, err := rt.live.Get("s")
+	if err != nil {
+		t.Fatal(err)
 	}
-	other.running = false
+	if _, err := rt.live.Turn(other, func(context.Context) (model.StopReason, error) {
+		rt.packSessions(context.Background(), later)
+		if resting() != 1 {
+			t.Error("a session was packed while a turn was running")
+		}
+		return model.StopEndTurn, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	rt.packSessions(context.Background(), time.Now().Add(-packAfter))
 	if resting() != 1 {
 		t.Fatal("a session in use was packed")

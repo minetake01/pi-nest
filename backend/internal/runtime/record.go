@@ -29,7 +29,7 @@ func (r *Runtime) openRecord(ctx context.Context) error {
 	r.recordDB = db
 	r.sockets = serve.NewSockets(r.devices, r.onlyGUIs(), r, r.log)
 	r.record = record.New(record.Options{
-		DB: db, Snapshot: r.snapshot, Status: r.sessionStatus, Ensure: r.ensureRecorded, Sockets: r.sockets, Log: r.log,
+		DB: db, Snapshot: r.snapshot, Status: r.live.Status, Ensure: r.ensureRecorded, Sockets: r.sockets, Log: r.log,
 		Joined: func(sessionID string, tell func(method string, params any)) {
 			r.output.Show(sessionID, func(piece liveoutput.Piece) { tell("session.stream", piece) })
 			r.tellJobs(sessionID, tell)

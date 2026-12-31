@@ -17,12 +17,6 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 )
 
-type GitInfo struct {
-	Head   *string
-	Branch *string
-	Remote *string
-}
-
 // mapFile keeps at most one folder for each project.
 type mapFile struct {
 	Version int                 `json:"version"`
@@ -54,36 +48,35 @@ func NewResolver(known Projects, mapPath string) *Resolver {
 // Resolve finds the project a folder belongs to. The folder becomes the
 // project's on this node only when the project has none yet, so one session
 // started in another clone does not move where the next ones begin.
-func (r *Resolver) Resolve(ctx context.Context, cwd string) (projectID *string, git GitInfo, err error) {
+func (r *Resolver) Resolve(ctx context.Context, cwd string) (*string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	git = readGitInfo(cwd)
 	m, err := r.load()
 	if err != nil {
-		return nil, git, err
+		return nil, err
 	}
 	key := normalizeLocalPath(cwd)
 	if mapped, ok := m.Paths[key]; ok {
-		return &mapped.ProjectID, git, nil
+		return &mapped.ProjectID, nil
 	}
-	id, err := r.identify(ctx, cwd, git)
+	id, err := r.identify(ctx, cwd)
 	if err != nil {
-		return nil, git, err
+		return nil, err
 	}
 	if m.keyOf(id) == "" {
 		m.Paths[key] = mapEntry{ProjectID: id, LocalPath: cwd}
 		if err := r.save(m); err != nil {
-			return nil, git, err
+			return nil, err
 		}
 	}
-	return &id, git, nil
+	return &id, nil
 }
 
 // identify looks up which project a folder is, by its Git remote, and creates the
 // project when there is none to share.
-func (r *Resolver) identify(ctx context.Context, cwd string, git GitInfo) (string, error) {
-	if git.Remote != nil {
-		if alias, err := domain.NormalizeGitRemote(*git.Remote); err == nil {
+func (r *Resolver) identify(ctx context.Context, cwd string) (string, error) {
+	if remote := gitOutput(cwd, "remote", "get-url", "origin"); remote != nil {
+		if alias, err := domain.NormalizeGitRemote(*remote); err == nil {
 			return r.projectOfRemote(ctx, alias)
 		}
 	}
@@ -241,22 +234,8 @@ func normalizeLocalPath(value string) string {
 	return value
 }
 
-func readGitInfo(cwd string) GitInfo {
-	top := gitOutput(cwd, "rev-parse", "--show-toplevel")
-	if top == nil {
-		return GitInfo{}
-	}
-	return GitInfo{
-		Head:   gitOutput(*top, "rev-parse", "HEAD"),
-		Branch: gitOutput(*top, "symbolic-ref", "--short", "HEAD"),
-		Remote: gitOutput(*top, "remote", "get-url", "origin"),
-	}
-}
-
-func InspectGit(cwd string) GitInfo {
-	return readGitInfo(cwd)
-}
-
+// GitHead is the commit that is checked out in the folder; nil without one.
+func GitHead(folder string) *string { return gitOutput(folder, "rev-parse", "HEAD") }
 func gitOutput(cwd string, args ...string) *string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10e9)
 	defer cancel()

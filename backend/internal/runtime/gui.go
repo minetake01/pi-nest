@@ -51,7 +51,7 @@ func (r *Runtime) Handle(c *serve.Client, message *protocol.Message) (any, error
 		nodes, err := r.listNodes()
 		return map[string]any{"nodes": nodes}, err
 	case "permissions.list":
-		return map[string]any{"permissions": r.waitingPermissions()}, nil
+		return r.handlePermissions(), nil
 	case "nodes.instruct":
 		var body struct {
 			Instruction trust.Signed `json:"instruction"`

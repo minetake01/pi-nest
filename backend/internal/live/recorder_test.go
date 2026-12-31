@@ -1,4 +1,4 @@
-package runtime
+package live
 
 import (
 	"context"
@@ -18,14 +18,14 @@ func (k *kept) Append(_ context.Context, event domain.Event, _ string) error {
 func TestTheRecorderSaysWhoseSessionItWas(t *testing.T) {
 	project, head := "project-1", "abc123"
 	log := &kept{}
-	recorder := &recorder{log: log, sessionID: "session-1", meta: domain.EventMeta{NodeID: "node-1", HostOS: "linux", ProjectID: &project, GitHead: &head}}
-	if err := recorder.append(context.Background(), domain.ActorAgent, "tool_call", domain.ToolCallPayload{
+	recorder := &Recorder{Log: log, SessionID: "session-1", Meta: domain.EventMeta{NodeID: "node-1", HostOS: "linux", ProjectID: &project, GitHead: &head}}
+	if err := recorder.Append(context.Background(), domain.ActorAgent, "tool_call", domain.ToolCallPayload{
 		ToolCallID: "c", Name: "read", Kind: "read", Input: json.RawMessage(`{"path":"<a>"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// What the kind does not know, or is wrong, does not enter the log.
-	if err := recorder.append(context.Background(), domain.ActorAgent, "tool_result", domain.ToolResultPayload{Status: "completed"}); err == nil {
+	if err := recorder.Append(context.Background(), domain.ActorAgent, "tool_result", domain.ToolResultPayload{Status: "completed"}); err == nil {
 		t.Fatal("a result without its call was recorded")
 	}
 	if len(log.events) != 1 {

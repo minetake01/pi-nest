@@ -153,7 +153,7 @@ func (r *Runtime) handleUpdateSettings(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if mode == approval.ModeAllowAll {
-		r.allowPending()
+		r.live.AllowAll()
 	}
 	return r.settingsView(), nil
 }

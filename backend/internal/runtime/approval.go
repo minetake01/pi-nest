@@ -2,19 +2,15 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/live"
+	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
-
-type pendingPermission struct {
-	sessionID string
-	requestID string
-	// request is what a person is shown.
-	request trust.Signed
-	decided chan approval.Result
-}
 
 // Authorize reads the mode and the judge for each request, so that a change
 // also applies to the turn that is running.
@@ -42,16 +38,34 @@ func (r *Runtime) JudgeEarly(ctx context.Context, request approval.Request) *app
 	return verdict
 }
 
+func (r *Runtime) judge(sessionID string) approval.Judge {
+	reference, err := model.ParseReference(r.nodeConfig().JudgeModel)
+	if err != nil {
+		// None is chosen.
+		return nil
+	}
+	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+		answer, call, err := r.models.Choose(ctx, reference, question)
+		if session, err := r.live.Get(sessionID); err == nil {
+			r.recordSide(session, domain.SideApproval, call)
+		}
+		if err != nil {
+			r.logger(fmt.Sprintf("[approval] %s: %v", reference.String(), err))
+		}
+		return answer, err
+	}}
+}
+
 func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request) (approval.Result, error) {
 	// The ask is a fact before its answer is, so the record shows an ask even
 	// one that never got one. The judge's own path stays quiet: a call the
 	// decision model allowed asked nobody.
-	if live, err := r.liveSession(request.SessionID); err == nil {
+	if session, err := r.live.Get(request.SessionID); err == nil {
 		text := request.Title
 		if text == "" {
 			text = request.Command
 		}
-		_ = live.recorder.append(ctx, domain.ActorAgent, "permission_requested", domain.PermissionRequestedPayload{
+		_ = session.Record(ctx, domain.ActorAgent, "permission_requested", domain.PermissionRequestedPayload{
 			Text:      text,
 			RequestID: request.RequestID,
 			ToolName:  request.ToolName,
@@ -75,80 +89,49 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 	if err != nil {
 		return approval.Result{}, err
 	}
-	key := request.SessionID + ":" + request.RequestID
-	channel := make(chan approval.Result, 1)
-	r.mu.Lock()
-	pending := pendingPermission{sessionID: request.SessionID, requestID: request.RequestID, request: signed, decided: channel}
-	r.pending[key] = pending
-	r.mu.Unlock()
+	ask, done := r.live.Ask(request.SessionID, request.RequestID, signed)
 	defer func() {
-		r.mu.Lock()
-		delete(r.pending, key)
-		r.mu.Unlock()
+		done()
 		r.record.SessionsChanged()
 	}()
 	if r.approvalMode() == approval.ModeAllowAll {
-		// The mode changed before allowPending could see this request.
+		// The mode changed before AllowAll could see this request.
 		return approval.AllowedAll, nil
 	}
 	r.record.SessionsChanged()
-	r.tellAsk(pending)
+	r.tellAsk(ask)
 
 	select {
-	case result := <-channel:
+	case result := <-ask.Answer():
 		return result, nil
 	case <-ctx.Done():
 		return approval.Result{}, ctx.Err()
 	}
 }
 
-// allowPending answers the requests that were waiting when the mode became
-// allow_all.
-func (r *Runtime) allowPending() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, pending := range r.pending {
-		select {
-		case pending.decided <- approval.AllowedAll:
-		default:
-		}
-	}
-}
-
-// respondPermission takes a decision only on the request the person saw, which
-// digest names: ids can repeat.
-func (r *Runtime) respondPermission(sessionID, requestID, digest, decision string) bool {
-	key := sessionID + ":" + requestID
-	r.mu.Lock()
-	pending, ok := r.pending[key]
-	r.mu.Unlock()
-	if !ok || pending.request.Digest() != digest {
-		return false
-	}
-	switch decided := approval.Decision(decision); decided {
-	case approval.DecisionAllowOnce, approval.DecisionRejectOnce:
-		select {
-		case pending.decided <- approval.Result{Decision: decided, DecidedBy: "user"}:
-		default:
-		}
-		return true
-	default:
-		return false
-	}
-}
-
 // tellAsk lets the Hub show that a session waits. What it asks is between the
 // node and the GUIs.
-func (r *Runtime) tellAsk(pending pendingPermission) {
-	r.tellHub("session.permission_requested", map[string]any{"session_id": pending.sessionID, "request_id": pending.requestID})
+func (r *Runtime) tellAsk(ask *live.Ask) {
+	r.tellHub("session.permission_requested", map[string]any{"session_id": ask.SessionID, "request_id": ask.RequestID})
 }
 
-func (r *Runtime) waitingPermissions() []trust.Signed {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	waiting := []trust.Signed{}
-	for _, pending := range r.pending {
-		waiting = append(waiting, pending.request)
+func (r *Runtime) handlePermissions() any {
+	shown := []trust.Signed{}
+	for _, ask := range r.live.Waiting("") {
+		shown = append(shown, ask.Shown)
 	}
-	return waiting
+	return map[string]any{"permissions": shown}
+}
+
+func (r *Runtime) handlePermissionRespond(raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string            `json:"session_id"`
+		RequestID string            `json:"request_id"`
+		Request   string            `json:"request"`
+		Decision  approval.Decision `json:"decision"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": r.live.Decide(params.SessionID, params.RequestID, params.Request, params.Decision)}, nil
 }

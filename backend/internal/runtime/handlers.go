@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,7 +105,7 @@ func (r *Runtime) handleModels(ctx context.Context, raw json.RawMessage) (any, e
 		}
 		return result, nil
 	default:
-		return nil, fmt.Errorf("unknown kind of models %q", params.Kind)
+		return nil, domain.Invalid("params.kind", fmt.Sprintf("there are no %q models", params.Kind))
 	}
 }
 
@@ -115,8 +114,8 @@ func (r *Runtime) handleSetDefaults(raw json.RawMessage) (any, error) {
 		Model         string  `json:"model"`
 		ThinkingLevel *string `json:"thinking_level"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, fmt.Errorf("invalid set defaults params: %w", err)
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
 	}
 	reference, err := r.models.Usable(params.Model)
 	if err != nil {
@@ -188,8 +187,8 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		ThinkingLevel string `json:"thinking_level"`
 		NoMemory      bool   `json:"no_memory"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, fmt.Errorf("invalid session create params: %w", err)
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
 	}
 	sessionID, err := domain.NewUUIDv7()
 	if err != nil {
@@ -198,7 +197,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	cwd := params.Cwd
 	if params.ProjectID != "" {
 		if cwd != "" {
-			return nil, fmt.Errorf("at most one of local_path or project_id is allowed")
+			return nil, domain.Invalid("params", "at most one of local_path or project_id is allowed")
 		}
 		if cwd, err = r.projects.Folder(params.ProjectID); err != nil {
 			return nil, err
@@ -218,11 +217,9 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		id := params.ProjectID
 		projectID = &id
 	} else if params.Cwd != "" {
-		resolved, _, err := r.projects.Resolve(ctx, cwd)
-		if err != nil {
+		if projectID, err = r.projects.Resolve(ctx, cwd); err != nil {
 			return nil, err
 		}
-		projectID = resolved
 		// The project is offered for the next session.
 		if err := r.publishStatus(); err != nil {
 			return nil, err
@@ -253,7 +250,7 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	if err := r.recordSession(ctx, domain.Session{SessionID: sessionID, ProjectID: projectID, Cwd: &cwd, CreatedAt: domain.Timestamp(session.CreatedAt), NoMemory: params.NoMemory}); err != nil {
 		return nil, err
 	}
-	if _, err := r.liveSession(sessionID); err != nil {
+	if _, err := r.live.Get(sessionID); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -263,117 +260,30 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	}, nil
 }
 
-type promptBlock struct {
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Text     string `json:"text"`
-	Data     string `json:"data"`
-	MIMEType string `json:"mime_type"`
-}
-
 func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		SessionID string        `json:"session_id"`
 		Blocks    []promptBlock `json:"blocks"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, fmt.Errorf("invalid session prompt params: %w", err)
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	live.mu.Lock()
-	runCtx, ok := r.begin(live)
-	live.mu.Unlock()
-	if !ok {
-		return nil, errors.New("このセッションでは、すでにターンが動いています")
-	}
-	// Whoever continues a session wants it back among the others.
-	err = r.recordDB.SetSessionArchived(ctx, params.SessionID, false)
-	r.record.SessionsChanged()
-	var stop model.StopReason
-	if err == nil {
-		stop, err = r.prompt(runCtx, live, params.Blocks)
-	}
-	r.end(live, true, stop, err)
-	r.wake(live)
+	stop, err := r.live.Turn(session, func(turn context.Context) (model.StopReason, error) {
+		// Whoever continues a session wants it back among the others.
+		if err := r.recordDB.SetSessionArchived(ctx, params.SessionID, false); err != nil {
+			return "", err
+		}
+		r.record.SessionsChanged()
+		return r.prompt(turn, session, params.Blocks)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"stop_reason": string(stop)}, nil
-}
-
-// prompt runs the turn that answers what the user sent.
-func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []promptBlock) (model.StopReason, error) {
-	texts := make([]string, 0)
-	content := make([]model.Content, 0)
-	for _, block := range blocks {
-		switch block.Type {
-		case "text":
-			texts = append(texts, block.Text)
-			content = append(content, model.TextContent(block.Text))
-		case "image":
-			data, err := base64.StdEncoding.DecodeString(block.Data)
-			if err != nil {
-				return "", fmt.Errorf("添付した画像を読めません: %w", err)
-			}
-			content = append(content, model.ImageContent(model.Image{Name: block.Name, MIMEType: block.MIMEType, Data: data}))
-		}
-	}
-	text := strings.Join(texts, "\n")
-	commandName, _, isCommand := parseSlashCommand(text)
-	if isCommand {
-		if len(content) != len(texts) {
-			return "", fmt.Errorf("/%s には画像を添付できません", commandName)
-		}
-		if commandName == "compact" {
-			live.mu.Lock()
-			live.steerable = false
-			live.mu.Unlock()
-			agentInstance, err := r.newAgent(live)
-			if err != nil {
-				return "", err
-			}
-			if err := agentInstance.Compact(ctx, live.session); err != nil {
-				if ctx.Err() != nil {
-					return model.StopCancelled, nil
-				}
-				return "", err
-			}
-			return model.StopEndTurn, nil
-		}
-		skill, ok := skills.Find(r.skillsIn(live.session.Cwd), commandName)
-		if !ok || !skill.UserInvocable {
-			return "", fmt.Errorf("/%s というコマンドはありません", commandName)
-		}
-		// The user said the command, not the skill: the skill follows it as a
-		// supplement, so the log does not hold it as the user's words.
-		live.mu.Lock()
-		live.supplements = append([]agent.Supplement{{Origin: model.OriginSkill, Text: skill.Invoked()}}, live.supplements...)
-		live.mu.Unlock()
-	}
-
-	if err := r.startMonitor(live, text); err != nil {
-		return "", err
-	}
-	agentInstance, err := r.newAgent(live)
-	if err != nil {
-		return "", err
-	}
-	return agentInstance.RunTurn(ctx, live.session, model.Message{Role: model.RoleUser, Content: content})
-}
-
-func parseSlashCommand(text string) (name, args string, ok bool) {
-	trimmed := strings.TrimSpace(text)
-	if !strings.HasPrefix(trimmed, "/") || len(trimmed) < 2 {
-		return "", "", false
-	}
-	rest := trimmed[1:]
-	if index := strings.IndexAny(rest, " \t\r\n"); index >= 0 {
-		return rest[:index], strings.TrimSpace(rest[index+1:]), true
-	}
-	return rest, "", true
 }
 
 func (r *Runtime) handleSessionSteer(raw json.RawMessage) (any, error) {
@@ -381,39 +291,28 @@ func (r *Runtime) handleSessionSteer(raw json.RawMessage) (any, error) {
 		SessionID string `json:"session_id"`
 		Text      string `json:"text"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
+	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	live.mu.Lock()
-	defer live.mu.Unlock()
-	if !live.steerable {
-		return map[string]any{"accepted": false}, nil
-	}
-	live.steer = append(live.steer, params.Text)
-	return map[string]any{"accepted": true}, nil
+	return map[string]any{"accepted": session.Steer(params.Text)}, nil
 }
 
 func (r *Runtime) handleSessionCancel(raw json.RawMessage) (any, error) {
 	var params struct {
 		SessionID string `json:"session_id"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
+	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	live.mu.Lock()
-	cancel := live.cancel
-	live.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	session.Cancel()
 	return map[string]any{"ok": true}, nil
 }
 
@@ -427,31 +326,29 @@ func (r *Runtime) handleSessionSetConfig(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	live.mu.Lock()
-	defer live.mu.Unlock()
-	if live.running {
-		return nil, errors.New("ターンが動いている間は、モデルと思考の設定を変えられません")
-	}
-	reference, level := live.session.Model, live.session.ThinkingLevel
-	if params.Model != nil {
-		if reference, err = r.models.Usable(*params.Model); err != nil {
-			return nil, err
+	if err := session.Change(func(stored *agent.Session) error {
+		if params.Model != nil {
+			reference, err := r.models.Usable(*params.Model)
+			if err != nil {
+				return err
+			}
+			stored.Model = reference
 		}
-	}
-	if params.ThinkingLevel != nil {
-		if level = *params.ThinkingLevel; !model.IsThinkingLevel(level) {
-			return nil, unknownThinkingLevel(level)
+		if params.ThinkingLevel != nil {
+			if !model.IsThinkingLevel(*params.ThinkingLevel) {
+				return unknownThinkingLevel(*params.ThinkingLevel)
+			}
+			stored.ThinkingLevel = *params.ThinkingLevel
 		}
-	}
-	live.session.Model, live.session.ThinkingLevel = reference, level
-	if err := r.sessions.Save(live.session); err != nil {
+		return r.sessions.Save(stored)
+	}); err != nil {
 		return nil, err
 	}
-	return r.runConfig(live.session), nil
+	return r.runConfig(session.View()), nil
 }
 
 func unknownThinkingLevel(level string) error {
@@ -467,11 +364,11 @@ func (r *Runtime) handleSessionGetConfig(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	return r.runConfig(live.session), nil
+	return r.runConfig(session.View()), nil
 }
 
 // handleSessionContext returns the context log. The contents it refers to are
@@ -498,16 +395,16 @@ func (r *Runtime) handleSessionContextUsage(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	live, err := r.liveSession(params.SessionID)
+	session, err := r.live.Get(params.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	agentInstance, err := r.newAgent(live)
+	reader, err := r.newAgent(session)
 	if err != nil {
 		return nil, err
 	}
-	session := live.view()
-	return agentInstance.Usage(session, prompt.Sections(r.place(session)))
+	view := session.View()
+	return reader.Usage(view, prompt.Sections(r.place(view)))
 }
 
 func (r *Runtime) handleCommands(raw json.RawMessage) (any, error) {
@@ -520,25 +417,12 @@ func (r *Runtime) handleCommands(raw json.RawMessage) (any, error) {
 	return map[string]any{"commands": skills.Commands(r.skillsIn(params.LocalPath))}, nil
 }
 
-func (r *Runtime) handlePermissionRespond(raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-		RequestID string `json:"request_id"`
-		Request   string `json:"request"`
-		Decision  string `json:"decision"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": r.respondPermission(params.SessionID, params.RequestID, params.Request, params.Decision)}, nil
-}
-
 func decodeParams(raw json.RawMessage, target any) error {
 	if len(raw) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("invalid params: %w", err)
+		return domain.Invalid("params", err.Error())
 	}
 	return nil
 }

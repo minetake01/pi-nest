@@ -51,7 +51,7 @@ func clone(t *testing.T) string {
 
 func resolve(t *testing.T, r *Resolver, dir string) string {
 	t.Helper()
-	id, _, err := r.Resolve(context.Background(), dir)
+	id, err := r.Resolve(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestDamagedMapIsReportedInsteadOfReplaced(t *testing.T) {
 	if err := os.WriteFile(r.mapPath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.Resolve(context.Background(), t.TempDir()); err == nil {
+	if _, err := r.Resolve(context.Background(), t.TempDir()); err == nil {
 		t.Fatal("a damaged project map was ignored")
 	}
 }
