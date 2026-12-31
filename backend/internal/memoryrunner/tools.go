@@ -33,9 +33,11 @@ type desk struct {
 	// dealt with.
 	messages []string
 	done     map[string]bool
-	drafts   []*draft
-	written  int
-	leftOut  []domain.LeftOut
+	// images are those the model was shown, by their message.
+	images  map[string][]model.Image
+	drafts  []*draft
+	written int
+	leftOut []domain.LeftOut
 }
 
 type draft struct {
@@ -46,8 +48,8 @@ type draft struct {
 	reviewed bool
 }
 
-func newDesk(store *memory.Store, db *recorddb.DB, runID string, projects []domain.Project, events []domain.Event) *desk {
-	d := &desk{store: store, db: db, runID: runID, projects: projects, done: map[string]bool{}}
+func newDesk(store *memory.Store, db *recorddb.DB, runID string, projects []domain.Project, events []domain.Event, images map[string][]model.Image) *desk {
+	d := &desk{store: store, db: db, runID: runID, projects: projects, done: map[string]bool{}, images: images}
 	for _, event := range events {
 		d.messages = append(d.messages, event.EventID)
 	}
@@ -139,6 +141,7 @@ func (d *desk) draft(ctx context.Context, args draftArgs) (any, error) {
 type readArgs struct {
 	EventID string `json:"event_id"`
 	Before  *int   `json:"before"`
+	Answer  bool   `json:"answer"`
 }
 
 type spoken struct {
@@ -170,11 +173,38 @@ func (d *desk) read(ctx context.Context, args readArgs) (any, error) {
 			return nil, err
 		}
 	}
-	said := []spoken{}
+	messages := []spoken{}
 	for _, event := range append(events, *target) {
-		said = append(said, spoken{event.EventID, event.Kind, event.Ts, event.Text()})
+		messages = append(messages, spoken{event.EventID, event.Kind, event.Ts, said(event, d.images[event.EventID] != nil)})
 	}
-	return map[string]any{"messages": said}, nil
+	if args.Answer {
+		answer, err := d.answer(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if answer != nil {
+			messages = append(messages, spoken{answer.EventID, answer.Kind, answer.Ts, answer.Text()})
+		}
+	}
+	return map[string]any{"messages": messages}, nil
+}
+
+// answer is the last thing the agent said before the user spoke again, or nil
+// when it said nothing.
+func (d *desk) answer(ctx context.Context, message *domain.Event) (*domain.Event, error) {
+	later, err := d.db.ReadEvents(ctx, recorddb.EventQuery{
+		SessionID: &message.SessionID, AfterSeq: &message.Seq, Kinds: []string{"user_message", "assistant_message"}, Limit: 200,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if next := slices.IndexFunc(later, func(event domain.Event) bool { return event.Kind == "user_message" }); next >= 0 {
+		later = later[:next]
+	}
+	if len(later) == 0 {
+		return nil, nil
+	}
+	return &later[len(later)-1], nil
 }
 
 type existingMemory struct {
@@ -285,7 +315,7 @@ func (d *desk) skip(_ context.Context, args skipArgs) (any, error) {
 func (d *desk) tools() []tools.Tool {
 	return []tools.Tool{
 		tool("conversation_read", "Read what the user and the agent said in a session up to a message, oldest first and complete. The agent's tool calls are not included.",
-			`{"type":"object","properties":{"event_id":{"type":"string","description":"The message to read up to."},"before":{"type":"integer","minimum":1,"maximum":20,"description":"How many messages before it to include. Defaults to 2."}},"required":["event_id"]}`, d.read),
+			`{"type":"object","properties":{"event_id":{"type":"string","description":"The message to read up to."},"before":{"type":"integer","minimum":1,"maximum":20,"description":"How many messages before it to include. Defaults to 2."},"answer":{"type":"boolean","description":"Whether to include the last thing the agent said in answer to it."}},"required":["event_id"]}`, d.read),
 		tool("memory_draft", "Write one memory as a draft. Nothing is saved yet.",
 			`{"type":"object","properties":{
 				"content":{"type":"string","description":"The memory, in the user's language: one matter, without line breaks or lists."},

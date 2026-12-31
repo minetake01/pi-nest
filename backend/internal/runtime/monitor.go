@@ -11,13 +11,14 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/live"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/picture"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
 
 // startMonitor begins watching one turn, unless the monitor is off. The end of the
 // turn closes it.
-func (r *Runtime) startMonitor(session *live.Session, prompt string) error {
+func (r *Runtime) startMonitor(session *live.Session, prompt string, images []model.Image) error {
 	settings := r.monitorConfig()
 	if settings.Type == "" {
 		return nil
@@ -33,6 +34,9 @@ func (r *Runtime) startMonitor(session *live.Session, prompt string) error {
 		},
 		SessionID: session.ID,
 		Prompt:    strings.TrimSpace(prompt),
+		Images: func(ctx context.Context) []model.Image {
+			return r.monitorImages(ctx, settings.Type, reference, images)
+		},
 		Ask: func(ctx context.Context, request model.Request) (*model.Response, error) {
 			response, call, err := r.models.Ask(ctx, request)
 			r.recordSide(session, domain.SideSessionMonitor, call)
@@ -57,6 +61,39 @@ func (r *Runtime) startMonitor(session *live.Session, prompt string) error {
 		Logger: r.logger,
 	}))
 	return nil
+}
+
+// monitorImages makes the images the user attached ones that the monitor's model
+// takes. A model not known to look at images gets none: the text alone still
+// tells it something, while a refused call tells it nothing.
+func (r *Runtime) monitorImages(ctx context.Context, monitor string, reference model.Reference, images []model.Image) []model.Image {
+	if len(images) == 0 {
+		return nil
+	}
+	fit := picture.FitDecision
+	if monitor == "decision" {
+		if !r.models.DecidesOnImages(ctx, reference) {
+			return nil
+		}
+	} else {
+		if limits := r.models.Limits(reference); limits == nil || !limits.Images {
+			return nil
+		}
+		fit = func(image model.Image) (model.Image, error) {
+			fitted, _, err := picture.Fit(image)
+			return fitted, err
+		}
+	}
+	fitted := []model.Image{}
+	for _, image := range images {
+		shown, err := fit(image)
+		if err != nil {
+			r.logger(fmt.Sprintf("[session-monitor] image %s left out: %v", image.Name, err))
+			continue
+		}
+		fitted = append(fitted, shown)
+	}
+	return fitted
 }
 
 // knownMemories finds out which memories a session has when it is loaded: those

@@ -174,6 +174,61 @@ func TestADecisionModelChoosesMemoriesOneAtATime(t *testing.T) {
 	}
 }
 
+type refusal struct{}
+
+func (refusal) Error() string { return "Invalid image dimensions." }
+func (refusal) Code() int     { return 400 }
+
+func TestTheModelIsShownTheImagesOfTheRequest(t *testing.T) {
+	picture := model.Image{MIMEType: "image/png", Data: []byte("abc")}
+	options := func(kind string, refuses bool, count *int, seen *[]string) Options {
+		look := func(text string, images []model.Image) error {
+			*seen = append(*seen, text)
+			*count += len(images)
+			if refuses && len(images) > 0 {
+				return refusal{}
+			}
+			return nil
+		}
+		return Options{
+			Config: Config{Type: kind, Model: model.Reference{Backend: model.BackendDirect, Provider: "openai", Model: "monitor"}},
+			Prompt: "make this one",
+			Images: func(context.Context) []model.Image { return []model.Image{picture} },
+			QueryMemory: func(context.Context, string, int) ([]Candidate, error) {
+				return []Candidate{{UnitID: "u1", Content: usePnpm}}, nil
+			},
+			Ask: func(_ context.Context, request model.Request) (*model.Response, error) {
+				text, images := "", []model.Image{}
+				for _, part := range request.Messages[0].Content {
+					text += part.Text
+					if part.Image != nil {
+						images = append(images, *part.Image)
+					}
+				}
+				return answers(usePnpm, "u1"), look(text, images)
+			},
+			Choose: func(_ context.Context, _ model.Reference, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+				return model.DecisionAnswer{Choice: "m1"}, look(question.Input, question.Images)
+			},
+		}
+	}
+	for _, kind := range []string{"llm", "decision"} {
+		for _, refuses := range []bool{false, true} {
+			count, seen := 0, []string{}
+			_, delivered := watched(t, options(kind, refuses, &count, &seen))
+			arrives(t, delivered)
+			// After a refusal the text goes alone, and says nothing of an image.
+			calls := 1
+			if refuses {
+				calls = 2
+			}
+			if count != 1 || len(seen) != calls || !strings.Contains(seen[0], "The image attached to") || (refuses && strings.Contains(seen[1], "The image attached to")) {
+				t.Errorf("%s, refuses %t: %d image(s), seen = %q", kind, refuses, count, seen)
+			}
+		}
+	}
+}
+
 func TestTheSearchIsForWhatTheTurnIsAboutNow(t *testing.T) {
 	thought := "old " + strings.Repeat("考", thoughtSearched) + " latest"
 	tools := []ToolUse{{Name: "read", Title: "main.go"}}

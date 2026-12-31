@@ -26,6 +26,10 @@ const (
 	maxBytes = 3 * 1024 * 1024
 	// maxPixels keeps a small file from unpacking into gigabytes.
 	maxPixels = 100_000_000
+	// Decision models refuse more: Jev took no side of 256 or less and none of
+	// 2000, and only PNG and JPEG.
+	minDecisionSide = 512
+	maxDecisionSide = 1568
 )
 
 // Why an image cannot be shown to a model.
@@ -47,55 +51,103 @@ func Type(content []byte) string {
 // Fit scales an image down when a provider would refuse it, and says in words what
 // the model is looking at.
 func Fit(given model.Image) (fitted model.Image, about string, err error) {
-	mimeType := Type(given.Data)
-	if mimeType == "" {
-		return given, "", ErrKind
-	}
-	config, _, err := image.DecodeConfig(bytes.NewReader(given.Data))
+	source, mimeType, err := open(given.Data)
 	if err != nil {
-		return given, "", fmt.Errorf("%w: %v", ErrDamaged, err)
+		return given, "", err
 	}
-	width, height := config.Width, config.Height
-	if width*height > maxPixels {
-		return given, "", fmt.Errorf("%w: %dx%d", ErrTooBig, width, height)
-	}
-	// Decoded even when it is taken as it is, to find out whether it is whole.
-	source, _, err := image.Decode(bytes.NewReader(given.Data))
-	if err != nil {
-		return given, "", fmt.Errorf("%w: %v", ErrDamaged, err)
-	}
-	about = fmt.Sprintf("%s, %dx%d", mimeType, width, height)
+	size := source.Bounds().Size()
+	about = fmt.Sprintf("%s, %dx%d", mimeType, size.X, size.Y)
 	fitted = given
 	fitted.MIMEType = mimeType
-	if max(width, height) <= maxSide && len(given.Data) <= maxBytes {
+	if max(size.X, size.Y) <= maxSide && len(given.Data) <= maxBytes {
 		return fitted, about, nil
 	}
-	if longest := max(width, height); longest > maxSide {
-		width, height = max(1, width*maxSide/longest), max(1, height*maxSide/longest)
-	}
-	scaled := image.NewRGBA(image.Rect(0, 0, width, height))
+	size = within(size, maxSide)
+	scaled := image.NewRGBA(image.Rectangle{Max: size})
 	draw.CatmullRom.Scale(scaled, scaled.Bounds(), source, source.Bounds(), draw.Src, nil)
+	if fitted.Data, fitted.MIMEType, err = encode(scaled, mimeType == "image/jpeg"); err != nil {
+		return given, "", err
+	}
+	return fitted, fmt.Sprintf("%s, shown to you as %s, %dx%d", about, fitted.MIMEType, size.X, size.Y), nil
+}
+
+// FitDecision makes an image one that a decision model takes: a large one is
+// scaled down, and a small one gets a white margin, which leaves it sharp.
+func FitDecision(given model.Image) (model.Image, error) {
+	source, mimeType, err := open(given.Data)
+	if err != nil {
+		return given, err
+	}
+	fitted := given
+	fitted.MIMEType = mimeType
+	size := source.Bounds().Size()
+	if (mimeType == "image/png" || mimeType == "image/jpeg") && len(given.Data) <= maxBytes &&
+		min(size.X, size.Y) >= minDecisionSide && max(size.X, size.Y) <= maxDecisionSide {
+		return fitted, nil
+	}
+	size = within(size, maxDecisionSide)
+	framed := image.NewRGBA(image.Rect(0, 0, max(size.X, minDecisionSide), max(size.Y, minDecisionSide)))
+	draw.Draw(framed, framed.Bounds(), image.White, image.Point{}, draw.Src)
+	corner := framed.Bounds().Size().Sub(size).Div(2)
+	draw.CatmullRom.Scale(framed, image.Rectangle{Min: corner, Max: corner.Add(size)}, source, source.Bounds(), draw.Over, nil)
+	if fitted.Data, fitted.MIMEType, err = encode(framed, mimeType == "image/jpeg"); err != nil {
+		return given, err
+	}
+	return fitted, nil
+}
+
+// open decodes an image, also to find out whether it is whole.
+func open(data []byte) (image.Image, string, error) {
+	mimeType := Type(data)
+	if mimeType == "" {
+		return nil, "", ErrKind
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrDamaged, err)
+	}
+	if config.Width*config.Height > maxPixels {
+		return nil, "", fmt.Errorf("%w: %dx%d", ErrTooBig, config.Width, config.Height)
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrDamaged, err)
+	}
+	return decoded, mimeType, nil
+}
+
+// within scales a size down until no side is longer than side.
+func within(size image.Point, side int) image.Point {
+	longest := max(size.X, size.Y)
+	if longest <= side {
+		return size
+	}
+	return image.Pt(max(1, size.X*side/longest), max(1, size.Y*side/longest))
+}
+
+// encode writes a PNG, or a JPEG when the image was one or the PNG gets too large.
+func encode(drawn *image.RGBA, photo bool) (data []byte, mimeType string, err error) {
 	var encoded bytes.Buffer
-	fitted.MIMEType = "image/png"
-	if mimeType != "image/jpeg" {
-		if err := png.Encode(&encoded, scaled); err != nil {
-			return given, "", err
+	mimeType = "image/png"
+	if !photo {
+		if err := png.Encode(&encoded, drawn); err != nil {
+			return nil, "", err
 		}
 	}
-	if mimeType == "image/jpeg" || encoded.Len() > maxBytes {
+	if photo || encoded.Len() > maxBytes {
 		// JPEG has no transparency; without a ground it would turn black.
-		opaque := image.NewRGBA(scaled.Bounds())
+		opaque := image.NewRGBA(drawn.Bounds())
 		draw.Draw(opaque, opaque.Bounds(), image.White, image.Point{}, draw.Src)
-		draw.Draw(opaque, opaque.Bounds(), scaled, image.Point{}, draw.Over)
+		draw.Draw(opaque, opaque.Bounds(), drawn, image.Point{}, draw.Over)
 		encoded.Reset()
-		fitted.MIMEType = "image/jpeg"
+		mimeType = "image/jpeg"
 		if err := jpeg.Encode(&encoded, opaque, &jpeg.Options{Quality: 85}); err != nil {
-			return given, "", err
+			return nil, "", err
 		}
 	}
 	if encoded.Len() > maxBytes {
-		return given, "", fmt.Errorf("%w, also after scaling it to %dx%d", ErrTooBig, width, height)
+		size := drawn.Bounds().Size()
+		return nil, "", fmt.Errorf("%w, also after scaling it to %dx%d", ErrTooBig, size.X, size.Y)
 	}
-	fitted.Data = encoded.Bytes()
-	return fitted, fmt.Sprintf("%s, shown to you as %s, %dx%d", about, fitted.MIMEType, width, height), nil
+	return encoded.Bytes(), mimeType, nil
 }

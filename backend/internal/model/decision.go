@@ -3,18 +3,22 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
 // DecisionQuestion asks a decision model to pick one of the choices. Input is
-// the evidence it judges.
+// the evidence it judges, and Images belong to it. Only a model that decides on
+// images takes them.
 type DecisionQuestion struct {
 	Input        string
+	Images       []Image
 	Instructions string
 	Choices      []DecisionChoice
 }
@@ -63,6 +67,8 @@ func (e *refusedDecision) Code() int { return e.status }
 type DecisionModel struct {
 	Reference Reference
 	Name      string
+	// Images says that it also looks at images.
+	Images bool
 }
 
 // DecisionClient calls a /decisions endpoint using the same provider
@@ -119,42 +125,81 @@ func (f *Factory) DecisionModels(ctx context.Context) ([]DecisionModel, error) {
 	settings, _ := f.current()
 	result, problems := []DecisionModel{}, []error{}
 	for _, provider := range Providers {
-		source := provider.decisions
-		if source == nil || settings == nil || !settings.Providers[provider.ID].Configured(provider.ID) {
+		if provider.decisions == nil || settings == nil || !settings.Providers[provider.ID].Configured(provider.ID) {
 			continue
 		}
-		if known := source.documented; known.id != "" {
-			result = append(result, DecisionModel{Reference{BackendDirect, provider.ID, known.id}, known.name})
-		}
-		if source.list == "" {
-			continue
-		}
-		client, err := f.DecisionClient(Reference{BackendDirect, provider.ID, "list"})
+		models, err := f.decisionModelsOf(ctx, provider)
+		result = append(result, models...)
 		if err != nil {
 			problems = append(problems, err)
-			continue
-		}
-		var listed struct {
-			Data []struct{ ID, Name, Type string }
-		}
-		if err := client.call(ctx, http.MethodGet, source.list, nil, &listed); err != nil {
-			problems = append(problems, fmt.Errorf("%s の判断モデルの一覧を取得できません: %w", provider.Name, err))
-			continue
-		}
-		for _, item := range listed.Data {
-			if source.only != "" && item.Type != source.only {
-				continue
-			}
-			if item.Name == "" {
-				item.Name = item.ID
-			}
-			result = append(result, DecisionModel{Reference{BackendDirect, provider.ID, item.ID}, item.Name})
 		}
 	}
 	return result, errors.Join(problems...)
 }
 
+func (f *Factory) decisionModelsOf(ctx context.Context, provider Provider) ([]DecisionModel, error) {
+	source, result := provider.decisions, []DecisionModel{}
+	if known := source.documented; known.id != "" {
+		result = append(result, DecisionModel{Reference: Reference{BackendDirect, provider.ID, known.id}, Name: known.name})
+	}
+	if source.list == "" {
+		return result, nil
+	}
+	client, err := f.DecisionClient(Reference{BackendDirect, provider.ID, "list"})
+	if err != nil {
+		return result, err
+	}
+	var listed struct {
+		Data []struct {
+			ID, Name, Type string
+			Modalities     struct{ Input []string }
+		}
+	}
+	if err := client.call(ctx, http.MethodGet, source.list, nil, &listed); err != nil {
+		return result, fmt.Errorf("%s の判断モデルの一覧を取得できません: %w", provider.Name, err)
+	}
+	for _, item := range listed.Data {
+		if source.only != "" && item.Type != source.only {
+			continue
+		}
+		if item.Name == "" {
+			item.Name = item.ID
+		}
+		result = append(result, DecisionModel{
+			Reference: Reference{BackendDirect, provider.ID, item.ID}, Name: item.Name,
+			Images: !source.systemOne && slices.Contains(item.Modalities.Input, "image/png"),
+		})
+	}
+	return result, nil
+}
+
+// DecidesOnImages asks the provider whether the decision model looks at images.
+// One that no list describes counts as one that does not.
+func (f *Factory) DecidesOnImages(ctx context.Context, reference Reference) (bool, error) {
+	provider, ok := reference.provider()
+	if !ok || provider.decisions == nil {
+		return false, nil
+	}
+	models, err := f.decisionModelsOf(ctx, provider)
+	return slices.ContainsFunc(models, func(item DecisionModel) bool { return item.Reference == reference && item.Images }), err
+}
+
 const decisionName = "decision"
+
+// evidence is what OpenAI's format takes as the input: a text, or a message when
+// images belong to it.
+func (q DecisionQuestion) evidence() any {
+	if len(q.Images) == 0 {
+		return q.Input
+	}
+	parts := []any{map[string]any{"type": "input_text", "text": q.Input}}
+	for _, image := range q.Images {
+		parts = append(parts, map[string]any{
+			"type": "input_image", "image_url": "data:" + image.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(image.Data),
+		})
+	}
+	return []any{map[string]any{"role": "user", "content": parts}}
+}
 
 // Choose returns one of the offered choices or an error.
 func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) (DecisionAnswer, error) {
@@ -167,6 +212,9 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 	var given answer
 	var usage *decisionUsage
 	if c.SystemOne {
+		if len(question.Images) > 0 {
+			return DecisionAnswer{}, fmt.Errorf("decision model %s takes no images", c.Model)
+		}
 		criteria := map[string]string{}
 		for _, choice := range question.Choices {
 			criteria[choice.Value] = choice.Description
@@ -194,7 +242,7 @@ func (c *DecisionClient) Choose(ctx context.Context, question DecisionQuestion) 
 			Usage   *decisionUsage `json:"usage"`
 		}
 		if err := c.call(ctx, http.MethodPost, "/decisions", map[string]any{
-			"model": c.Model, "input": question.Input,
+			"model": c.Model, "input": question.evidence(),
 			"questions": []any{map[string]any{
 				"type": "choice", "name": decisionName, "instructions": question.Instructions, "choices": choices,
 			}},

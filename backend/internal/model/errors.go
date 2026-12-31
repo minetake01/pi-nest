@@ -185,6 +185,13 @@ func ClassifyFailure(err error) FailureClass {
 	return FailureOther
 }
 
+// Refused says that the provider will not take the request as it is, however
+// often it is sent.
+func Refused(err error) bool {
+	class := ClassifyFailure(err)
+	return class == FailureRequest || class == FailureOverflow
+}
+
 // failureMessage collects the words of a failure. The typed SDK errors carry
 // the provider's answer in fields their Error method may leave out.
 func failureMessage(err error) string {

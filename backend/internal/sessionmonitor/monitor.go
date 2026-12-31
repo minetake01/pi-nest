@@ -25,6 +25,9 @@ type Options struct {
 	SessionID string
 	// Prompt is what the user asked in the turn; empty when it goes on by itself.
 	Prompt string
+	// Images returns those the user attached to it, as the model takes them, and
+	// none for a model that does not look at images. It is asked once.
+	Images func(context.Context) []model.Image
 	// Ask calls a chat model, Choose a decision model.
 	Ask    func(context.Context, model.Request) (*model.Response, error)
 	Choose func(context.Context, model.Reference, model.DecisionQuestion) (model.DecisionAnswer, error)
@@ -59,6 +62,7 @@ type Monitor struct {
 	options Options
 	life    context.Context
 	end     context.CancelFunc
+	images  []model.Image
 
 	mu      sync.Mutex
 	thought string
@@ -90,6 +94,9 @@ func (m *Monitor) Used(tool ToolUse) {
 }
 
 func (m *Monitor) watch() {
+	if m.options.Images != nil {
+		m.images = m.options.Images(m.life)
+	}
 	// seen is what the last look that came to an end was at.
 	seen, phase := "", PhaseInitial
 	if m.options.Prompt == "" {
@@ -139,6 +146,12 @@ func (m *Monitor) look(now ModelContext, phase Phase) error {
 		return err
 	}
 	plan, err := m.requestPlan(ctx, now)
+	if len(m.images) > 0 && model.Refused(err) {
+		// The images may be why, and the text alone still tells something.
+		m.options.Logger(fmt.Sprintf("[session-monitor] going on without the images: %v", err))
+		m.images = nil
+		plan, err = m.requestPlan(ctx, now)
+	}
 	if err != nil || len(plan.Sources) == 0 {
 		return err
 	}
@@ -207,13 +220,18 @@ func (m *Monitor) requestPlan(ctx context.Context, contextValue ModelContext) (P
 	if err != nil {
 		return Plan{}, err
 	}
+	content := []model.Content{model.TextContent(string(user))}
+	if len(m.images) > 0 {
+		content = append(content, model.TextContent(attached(len(m.images), "user_request")+":"))
+		for _, image := range m.images {
+			content = append(content, model.ImageContent(image))
+		}
+	}
 	response, err := m.options.Ask(ctx, model.Request{
 		Model:     m.options.Config.Model,
 		SessionID: m.options.SessionID,
 		System:    llmSystemPrompt,
-		Messages: []model.Message{{
-			Role: model.RoleUser, Content: []model.Content{model.TextContent(string(user))},
-		}},
+		Messages:  []model.Message{{Role: model.RoleUser, Content: content}},
 	})
 	if err != nil {
 		return Plan{}, err
@@ -244,8 +262,15 @@ func (m *Monitor) requestDecisionPlan(ctx context.Context, contextValue ModelCon
 				Value: fmt.Sprintf("m%d", index+1), Description: clip(candidate.Content, 1500) + " (said " + day(candidate.StatedAt) + ")",
 			})
 		}
+		input := BuildDecisionInput(contextValue, chosen)
+		if count := len(m.images); count == 1 {
+			input += "\n\n" + attached(count, "the user request") + " follows."
+		} else if count > 1 {
+			input += "\n\n" + attached(count, "the user request") + " follow."
+		}
 		answer, err := m.options.Choose(ctx, m.options.Config.Model, model.DecisionQuestion{
-			Input:        BuildDecisionInput(contextValue, chosen),
+			Input:        input,
+			Images:       m.images,
 			Instructions: decisionInstructions,
 			Choices:      choices,
 		})
@@ -263,6 +288,13 @@ func (m *Monitor) requestDecisionPlan(ctx context.Context, contextValue ModelCon
 		return Plan{}, nil
 	}
 	return quoteMemories(chosen), nil
+}
+
+func attached(count int, to string) string {
+	if count == 1 {
+		return "The image attached to " + to
+	}
+	return fmt.Sprintf("The %d images attached to %s", count, to)
 }
 
 func mustJSON(value any) string {

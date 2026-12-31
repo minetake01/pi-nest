@@ -63,6 +63,11 @@ type Hub struct {
 	stop context.CancelFunc
 }
 
+// Snapshots is where the Hub keeps what the events refer to by its digest.
+func Snapshots(blobs blob.Store) blob.Addressed {
+	return blob.Addressed{Store: blobs, Prefix: "snapshots/v3/", ContentType: "application/zstd", Packed: true}
+}
+
 func New(options Options) (*Hub, error) {
 	tokens, err := openTokens(options.Dir)
 	if err != nil {
@@ -70,7 +75,7 @@ func New(options Options) (*Hub, error) {
 	}
 	hub := &Hub{
 		Options: options, tokens: tokens, pairings: &pairings{waiting: map[string]*pairing{}},
-		snapshots:   blob.Addressed{Store: options.Blobs, Prefix: "snapshots/v3/", ContentType: "application/zstd", Packed: true},
+		snapshots:   Snapshots(options.Blobs),
 		definitions: newDefinitionStore(options.Blobs),
 		nodes:       &nodeRegistry{}, tunnels: newTunnels(), startedAt: domain.Now(),
 	}

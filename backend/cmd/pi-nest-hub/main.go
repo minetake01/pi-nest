@@ -105,7 +105,8 @@ func run(ctx context.Context) error {
 	activity := hub.NewActivity()
 	memories := memory.NewStore(blobs, db)
 	runner, err := memoryrunner.New(memoryrunner.Config{
-		Dir: filepath.Join(cfg.dataDir, "memory-runner"), DB: db, Memory: memories, Models: models, Idle: activity.Idle, Logger: logger,
+		Dir: filepath.Join(cfg.dataDir, "memory-runner"), DB: db, Memory: memories, Models: models,
+		Image: hub.Snapshots(blobs).Get, Idle: activity.Idle, Logger: logger,
 	})
 	if err != nil {
 		return err

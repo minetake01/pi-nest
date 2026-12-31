@@ -38,6 +38,8 @@ type Host struct {
 	settings *model.Settings
 	registry *model.Registry
 	process  *sidecar.Process
+	// deciding remembers which decision models look at images.
+	deciding map[model.Reference]bool
 
 	// changing serializes edits of the settings file, starting those of the
 	// running sidecar.
@@ -68,8 +70,9 @@ func Open(ctx context.Context, config Config) (*Host, error) {
 	}
 	host := &Host{
 		config: config, catalog: catalog, settings: settings, registry: registry,
-		factory: model.NewFactory(model.FactoryConfig{Settings: settings}),
-		sidecar: sidecar.Open(filepath.Join(config.Dir, "sidecar"), func(line string) { config.Logger("[models] " + line) }),
+		factory:  model.NewFactory(model.FactoryConfig{Settings: settings}),
+		deciding: map[model.Reference]bool{},
+		sidecar:  sidecar.Open(filepath.Join(config.Dir, "sidecar"), func(line string) { config.Logger("[models] " + line) }),
 	}
 	host.startInstalled(ctx)
 	return host, nil
@@ -128,6 +131,35 @@ func (h *Host) Choose(ctx context.Context, reference model.Reference, question m
 		return model.DecisionAnswer{}, nil, err
 	}
 	return answer, call, nil
+}
+
+// DecidesOnImages says whether a decision model looks at images. For one that
+// models.dev does not list, its provider is asked once; until that answers, the
+// model does not.
+func (h *Host) DecidesOnImages(ctx context.Context, reference model.Reference) bool {
+	client, err := h.factory.DecisionClient(reference)
+	if err != nil || client.SystemOne {
+		return false
+	}
+	if known, err := h.models().Resolve(reference); err == nil {
+		return known.Info.Capabilities.Images
+	}
+	h.mu.Lock()
+	images, asked := h.deciding[reference]
+	h.mu.Unlock()
+	if asked {
+		return images
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if images, err = h.factory.DecidesOnImages(ctx, reference); err != nil {
+		h.config.Logger(fmt.Sprintf("[models] whether %s looks at images is unknown: %v", reference, err))
+		return false
+	}
+	h.mu.Lock()
+	h.deciding[reference] = images
+	h.mu.Unlock()
+	return images
 }
 
 // measured makes a call that has no stream to measure. It lasts as long as the
@@ -354,7 +386,7 @@ func (h *Host) DecisionModels(ctx context.Context) ([]Entry, error) {
 	models, err := h.factory.DecisionModels(ctx)
 	entries := make([]Entry, 0, len(models))
 	for _, item := range models {
-		entries = append(entries, entry(item.Reference, item.Name, model.Capabilities{}))
+		entries = append(entries, entry(item.Reference, item.Name, model.Capabilities{Images: item.Images}))
 	}
 	process := h.sidecarProcess()
 	if process == nil {

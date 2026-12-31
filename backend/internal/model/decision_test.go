@@ -63,6 +63,32 @@ func TestChooseSpeaksTheFormatOfTheProvider(t *testing.T) {
 	}
 }
 
+func TestADecisionModelIsShownImages(t *testing.T) {
+	question := DecisionQuestion{Input: "evidence", Images: []Image{{MIMEType: "image/png", Data: []byte("abc")}}, Choices: []DecisionChoice{{"a", "first"}}}
+	asked := 0
+	factory := decisionFactory(func(_ *http.Request, body map[string]any) string {
+		asked++
+		var want any
+		_ = json.Unmarshal([]byte(`[{"role":"user","content":[{"type":"input_text","text":"evidence"},{"type":"input_image","image_url":"data:image/png;base64,YWJj"}]}]`), &want)
+		if !reflect.DeepEqual(body["input"], want) {
+			t.Errorf("input = %v", body["input"])
+		}
+		return `{"answers":[{"name":"decision","type":"choice","choice":"a"}]}`
+	}, ProviderOpenCodeGo, ProviderOpenRouter)
+	for provider, takes := range map[string]bool{ProviderOpenCodeGo: true, ProviderOpenRouter: false} {
+		client, err := factory.DecisionClient(Reference{BackendDirect, provider, "judge"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := client.Choose(context.Background(), question); (err == nil) != takes {
+			t.Errorf("%s: %+v, %v", provider, answer, err)
+		}
+	}
+	if asked != 1 {
+		t.Fatalf("asked %d times", asked)
+	}
+}
+
 func TestChooseAcceptsOnlyAnOfferedChoice(t *testing.T) {
 	for _, response := range []string{
 		`{"answers":{}}`,
@@ -82,12 +108,18 @@ func TestChooseAcceptsOnlyAnOfferedChoice(t *testing.T) {
 
 func TestDecisionModelsLeavesOutWhatCannotDecide(t *testing.T) {
 	factory := decisionFactory(func(*http.Request, map[string]any) string {
-		return `{"data":[{"id":"glm","name":"GLM","type":"chat"},{"id":"jev","name":"Jev","type":"decision"}]}`
+		return `{"data":[{"id":"glm","name":"GLM","type":"chat"},{"id":"jev","name":"Jev","type":"decision","modalities":{"input":["text","image/png"]}},{"id":"old","type":"decision","modalities":{"input":["text"]}}]}`
 	}, ProviderOpenCodeGo, ProviderAnthropic)
 	models, err := factory.DecisionModels(context.Background())
-	want := []DecisionModel{{Reference{BackendDirect, ProviderOpenCodeGo, "jev"}, "Jev"}}
+	jev, old := Reference{BackendDirect, ProviderOpenCodeGo, "jev"}, Reference{BackendDirect, ProviderOpenCodeGo, "old"}
+	want := []DecisionModel{{jev, "Jev", true}, {old, "old", false}}
 	if err != nil || !reflect.DeepEqual(models, want) {
 		t.Fatalf("models = %+v, %v", models, err)
+	}
+	for reference, want := range map[Reference]bool{jev: true, old: false, {BackendDirect, ProviderOpenCodeGo, "unheard-of"}: false} {
+		if images, err := factory.DecidesOnImages(context.Background(), reference); err != nil || images != want {
+			t.Errorf("%s looks at images: %t, %v", reference, images, err)
+		}
 	}
 	if _, err := factory.DecisionClient(Reference{BackendDirect, ProviderAnthropic, "claude"}); err == nil {
 		t.Fatal("Anthropic has no decisions interface")

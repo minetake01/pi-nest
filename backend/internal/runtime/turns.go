@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
@@ -54,18 +53,19 @@ func (r *Runtime) turnSettled(sessionID string, asked bool, stop model.StopReaso
 }
 
 func (r *Runtime) resume(ctx context.Context, session *live.Session) (model.StopReason, error) {
-	stop, err := r.run(ctx, session, "", (*agent.Agent).Resume)
+	stop, err := r.run(ctx, session, "", nil, (*agent.Agent).Resume)
 	if err != nil {
 		r.logger(fmt.Sprintf("[jobs] continue session %s: %v", session.ID, err))
 	}
 	return stop, err
 }
 
-// run lets an agent work on the session, watched by the Session Monitor.
-func (r *Runtime) run(ctx context.Context, session *live.Session, request string,
+// run lets an agent work on the session, watched by the Session Monitor, which
+// is told what the user asked.
+func (r *Runtime) run(ctx context.Context, session *live.Session, request string, images []model.Image,
 	work func(*agent.Agent, context.Context, *agent.Session) (model.StopReason, error),
 ) (model.StopReason, error) {
-	if err := r.startMonitor(session, request); err != nil {
+	if err := r.startMonitor(session, request, images); err != nil {
 		return "", err
 	}
 	worker, err := r.newAgent(session)
@@ -129,8 +129,14 @@ func (r *Runtime) prompt(ctx context.Context, session *live.Session, blocks []pr
 	if err != nil {
 		return "", err
 	}
+	images := []model.Image{}
+	for _, part := range content {
+		if part.Type == model.ContentImage {
+			images = append(images, *part.Image)
+		}
+	}
 	if name, ok := slashCommand(text); ok {
-		if slices.ContainsFunc(content, func(part model.Content) bool { return part.Type == model.ContentImage }) {
+		if len(images) > 0 {
 			return "", fmt.Errorf("/%s には画像を添付できません", name)
 		}
 		if name == "compact" {
@@ -144,7 +150,7 @@ func (r *Runtime) prompt(ctx context.Context, session *live.Session, blocks []pr
 		// supplement, so the log does not hold it as the user's words.
 		session.AddSkill(skill.Invoked())
 	}
-	return r.run(ctx, session, text, func(worker *agent.Agent, ctx context.Context, session *agent.Session) (model.StopReason, error) {
+	return r.run(ctx, session, text, images, func(worker *agent.Agent, ctx context.Context, session *agent.Session) (model.StopReason, error) {
 		return worker.RunTurn(ctx, session, model.Message{Role: model.RoleUser, Content: content})
 	})
 }
