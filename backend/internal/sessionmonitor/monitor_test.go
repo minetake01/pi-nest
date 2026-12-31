@@ -174,6 +174,18 @@ func TestADecisionModelChoosesMemoriesOneAtATime(t *testing.T) {
 	}
 }
 
+func TestTheSearchIsForWhatTheTurnIsAboutNow(t *testing.T) {
+	thought := "old " + strings.Repeat("考", thoughtSearched) + " latest"
+	tools := []ToolUse{{Name: "read", Title: "main.go"}}
+	query := searchQuery(ModelContext{UserRequest: "fix  the build", Thought: &thought, RecentTools: tools})
+	if !strings.HasPrefix(query, "fix the build 考") || !strings.HasSuffix(query, " latest") || strings.Contains(query, "old") || strings.Contains(query, "main.go") {
+		t.Fatalf("query = %q", query)
+	}
+	if query := searchQuery(ModelContext{RecentTools: tools}); query != "read main.go" {
+		t.Fatalf("query without words = %q", query)
+	}
+}
+
 func TestTheMonitorLooksAgainOnlyWhenTheTurnWentOn(t *testing.T) {
 	queries := make(chan string, 8)
 	monitor, _ := watched(t, Options{
