@@ -44,6 +44,9 @@ type McpServer struct {
 	Archive string            `json:"archive,omitempty"`
 	Files   []File            `json:"files"`
 	Version int               `json:"version"`
+	// TimeoutSeconds is how long a call may go without a sign of life; zero is the
+	// usual time.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // Fetch downloads the archive of a definition from the Hub by its digest.
@@ -314,9 +317,10 @@ func applyMcpServers(ctx context.Context, servers []McpServer, stateDir string, 
 			continue
 		}
 		config := mcptools.ServerConfig{
-			Server:  server.ID,
-			Env:     substitute(server.Env, dir),
-			Headers: substitute(server.Headers, dir),
+			Server:         server.ID,
+			Env:            substitute(server.Env, dir),
+			Headers:        substitute(server.Headers, dir),
+			TimeoutSeconds: server.TimeoutSeconds,
 		}
 		for _, argument := range server.Command {
 			config.Command = append(config.Command, strings.ReplaceAll(argument, "${MCP_DIR}", dir))

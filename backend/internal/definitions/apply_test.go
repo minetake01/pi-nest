@@ -66,7 +66,7 @@ func TestInstallWritesFolderSkillsAndMcpConfig(t *testing.T) {
 			ID: "tools", Name: "tools",
 			Command: []string{"node", "${MCP_DIR}/server.js"},
 			Env:     map[string]string{"MCP_HOME": "${MCP_DIR}"},
-			Archive: server.digest, Files: server.files,
+			Archive: server.digest, Files: server.files, TimeoutSeconds: 300,
 		}}, stateDir, fetcher(skill, server), nil)
 	if err != nil {
 		t.Fatalf("Install: %v", err)
@@ -85,9 +85,18 @@ func TestInstallWritesFolderSkillsAndMcpConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &configs); err != nil {
 		t.Fatal(err)
 	}
-	if len(configs) != 1 || configs[0].Server != "tools" || configs[0].Env["MCP_HOME"] != mcpDir ||
+	if len(configs) != 1 || configs[0].Server != "tools" || configs[0].TimeoutSeconds != 300 || configs[0].Env["MCP_HOME"] != mcpDir ||
 		filepath.Clean(configs[0].Command[1]) != filepath.Join(mcpDir, "server.js") {
 		t.Fatalf("configs = %+v", configs)
+	}
+}
+
+func TestTheTimeoutOfAServerHasLimits(t *testing.T) {
+	for seconds, ok := range map[int]bool{-1: false, 0: true, 1: true, 1800: true, 1801: false} {
+		err := McpServer{ID: "tools", Command: []string{"node"}, TimeoutSeconds: seconds}.check()
+		if (err == nil) != ok {
+			t.Errorf("%d seconds: %v", seconds, err)
+		}
 	}
 }
 

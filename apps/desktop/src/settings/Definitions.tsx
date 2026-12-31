@@ -23,6 +23,8 @@ type McpServer = {
   env: Record<string, string>;
   url: string | null;
   headers: Record<string, string>;
+  /** Missing while the usual time holds. */
+  timeout_seconds?: number;
   archive?: string;
   files: FileInfo[];
   version: number;
@@ -100,6 +102,7 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
   const [env, setEnv] = createSignal(lines(server?.env ?? {}, "="));
   const [url, setUrl] = createSignal(server?.url ?? "");
   const [headers, setHeaders] = createSignal(lines(server?.headers ?? {}, ": "));
+  const [timeout, setTimeout] = createSignal(server?.timeout_seconds ? String(server.timeout_seconds) : "");
   const [files, setFiles] = createSignal<FileInfo[]>(server?.files ?? []);
   const [archive, setArchive] = createSignal(server?.archive ?? "");
   const [folderPath, setFolderPath] = createSignal("");
@@ -177,6 +180,18 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
           </div>
         </Field>
       </Show>
+      <Field label="タイムアウト（秒）" hint="応答も進捗の通知もないまま、この時間がたった呼び出しを打ち切ります。空なら 60 秒です。進捗が続いても 30 分で打ち切ります">
+        <input
+          class="input"
+          type="number"
+          min="1"
+          max="1800"
+          placeholder="60"
+          aria-label="MCP のタイムアウト（秒）"
+          value={timeout()}
+          onInput={(e) => setTimeout(e.currentTarget.value)}
+        />
+      </Field>
       <TaskNote task={task} />
       <div class="actions">
         <button class="btn ghost muted" onClick={() => props.onCancel()}>
@@ -197,7 +212,15 @@ function McpForm(props: { server: McpServer | null; onSaved: () => void; onCance
                       ...(folderPath() ? { folder_path: folderPath() } : {}),
                     }
                   : { url: url().trim(), headers: parsePairs(headers(), ":") };
-              await put("mcp", id().trim(), { name: name().trim(), ...transport });
+              const seconds = Number(timeout());
+              if (timeout() && (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800)) {
+                throw new Error("タイムアウトは 1 から 1800 秒の整数で入力してください");
+              }
+              await put("mcp", id().trim(), {
+                name: name().trim(),
+                ...transport,
+                ...(timeout() ? { timeout_seconds: seconds } : {}),
+              });
               props.onSaved();
             })
           }

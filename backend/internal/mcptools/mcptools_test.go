@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -19,7 +20,7 @@ type echoInput struct {
 
 func newTestConnection(t *testing.T) *Connection {
 	t.Helper()
-	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "1.0.0"}, nil)
+	server := newTestServer()
 	server.AddTool(&mcp.Tool{
 		Name:        "echo",
 		Description: "Echo text back",
@@ -37,6 +38,15 @@ func newTestConnection(t *testing.T) *Connection {
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo:" + input.Text}}}, nil
 	})
+	return connectTo(t, server)
+}
+
+func newTestServer() *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "1.0.0"}, nil)
+}
+
+func connectTo(t *testing.T, server *mcp.Server) *Connection {
+	t.Helper()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(context.Background(), serverTransport, nil)
 	if err != nil {
@@ -44,12 +54,11 @@ func newTestConnection(t *testing.T) *Connection {
 	}
 	t.Cleanup(func() { _ = serverSession.Close() })
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
+	connection := newConnection(ServerConfig{Server: "test-server"})
+	if err := connection.open(context.Background(), clientTransport); err != nil {
 		t.Fatal(err)
 	}
-	return &Connection{server: "test-server", session: session}
+	return connection
 }
 
 func TestToolAdaptersNamespaceAndCallTools(t *testing.T) {
@@ -116,6 +125,85 @@ func TestNamespaceKeepsValidToolNameCharacters(t *testing.T) {
 	}
 	if len(namespace(strings.Repeat("a", 60), "tool")) > 64 {
 		t.Fatal("namespaced tool name exceeds 64 chars")
+	}
+}
+
+// slowConnection has a tool that runs until it is cancelled, or for the given
+// time, and reports progress when it is asked to.
+func slowConnection(t *testing.T, runs time.Duration, reports bool) (c *Connection, cancelled chan struct{}) {
+	t.Helper()
+	server, cancelled := newTestServer(), make(chan struct{})
+	server.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			end, tick := time.After(runs), time.NewTicker(50*time.Millisecond)
+			defer tick.Stop()
+			for step := 1.0; ; step++ {
+				select {
+				case <-ctx.Done():
+					close(cancelled)
+					return nil, ctx.Err()
+				case <-end:
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
+				case <-tick.C:
+				}
+				if reports {
+					_ = request.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{ProgressToken: request.Params.GetProgressToken(), Progress: step})
+				}
+			}
+		})
+	c = connectTo(t, server)
+	t.Cleanup(func() { _ = c.Close() })
+	return c, cancelled
+}
+
+func timedOut(t *testing.T, c *Connection, cancelled chan struct{}, want string) {
+	t.Helper()
+	result, err := c.call(context.Background(), "slow", nil)
+	if err != nil || !result.IsError || result.Outcome == nil || result.Outcome.Kind != tools.OutcomeTimedOut || !strings.Contains(result.Text, want) {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server was not told to stop")
+	}
+}
+
+func TestACallOfASilentServerTimesOut(t *testing.T) {
+	c, cancelled := slowConnection(t, time.Minute, false)
+	c.timeout = 200 * time.Millisecond
+	timedOut(t, c, cancelled, "nor reported progress for 0.2 seconds")
+}
+
+func TestProgressKeepsACallAlive(t *testing.T) {
+	c, _ := slowConnection(t, 2*time.Second, true)
+	c.timeout = time.Second
+	if result, err := c.call(context.Background(), "slow", nil); err != nil || result.IsError || result.Text != "done" {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+}
+
+func TestProgressDoesNotKeepACallAliveForever(t *testing.T) {
+	c, cancelled := slowConnection(t, time.Minute, true)
+	c.limit = 300 * time.Millisecond
+	timedOut(t, c, cancelled, "the longest a call may take")
+}
+
+func TestACancelledTurnIsNoTimeout(t *testing.T) {
+	c, _ := slowConnection(t, time.Minute, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if result, err := c.call(ctx, "slow", nil); err == nil {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestAServerCanHaveItsOwnTimeout(t *testing.T) {
+	if c := newConnection(ServerConfig{}); c.timeout != time.Minute || c.limit != 30*time.Minute {
+		t.Fatalf("by default %s, at most %s", c.timeout, c.limit)
+	}
+	if c := newConnection(ServerConfig{TimeoutSeconds: 300}); c.timeout != 5*time.Minute {
+		t.Fatalf("timeout = %s", c.timeout)
 	}
 }
 

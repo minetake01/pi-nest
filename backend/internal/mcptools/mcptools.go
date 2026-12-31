@@ -2,19 +2,30 @@ package mcptools
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
+)
+
+const (
+	// defaultCallTimeout is how long a call may go on without a sign of life from
+	// its server, unless the server's definition says otherwise.
+	defaultCallTimeout = 60 * time.Second
+	// MaxCallTimeout ends every call, also one that still reports progress.
+	MaxCallTimeout = 30 * time.Minute
 )
 
 // ServerConfig is one Hub-distributed MCP server definition cached on the
@@ -25,6 +36,8 @@ type ServerConfig struct {
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// TimeoutSeconds stands in for the default timeout of a call; zero keeps that.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 func (c ServerConfig) Validate() error {
@@ -38,18 +51,40 @@ func (c ServerConfig) Validate() error {
 }
 
 type Connection struct {
-	server  string
-	session *mcp.ClientSession
+	server string
+	// timeout is for the silence of a call, limit for the whole of it.
+	timeout, limit time.Duration
+	session        *mcp.ClientSession
+	// silence has the running timer of each call by its progress token.
+	silence sync.Map
 	closed  bool
 	mu      sync.Mutex
+}
+
+func newConnection(config ServerConfig) *Connection {
+	c := &Connection{server: config.Server, timeout: defaultCallTimeout, limit: MaxCallTimeout}
+	if config.TimeoutSeconds > 0 {
+		c.timeout = time.Duration(config.TimeoutSeconds) * time.Second
+	}
+	return c
+}
+
+func (c *Connection) open(ctx context.Context, transport mcp.Transport) (err error) {
+	client := mcp.NewClient(&mcp.Implementation{Name: "pi-nest-node", Version: "0.1.0"}, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, request *mcp.ProgressNotificationClientRequest) {
+			if timer, ok := c.silence.Load(fmt.Sprint(request.Params.ProgressToken)); ok {
+				timer.(*time.Timer).Reset(c.timeout)
+			}
+		},
+	})
+	c.session, err = client.Connect(ctx, transport, nil)
+	return err
 }
 
 func Connect(ctx context.Context, config ServerConfig, httpClient *http.Client) (*Connection, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "pi-nest-node", Version: "0.1.0"}, nil)
-
 	var transport mcp.Transport
 	if len(config.Command) > 0 {
 		command := exec.Command(config.Command[0], config.Command[1:]...)
@@ -69,11 +104,11 @@ func Connect(ctx context.Context, config ServerConfig, httpClient *http.Client) 
 		}
 		transport = &mcp.StreamableClientTransport{Endpoint: config.URL, HTTPClient: httpTransport}
 	}
-	session, err := client.Connect(ctx, transport, nil)
-	if err != nil {
+	connection := newConnection(config)
+	if err := connection.open(ctx, transport); err != nil {
 		return nil, fmt.Errorf("connect to MCP server %s: %w", config.Server, err)
 	}
-	return &Connection{server: config.Server, session: session}, nil
+	return connection, nil
 }
 
 func (c *Connection) Close() error {
@@ -117,6 +152,11 @@ func (c *Connection) ToolAdapters(ctx context.Context) ([]tools.Tool, error) {
 	return adapters, nil
 }
 
+var (
+	errSilent  = errors.New("the server went silent")
+	errTooLong = errors.New("the call took too long")
+)
+
 func (c *Connection) call(ctx context.Context, originalName string, arguments json.RawMessage) (tools.Result, error) {
 	var args any
 	if len(arguments) > 0 {
@@ -127,8 +167,33 @@ func (c *Connection) call(ctx context.Context, originalName string, arguments js
 	if args == nil {
 		args = map[string]any{}
 	}
-	result, err := c.session.CallTool(ctx, &mcp.CallToolParams{Name: originalName, Arguments: args})
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	silence := time.AfterFunc(c.timeout, func() { end(errSilent) })
+	defer silence.Stop()
+	defer time.AfterFunc(c.limit, func() { end(errTooLong) }).Stop()
+	params := &mcp.CallToolParams{Name: originalName, Arguments: args}
+	token := rand.Text()
+	params.SetProgressToken(token)
+	c.silence.Store(token, silence)
+	defer c.silence.Delete(token)
+	// The end of the context also tells the server to stop.
+	result, err := c.session.CallTool(ctx, params)
 	if err != nil {
+		reason := ""
+		switch context.Cause(ctx) {
+		case errSilent:
+			reason = fmt.Sprintf("the server neither answered nor reported progress for %g seconds. If the tool needs longer, tell the user that the timeout of this server can be raised in the settings of PiNest", c.timeout.Seconds())
+		case errTooLong:
+			reason = fmt.Sprintf("it still ran after %g minutes, the longest a call may take", c.limit.Minutes())
+		}
+		if reason != "" {
+			return tools.Result{
+				Text:    fmt.Sprintf("The call to %s on MCP server %s timed out: %s. The server was asked to stop it, but it may have taken effect: check the current state before you repeat it.", originalName, c.server, reason),
+				IsError: true,
+				Outcome: &tools.Outcome{Kind: tools.OutcomeTimedOut},
+			}, nil
+		}
 		return tools.Result{}, fmt.Errorf("The call to %s on MCP server %s failed: %w. If it could have changed anything, check the current state before you repeat it.", originalName, c.server, err)
 	}
 	return convertResult(result), nil

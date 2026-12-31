@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pi-nest/backend/internal/mcptools"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
@@ -419,6 +420,9 @@ func (s Skill) check() error {
 func (s McpServer) check() error {
 	if len(s.Command) == 0 && (s.URL == nil || *s.URL == "") {
 		return fmt.Errorf("MCP サーバーにはコマンドか URL が必要です")
+	}
+	if longest := int(mcptools.MaxCallTimeout.Seconds()); s.TimeoutSeconds < 0 || s.TimeoutSeconds > longest {
+		return fmt.Errorf("タイムアウトは 1 から %d 秒で指定してください", longest)
 	}
 	return checkDefinition(s.ID, s.Archive, s.Files)
 }
