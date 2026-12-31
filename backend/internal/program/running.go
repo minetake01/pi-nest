@@ -35,7 +35,8 @@ type Running struct {
 	exited  chan struct{}
 }
 
-// Start returns once the program answers.
+// Start returns once the program answers. It runs until it is stopped or the
+// Program is closed, which also ends one that is still starting.
 func (p *Program) Start(ctx context.Context, version string, launch Launch) (*Running, error) {
 	if !p.has(version) {
 		return nil, fmt.Errorf("%s %s はインストールされていません", p.Name, version)
@@ -66,13 +67,27 @@ func (p *Program) Start(ctx context.Context, version string, launch Launch) (*Ru
 		return nil, fmt.Errorf("%s を起動できません: %w", p.Name, err)
 	}
 	running := &Running{Version: version, URL: "http://127.0.0.1:" + strconv.Itoa(port), cmd: command, exited: make(chan struct{})}
+	p.mu.Lock()
+	p.running[running] = true
+	p.mu.Unlock()
 	go func() {
 		_ = command.Wait()
+		p.mu.Lock()
+		delete(p.running, running)
+		p.mu.Unlock()
 		close(running.exited)
 	}()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(p.life, cancel)()
 	if err := running.ready(ctx, launch); err != nil {
 		running.Stop()
 		return nil, fmt.Errorf("%s が使える状態になりません: %w（記録: %s）", p.Name, err, launch.Log)
+	}
+	// Close may have looked for it before it was there.
+	if err := p.life.Err(); err != nil {
+		running.Stop()
+		return nil, err
 	}
 	return running, nil
 }

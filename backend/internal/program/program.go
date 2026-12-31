@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,16 +47,38 @@ type Program struct {
 	dir               string
 	client            *http.Client
 
-	mu     sync.Mutex
-	latest string
-	// getting is held during a download, changing while another version is taken.
-	getting, changing sync.Mutex
+	log func(string)
+
+	// life ends with Close, and with it all that was started or is downloaded.
+	life context.Context
+	end  context.CancelFunc
+
+	mu           sync.Mutex
+	latest       string
+	installation *Installation
+	// problem is why the last installation failed.
+	problem string
+	running map[*Running]bool
+	// changing is held while another version is taken.
+	changing sync.Mutex
 }
 
-func Open(definition Definition, dir string) *Program {
+func Open(definition Definition, dir string, log func(string)) *Program {
+	life, end := context.WithCancel(context.Background())
 	return &Program{
 		Definition: definition, API: "https://api.github.com", GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-		dir: dir, client: &http.Client{},
+		dir: dir, client: &http.Client{}, log: log, life: life, end: end, running: map[*Running]bool{},
+	}
+}
+
+// Close stops every version that was started here.
+func (p *Program) Close() {
+	p.end()
+	p.mu.Lock()
+	running := slices.Collect(maps.Keys(p.running))
+	p.mu.Unlock()
+	for _, one := range running {
+		one.Stop()
 	}
 }
 
@@ -117,16 +141,24 @@ type Status struct {
 	Version         string `json:"version"`
 	Latest          string `json:"latest"`
 	UpdateAvailable bool   `json:"update_available"`
+	// Installation is nil while none runs, and Problem why the last one failed.
+	Installation *InstallationStatus `json:"installation"`
+	Problem      string              `json:"problem"`
 }
 
 func (p *Program) Status() Status {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	version := p.Version()
-	return Status{
+	status := Status{
 		Supported: p.Supported(), Version: version, Latest: p.latest,
 		UpdateAvailable: version != "" && p.latest != "" && p.latest != version,
+		Problem:         p.problem,
 	}
+	if current := p.installation; current != nil {
+		status.Installation = &InstallationStatus{Item: current.item, Done: current.done, Total: current.total}
+	}
+	return status
 }
 
 // Release is a version that can be installed on this system.
@@ -214,13 +246,13 @@ func (p *Program) Check(ctx context.Context) (Release, error) {
 
 // CheckSoon looks for a newer version without being waited for. Only the check is
 // automatic: installing stays a person's action.
-func (p *Program) CheckSoon(log func(string)) {
+func (p *Program) CheckSoon() {
 	if p.Version() == "" {
 		return
 	}
 	go func() {
-		if _, err := p.Check(context.Background()); err != nil {
-			log(err.Error())
+		if _, err := p.Check(p.life); err != nil {
+			p.log(err.Error())
 		}
 	}()
 }
@@ -229,8 +261,6 @@ const stages = "stage-*"
 
 // Get downloads a release, unless it is here. got is told how much there is.
 func (p *Program) Get(ctx context.Context, release Release, got func(int64)) error {
-	p.getting.Lock()
-	defer p.getting.Unlock()
 	if p.has(release.Version) {
 		return nil
 	}

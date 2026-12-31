@@ -17,26 +17,19 @@ func TestRealCLIProxyAPI(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	installed := Open(folder)
+	installed := Open(folder, func(line string) { t.Log(line) })
+	defer installed.Close()
 	release, err := installed.Check(ctx)
 	if err == nil {
-		err = installed.Get(ctx, release, nil)
+		err = installed.Update(ctx, release, nil)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	var process *Process
-	run := func() (err error) {
-		process, err = installed.Start(ctx, release.Version)
-		return err
-	}
-	if err := installed.Use(release.Version, run); err != nil {
+	process, err := installed.Start(ctx, release.Version)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if process == nil && run() != nil {
-		t.Fatal("it does not start again")
-	}
-	defer process.Stop()
 	models, err := process.ListModels(ctx)
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)

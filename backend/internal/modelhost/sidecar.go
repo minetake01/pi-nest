@@ -34,15 +34,19 @@ func (h *Host) adopt(process *sidecar.Process) {
 	h.mu.Unlock()
 	go func() {
 		<-process.Exited()
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.process != process {
-			return
-		}
-		h.process = nil
-		h.factory.SetSidecar(nil)
-		h.config.Logger(fmt.Sprintf("[models] sidecar %s exited", process.Version))
+		h.dropped(process)
 	}()
+}
+
+func (h *Host) dropped(process *sidecar.Process) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.process != process {
+		return
+	}
+	h.process = nil
+	h.factory.SetSidecar(nil)
+	h.config.Logger(fmt.Sprintf("[models] sidecar %s exited", process.Version))
 }
 
 // startInstalled leaves the other models usable when the sidecar does not start.
@@ -53,7 +57,7 @@ func (h *Host) startInstalled(ctx context.Context) {
 	if err := h.startSidecar(ctx); err != nil {
 		h.config.Logger(fmt.Sprintf("[models] %v", err))
 	}
-	h.sidecar.CheckSoon(func(line string) { h.config.Logger("[models] " + line) })
+	h.sidecar.CheckSoon()
 }
 
 func (h *Host) sidecarStatus() SidecarStatus {
@@ -68,7 +72,10 @@ func (h *Host) handleSidecar(ctx context.Context, operation string, raw json.Raw
 		_, err := h.sidecar.Check(ctx)
 		return h.afterSidecar(err)
 	case "sidecar_install":
-		return h.afterSidecar(h.installSidecar(ctx))
+		return h.afterSidecar(h.sidecar.Install("", h.installSidecar))
+	case "sidecar_cancel":
+		h.sidecar.Cancel()
+		return h.afterSidecar(nil)
 	case "sidecar_start":
 		return h.afterSidecar(h.startSidecar(ctx))
 	}
@@ -143,33 +150,29 @@ func (h *Host) afterSidecar(err error) (any, bool, error) {
 
 // installSidecar brings the sidecar to its newest version and starts it. The one
 // that ran goes on when the new one does not.
-func (h *Host) installSidecar(ctx context.Context) error {
+func (h *Host) installSidecar(ctx context.Context, installation *program.Installation) error {
 	release, err := h.sidecar.Check(ctx)
 	if err != nil {
 		return err
 	}
-	if err := h.sidecar.Get(ctx, release, nil); err != nil {
+	installation.Expect(release.Size)
+	if err := h.sidecar.Update(ctx, release, installation.Part()); err != nil {
 		return err
 	}
 	h.starting.Lock()
-	err = h.sidecar.Use(release.Version, func() error {
-		current := h.sidecarProcess()
-		if current != nil {
-			current.Stop()
-		}
-		err := h.launch(ctx, release.Version)
-		if err != nil && current != nil {
-			if err := h.launch(ctx, current.Version); err != nil {
-				h.config.Logger(fmt.Sprintf("[models] %v", err))
-			}
-		}
-		return err
-	})
+	if current := h.sidecarProcess(); current != nil && current.Version != release.Version {
+		current.Stop()
+		h.dropped(current)
+	}
 	h.starting.Unlock()
-	if err != nil {
+	// From here on it is only started again: without that, nothing would run.
+	if err := h.startSidecar(context.WithoutCancel(ctx)); err != nil {
 		return err
 	}
-	return h.startSidecar(ctx)
+	if used := h.sidecar.Version(); used != release.Version {
+		return fmt.Errorf("%s %s がログイン済みのアカウントでは起動しないため、%s に戻しました", h.sidecar.Name, release.Version, used)
+	}
+	return nil
 }
 
 func (h *Host) startSidecar(ctx context.Context) error {

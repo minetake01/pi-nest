@@ -38,8 +38,8 @@ type Sidecar struct {
 	dir string
 }
 
-func Open(dir string) *Sidecar {
-	return &Sidecar{Program: program.Open(cliProxyAPI, dir), dir: dir}
+func Open(dir string, log func(string)) *Sidecar {
+	return &Sidecar{Program: program.Open(cliProxyAPI, dir, log), dir: dir}
 }
 
 // Process is a version that runs. Its keys are made for it and known only here.
@@ -60,17 +60,43 @@ func (p *Process) Stop() { p.running.Stop() }
 // Start runs a version for this PC only. Its management API is never open to a
 // GUI directly.
 func (s *Sidecar) Start(ctx context.Context, version string) (*Process, error) {
+	return s.start(ctx, version, s.dir, "sidecar.log")
+}
+
+// Update goes over to a release once it has shown that it starts. It is tried in
+// a place of its own, without the logins: the version in use may be running.
+func (s *Sidecar) Update(ctx context.Context, release program.Release, got func(int64)) error {
+	if err := s.Get(ctx, release, got); err != nil {
+		return err
+	}
+	return s.Use(release.Version, func() error {
+		place, err := os.MkdirTemp("", "pi-nest-sidecar-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(place)
+		process, err := s.start(ctx, release.Version, place, "update.log")
+		if err == nil {
+			process.Stop()
+		}
+		return err
+	})
+}
+
+// start keeps the settings and the logins of the run in dir. What it writes stays
+// with the sidecar, where a person finds it after a failure.
+func (s *Sidecar) start(ctx context.Context, version, dir, log string) (*Process, error) {
 	process := &Process{Version: version, APIKey: rand.Text(), ManagementKey: rand.Text()}
-	logins := filepath.Join(s.dir, "auths")
+	logins := filepath.Join(dir, "auths")
 	if err := os.MkdirAll(logins, 0o700); err != nil {
 		return nil, err
 	}
 	running, err := s.Program.Start(ctx, version, program.Launch{
 		Args: func(port int) ([]string, error) {
-			path := filepath.Join(s.dir, "run", "config.yaml")
+			path := filepath.Join(dir, "run", "config.yaml")
 			return []string{"--config", path}, atomicfile.Write(path, []byte(process.config(port, logins)), atomicfile.Private)
 		},
-		Log: filepath.Join(s.dir, "logs", "sidecar.log"), Ready: "/v1/models", Key: process.APIKey, Within: 30 * time.Second,
+		Log: filepath.Join(s.dir, "logs", log), Ready: "/v1/models", Key: process.APIKey, Within: 30 * time.Second,
 	})
 	if err != nil {
 		return nil, err

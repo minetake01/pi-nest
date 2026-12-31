@@ -21,8 +21,7 @@ type Operation struct {
 const NoTimeout time.Duration = -1
 
 const (
-	install = 10 * time.Minute
-	start   = time.Minute
+	start = time.Minute
 	// A local model may have to load first, and work without a GPU.
 	transcribe = 5 * time.Minute
 )
@@ -50,7 +49,8 @@ var All = map[string]Operation{
 	"nodes.voice_transcribe":          {Timeout: transcribe},
 	"nodes.sidecar_status":            {},
 	"nodes.sidecar_check_update":      {},
-	"nodes.sidecar_install":           {Timeout: install},
+	"nodes.sidecar_install":           {},
+	"nodes.sidecar_cancel":            {},
 	"nodes.sidecar_start":             {Timeout: start},
 	"nodes.sidecar_credentials":       {},
 	"nodes.sidecar_quotas":            {},
@@ -72,4 +72,4 @@ var All = map[string]Operation{
 }
 
 // Longest is the limit for the longest operation that has one.
-const Longest = install
+const Longest = transcribe

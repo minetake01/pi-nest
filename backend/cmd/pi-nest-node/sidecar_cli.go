@@ -23,7 +23,7 @@ func runSidecar(args []string) error {
 	if err != nil {
 		return err
 	}
-	installed, ctx := sidecar.Open(filepath.Join(cfg.StateDir, "sidecar")), context.Background()
+	installed, ctx := sidecar.Open(filepath.Join(cfg.StateDir, "sidecar"), func(string) {}), context.Background()
 	release, err := installed.Check(ctx)
 	status := installed.Status()
 	if command == "status" {
@@ -44,12 +44,8 @@ func runSidecar(args []string) error {
 		fmt.Printf("CLIProxyAPI %s は最新です\n", release.Version)
 		return nil
 	}
-	if err := installed.Get(ctx, release, nil); err != nil {
-		return err
-	}
-	// A node may be running the present version. It tries the new one at its next
-	// start, and goes back when that does not work.
-	if err := installed.Use(release.Version, func() error { return nil }); err != nil {
+	// A node that runs goes on with the present version until its next start.
+	if err := installed.Update(ctx, release, nil); err != nil {
 		return err
 	}
 	fmt.Printf("CLIProxyAPI %s をインストールしました。次にノードを起動したときから使います\n", release.Version)

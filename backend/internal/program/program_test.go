@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/digest"
 )
@@ -58,7 +59,8 @@ func releases(t *testing.T, tag, inside, sum string) *Program {
 			}
 			return "tool-" + version + ".zip"
 		},
-	}, t.TempDir())
+	}, t.TempDir(), func(string) {})
+	t.Cleanup(p.Close)
 	p.API, p.GOOS = server.URL, "windows"
 	return p
 }
@@ -157,5 +159,48 @@ func TestTheNotesCanNameTheRelease(t *testing.T) {
 	p.GOOS = "plan9"
 	if _, err := p.Check(context.Background()); err == nil || p.Supported() {
 		t.Fatal("there is a release for every system")
+	}
+}
+
+func TestAnInstallationTellsHowFarItIsAndCanBeCancelled(t *testing.T) {
+	p := releases(t, "v3.0", "tool.exe", "")
+	reached := make(chan struct{})
+	begin := func(failure error) {
+		t.Helper()
+		if err := p.Install("model", func(ctx context.Context, installation *Installation) error {
+			installation.Expect(30)
+			installation.Part()(10)
+			installation.Part()(5)
+			reached <- struct{}{}
+			if failure == nil {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return failure
+		}); err != nil {
+			t.Fatal(err)
+		}
+		<-reached
+	}
+	ended := func() Status {
+		for p.Status().Installation != nil {
+			time.Sleep(time.Millisecond)
+		}
+		return p.Status()
+	}
+	begin(nil)
+	if got := p.Status().Installation; got == nil || *got != (InstallationStatus{Item: "model", Done: 15, Total: 30}) || !p.Installing("model") || p.Installing("") {
+		t.Fatalf("status = %+v", got)
+	}
+	if err := p.Install("", nil); err == nil {
+		t.Fatal("two installations run at once")
+	}
+	p.Cancel()
+	if got := ended(); got.Problem != "" {
+		t.Fatalf("a cancelled one left a problem: %q", got.Problem)
+	}
+	begin(errors.New("broken"))
+	if got := ended(); got.Problem != "broken" {
+		t.Fatalf("problem = %q", got.Problem)
 	}
 }

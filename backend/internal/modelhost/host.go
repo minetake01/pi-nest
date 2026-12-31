@@ -68,20 +68,13 @@ func Open(ctx context.Context, config Config) (*Host, error) {
 	host := &Host{
 		config: config, catalog: catalog, settings: settings, registry: registry,
 		factory: model.NewFactory(model.FactoryConfig{Settings: settings}),
-		sidecar: sidecar.Open(filepath.Join(config.Dir, "sidecar")),
+		sidecar: sidecar.Open(filepath.Join(config.Dir, "sidecar"), func(line string) { config.Logger("[models] " + line) }),
 	}
 	host.startInstalled(ctx)
 	return host, nil
 }
 
-func (h *Host) Close() {
-	h.mu.Lock()
-	process := h.process
-	h.mu.Unlock()
-	if process != nil {
-		process.Stop()
-	}
-}
+func (h *Host) Close() { h.sidecar.Close() }
 
 func (h *Host) Settings() *model.Settings {
 	h.mu.Lock()

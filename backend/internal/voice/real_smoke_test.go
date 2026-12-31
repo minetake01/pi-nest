@@ -25,7 +25,7 @@ func TestRealLocalModel(t *testing.T) {
 	if err := local.Install(id); err != nil {
 		t.Fatal(err)
 	}
-	for local.Status().Job != nil {
+	for local.Status().Installation != nil {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if status := local.Status(); status.Problem != "" || local.Usable(id) != nil {

@@ -52,10 +52,6 @@ func (l *Local) stopServer() {
 }
 
 func (l *Local) start(ctx context.Context, version string, item localModel) (*server, error) {
-	// The end of this node ends also a server that is still starting.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer context.AfterFunc(l.life, cancel)()
 	key := rand.Text()
 	running, err := l.program.Start(ctx, version, program.Launch{
 		Args: func(port int) ([]string, error) {
@@ -81,10 +77,6 @@ func (l *Local) start(ctx context.Context, version string, item localModel) (*se
 	started := &server{Running: running, model: item.id, client: client}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := l.life.Err(); err != nil {
-		running.Stop()
-		return nil, err
-	}
 	l.server = started
 	return started, nil
 }

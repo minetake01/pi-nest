@@ -46,7 +46,7 @@ func (r *Runtime) changeVoice(edit func(*voiceSettings)) error {
 }
 
 func (r *Runtime) openVoice() {
-	r.voice = voice.Open(filepath.Join(r.config.StateDir, "voice"), r.logger)
+	r.voice = voice.Open(filepath.Join(r.config.StateDir, "voice"), func(line string) { r.logger("[voice] " + line) })
 	r.voice.Installed = func(id string) {
 		// Who downloads a first model wants to use it.
 		if r.voiceConfig().Model != "" {

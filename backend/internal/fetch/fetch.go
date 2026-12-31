@@ -42,11 +42,15 @@ func File(ctx context.Context, client *http.Client, url, path, digest string, go
 		return err
 	}
 	defer file.Close()
+	if got == nil {
+		got = func(int64) {}
+	}
 	sum := sha256.New()
 	have, err := io.Copy(sum, file)
 	if err != nil {
 		return err
 	}
+	got(have)
 	matches := func() bool { return strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), digest) }
 	if have == 0 || !matches() {
 		ctx, cancel := context.WithCancelCause(ctx)
@@ -93,9 +97,7 @@ func File(ctx context.Context, client *http.Client, url, path, digest string, go
 				}
 				sum.Write(buffer[:count])
 				have += int64(count)
-				if got != nil {
-					got(have)
-				}
+				got(have)
 			}
 			if err == io.EOF {
 				break

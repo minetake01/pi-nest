@@ -66,45 +66,21 @@ type Local struct {
 	dir     string
 	program *program.Program
 	client  *http.Client
-	log     func(string)
 	// Installed is told of a model that became usable.
 	Installed func(id string)
 
-	life context.Context
-	end  context.CancelFunc
-
-	mu      sync.Mutex
-	job     *job
-	problem string
-	server  *server
+	mu     sync.Mutex
+	server *server
 
 	// serving is held while the server is started, used or replaced.
 	serving sync.Mutex
 }
 
-// job is the one download that runs.
-type job struct {
-	model       string
-	done, total int64
-	cancel      context.CancelFunc
-}
-
 func Open(dir string, log func(string)) *Local {
-	life, end := context.WithCancel(context.Background())
-	return &Local{
-		dir: dir, program: program.Open(llama, dir), client: &http.Client{}, log: log, life: life, end: end,
-	}
+	return &Local{dir: dir, program: program.Open(llama, dir, log), client: &http.Client{}}
 }
 
-func (l *Local) Close() {
-	l.end()
-	l.mu.Lock()
-	running := l.server
-	l.mu.Unlock()
-	if running != nil {
-		running.Stop()
-	}
-}
+func (l *Local) Close() { l.program.Close() }
 
 // Check looks for a newer version of the program, and CheckSoon does so without
 // being waited for.
@@ -113,9 +89,7 @@ func (l *Local) Check(ctx context.Context) error {
 	return err
 }
 
-func (l *Local) CheckSoon() {
-	l.program.CheckSoon(func(line string) { l.log("[voice] " + line) })
-}
+func (l *Local) CheckSoon() { l.program.CheckSoon() }
 
 type ModelStatus struct {
 	ID        string `json:"id"`
@@ -124,32 +98,15 @@ type ModelStatus struct {
 	Installed bool   `json:"installed"`
 }
 
-type JobStatus struct {
-	// Model is empty while only the program is downloaded.
-	Model string `json:"model"`
-	Done  int64  `json:"done"`
-	// Total is zero until it is known.
-	Total int64 `json:"total"`
-}
-
 type Status struct {
 	program.Status
 	Models []ModelStatus `json:"models"`
-	Job    *JobStatus    `json:"job"`
-	// Problem is why the last download ended without a result.
-	Problem string `json:"problem"`
 }
 
 func (l *Local) Status() Status {
 	status := Status{Status: l.program.Status(), Models: []ModelStatus{}}
 	for _, item := range localModels {
 		status.Models = append(status.Models, ModelStatus{ID: item.id, Name: item.name, Size: item.size(), Installed: l.has(item)})
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	status.Problem = l.problem
-	if l.job != nil {
-		status.Job = &JobStatus{Model: l.job.model, Done: l.job.done, Total: l.job.total}
 	}
 	return status
 }
@@ -189,41 +146,18 @@ func (l *Local) Install(id string) error {
 			return err
 		}
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.job != nil {
-		return errors.New("別のダウンロードが進んでいます")
-	}
-	ctx, cancel := context.WithCancel(l.life)
-	current := &job{model: id, cancel: cancel}
-	l.job, l.problem = current, ""
-	go func() {
-		defer cancel()
-		err := l.install(ctx, item, current)
-		cancelled := ctx.Err() != nil
-		l.mu.Lock()
-		l.job = nil
-		if err != nil && !cancelled {
-			l.problem = err.Error()
-			l.log(fmt.Sprintf("[voice] install: %v", err))
-		}
-		l.mu.Unlock()
+	return l.program.Install(id, func(ctx context.Context, installation *program.Installation) error {
+		err := l.install(ctx, item, installation)
 		if err == nil && id != "" && l.Installed != nil {
 			l.Installed(id)
 		}
-	}()
-	return nil
+		return err
+	})
 }
 
-func (l *Local) Cancel() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.job != nil {
-		l.job.cancel()
-	}
-}
+func (l *Local) Cancel() { l.program.Cancel() }
 
-func (l *Local) install(ctx context.Context, item localModel, current *job) error {
+func (l *Local) install(ctx context.Context, item localModel, installation *program.Installation) error {
 	var release *program.Release
 	if version := l.program.Version(); version == "" || item.id == "" {
 		newest, err := l.program.Check(ctx)
@@ -247,30 +181,19 @@ func (l *Local) install(ctx context.Context, item localModel, current *job) erro
 	if release != nil {
 		total += release.Size
 	}
-	l.mu.Lock()
-	current.total = total
-	l.mu.Unlock()
-
-	before := int64(0)
-	got := func(size int64) {
-		l.mu.Lock()
-		current.done = before + size
-		l.mu.Unlock()
-	}
+	installation.Expect(total)
 	if release != nil {
-		if err := l.program.Get(ctx, *release, got); err != nil {
+		if err := l.program.Get(ctx, *release, installation.Part()); err != nil {
 			return err
 		}
-		before += release.Size
 		if err := l.adopt(ctx, release.Version); err != nil {
 			return err
 		}
 	}
 	for _, part := range missing {
-		if err := fetch.File(ctx, l.client, item.source+part.name, l.modelPath(part), part.sha256, got); err != nil {
+		if err := fetch.File(ctx, l.client, item.source+part.name, l.modelPath(part), part.sha256, installation.Part()); err != nil {
 			return err
 		}
-		before += part.size
 	}
 	return nil
 }
@@ -298,10 +221,7 @@ func (l *Local) Remove(id string) error {
 	if err != nil {
 		return err
 	}
-	l.mu.Lock()
-	busy := l.job != nil && l.job.model == id
-	l.mu.Unlock()
-	if busy {
+	if l.program.Installing(id) {
 		return errors.New("ダウンロードを中止してから削除してください")
 	}
 	l.serving.Lock()
