@@ -14,7 +14,6 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
 	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/packed"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
@@ -107,16 +106,10 @@ func (s *SessionStore) Save(session *Session) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.saveLocked(session)
-}
-
-// saveLocked is Save for a store that is already locked. A session read out
-// of the old whole-file form is stored through it too, while its lock is
-// still held. The state file carries no messages: they live in the journal.
-func (s *SessionStore) saveLocked(session *Session) error {
 	if session.Reads == nil {
 		session.Reads = map[string]tools.ReadRecord{}
 	}
+	// The state file carries no messages: they live in the journal.
 	messages := session.Messages
 	session.Messages = nil
 	state, err := json.Marshal(session)
@@ -219,23 +212,14 @@ func parseJournal(data []byte) (messages []model.Message, whole int) {
 }
 
 // Load reads the session back: the small state file and the journal's lines.
-// A session still kept in the old whole-file form is read once and written
-// into the new form, because its history is worth keeping and the store has
-// one form after this.
 func (s *SessionStore) Load(sessionID string) (*Session, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	session, err := loadState(filepath.Join(s.root, sessionID+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		if legacy, legacyErr := s.loadLegacy(sessionID); legacyErr == nil {
-			session = legacy
-		} else {
-			return nil, legacyErr
-		}
-	} else if err != nil {
+	session, err := loadState(s.statePath(sessionID))
+	if err != nil {
 		return nil, err
 	}
 	messages, err := s.readMessages(sessionID)
@@ -251,32 +235,6 @@ func (s *SessionStore) Load(sessionID string) (*Session, error) {
 	}
 	s.written[sessionID] = len(messages)
 	return session, nil
-}
-
-// loadLegacy reads a session kept as one compressed file, the way stores
-// before the journal kept them, and saves it into the new form.
-func (s *SessionStore) loadLegacy(sessionID string) (*Session, error) {
-	data, err := os.ReadFile(s.legacyPath(sessionID))
-	if err != nil {
-		return nil, err
-	}
-	if data, err = packed.Unpack(data); err != nil {
-		return nil, fmt.Errorf("decompress session %s: %w", sessionID, err)
-	}
-	var session Session
-	if err := json.Unmarshal(data, &session); err != nil {
-		return nil, fmt.Errorf("parse session %s: %w", sessionID, err)
-	}
-	if session.Reads == nil {
-		session.Reads = map[string]tools.ReadRecord{}
-	}
-	// The messages go into the journal now, so the next read finds them
-	// there; the state file keeps none of them.
-	if err := s.saveLocked(&session); err != nil {
-		return nil, err
-	}
-	os.Remove(s.legacyPath(sessionID))
-	return &session, nil
 }
 
 func (s *SessionStore) AppendContext(sessionID string, records ...ContextRecord) error {
@@ -339,7 +297,7 @@ func (s *SessionStore) IDs() ([]string, error) {
 	}
 	ids := []string{}
 	for _, entry := range entries {
-		id, isState := strings.CutSuffix(strings.TrimSuffix(entry.Name(), ".gz"), ".json")
+		id, isState := strings.CutSuffix(entry.Name(), ".json")
 		if isState {
 			ids = append(ids, id)
 		}
@@ -355,7 +313,7 @@ func (s *SessionStore) Remove(sessionID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, path := range []string{s.contextLogPath(sessionID), s.journalPath(sessionID), s.packedPath(sessionID), s.legacyPath(sessionID), s.statePath(sessionID)} {
+	for _, path := range []string{s.contextLogPath(sessionID), s.journalPath(sessionID), s.packedPath(sessionID), s.statePath(sessionID)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove session: %w", err)
 		}
@@ -369,11 +327,7 @@ func (s *SessionStore) statePath(sessionID string) string {
 }
 
 func (s *SessionStore) journalPath(sessionID string) string {
-	return filepath.Join(s.root, sessionID+".messages.jsonl")
-}
-
-func (s *SessionStore) legacyPath(sessionID string) string {
-	return filepath.Join(s.root, sessionID+".json.gz")
+	return filepath.Join(s.root, sessionID+journalSuffix)
 }
 
 func (s *SessionStore) contextLogPath(sessionID string) string {

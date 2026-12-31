@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,24 +17,24 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
 
-func legacyFile(path, content string) File {
-	encoded := base64.StdEncoding.EncodeToString([]byte(content))
-	return File{Path: path, ContentBase64: &encoded}
-}
-
 type archiveData struct {
 	digest string
 	files  []File
 	data   []byte
 }
 
-func pack(t *testing.T, files ...File) archiveData {
+// pack makes the archive of a folder with one file.
+func pack(t *testing.T, name, content string) archiveData {
 	t.Helper()
-	data, metadata, err := PackInlineFiles(files)
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, files, err := PackFolder(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return archiveData{digest: digest.Of(data), files: metadata, data: data}
+	return archiveData{digest: digest.Of(data), files: files, data: data}
 }
 
 func fetcher(archives ...archiveData) Fetch {
@@ -58,8 +57,8 @@ func folderSkill(id string, archive archiveData) Skill {
 
 func TestInstallWritesFolderSkillsAndMcpConfig(t *testing.T) {
 	stateDir := t.TempDir()
-	skill := pack(t, legacyFile("SKILL.md", "body"))
-	server := pack(t, legacyFile("server.js", "console.log('mcp')"))
+	skill := pack(t, "SKILL.md", "body")
+	server := pack(t, "server.js", "console.log('mcp')")
 	err := Install(context.Background(),
 		[]Skill{folderSkill("review", skill)},
 		[]McpServer{{
@@ -102,7 +101,7 @@ func TestTheTimeoutOfAServerHasLimits(t *testing.T) {
 
 func TestInstallUsesTheCachedArchiveForAnUnchangedDigest(t *testing.T) {
 	stateDir := t.TempDir()
-	archive := pack(t, legacyFile("SKILL.md", "body"))
+	archive := pack(t, "SKILL.md", "body")
 	calls := 0
 	fetch := func(ctx context.Context, digest string) ([]byte, error) {
 		calls++
@@ -115,18 +114,6 @@ func TestInstallUsesTheCachedArchiveForAnUnchangedDigest(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("archive fetched %d times", calls)
-	}
-}
-
-func TestInstallLetsLegacyInlineFilesThrough(t *testing.T) {
-	stateDir := t.TempDir()
-	skill := Skill{ID: "legacy", Name: "legacy", Source: "folder", Files: []File{legacyFile("SKILL.md", "old body")}}
-	if err := Install(context.Background(), []Skill{skill}, nil, stateDir, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(stateDir, "skills", "legacy", "SKILL.md"))
-	if err != nil || string(raw) != "old body" {
-		t.Fatalf("SKILL.md = %q, %v", raw, err)
 	}
 }
 
@@ -182,7 +169,7 @@ func TestInstallRunsInstallCommandAndFindsSkill(t *testing.T) {
 
 func TestInstallRemovesDeletedSkills(t *testing.T) {
 	stateDir := t.TempDir()
-	archive := pack(t, legacyFile("SKILL.md", "body"))
+	archive := pack(t, "SKILL.md", "body")
 	if err := Install(context.Background(), []Skill{folderSkill("gone", archive)}, nil, stateDir, fetcher(archive), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -196,8 +183,9 @@ func TestInstallRemovesDeletedSkills(t *testing.T) {
 
 func TestInstallStaysInItsFolder(t *testing.T) {
 	for _, skill := range []Skill{
-		{ID: "bad", Name: "bad", Source: "folder", Files: []File{legacyFile("../outside.txt", "bad")}},
-		{ID: "../outside", Name: "bad", Source: "folder", Files: []File{legacyFile("SKILL.md", "bad")}},
+		{ID: "bad", Name: "bad", Source: "folder", Archive: digest.Of(nil), Files: []File{{Path: "../outside.txt"}}},
+		{ID: "../outside", Name: "bad", Source: "folder", Archive: digest.Of(nil), Files: []File{{Path: "SKILL.md"}}},
+		{ID: "empty", Name: "bad", Source: "folder", Files: []File{{Path: "SKILL.md"}}},
 	} {
 		if err := Install(context.Background(), []Skill{skill}, nil, t.TempDir(), nil, nil); err == nil {
 			t.Errorf("installed %+v", skill)
@@ -240,7 +228,7 @@ func TestFolderIsPackedDeterministicallyAndUnpacked(t *testing.T) {
 	if err != nil || string(raw) != "echo hi\n" {
 		t.Fatalf("extracted = %q %v", raw, err)
 	}
-	if len(metadata) != 2 || metadata[0].Path != "SKILL.md" || metadata[0].ContentBase64 != nil {
+	if len(metadata) != 2 || metadata[0].Path != "SKILL.md" {
 		t.Fatalf("metadata = %+v", metadata)
 	}
 }
@@ -302,75 +290,5 @@ func TestOnlyWhatARegisteredGUISignedIsTaken(t *testing.T) {
 	}
 	if _, err := two.Open(registry); err == nil {
 		t.Error("an altered definition was accepted")
-	}
-}
-
-func TestReplaceMovesInlineFilesIntoAnArchiveInOneStep(t *testing.T) {
-	key := func() *trust.Key {
-		key, err := trust.NewKey()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return key
-	}
-	hub, gui := key(), key()
-	_, codes, err := trust.NewCodes(hub.ID(), gui.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, err := trust.Found(gui, "PC", hub.ID(), codes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := trust.ReadLog([]trust.Signed{first})
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := json.Marshal(Skill{
-		ID: "a", Name: "a", Source: "folder",
-		Files: []File{legacyFile("SKILL.md", "body")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	placed, err := Bundle{}.Put(gui, Manifest{}, KindSkill, "a", legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	one, err := Bundle{}.Apply(placed, registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := one.Open(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archive := pack(t, legacyFile("SKILL.md", "body"))
-	raw, err := json.Marshal(Skill{Name: "a", Source: "folder", Archive: archive.digest, Files: archive.files})
-	if err != nil {
-		t.Fatal(err)
-	}
-	update, err := one.Replace(gui, manifest, map[Ref]json.RawMessage{{Kind: KindSkill, ID: "a"}: raw})
-	if err != nil {
-		t.Fatal(err)
-	}
-	next, err := one.Apply(update, registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nextManifest, err := next.Open(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	skills, err := next.Skills(nextManifest)
-	if err != nil || len(skills) != 1 {
-		t.Fatalf("skills = %+v %v", skills, err)
-	}
-	if nextManifest.Version != 2 || skills[0].Archive != archive.digest || skills[0].Version != 1 ||
-		len(skills[0].Files) != 1 || skills[0].Files[0].ContentBase64 != nil {
-		t.Fatalf("upgraded skill = %+v, manifest %+v", skills[0], nextManifest)
-	}
-	if len(next.Items) != 1 {
-		t.Fatalf("items = %d, want 1", len(next.Items))
 	}
 }

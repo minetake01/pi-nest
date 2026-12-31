@@ -71,7 +71,7 @@ func New(options Options) (*Hub, error) {
 	}
 	hub := &Hub{
 		Options: options, tokens: tokens, pairings: &pairings{waiting: map[string]*pairing{}},
-		snapshots:   blob.Addressed{Store: options.Blobs, Prefix: "snapshots/v2/", ContentType: "application/gzip", Packed: true},
+		snapshots:   blob.Addressed{Store: options.Blobs, Prefix: "snapshots/v3/", ContentType: "application/zstd", Packed: true},
 		definitions: newDefinitionStore(options.Blobs),
 		nodes:       &nodeRegistry{}, tunnels: newTunnels(), startedAt: domain.Now(),
 	}

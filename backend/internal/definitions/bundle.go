@@ -1,7 +1,6 @@
 package definitions
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,10 +20,6 @@ const (
 
 	purpose = "definitions"
 
-	// maxLegacyFileBytes is the old limit for a file stored inline in a
-	// definition. New definitions keep their files in an archive instead.
-	maxLegacyFileBytes = 4 << 20
-
 	// MaxArchiveBytes is the largest archive one definition may carry. It
 	// matches the largest answer a device accepts from the Hub, because an
 	// archive is downloaded in one answer.
@@ -33,12 +28,6 @@ const (
 	MaxExtractedBytes = 256 << 20
 	MaxArchiveFiles   = 5000
 )
-
-// Ref names one definition in a manifest.
-type Ref struct {
-	Kind string
-	ID   string
-}
 
 // Manifest names every definition by digest. It is signed as a whole and
 // numbered, so whoever stores it can neither alter, add, drop nor bring back
@@ -290,73 +279,6 @@ func (b Bundle) Put(key *trust.Key, manifest Manifest, kind, id string, raw json
 	return manifest.sign(key, items, map[string]string{digestOf(text): text})
 }
 
-// Replace signs a manifest in which the named definitions are rewritten in one
-// step, keeping their versions and every other item. It is used to move the
-// files of an older definition into an archive.
-func (b Bundle) Replace(key *trust.Key, manifest Manifest, values map[Ref]json.RawMessage) (Bundle, error) {
-	if len(values) == 0 {
-		return b, nil
-	}
-	texts := make(map[string]string, len(manifest.Items)+len(values))
-	items := make([]Item, 0, len(manifest.Items))
-	seen := map[Ref]bool{}
-	for _, item := range manifest.Items {
-		ref := Ref{Kind: item.Kind, ID: item.ID}
-		raw, ok := values[ref]
-		if !ok {
-			items = append(items, item)
-			texts[item.Digest] = b.Items[item.Digest]
-			continue
-		}
-		seen[ref] = true
-		version, err := b.versionOf(manifest, item.Kind, item.ID)
-		if err != nil {
-			return Bundle{}, err
-		}
-		text, err := definitionText(manifest, item.Kind, item.ID, raw, version)
-		if err != nil {
-			return Bundle{}, err
-		}
-		name := digestOf(text)
-		items = append(items, Item{Kind: item.Kind, ID: item.ID, Digest: name})
-		texts[name] = text
-	}
-	for ref := range values {
-		if !seen[ref] {
-			return Bundle{}, fmt.Errorf("%s %s はありません", ref.Kind, ref.ID)
-		}
-	}
-	return manifest.sign(key, items, texts)
-}
-
-func (b Bundle) versionOf(manifest Manifest, kind, id string) (int, error) {
-	switch kind {
-	case KindSkill:
-		old, err := b.Skills(manifest)
-		if err != nil {
-			return 0, err
-		}
-		for _, item := range old {
-			if item.ID == id {
-				return item.Version, nil
-			}
-		}
-	case KindMCP:
-		old, err := b.Servers(manifest)
-		if err != nil {
-			return 0, err
-		}
-		for _, item := range old {
-			if item.ID == id {
-				return item.Version, nil
-			}
-		}
-	default:
-		return 0, fmt.Errorf("定義の種類 %q はありません", kind)
-	}
-	return 0, fmt.Errorf("%s %s はありません", kind, id)
-}
-
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func checkDefinition(id, archive string, files []File) error {
@@ -366,36 +288,18 @@ func checkDefinition(id, archive string, files []File) error {
 	if len(files) > MaxArchiveFiles {
 		return fmt.Errorf("ファイル数が多すぎます（%d まで）", MaxArchiveFiles)
 	}
-	if archive != "" {
-		if !digest.Valid(archive) {
-			return fmt.Errorf("アーカイブの名前 %q が正しくありません", archive)
-		}
-		for _, file := range files {
-			if err := validateFilePath(file.Path); err != nil {
-				return err
-			}
-			if file.ContentBase64 != nil {
-				return fmt.Errorf("%s にファイルの内容が含まれています", file.Path)
-			}
-			if file.Size < 0 {
-				return fmt.Errorf("%s の大きさが正しくありません", file.Path)
-			}
-		}
-		return nil
+	if archive == "" && len(files) > 0 {
+		return fmt.Errorf("%s のファイルの内容がありません", files[0].Path)
+	}
+	if archive != "" && !digest.Valid(archive) {
+		return fmt.Errorf("アーカイブの名前 %q が正しくありません", archive)
 	}
 	for _, file := range files {
 		if err := validateFilePath(file.Path); err != nil {
 			return err
 		}
-		if file.ContentBase64 == nil {
-			return fmt.Errorf("%s のファイルの内容がありません", file.Path)
-		}
-		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
-		if err != nil {
-			return fmt.Errorf("%s を読めません: %w", file.Path, err)
-		}
-		if len(data) > maxLegacyFileBytes {
-			return fmt.Errorf("%s が 4MB を超えています", file.Path)
+		if file.Size < 0 {
+			return fmt.Errorf("%s の大きさが正しくありません", file.Path)
 		}
 	}
 	return nil

@@ -18,6 +18,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/inside"
 )
 
 const (
@@ -136,7 +138,7 @@ func unpackZip(path, destination string) error {
 	}
 	defer reader.Close()
 	for _, file := range reader.File {
-		target, err := safeJoin(destination, file.Name)
+		target, err := inside.Join(destination, file.Name)
 		if err != nil {
 			return err
 		}
@@ -179,7 +181,7 @@ func unpackTarGz(path, destination string) error {
 		if err != nil {
 			return fmt.Errorf("read archive: %w", err)
 		}
-		target, err := safeJoin(destination, header.Name)
+		target, err := inside.Join(destination, header.Name)
 		if err != nil {
 			return err
 		}
@@ -225,12 +227,4 @@ func copyFile(source io.Reader, target string, mode os.FileMode) error {
 		return err
 	}
 	return file.Close()
-}
-
-func safeJoin(root, name string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(name))
-	if !filepath.IsLocal(clean) {
-		return "", fmt.Errorf("archive entry escapes the install directory: %s", name)
-	}
-	return filepath.Join(root, clean), nil
 }

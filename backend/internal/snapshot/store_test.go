@@ -71,7 +71,7 @@ func TestGetRejectsTamperedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, string(digest[:2]), string(digest)+".gz")
+	path := filepath.Join(dir, string(digest[:2]), string(digest)+".zst")
 	if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}

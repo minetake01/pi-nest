@@ -114,7 +114,7 @@ func (s *Store) Remove(digest Digest) error {
 
 func (s *Store) path(digest Digest) string {
 	value := string(digest)
-	return filepath.Join(s.root, value[:2], value+".gz")
+	return filepath.Join(s.root, value[:2], value+packed.Ending)
 }
 
 func validDigest(name Digest) bool { return digest.Valid(string(name)) }

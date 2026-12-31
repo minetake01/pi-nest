@@ -2,25 +2,25 @@ package definitions
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/mcptools"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
 )
 
+// File names one file of a definition; its content is in the archive.
 type File struct {
-	Path          string  `json:"path"`
-	Size          int64   `json:"size,omitempty"`
-	ContentBase64 *string `json:"content_base64,omitempty"`
+	Path string `json:"path"`
+	Size int64  `json:"size,omitempty"`
 }
 
 type Skill struct {
@@ -48,6 +48,9 @@ type McpServer struct {
 	// usual time.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
+
+// installTimeout is how long the command that installs a skill may take.
+const installTimeout = 5 * time.Minute
 
 // Fetch downloads the archive of a definition from the Hub by its digest.
 type Fetch func(ctx context.Context, digest string) ([]byte, error)
@@ -155,15 +158,16 @@ func (c *archiveCache) prune(wanted map[string]bool) {
 	}
 }
 
-func writeFiles(ctx context.Context, cache *archiveCache, archive string, files []File, root string) error {
-	if archive != "" {
-		data, err := cache.get(ctx, archive)
-		if err != nil {
-			return err
-		}
-		return ExtractArchive(data, archive, root)
+// writeFiles unpacks the files of a definition, which may have none.
+func writeFiles(ctx context.Context, cache *archiveCache, archive, root string) error {
+	if archive == "" {
+		return nil
 	}
-	return writeLegacyFiles(root, files)
+	data, err := cache.get(ctx, archive)
+	if err != nil {
+		return err
+	}
+	return ExtractArchive(data, archive, root)
 }
 
 func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiveCache, logger func(string)) error {
@@ -180,11 +184,11 @@ func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiv
 		if err := os.MkdirAll(staging, 0o700); err != nil {
 			return err
 		}
-		if err := writeFiles(ctx, cache, skill.Archive, skill.Files, staging); err != nil {
+		if err := writeFiles(ctx, cache, skill.Archive, staging); err != nil {
 			return err
 		}
-		command, cancel := installCommand(ctx, *skill.InstallCommand, staging)
-		output, err := command.CombinedOutput()
+		running, cancel := context.WithTimeout(ctx, installTimeout)
+		output, err := shell.Run(running, shell.For(domain.HostOS(runtime.GOOS)), staging, *skill.InstallCommand, "PINEST_SKILL_DIR="+staging)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("install command failed: %v: %s", err, truncate(string(output), 2000))
@@ -201,48 +205,12 @@ func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiv
 		if err := os.MkdirAll(target, 0o700); err != nil {
 			return err
 		}
-		if err := writeFiles(ctx, cache, skill.Archive, skill.Files, target); err != nil {
+		if err := writeFiles(ctx, cache, skill.Archive, target); err != nil {
 			_ = os.RemoveAll(target)
 			return err
 		}
 		return nil
 	}
-}
-
-func installCommand(ctx context.Context, command, directory string) (*exec.Cmd, context.CancelFunc) {
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(runCtx, "pwsh", "-NoProfile", "-NonInteractive", "-Command", command)
-	} else {
-		cmd = exec.CommandContext(runCtx, "sh", "-c", command)
-	}
-	cmd.Dir = directory
-	cmd.Env = append(os.Environ(), "PINEST_SKILL_DIR="+directory)
-	return cmd, cancel
-}
-
-func writeLegacyFiles(root string, files []File) error {
-	for _, file := range files {
-		target, err := safeJoin(root, file.Path)
-		if err != nil {
-			return err
-		}
-		if file.ContentBase64 == nil {
-			return fmt.Errorf("%s のファイルの内容がありません", file.Path)
-		}
-		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
-		if err != nil {
-			return fmt.Errorf("decode %s: %w", file.Path, err)
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(target, data, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func findSkillDir(root string) (string, error) {
@@ -311,7 +279,7 @@ func applyMcpServers(ctx context.Context, servers []McpServer, stateDir string, 
 			logger(fmt.Sprintf("[node] MCP server %s files: %v", server.ID, err))
 			continue
 		}
-		if err := writeFiles(ctx, cache, server.Archive, server.Files, dir); err != nil {
+		if err := writeFiles(ctx, cache, server.Archive, dir); err != nil {
 			logger(fmt.Sprintf("[node] MCP server %s files: %v", server.ID, err))
 			_ = os.RemoveAll(dir)
 			continue
@@ -339,19 +307,6 @@ func substitute(values map[string]string, dir string) map[string]string {
 		result[key] = strings.ReplaceAll(value, "${MCP_DIR}", dir)
 	}
 	return result
-}
-
-func safeJoin(root, name string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(name))
-	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("フォルダの外を指すファイルがあります: %s", name)
-	}
-	target := filepath.Join(root, clean)
-	relative, err := filepath.Rel(root, target)
-	if err != nil || strings.HasPrefix(relative, "..") {
-		return "", fmt.Errorf("フォルダの外を指すファイルがあります: %s", name)
-	}
-	return target, nil
 }
 
 func truncate(value string, limit int) string {

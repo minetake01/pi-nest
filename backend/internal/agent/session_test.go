@@ -3,14 +3,12 @@ package agent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/packed"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
@@ -75,49 +73,6 @@ func TestASessionGrowsByAppendingToItsJournal(t *testing.T) {
 	}
 	if len(read.Messages) != 2 || read.Messages[1].Content[0].Text != "two" {
 		t.Fatalf("read back %d messages", len(read.Messages))
-	}
-}
-
-func TestALegacySessionIsReadIntoTheJournal(t *testing.T) {
-	root := t.TempDir()
-	store := openTestStore(t, root)
-	legacy := NewSession("s2", "node", root, nil, testModel)
-	legacy.Messages = []model.Message{say("kept one"), say("kept two")}
-	data, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packedData, err := packed.PackFast(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "s2.json.gz"), packedData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	read, err := store.Load("s2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(read.Messages) != 2 || read.Messages[0].Content[0].Text != "kept one" {
-		t.Fatalf("read back %d messages", len(read.Messages))
-	}
-	if _, err := os.Stat(filepath.Join(root, "s2.json.gz")); !os.IsNotExist(err) {
-		t.Fatal("the old form is still there after the read")
-	}
-	if err := store.Save(read); err != nil {
-		t.Fatal(err)
-	}
-	// The history keeps growing from where the old form ended, not from zero.
-	read.Messages = append(read.Messages, say("kept three"))
-	if err := store.Save(read); err != nil {
-		t.Fatal(err)
-	}
-	again, err := store.Load("s2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(again.Messages) != 3 {
-		t.Fatalf("read back %d messages after the next save", len(again.Messages))
 	}
 }
 

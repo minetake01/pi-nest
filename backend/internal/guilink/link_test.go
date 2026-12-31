@@ -3,7 +3,6 @@ package guilink_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/blob"
 	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/definitions"
 	"github.com/minetake01/pi-nest/backend/internal/guilink"
 	"github.com/minetake01/pi-nest/backend/internal/hub"
 	"github.com/minetake01/pi-nest/backend/internal/memory"
@@ -469,62 +467,6 @@ func TestAFolderSkillTravelsAsAnArchive(t *testing.T) {
 	}}, nil); err == nil || !strings.Contains(err.Error(), "定義のファイルが Hub にありません") {
 		t.Fatalf("a definition without its archive was accepted: %v", err)
 	}
-}
-
-func TestLegacyDefinitionsMoveIntoArchivesWhenLoaded(t *testing.T) {
-	w := newWorld(t)
-	g, _ := w.founder()
-	key, err := trust.OpenKey(g.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded := base64.StdEncoding.EncodeToString([]byte("legacy body"))
-	legacy, err := json.Marshal(map[string]any{
-		"id": "legacy", "name": "Legacy", "source": "folder",
-		"files": []map[string]any{{"path": "SKILL.md", "content_base64": encoded}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	placed, err := definitions.Bundle{}.Put(key, definitions.Manifest{}, definitions.KindSkill, "legacy", legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(placed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.blobs.Put(context.Background(), "definitions/signed.json", data, "application/json"); err != nil {
-		t.Fatal(err)
-	}
-	var listed struct {
-		Skills []struct {
-			Archive string
-			Files   []map[string]any
-		}
-	}
-	g.do("definitions", nil, &listed)
-	if len(listed.Skills) != 1 || listed.Skills[0].Archive == "" || len(listed.Skills[0].Files) != 1 {
-		t.Fatalf("listed = %+v", listed)
-	}
-	if _, ok := listed.Skills[0].Files[0]["content_base64"]; ok {
-		t.Fatalf("the legacy file stayed inline: %v", listed.Skills[0].Files[0])
-	}
-	stored, err := w.blobs.Get(context.Background(), "definitions/signed.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(stored.Data), "content_base64") {
-		t.Fatal("the signed definitions still carry file contents")
-	}
-	if _, err := w.blobs.Head(context.Background(), "definitions/archives/"+listed.Skills[0].Archive); err != nil {
-		t.Fatal(err)
-	}
-	g.node()
-	eventually(t, "the migrated skill", func() bool {
-		raw, err := os.ReadFile(filepath.Join(g.nodeDir, "skills", "legacy", "SKILL.md"))
-		return err == nil && string(raw) == "legacy body"
-	})
 }
 
 // TestAPersonApprovesWhatTheNodeAsked runs a whole turn through a model that

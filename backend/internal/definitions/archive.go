@@ -3,7 +3,6 @@ package definitions
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pi-nest/backend/internal/inside"
 )
 
 // validateFilePath accepts only a relative path with its own segments. It is
@@ -37,7 +37,7 @@ func validateFilePath(name string) error {
 			return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 		}
 	}
-	if _, err := safeJoin(".", clean); err != nil {
+	if _, err := inside.Join(".", clean); err != nil {
 		return fmt.Errorf("フォルダの外を指すか、使えない名前のファイルがあります: %q", name)
 	}
 	return nil
@@ -111,20 +111,6 @@ func InspectFolder(root string) ([]File, error) {
 	return files, nil
 }
 
-type archiveEntry struct {
-	path string
-	full string
-	data []byte
-	size int64
-}
-
-func (e archiveEntry) open() (io.ReadCloser, error) {
-	if e.full != "" {
-		return os.Open(e.full)
-	}
-	return io.NopCloser(bytes.NewReader(e.data)), nil
-}
-
 type cappedBuffer struct {
 	bytes.Buffer
 	limit int
@@ -139,22 +125,18 @@ func (b *cappedBuffer) Write(data []byte) (int, error) {
 	return b.Buffer.Write(data)
 }
 
-func buildArchive(entries []archiveEntry) ([]byte, []File, error) {
-	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
+func buildArchive(entries []folderEntry) ([]byte, []File, error) {
 	buffer := &cappedBuffer{limit: MaxArchiveBytes}
 	writer := zip.NewWriter(buffer)
 	files := make([]File, 0, len(entries))
 	for _, entry := range entries {
-		if err := validateFilePath(entry.path); err != nil {
-			return nil, nil, err
-		}
 		header := &zip.FileHeader{Name: entry.path, Method: zip.Deflate}
 		header.Modified = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 		out, err := writer.CreateHeader(header)
 		if err != nil {
 			return nil, nil, err
 		}
-		input, err := entry.open()
+		input, err := os.Open(entry.full)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -192,43 +174,6 @@ func PackFolder(root string) ([]byte, []File, error) {
 	}
 	if len(entries) == 0 {
 		return nil, []File{}, nil
-	}
-	archiveEntries := make([]archiveEntry, 0, len(entries))
-	for _, entry := range entries {
-		archiveEntries = append(archiveEntries, archiveEntry{path: entry.path, full: entry.full, size: entry.size})
-	}
-	return buildArchive(archiveEntries)
-}
-
-// PackInlineFiles makes an archive from the files an older definition stored
-// inline. It keeps the shape of a migration away from callers.
-func PackInlineFiles(files []File) ([]byte, []File, error) {
-	if len(files) > MaxArchiveFiles {
-		return nil, nil, fmt.Errorf("ファイル数が多すぎます（%d まで）", MaxArchiveFiles)
-	}
-	entries := make([]archiveEntry, 0, len(files))
-	seen := map[string]bool{}
-	var total int64
-	for _, file := range files {
-		if err := validateFilePath(file.Path); err != nil {
-			return nil, nil, err
-		}
-		if seen[file.Path] {
-			return nil, nil, fmt.Errorf("同じ名前のファイルがあります: %s", file.Path)
-		}
-		seen[file.Path] = true
-		if file.ContentBase64 == nil {
-			return nil, nil, fmt.Errorf("%s のファイルの内容がありません", file.Path)
-		}
-		data, err := base64.StdEncoding.DecodeString(*file.ContentBase64)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s を読めません: %w", file.Path, err)
-		}
-		if int64(len(data)) > MaxExtractedBytes-total {
-			return nil, nil, fmt.Errorf("フォルダが大きすぎます（展開後 %dMB まで）", MaxExtractedBytes>>20)
-		}
-		total += int64(len(data))
-		entries = append(entries, archiveEntry{path: file.Path, data: data, size: int64(len(data))})
 	}
 	return buildArchive(entries)
 }
@@ -284,7 +229,7 @@ func ExtractArchive(data []byte, name, root string) error {
 	}
 	var total int64
 	for _, file := range files {
-		target, err := safeJoin(root, file.Name)
+		target, err := inside.Join(root, file.Name)
 		if err != nil {
 			return err
 		}

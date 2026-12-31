@@ -20,7 +20,7 @@ import (
 const journalSuffix = ".messages.jsonl"
 
 func (s *SessionStore) packedPath(sessionID string) string {
-	return s.journalPath(sessionID) + ".zst"
+	return s.journalPath(sessionID) + packed.Ending
 }
 
 // Resting lists the sessions with a journal that did not grow since the given time.
@@ -64,7 +64,7 @@ func (s *SessionStore) Pack(sessionID string) error {
 		return fmt.Errorf("pack the message journal: %w", err)
 	}
 	// This takes the longest, so it does not hold up the other sessions.
-	small, err := packed.Archive(data)
+	small, err := packed.Pack(data)
 	if err != nil {
 		return fmt.Errorf("pack the message journal: %w", err)
 	}
@@ -104,7 +104,7 @@ func (s *SessionStore) readPacked(sessionID string) ([]byte, error) {
 		return nil, nil
 	}
 	if err == nil {
-		data, err = packed.Unarchive(data)
+		data, err = packed.Unpack(data)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the packed journal %s: %w", filepath.Base(s.packedPath(sessionID)), err)
