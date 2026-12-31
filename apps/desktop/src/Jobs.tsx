@@ -1,6 +1,6 @@
-import { For, createSignal, onSettled } from "solid-js";
+import { For, Show, createSignal, onSettled } from "solid-js";
 import { Spinner, relativeTime } from "./design/components";
-import { Icon } from "./design/icons";
+import { Disclosure, Icon } from "./design/icons";
 import { rpc, type RunningJob } from "./hub";
 
 /** Ends a job. The button stays pressed until the job is gone from the list. */
@@ -23,6 +23,26 @@ export function StopJob(props: { sessionId: string; job: RunningJob; onError: (c
   );
 }
 
+/** One line of the list, which opens to the whole command. */
+function JobRow(props: { sessionId: string; job: RunningJob; now: number; onError: (cause: unknown) => void }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div>
+      <div class="job-row">
+        <button class="job-toggle row-btn" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
+          <Disclosure />
+          <span class="job-command">{props.job.command}</span>
+          <span class="dim">{relativeTime(props.job.since, props.now)}</span>
+        </button>
+        <StopJob sessionId={props.sessionId} job={props.job} onError={props.onError} />
+      </div>
+      <Show when={open()}>
+        <pre class="tool-detail output">{props.job.command}</pre>
+      </Show>
+    </div>
+  );
+}
+
 /** The jobs of the open session that run now, to look at and to stop. */
 export function JobsMenu(props: { sessionId: string; jobs: RunningJob[]; onError: (cause: unknown) => void }) {
   const [now, setNow] = createSignal(Date.now());
@@ -32,7 +52,7 @@ export function JobsMenu(props: { sessionId: string; jobs: RunningJob[]; onError
   });
   return (
     <>
-      <button class="badge active jobs-button" popovertarget="jobs-menu" title="実行中のジョブ" onClick={() => setNow(Date.now())}>
+      <button class="badge jobs-button" popovertarget="jobs-menu" title="実行中のジョブ" onClick={() => setNow(Date.now())}>
         <Spinner />
         ジョブ {props.jobs.length}
         <Icon name="chevron-down" size={14} />
@@ -40,15 +60,7 @@ export function JobsMenu(props: { sessionId: string; jobs: RunningJob[]; onError
       <section id="jobs-menu" class="jobs-menu" popover="auto" aria-label="実行中のジョブ">
         <div class="jobs-head">実行中のジョブ</div>
         <For each={props.jobs} keyed={(job) => job.id}>
-          {(job) => (
-            <div class="job-row">
-              <span class="job-command" title={job().command}>
-                {job().command}
-              </span>
-              <span class="dim">{relativeTime(job().since, now())}</span>
-              <StopJob sessionId={props.sessionId} job={job()} onError={props.onError} />
-            </div>
-          )}
+          {(job) => <JobRow sessionId={props.sessionId} job={job()} now={now()} onError={props.onError} />}
         </For>
       </section>
     </>

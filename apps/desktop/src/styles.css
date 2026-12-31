@@ -354,13 +354,26 @@
   cursor: pointer;
 }
 
+.jobs-button > .spin {
+  color: inherit;
+}
+
+.jobs-button:hover,
+.jobs-button:has(+ .jobs-menu:popover-open) {
+  color: var(--text-base);
+}
+
+.stop-job:hover:not(:disabled) {
+  color: var(--danger-fg);
+}
+
 .jobs-button:focus-visible {
   outline: 2px solid var(--border-focus);
 }
 
 .jobs-menu {
   inset: auto;
-  position-area: bottom span-right;
+  position-area: bottom span-left;
   position-try: flip-inline;
   width: 420px;
   max-width: calc(100vw - 2 * var(--s3));
@@ -386,13 +399,34 @@
 .job-row {
   display: flex;
   align-items: center;
-  gap: var(--s3);
+  gap: var(--s1);
   min-height: var(--row);
-  padding: 0 3px 0 10px;
+  padding-right: 3px;
 }
 
-.job-row > .dim {
+.job-toggle {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: var(--s2);
+  min-width: 0;
+  height: var(--control-sm);
+  padding: 0 var(--s2);
+  border-radius: 8px;
+}
+
+.job-toggle:hover {
+  background: var(--hover);
+}
+
+.job-toggle > .dim {
   flex: none;
+  margin-left: var(--s1);
+}
+
+.jobs-menu .tool-detail {
+  max-height: 200px;
+  margin: var(--s1) 3px var(--s2) 26px;
 }
 
 .job-command {

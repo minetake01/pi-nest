@@ -64,23 +64,25 @@ export default function SessionTitle(props: {
             </button>
           </Show>
           <StatusBadge status={props.session.status} />
-          <Show when={props.jobs.length > 0}>
-            <JobsMenu sessionId={props.session.session_id} jobs={props.jobs} onError={props.onError} />
-          </Show>
           <span class="describe where" title={props.session.cwd ?? ""}>
             {[props.session.node_id === props.localNodeId ? "" : props.session.node_id, props.session.cwd].filter(Boolean).join(" · ")}
           </span>
         </>
       }
       actions={
-        <TabStrip
-          tabs={[
-            { id: "chat", label: "会話" },
-            { id: "context", label: "モデルに渡した文脈" },
-          ]}
-          selected={props.tab}
-          onSelect={(next) => props.onTab(next)}
-        />
+        <>
+          <Show when={props.jobs.length > 0}>
+            <JobsMenu sessionId={props.session.session_id} jobs={props.jobs} onError={props.onError} />
+          </Show>
+          <TabStrip
+            tabs={[
+              { id: "chat", label: "会話" },
+              { id: "context", label: "モデルに渡した文脈" },
+            ]}
+            selected={props.tab}
+            onSelect={(next) => props.onTab(next)}
+          />
+        </>
       }
     />
   );

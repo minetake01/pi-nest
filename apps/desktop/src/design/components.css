@@ -540,6 +540,7 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   flex: none;
+  gap: var(--s3);
   margin-left: auto;
 }
 
