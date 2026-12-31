@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/proc"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 	"github.com/minetake01/pi-nest/backend/internal/termtext"
 )
 
@@ -39,31 +39,17 @@ type ShellTool struct {
 }
 
 func NewShellTool(name string) (*ShellTool, error) {
-	switch name {
-	case "bash", "pwsh", "zsh":
-		return &ShellTool{name: name, timeout: defaultShellTimeout, slow: defaultSlowShell}, nil
-	default:
+	if !shell.Known(name) {
 		return nil, fmt.Errorf("unsupported shell tool %q", name)
 	}
-}
-
-// ShellNameForOS takes one of the domain's names of a system.
-func ShellNameForOS(hostOS string) string {
-	switch hostOS {
-	case domain.Windows:
-		return "pwsh"
-	case domain.MacOS:
-		return "zsh"
-	default:
-		return "bash"
-	}
+	return &ShellTool{name: name, timeout: defaultShellTimeout, slow: defaultSlowShell}, nil
 }
 
 func (s *ShellTool) Name() string { return s.name }
 
 func (s *ShellTool) Definition() model.ToolDefinition {
 	encoding := ""
-	if s.name == "pwsh" {
+	if s.name == shell.Pwsh {
 		encoding = " The console is already set to UTF-8: do not set [Console]::OutputEncoding yourself."
 	}
 	return model.ToolDefinition{
@@ -98,10 +84,6 @@ func (s *ShellTool) ApprovalRequest(call model.ToolCall) (approval.Request, bool
 		ToolName: s.name,
 		Title:    args.Command,
 		Command:  args.Command,
-		Options: []approval.Option{
-			{OptionID: "allow_once", Name: "Allow", Kind: "allow_once"},
-			{OptionID: "reject_once", Name: "Reject", Kind: "reject_once"},
-		},
 	}, true
 }
 
@@ -117,14 +99,14 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	if err != nil {
 		return Result{Text: err.Error(), IsError: true}, nil
 	}
-	shell := env.Ready.take()
+	ready := env.Ready.take()
 	started := time.Now()
-	if shell != nil {
-		shell.give(args.Command)
-	} else if shell, err = s.start(env, &args.Command); err != nil {
+	if ready != nil {
+		ready.give(args.Command)
+	} else if ready, err = s.start(env, &args.Command); err != nil {
 		return Result{Text: err.Error(), IsError: true}, nil
 	}
-	cmd, output, done := shell.cmd, shell.output, shell.done
+	cmd, output, done := ready.cmd, ready.output, ready.done
 	outputPath := output.Name()
 	unwatch := func() {}
 	if env.Output != nil {
@@ -186,47 +168,38 @@ func (s *ShellTool) Prepare(env *Environment) {
 // start starts the shell with its command, or one that waits for it when command
 // is nil.
 func (s *ShellTool) start(env *Environment, command *string) (*startedShell, error) {
-	path, err := exec.LookPath(s.name)
+	cmd, err := shell.Prepare(s.name, env.Cwd)
 	if err != nil {
-		return nil, fmt.Errorf("Could not find %s: %v", s.name, err)
+		return nil, err
 	}
-	cmd := exec.Command(path)
-	cmd.Dir = env.Cwd
-	// On Windows, Python before 3.15 writes to a file in the system's code page
-	// and fails at a character that is not in it. It comes first, so that a value
-	// set on this PC wins.
-	cmd.Env = append([]string{"PYTHONUTF8=1"}, os.Environ()...)
-	// Nobody sees the colors, and not every program notices that by itself.
-	cmd.Env = append(cmd.Env, "NO_COLOR=1")
-	proc.Configure(cmd)
-	shell := &startedShell{cmd: cmd, done: make(chan error, 1)}
+	made := &startedShell{cmd: cmd, done: make(chan error, 1)}
 	if command != nil {
-		cmd.Args = append(cmd.Args, shellArgv(s.name, *command)...)
+		cmd.Args = append(cmd.Args, shell.Arguments(s.name, *command)...)
 	} else {
 		commands, theirs, err := expectCommand(cmd)
 		if err != nil {
 			return nil, fmt.Errorf("Could not prepare %s: %v", s.name, err)
 		}
 		defer theirs.Close()
-		shell.commands = commands
+		made.commands = commands
 	}
-	if shell.output, err = shellOutput(env); err != nil {
-		if shell.commands != nil {
-			shell.commands.Close()
+	if made.output, err = shellOutput(env); err != nil {
+		if made.commands != nil {
+			made.commands.Close()
 		}
 		return nil, fmt.Errorf("Could not prepare the output file: %v", err)
 	}
-	cmd.Stdout, cmd.Stderr = shell.output, shell.output
+	cmd.Stdout, cmd.Stderr = made.output, made.output
 	if err := cmd.Start(); err != nil {
-		if shell.commands != nil {
-			shell.commands.Close()
+		if made.commands != nil {
+			made.commands.Close()
 		}
-		shell.output.Close()
-		os.Remove(shell.output.Name())
+		made.output.Close()
+		os.Remove(made.output.Name())
 		return nil, fmt.Errorf("Could not start %s: %v", s.name, err)
 	}
-	go func() { shell.done <- cmd.Wait() }()
-	return shell, nil
+	go func() { made.done <- cmd.Wait() }()
+	return made, nil
 }
 
 // finish answers a command that came to an end on its own. Whether it
@@ -346,15 +319,6 @@ func (s *ShellTool) resolveTimeout(value *float64) (time.Duration, error) {
 		return 0, fmt.Errorf("Invalid timeout: maximum is %g seconds", maxShellTimeoutSecs)
 	}
 	return time.Duration(*value * float64(time.Second)), nil
-}
-
-func shellArgv(name, command string) []string {
-	switch name {
-	case "pwsh":
-		return []string{"-NoProfile", "-NonInteractive", "-Command", command}
-	default:
-		return []string{"-lc", command}
-	}
 }
 
 // Took writes how long a command ran, to the second: 42s, 3m5s.

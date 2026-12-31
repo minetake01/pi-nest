@@ -266,10 +266,6 @@ func (t *toolAdapter) ApprovalRequest(call model.ToolCall) (approval.Request, bo
 		Title:       fmt.Sprintf("MCP tool %s on %s", t.original, t.connection.server),
 		Description: t.description,
 		Command:     fmt.Sprintf("%s %s", t.name, arguments),
-		Options: []approval.Option{
-			{OptionID: "allow_once", Name: "Allow", Kind: "allow_once"},
-			{OptionID: "reject_once", Name: "Reject", Kind: "reject_once"},
-		},
 	}, true
 }
 

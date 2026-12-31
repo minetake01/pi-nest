@@ -49,10 +49,6 @@ func (JobsTool) ApprovalRequest(call model.ToolCall) (approval.Request, bool) {
 		Title:       "Stop background job " + args.ID,
 		Description: "Ends a shell command that an agent started earlier on this machine, with all processes it started.",
 		Command:     "jobs stop " + args.ID,
-		Options: []approval.Option{
-			{OptionID: "allow_once", Name: "Allow", Kind: "allow_once"},
-			{OptionID: "reject_once", Name: "Reject", Kind: "reject_once"},
-		},
 	}, true
 }
 

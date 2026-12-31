@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/minetake01/pi-nest/backend/internal/approval"
 )
 
 func TestLoadFromReadsTheEnvironment(t *testing.T) {
@@ -17,7 +19,7 @@ func TestLoadFromReadsTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
 	}
-	if cfg.ApprovalMode != ApprovalSupervised {
+	if cfg.ApprovalMode != approval.ModeSupervised {
 		t.Fatalf("ApprovalMode = %q", cfg.ApprovalMode)
 	}
 	if cfg.StateDir != "state" {
@@ -31,7 +33,7 @@ func TestLoadFromDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
 	}
-	if cfg.ApprovalMode != ApprovalAutoSafe {
+	if cfg.ApprovalMode != approval.ModeAutoSafe {
 		t.Fatalf("ApprovalMode = %q", cfg.ApprovalMode)
 	}
 	if cfg.StateDir == "" {

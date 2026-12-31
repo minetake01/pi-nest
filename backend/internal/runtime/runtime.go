@@ -30,6 +30,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
 	"github.com/minetake01/pi-nest/backend/internal/serve"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 	"github.com/minetake01/pi-nest/backend/internal/skills"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
@@ -176,7 +177,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 	r.openVoice()
 
-	shellName := tools.ShellNameForOS(r.config.HostOS)
+	shellName := shell.For(r.config.HostOS)
 	shell, err := tools.NewShellTool(shellName)
 	if err != nil {
 		return err

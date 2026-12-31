@@ -14,6 +14,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -95,7 +96,7 @@ func TestCallsAreJudgedSideBySideAndSettledInOrder(t *testing.T) {
 }
 
 func TestARefusedCommandNeverReachesTheShellThatWaitedForIt(t *testing.T) {
-	name := tools.ShellNameForOS(domain.HostOS(runtime.GOOS))
+	name := shell.For(domain.HostOS(runtime.GOOS))
 	if _, err := exec.LookPath(name); err != nil {
 		t.Skip(err)
 	}

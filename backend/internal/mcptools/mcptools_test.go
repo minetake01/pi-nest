@@ -113,9 +113,6 @@ func TestEveryMCPToolRequiresApproval(t *testing.T) {
 	if !required || request.ToolName != adapters[0].Name() || !strings.Contains(request.Command, "hello") {
 		t.Fatalf("approval request = %+v required=%v", request, required)
 	}
-	if len(request.Options) != 2 || request.Options[0].Kind != "allow_once" {
-		t.Fatalf("options = %+v", request.Options)
-	}
 }
 
 func TestNamespaceKeepsValidToolNameCharacters(t *testing.T) {

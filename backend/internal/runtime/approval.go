@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/trust"
 )
@@ -24,7 +23,7 @@ func (r *Runtime) Authorize(ctx context.Context, request approval.Request) (appr
 		// Another judge was chosen while the request waited for its turn.
 		request.Verdict = nil
 	}
-	gate, err := approval.NewGate(approval.Mode(r.approvalMode()), r.judge(request.SessionID), r)
+	gate, err := approval.NewGate(r.approvalMode(), r.judge(request.SessionID), r)
 	if err != nil {
 		return approval.Result{}, err
 	}
@@ -36,7 +35,7 @@ func (r *Runtime) Authorize(ctx context.Context, request approval.Request) (appr
 func (r *Runtime) JudgeEarly(ctx context.Context, request approval.Request) *approval.Verdict {
 	verdict := &approval.Verdict{By: r.nodeConfig().JudgeModel}
 	judge := r.judge(request.SessionID)
-	if judge == nil || r.approvalMode() != config.ApprovalAutoSafe {
+	if judge == nil || r.approvalMode() != approval.ModeAutoSafe {
 		return nil
 	}
 	verdict.Safe, verdict.Reason, verdict.Err = judge.Judge(ctx, request)
@@ -60,16 +59,11 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 			Command:   request.Command,
 		})
 	}
-	options := make([]map[string]any, 0, len(request.Options))
-	for _, option := range request.Options {
-		options = append(options, map[string]any{"option_id": option.OptionID, "name": option.Name, "kind": option.Kind})
-	}
 	params := map[string]any{
 		"session_id": request.SessionID,
 		"request_id": request.RequestID,
 		"tool_name":  request.ToolName,
 		"title":      request.Title,
-		"options":    options,
 	}
 	if request.Command != "" {
 		params["command"] = request.Command
@@ -93,7 +87,7 @@ func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request)
 		r.mu.Unlock()
 		r.record.SessionsChanged()
 	}()
-	if r.approvalMode() == config.ApprovalAllowAll {
+	if r.approvalMode() == approval.ModeAllowAll {
 		// The mode changed before allowPending could see this request.
 		return approval.AllowedAll, nil
 	}
@@ -131,10 +125,10 @@ func (r *Runtime) respondPermission(sessionID, requestID, digest, decision strin
 	if !ok || pending.request.Digest() != digest {
 		return false
 	}
-	switch decision {
-	case "allow_once", "reject_once":
+	switch decided := approval.Decision(decision); decided {
+	case approval.DecisionAllowOnce, approval.DecisionRejectOnce:
 		select {
-		case pending.decided <- approval.Result{Decision: approval.Decision(decision), DecidedBy: "user"}:
+		case pending.decided <- approval.Result{Decision: decided, DecidedBy: "user"}:
 		default:
 		}
 		return true

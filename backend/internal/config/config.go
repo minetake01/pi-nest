@@ -9,31 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
 
-// ApprovalMode is the node's shell and MCP tool approval policy.
-type ApprovalMode string
-
-const (
-	ApprovalSupervised ApprovalMode = "supervised"
-	ApprovalAutoSafe   ApprovalMode = "auto_safe"
-	ApprovalAllowAll   ApprovalMode = "allow_all"
-)
-
 // DefaultNodePort is one that other programs seldom take.
 const DefaultNodePort = 47082
-
-// ParseApprovalMode accepts exactly the modes the gate implements.
-func ParseApprovalMode(value string) (ApprovalMode, error) {
-	switch mode := ApprovalMode(value); mode {
-	case ApprovalSupervised, ApprovalAutoSafe, ApprovalAllowAll:
-		return mode, nil
-	default:
-		return "", fmt.Errorf("approval mode must be supervised, auto_safe, or allow_all, got %q", value)
-	}
-}
 
 // ApprovalMode and the SessionMonitor fields are what a node uses until the
 // GUI saves its own values in the node settings.
@@ -48,7 +30,7 @@ type Config struct {
 	// means all networks of this PC.
 	ListenHost        string
 	ListenPort        int
-	ApprovalMode      ApprovalMode
+	ApprovalMode      approval.Mode
 	ModelSettingsPath string
 	ModelsDevURL      string
 
@@ -84,9 +66,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 
 	rawApproval := strings.TrimSpace(getenv("PI_NEST_NODE_APPROVAL_MODE"))
 	if rawApproval == "" {
-		rawApproval = string(ApprovalAutoSafe)
+		rawApproval = string(approval.ModeAutoSafe)
 	}
-	approvalMode, err := ParseApprovalMode(rawApproval)
+	approvalMode, err := approval.ParseMode(rawApproval)
 	if err != nil {
 		return Config{}, fmt.Errorf("PI_NEST_NODE_APPROVAL_MODE: %w", err)
 	}

@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
 // A command that writes nothing is the one that most needs to be seen.
 func TestTheRunningJobsOfASessionAreShownAndCanBeStopped(t *testing.T) {
-	name, command := tools.ShellNameForOS(domain.HostOS(goruntime.GOOS)), "sleep 60"
+	name, command := shell.For(domain.HostOS(goruntime.GOOS)), "sleep 60"
 	if name == "pwsh" {
 		command = "Start-Sleep -Seconds 60"
 	}
@@ -78,7 +79,7 @@ func TestTheRunningJobsOfASessionAreShownAndCanBeStopped(t *testing.T) {
 
 func TestAJobOfAnotherSessionIsNotStopped(t *testing.T) {
 	s := serveNode(t)
-	name, command := tools.ShellNameForOS(domain.HostOS(goruntime.GOOS)), "sleep 60"
+	name, command := shell.For(domain.HostOS(goruntime.GOOS)), "sleep 60"
 	if name == "pwsh" {
 		command = "Start-Sleep -Seconds 60"
 	}

@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/minetake01/pi-nest/backend/internal/proc"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 )
 
 // waitForCommand makes PowerShell load what nearly every command needs, as long as
@@ -38,7 +39,7 @@ const waitForCommand = `. (& {
 })`
 
 // waits says whether the shell is started before it gets its command.
-func (s *ShellTool) waits() bool { return s.name == "pwsh" }
+func (s *ShellTool) waits() bool { return s.name == shell.Pwsh }
 
 // expectCommand makes cmd, before its start, a shell that waits. The command goes
 // into the first file; the second is the shell's own end and is closed after the
@@ -54,7 +55,7 @@ func expectCommand(cmd *exec.Cmd) (commands, theirs *os.File, err error) {
 		commands.Close()
 		return nil, nil, err
 	}
-	cmd.Args = append(cmd.Args, shellArgv("pwsh", fmt.Sprintf(waitForCommand, handle))...)
+	cmd.Args = append(cmd.Args, shell.Arguments(shell.Pwsh, fmt.Sprintf(waitForCommand, handle))...)
 	// No other process gets the handle: Go passes on only what is named.
 	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(handle)}}
 	return commands, theirs, nil

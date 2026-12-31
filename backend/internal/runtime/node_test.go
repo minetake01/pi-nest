@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
+	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
@@ -36,7 +37,7 @@ func newNode(t *testing.T, modelURL string) *Runtime {
 	dir := t.TempDir()
 	rt := New(config.Config{
 		NodeID: "node-1", HostOS: domain.HostOS(runtime.GOOS), StateDir: dir,
-		ApprovalMode: config.ApprovalAllowAll, ModelSettingsPath: filepath.Join(dir, "models.json"),
+		ApprovalMode: approval.ModeAllowAll, ModelSettingsPath: filepath.Join(dir, "models.json"),
 	}, func(line string) { t.Log(line) })
 	var err error
 	if rt.snapshots, err = snapshot.Open(filepath.Join(dir, "snapshots")); err != nil {

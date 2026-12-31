@@ -12,11 +12,12 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 )
 
 func testShell(t *testing.T) (string, string, string) {
 	t.Helper()
-	name := ShellNameForOS(domain.HostOS(runtime.GOOS))
+	name := shell.For(domain.HostOS(runtime.GOOS))
 	if _, err := exec.LookPath(name); err != nil {
 		t.Skipf("%s is not installed: %v", name, err)
 	}
@@ -115,7 +116,7 @@ func TestShellToolApprovalRequestCarriesCommand(t *testing.T) {
 		Name:      "bash",
 		Arguments: json.RawMessage(`{"command":"echo hi"}`),
 	})
-	if !ok || request.Command != "echo hi" || request.ToolName != "bash" || len(request.Options) != 2 {
+	if !ok || request.Command != "echo hi" || request.ToolName != "bash" {
 		t.Fatalf("request = %+v ok=%v", request, ok)
 	}
 }
@@ -127,14 +128,6 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(data)
-}
-
-func TestEverySystemHasItsShell(t *testing.T) {
-	for goos, want := range map[string]string{"windows": "pwsh", "darwin": "zsh", "linux": "bash"} {
-		if got := ShellNameForOS(domain.HostOS(goos)); got != want {
-			t.Errorf("the shell of %s is %s, want %s", goos, got, want)
-		}
-	}
 }
 
 func TestPythonWritesUTF8UnlessThisPCSaysOtherwise(t *testing.T) {

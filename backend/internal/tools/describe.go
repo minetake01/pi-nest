@@ -3,6 +3,8 @@ package tools
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/minetake01/pi-nest/backend/internal/shell"
 )
 
 // titleLength keeps a title to what one line can show.
@@ -34,12 +36,12 @@ func Title(arguments json.RawMessage) string {
 
 // KindOf sorts a tool by what it does, for the record of its calls.
 func KindOf(name string) string {
-	switch name {
-	case "read":
+	switch {
+	case name == "read":
 		return "read"
-	case "write", "edit":
+	case name == "write" || name == "edit":
 		return "edit"
-	case "bash", "pwsh", "zsh":
+	case shell.Known(name):
 		return "execute"
 	default:
 		return "other"

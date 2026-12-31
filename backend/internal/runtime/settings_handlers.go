@@ -8,20 +8,20 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/config"
 )
 
 // nodeSettings is what the GUI saved for this node. ApprovalMode and
 // SessionMonitor stay unset until someone saves them, so saving a default
 // model does not freeze the values the environment supplies.
 type nodeSettings struct {
-	DefaultModel   string              `json:"default_model"`
-	ThinkingLevel  string              `json:"thinking_level"`
-	ApprovalMode   config.ApprovalMode `json:"approval_mode,omitempty"`
-	JudgeModel     string              `json:"judge_model,omitempty"`
-	SessionMonitor *monitorSettings    `json:"session_monitor,omitempty"`
-	Voice          *voiceSettings      `json:"voice,omitempty"`
+	DefaultModel   string           `json:"default_model"`
+	ThinkingLevel  string           `json:"thinking_level"`
+	ApprovalMode   approval.Mode    `json:"approval_mode,omitempty"`
+	JudgeModel     string           `json:"judge_model,omitempty"`
+	SessionMonitor *monitorSettings `json:"session_monitor,omitempty"`
+	Voice          *voiceSettings   `json:"voice,omitempty"`
 }
 
 // monitorSettings has an empty Type while the monitor is off.
@@ -37,7 +37,7 @@ func (r *Runtime) nodeConfig() nodeSettings {
 	return r.nodeCfg
 }
 
-func (r *Runtime) approvalMode() config.ApprovalMode {
+func (r *Runtime) approvalMode() approval.Mode {
 	if saved := r.nodeConfig().ApprovalMode; saved != "" {
 		return saved
 	}
@@ -71,7 +71,7 @@ func (r *Runtime) loadNodeSettings() error {
 		}
 	}
 	if settings.ApprovalMode != "" {
-		if _, err := config.ParseApprovalMode(string(settings.ApprovalMode)); err != nil {
+		if _, err := approval.ParseMode(string(settings.ApprovalMode)); err != nil {
 			return fmt.Errorf("node settings: %w", err)
 		}
 	}
@@ -121,9 +121,9 @@ func (r *Runtime) handleUpdateSettings(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	var mode config.ApprovalMode
+	var mode approval.Mode
 	if params.ApprovalMode != nil {
-		parsed, err := config.ParseApprovalMode(*params.ApprovalMode)
+		parsed, err := approval.ParseMode(*params.ApprovalMode)
 		if err != nil {
 			return nil, err
 		}
@@ -152,7 +152,7 @@ func (r *Runtime) handleUpdateSettings(raw json.RawMessage) (any, error) {
 	}); err != nil {
 		return nil, err
 	}
-	if mode == config.ApprovalAllowAll {
+	if mode == approval.ModeAllowAll {
 		r.allowPending()
 	}
 	return r.settingsView(), nil

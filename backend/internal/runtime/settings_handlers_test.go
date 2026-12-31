@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 )
@@ -14,7 +15,7 @@ import (
 func settingsRuntime(t *testing.T, stateDir string) *Runtime {
 	t.Helper()
 	rt := New(config.Config{
-		StateDir: stateDir, NodeID: "node-1", ApprovalMode: config.ApprovalAutoSafe,
+		StateDir: stateDir, NodeID: "node-1", ApprovalMode: approval.ModeAutoSafe,
 		ModelSettingsPath: filepath.Join(stateDir, "models.json"),
 	}, nil)
 	rt.models = openModels(t, stateDir, nil)
@@ -115,7 +116,7 @@ func TestSavedNodeSettingsWinOverTheEnvironmentAfterARestart(t *testing.T) {
 	rt := settingsRuntime(t, stateDir)
 	mustRequest(t, rt, "nodes.update_settings", `{"approval_mode":"supervised"}`)
 	restarted := settingsRuntime(t, stateDir)
-	if got := restarted.approvalMode(); got != config.ApprovalSupervised {
+	if got := restarted.approvalMode(); got != approval.ModeSupervised {
 		t.Fatalf("approval mode = %q", got)
 	}
 }
@@ -130,7 +131,7 @@ func TestInvalidSettingsChangeNothing(t *testing.T) {
 		if _, err := request(t, rt, "nodes.update_settings", params); err == nil {
 			t.Fatalf("accepted %s", params)
 		}
-		if got := rt.approvalMode(); got != config.ApprovalAutoSafe {
+		if got := rt.approvalMode(); got != approval.ModeAutoSafe {
 			t.Fatalf("%s changed the approval mode to %q", params, got)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 )
 
+// Mode is a node's policy for the calls that need approval.
 type Mode string
 
 const (
@@ -13,6 +14,15 @@ const (
 	ModeAllowAll   Mode = "allow_all"
 )
 
+// ParseMode accepts exactly the modes the gate implements.
+func ParseMode(value string) (Mode, error) {
+	switch mode := Mode(value); mode {
+	case ModeSupervised, ModeAutoSafe, ModeAllowAll:
+		return mode, nil
+	}
+	return "", fmt.Errorf("approval mode must be supervised, auto_safe, or allow_all, got %q", value)
+}
+
 type Decision string
 
 const (
@@ -20,12 +30,6 @@ const (
 	DecisionRejectOnce Decision = "reject_once"
 	DecisionCancelled  Decision = "cancelled"
 )
-
-type Option struct {
-	OptionID string `json:"option_id"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-}
 
 type Request struct {
 	RequestID   string
@@ -36,8 +40,7 @@ type Request struct {
 	Command     string
 	// Cwd is where the call would run. What a relative path in the command
 	// means depends on it.
-	Cwd     string
-	Options []Option
+	Cwd string
 	// Verdict is what the judge said ahead of the request; nil lets it be asked.
 	Verdict *Verdict
 }
@@ -88,10 +91,8 @@ type Gate struct {
 }
 
 func NewGate(mode Mode, judge Judge, human HumanApprover) (*Gate, error) {
-	switch mode {
-	case ModeSupervised, ModeAutoSafe, ModeAllowAll:
-	default:
-		return nil, fmt.Errorf("unknown approval mode %q", mode)
+	if _, err := ParseMode(string(mode)); err != nil {
+		return nil, err
 	}
 	return &Gate{mode: mode, judge: judge, human: human}, nil
 }
@@ -99,12 +100,6 @@ func NewGate(mode Mode, judge Judge, human HumanApprover) (*Gate, error) {
 func (g *Gate) Authorize(ctx context.Context, request Request) (Result, error) {
 	if g == nil {
 		return Result{Decision: DecisionCancelled, DecidedBy: "gate", Reason: "approval gate is not configured"}, nil
-	}
-	if len(request.Options) == 0 {
-		request.Options = []Option{
-			{OptionID: "allow_once", Name: "Allow", Kind: "allow_once"},
-			{OptionID: "reject_once", Name: "Reject", Kind: "reject_once"},
-		}
 	}
 	switch g.mode {
 	case ModeAllowAll:
