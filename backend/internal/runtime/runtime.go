@@ -84,11 +84,13 @@ type Runtime struct {
 	snapshots  *snapshot.Store
 	spills     *spill.Store
 	background *jobs.Registry
-	output     *liveoutput.Board
-	models     *modelhost.Host
-	voice      *voice.Local
-	toolbox    *tools.Registry
-	projects   *project.Resolver
+	// tellingJobs keeps an older list of them from being told after a newer one.
+	tellingJobs sync.Mutex
+	output      *liveoutput.Board
+	models      *modelhost.Host
+	voice       *voice.Local
+	toolbox     *tools.Registry
+	projects    *project.Resolver
 
 	mu         sync.Mutex
 	live       map[string]*liveSession
@@ -157,12 +159,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.openRecord(ctx); err != nil {
 		return err
 	}
-	r.spills, err = spill.Open(filepath.Join(r.config.StateDir, "spills"))
-	if err != nil {
+	if err := r.openJobs(); err != nil {
 		return err
 	}
-	r.background = jobs.NewRegistry(r.spills)
-	r.background.OnEnd = r.jobEnded
 	r.sessions, err = agent.OpenSessionStore(filepath.Join(r.config.StateDir, "sessions"), r.snapshots)
 	if err != nil {
 		return err
@@ -425,7 +424,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 			defer live.mu.Unlock()
 			// Nothing waiting means the turn is ending: refuse later messages
 			// rather than accept one nobody will read.
-			live.steerable = len(live.steer) > 0 || len(live.news()) > 0
+			live.steerable = len(live.steer) > 0 || live.newsToAnswer()
 			return live.steerable
 		},
 	})

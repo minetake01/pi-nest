@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -51,6 +52,24 @@ func TestShellToolTimesOut(t *testing.T) {
 	env := testEnvironment(t)
 	result := executeTool(t, tool, env, mustJSON(t, map[string]any{"command": command, "timeout": 0.2}))
 	if !result.IsError || !strings.Contains(result.Text, "timed out") {
+		t.Fatalf("timeout result = %+v", result)
+	}
+}
+
+func TestShellToolTimesOutWithoutBeingAskedTo(t *testing.T) {
+	name, _, _ := testShell(t)
+	tool, _ := NewShellTool(name)
+	definition := tool.Definition()
+	if !json.Valid(definition.Parameters) || !strings.Contains(string(definition.Parameters), "Defaults to 120.") {
+		t.Fatalf("parameters = %s", definition.Parameters)
+	}
+	command := "sleep 5"
+	if name == "pwsh" {
+		command = "Start-Sleep -Seconds 5"
+	}
+	tool.timeout = 200 * time.Millisecond
+	result := executeTool(t, tool, testEnvironment(t), mustJSON(t, map[string]any{"command": command}))
+	if !result.IsError || !strings.Contains(result.Text, "timed out after 0.2 seconds") {
 		t.Fatalf("timeout result = %+v", result)
 	}
 }

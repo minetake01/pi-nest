@@ -42,6 +42,9 @@ export type CanonicalEvent = {
   payload: Record<string, any>;
 };
 
+/** A command that goes on in the background after its call was answered. */
+export type RunningJob = { id: string; tool_call_id: string; command: string; since: string };
+
 export type PermissionRequest = {
   session_id: string;
   request_id: string;

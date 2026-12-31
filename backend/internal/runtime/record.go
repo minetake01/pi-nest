@@ -32,6 +32,7 @@ func (r *Runtime) openRecord(ctx context.Context) error {
 		DB: db, Snapshot: r.snapshot, Status: r.sessionStatus, Ensure: r.ensureRecorded, Sockets: r.sockets, Log: r.log,
 		Joined: func(sessionID string, tell func(method string, params any)) {
 			r.output.Show(sessionID, func(piece liveoutput.Piece) { tell("session.stream", piece) })
+			r.tellJobs(sessionID, tell)
 		},
 	})
 	r.output = liveoutput.New(func(piece liveoutput.Piece) { r.record.Tell(piece.SessionID, "session.stream", piece) })

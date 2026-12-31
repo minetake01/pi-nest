@@ -52,6 +52,10 @@ func newNode(t *testing.T, modelURL string) *Runtime {
 		t.Fatal(err)
 	}
 	t.Cleanup(rt.closeRecord)
+	if err := rt.openJobs(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rt.background.StopAll)
 	if rt.sessions, err = agent.OpenSessionStore(filepath.Join(dir, "sessions"), rt.snapshots); err != nil {
 		t.Fatal(err)
 	}

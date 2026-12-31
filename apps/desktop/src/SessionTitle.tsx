@@ -1,13 +1,15 @@
 import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import { StatusBadge, TabStrip, TitleBar } from "./design/components";
 import { Icon } from "./design/icons";
-import { rpc, titleOf, type SessionSummary } from "./hub";
+import { rpc, titleOf, type RunningJob, type SessionSummary } from "./hub";
+import { JobsMenu } from "./Jobs";
 
 export type SessionTab = "chat" | "context";
 
 /** Names the open session, and renames it in place. */
 export default function SessionTitle(props: {
   session: SessionSummary;
+  jobs: RunningJob[];
   localNodeId: string | null;
   tab: SessionTab;
   onTab: (tab: SessionTab) => void;
@@ -62,6 +64,9 @@ export default function SessionTitle(props: {
             </button>
           </Show>
           <StatusBadge status={props.session.status} />
+          <Show when={props.jobs.length > 0}>
+            <JobsMenu sessionId={props.session.session_id} jobs={props.jobs} onError={props.onError} />
+          </Show>
           <span class="describe where" title={props.session.cwd ?? ""}>
             {[props.session.node_id === props.localNodeId ? "" : props.session.node_id, props.session.cwd].filter(Boolean).join(" · ")}
           </span>

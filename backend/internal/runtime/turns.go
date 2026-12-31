@@ -2,13 +2,17 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/spill"
 )
 
 // notTheUser opens a text that rides as a user message although the user did
@@ -82,6 +86,13 @@ func (live *liveSession) news() []jobs.Ended {
 	return unknown
 }
 
+// newsToAnswer says whether the model has to go on because of the news. A job that
+// the user stopped is no reason: the model reads of it when it goes on anyway. The
+// caller holds live.mu.
+func (live *liveSession) newsToAnswer() bool {
+	return slices.ContainsFunc(live.news(), func(ended jobs.Ended) bool { return !ended.ByUser })
+}
+
 // takeSupplements hands over what the next model call reads besides what the
 // user said.
 func (live *liveSession) takeSupplements() []string {
@@ -96,6 +107,44 @@ func (live *liveSession) takeSupplements() []string {
 	}
 	live.supplements, live.ended, live.woken = nil, nil, false
 	return texts
+}
+
+// openJobs needs the record to be open.
+func (r *Runtime) openJobs() (err error) {
+	if r.spills, err = spill.Open(filepath.Join(r.config.StateDir, "spills")); err != nil {
+		return err
+	}
+	r.background = jobs.NewRegistry(r.spills)
+	r.background.OnEnd = r.jobEnded
+	r.background.OnChange = func(sessionID string) {
+		r.tellJobs(sessionID, func(method string, params any) { r.record.Tell(sessionID, method, params) })
+	}
+	return nil
+}
+
+// tellJobs tells which jobs of a session run now.
+func (r *Runtime) tellJobs(sessionID string, tell func(method string, params any)) {
+	r.tellingJobs.Lock()
+	defer r.tellingJobs.Unlock()
+	tell("session.jobs", map[string]any{"session_id": sessionID, "jobs": r.background.Running(sessionID)})
+}
+
+func (r *Runtime) handleJobStop(raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string `json:"session_id"`
+		JobID     string `json:"job_id"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if params.JobID == "" {
+		return nil, domain.Invalid("params.job_id", "it is missing")
+	}
+	stopped, err := r.background.StopForUser(params.SessionID, params.JobID)
+	if err != nil {
+		return nil, fmt.Errorf("ジョブ %s を停止できません: %w", params.JobID, err)
+	}
+	return map[string]any{"stopped": stopped}, nil
 }
 
 // jobEnded records the end of a job and tells the session it belongs to.
@@ -120,11 +169,12 @@ func (r *Runtime) jobEnded(ended jobs.Ended) {
 }
 
 // wake starts a turn when a job ended and no turn is there to read of it. After
-// a turn that the user stopped or that failed, the news waits for the user.
+// a turn that the user stopped or that failed, the news waits for the user, and so
+// does a job that the user stopped.
 func (r *Runtime) wake(live *liveSession) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
-	if live.quiet || len(live.news()) == 0 {
+	if live.quiet || !live.newsToAnswer() {
 		return
 	}
 	ctx, ok := r.begin(live)

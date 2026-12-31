@@ -1,7 +1,8 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Spinner } from "./design/components";
 import { Disclosure, Icon, type IconName } from "./design/icons";
-import type { CanonicalEvent, StoredImage } from "./hub";
+import type { CanonicalEvent, RunningJob, StoredImage } from "./hub";
+import { StopJob } from "./Jobs";
 import { shownOutput, type LiveOutput, type LiveOutputs } from "./liveOutput";
 import Markdown from "./Markdown";
 import Thumbnail from "./Thumbnail";
@@ -71,7 +72,14 @@ function RunningOutput(props: { output: LiveOutput }) {
   );
 }
 
-function ToolLine(props: { item: ToolItem; output: LiveOutput | undefined; opened: Opened }) {
+function ToolLine(props: {
+  item: ToolItem;
+  output: LiveOutput | undefined;
+  /** What the call's command became, while that runs. */
+  running: RunningJob | undefined;
+  opened: Opened;
+  onError: (cause: unknown) => void;
+}) {
   const open = () => props.opened.has(props.item.id);
   const setOpen = (value: boolean) => props.opened.set(props.item.id, value);
   const failed = () => props.item.result?.payload.status === "failed";
@@ -79,31 +87,37 @@ function ToolLine(props: { item: ToolItem; output: LiveOutput | undefined; opene
   const approval = () => (props.item.approval?.payload.decided_by === "user" ? "ユーザーが許可" : "ゲートが許可");
   const output = () => shownOutput(props.output, props.item.result !== undefined);
   /** The call was answered, but its command goes on. */
-  const job = () => props.item.result !== undefined && output() !== undefined;
+  const job = () => props.item.result !== undefined && (props.running !== undefined || output() !== undefined);
   return (
     <div class="tool">
-      <button class={`tool-line${failed() ? " failed" : ""}`} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <Disclosure />
-        <span class="tool-name">{props.item.call.payload.name ?? "tool"}</span>
-        <span class="tool-summary">{toolSummary(props.item.call.payload)}</span>
-        <Show when={props.item.result} fallback={<Spinner />}>
-          <span class="dim">{callDuration(props.item.call.ts, props.item.result!.ts)}</span>
+      <div class="tool-row">
+        <button class={`tool-line${failed() ? " failed" : ""}`} aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
+          <Disclosure />
+          <span class="tool-name">{props.item.call.payload.name ?? "tool"}</span>
+          <span class="tool-summary">{toolSummary(props.item.call.payload)}</span>
+          <Show when={props.item.result} fallback={<Spinner />}>
+            <span class="dim">{callDuration(props.item.call.ts, props.item.result!.ts)}</span>
+          </Show>
+          <Show when={props.item.approval}>
+            <ToolMark icon="check" tone="ok" label={approval()} />
+          </Show>
+          <Show when={failed()}>
+            <ToolMark icon="circle-x" tone="error" label="失敗" />
+          </Show>
+          <Show when={cancelled()}>
+            <ToolMark icon="circle-slash" label="中断" />
+          </Show>
+          {/* The last one, as the button that stops the job takes its place. */}
+          <Show when={job()}>
+            <span class="tool-mark job-mark" role="img" aria-label="バックグラウンドで実行中" title="バックグラウンドで実行中">
+              <Spinner />
+            </span>
+          </Show>
+        </button>
+        <Show when={job() && props.running}>
+          {(running) => <StopJob sessionId={props.item.call.session_id} job={running()} onError={props.onError} />}
         </Show>
-        <Show when={job()}>
-          <span class="tool-mark" role="img" aria-label="バックグラウンドで実行中" title="バックグラウンドで実行中">
-            <Spinner />
-          </span>
-        </Show>
-        <Show when={props.item.approval}>
-          <ToolMark icon="check" tone="ok" label={approval()} />
-        </Show>
-        <Show when={failed()}>
-          <ToolMark icon="circle-x" tone="error" label="失敗" />
-        </Show>
-        <Show when={cancelled()}>
-          <ToolMark icon="circle-slash" label="中断" />
-        </Show>
-      </button>
+      </div>
       <Show when={open()}>
         <pre class="tool-detail">{JSON.stringify(props.item.call.payload.input ?? {}, null, 2)}</pre>
         <Show when={props.item.result?.payload.text}>
@@ -251,9 +265,11 @@ export default function Transcript(props: {
   streaming: string;
   thinking: string;
   outputs: LiveOutputs;
+  jobs: RunningJob[];
   /** The event a search hit or a memory source points at. */
   marked: string | null;
   onOpenUrl: (url: string) => void;
+  onError: (cause: unknown) => void;
 }) {
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const opened: Opened = {
@@ -279,7 +295,15 @@ export default function Transcript(props: {
               when={toolItem(item())}
               fallback={<EventRow event={(item() as { event: CanonicalEvent }).event} opened={opened} onOpenUrl={props.onOpenUrl} />}
             >
-              {(tool) => <ToolLine item={tool()} output={props.outputs.get(tool().call.payload.tool_call_id)} opened={opened} />}
+              {(tool) => (
+                <ToolLine
+                  item={tool()}
+                  output={props.outputs.get(tool().call.payload.tool_call_id)}
+                  running={props.jobs.find((job) => job.tool_call_id === tool().call.payload.tool_call_id)}
+                  opened={opened}
+                  onError={props.onError}
+                />
+              )}
             </Show>
           </div>
         )}

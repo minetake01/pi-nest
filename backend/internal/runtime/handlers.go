@@ -68,6 +68,8 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSessionContextUsage(raw)
 	case "permissions.respond":
 		return r.handlePermissionRespond(raw)
+	case "jobs.stop":
+		return r.handleJobStop(raw)
 	default:
 		if result, ok, err := r.handleVoice(ctx, method, raw); ok {
 			return result, err

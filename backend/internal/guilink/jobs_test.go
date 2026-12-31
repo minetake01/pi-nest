@@ -151,6 +151,25 @@ func TestAFinishedJobContinuesItsSession(t *testing.T) {
 	}
 }
 
+func TestAJobTheUserStoppedDoesNotContinueItsSession(t *testing.T) {
+	g, session, requests, _ := jobTurn(t, false)
+	var answer struct{ Stopped bool }
+	if err := g.rpc("jobs.stop", map[string]any{"session_id": session, "job_id": "job-1"}, &answer); err != nil || !answer.Stopped {
+		t.Fatalf("answer = %+v, %v", answer, err)
+	}
+	eventually(t, "the record of the end", func() bool { return len(g.recorded(session, "job_ended")) == 1 })
+	time.Sleep(500 * time.Millisecond)
+	if got := len(requests()); got != 2 || !g.idle(session) {
+		t.Fatalf("%d model calls, want 2: the session went on by itself", got)
+	}
+	if err := g.say(session, "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if last := requests()[2]; !strings.Contains(last, "job-1 ended: stopped by the user") || strings.Contains(last, nobody) {
+		t.Fatalf("the model was told the wrong thing: %s", last)
+	}
+}
+
 func TestAfterAFailedTurnTheEndOfAJobWaitsForTheUser(t *testing.T) {
 	g, session, requests, finish := jobTurn(t, true)
 	finish()

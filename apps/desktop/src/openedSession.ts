@@ -1,6 +1,6 @@
 import { createMemo, createSignal, type Accessor } from "solid-js";
 import { isMeasured, type Activity } from "./activity";
-import { httpGet, rpc, viaOf, type CanonicalEvent, type Links, type SessionSummary } from "./hub";
+import { httpGet, rpc, viaOf, type CanonicalEvent, type Links, type RunningJob, type SessionSummary } from "./hub";
 import { withPiece, type LiveOutputs, type OutputPiece } from "./liveOutput";
 
 const PAGE = 500;
@@ -32,6 +32,7 @@ export function createOpenedSession(options: {
   const [thinking, setThinking] = createSignal("");
   /** Of the commands that run, also as jobs after the turn. */
   const [outputs, setOutputs] = createSignal<LiveOutputs>(new Map());
+  const [jobs, setJobs] = createSignal<RunningJob[]>([]);
   const session = createMemo(() => options.sessions().find((item) => item.session_id === selected()));
 
   /** The session this connection is subscribed to; a second subscription is refused. */
@@ -58,6 +59,7 @@ export function createOpenedSession(options: {
     setMarked(eventId ?? null);
     clearLive();
     setOutputs(new Map());
+    setJobs([]);
     opened.atEnd = eventId === undefined;
     try {
       let page = await readPage(sessionId);
@@ -90,6 +92,7 @@ export function createOpenedSession(options: {
     setSelected(null);
     setEvents([]);
     setActivity([]);
+    setJobs([]);
   }
 
   /** `adding` runs just before the page grows at its top. */
@@ -115,8 +118,9 @@ export function createOpenedSession(options: {
     if (!sessionId || !viaOf(next, openedOn) || viaOf(next, openedOn) === viaOf(before, openedOn)) return;
     const last = events().at(-1);
     if (subscribed !== sessionId || !last) return open(sessionId);
-    // The subscription begins with the output of what still runs.
+    // The subscription begins with what still runs, and its output.
     setOutputs(new Map());
+    setJobs([]);
     try {
       await rpc("sessions.subscribe", { session_id: sessionId, after_event_id: last.event_id });
     } catch {
@@ -145,6 +149,10 @@ export function createOpenedSession(options: {
     if (piece.kind === "tool_output") setOutputs((current) => withPiece(current, piece as OutputPiece));
   }
 
+  function runs(told: { session_id: string; jobs: RunningJob[] }) {
+    if (told.session_id === selected()) setJobs(told.jobs);
+  }
+
   const opened = {
     selected,
     session,
@@ -156,6 +164,7 @@ export function createOpenedSession(options: {
     streaming,
     thinking,
     outputs,
+    jobs,
     /** Whether the end stays in view as the session grows. */
     atEnd: true,
     open,
@@ -164,6 +173,7 @@ export function createOpenedSession(options: {
     follow,
     apply,
     stream,
+    runs,
     clearLive,
     /** A new connection knows nothing of the subscription. */
     forgetSubscription: () => {

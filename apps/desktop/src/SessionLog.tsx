@@ -8,6 +8,7 @@ export default function SessionLog(props: {
   /** Whether an approval request takes a part of the page. */
   asking: boolean;
   onOpenUrl: (url: string) => void;
+  onError: (cause: unknown) => void;
 }) {
   let scroller: HTMLDivElement | undefined;
   const toEnd = () => {
@@ -68,8 +69,10 @@ export default function SessionLog(props: {
         streaming={props.opened.streaming()}
         thinking={props.opened.thinking()}
         outputs={props.opened.outputs()}
+        jobs={props.opened.jobs()}
         marked={props.opened.marked()}
         onOpenUrl={props.onOpenUrl}
+        onError={props.onError}
       />
     </div>
   );

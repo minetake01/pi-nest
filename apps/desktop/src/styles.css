@@ -349,6 +349,61 @@
   width: 320px;
 }
 
+.jobs-button {
+  border: none;
+  cursor: pointer;
+}
+
+.jobs-button:focus-visible {
+  outline: 2px solid var(--border-focus);
+}
+
+.jobs-menu {
+  inset: auto;
+  position-area: bottom span-right;
+  position-try: flip-inline;
+  width: 420px;
+  max-width: calc(100vw - 2 * var(--s3));
+  max-height: min(360px, 100% - 2 * var(--s2));
+  margin: var(--s2) 0;
+  padding: 8px;
+  overflow-y: auto;
+  border: none;
+  border-radius: var(--r-card);
+  background: var(--layer-03);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-base);
+}
+
+.jobs-head {
+  padding: 0 10px;
+  font: var(--small);
+  line-height: var(--badge);
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+
+.job-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--row);
+  padding: 0 3px 0 10px;
+}
+
+.job-row > .dim {
+  flex: none;
+}
+
+.job-command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--mono);
+}
+
 /* Where a session has its title bar. */
 .draft-bar {
   display: flex;
@@ -775,7 +830,30 @@
   color: var(--failure-ink);
 }
 
+/* The button that stops a job stands where the row shows that it runs. */
+.tool-row {
+  position: relative;
+}
+
+.tool-row > .stop-job {
+  position: absolute;
+  top: 4px;
+  right: -5px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-mark);
+}
+
+.tool-row:not(:hover, :has(:focus-visible)) > .stop-job:not(:disabled) {
+  opacity: 0;
+}
+
+.tool-row:has(> .stop-job):is(:hover, :has(:focus-visible), :has(> .stop-job:disabled)) .job-mark {
+  visibility: hidden;
+}
+
 .tool-line:hover,
+.tool-row:hover > .tool-line,
 .thought-head:hover {
   background: var(--hover);
 }

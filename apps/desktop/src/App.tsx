@@ -267,6 +267,9 @@ export default function App() {
       case "session.stream":
         opened.stream(params);
         break;
+      case "session.jobs":
+        opened.runs(params);
+        break;
       case "session.turn_settled":
         // Only of a turn that this GUI did not ask for: no request waits for its error.
         if (params.session_id === opened.selected() && params.error) setError(params.error);
@@ -383,6 +386,7 @@ export default function App() {
             {(session) => (
               <SessionTitle
                 session={session()}
+                jobs={opened.jobs()}
                 localNodeId={localNodeId()}
                 tab={tab()}
                 onTab={(next) => {
@@ -465,6 +469,7 @@ export default function App() {
                   opened={opened}
                   asking={permission() !== undefined}
                   onOpenUrl={(url) => void invoke("open_url", { url }).catch(fail)}
+                  onError={fail}
                 />
               </Show>
               <div class="lane composer-lane">

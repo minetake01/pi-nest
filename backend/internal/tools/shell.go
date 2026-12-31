@@ -22,16 +22,21 @@ const (
 	defaultMaxShellLines = 2000
 	defaultMaxShellBytes = 50 * 1024
 	maxShellTimeoutSecs  = 2147483.647
+	// defaultShellTimeout keeps a command that hangs from holding up its turn. The
+	// command goes on as a job, so a slow one loses nothing.
+	defaultShellTimeout = 120 * time.Second
 )
 
 type ShellTool struct {
 	name string
+	// timeout is for a call that names none.
+	timeout time.Duration
 }
 
 func NewShellTool(name string) (*ShellTool, error) {
 	switch name {
 	case "bash", "pwsh", "zsh":
-		return &ShellTool{name: name}, nil
+		return &ShellTool{name: name, timeout: defaultShellTimeout}, nil
 	default:
 		return nil, fmt.Errorf("unsupported shell tool %q", name)
 	}
@@ -62,15 +67,15 @@ func (s *ShellTool) Definition() model.ToolDefinition {
 			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Of output over %dKB only the end is returned, with the path of a file that holds all of it. Colors and other terminal control sequences are left out of what is returned. A command still running at its timeout moves to the background: you are told when it ends, and the jobs tool can read its output or stop it. Before you delete or move something by a computed path, check what the path resolves to.",
 			s.name, defaultMaxShellBytes/1024,
 		) + encoding,
-		Parameters: json.RawMessage(`{
+		Parameters: json.RawMessage(fmt.Sprintf(`{
   "type": "object",
   "properties": {
     "command": {"type": "string", "description": "The command to run"},
-    "timeout": {"type": "number", "description": "Seconds to wait before the command moves to the background. Without it the call waits until the command ends, so set it for anything that takes long or may not end on its own, such as a server or a watcher."}
+    "timeout": {"type": "number", "description": "Seconds to wait before the command moves to the background. Defaults to %d. Set it lower for what does not end on its own, such as a server or a watcher, and higher when you cannot go on without the result of a command that takes longer."}
   },
   "required": ["command"],
   "additionalProperties": false
-}`),
+}`, int(s.timeout.Seconds()))),
 	}
 }
 
@@ -103,7 +108,7 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	if strings.TrimSpace(args.Command) == "" {
 		return Result{Text: "Command is required", IsError: true}, nil
 	}
-	timeout, err := resolveShellTimeout(args.Timeout)
+	timeout, err := s.resolveTimeout(args.Timeout)
 	if err != nil {
 		return Result{Text: err.Error(), IsError: true}, nil
 	}
@@ -140,13 +145,8 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		unwatch = env.Output.Watch(env.SessionID, env.CallID, outputPath)
 	}
 
-	var timeoutChannel <-chan time.Time
-	var timer *time.Timer
-	if timeout > 0 {
-		timer = time.NewTimer(timeout)
-		defer timer.Stop()
-		timeoutChannel = timer.C
-	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
 	var waitErr error
 	select {
@@ -154,13 +154,13 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		unwatch()
 		output.Close()
 		return s.finish(env, outputPath, waitErr)
-	case <-timeoutChannel:
+	case <-timer.C:
 		output.Close()
 		if env.Jobs != nil {
 			// Read before the handover: the job moves the file when it ends.
 			soFar, _ := lastOutput(outputPath)
 			soFar = truncateShellLines(soFar)
-			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, args.Command, outputPath, cmd, done, unwatch); promoteErr == nil {
+			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, env.CallID, args.Command, outputPath, cmd, done, unwatch); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
 				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends; use the jobs tool to read its output before that or to stop it.", timeout.Seconds(), jobID)
@@ -286,9 +286,9 @@ func shellOutput(env *Environment) (*os.File, error) {
 	return os.CreateTemp("", "pi-nest-shell-")
 }
 
-func resolveShellTimeout(value *float64) (time.Duration, error) {
+func (s *ShellTool) resolveTimeout(value *float64) (time.Duration, error) {
 	if value == nil {
-		return 0, nil
+		return s.timeout, nil
 	}
 	if math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 {
 		return 0, fmt.Errorf("Invalid timeout: must be a number of seconds greater than 0")

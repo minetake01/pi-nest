@@ -68,6 +68,7 @@ var All = map[string]Operation{
 	"sessions.context":                {Session: true},
 	"sessions.context_usage":          {Session: true},
 	"permissions.respond":             {Session: true},
+	"jobs.stop":                       {Session: true},
 }
 
 // Longest is the limit for the longest operation that has one.

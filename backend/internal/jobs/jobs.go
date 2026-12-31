@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/proc"
 	"github.com/minetake01/pi-nest/backend/internal/spill"
@@ -31,8 +32,12 @@ const (
 type Job struct {
 	ID      string
 	Session string
+	// Call is the tool call that started the command.
+	Call    string
 	Command string
-	cmd     *exec.Cmd
+	// Since is when the command moved to the background.
+	Since time.Time
+	cmd   *exec.Cmd
 
 	mu         sync.Mutex
 	outputPath string
@@ -41,6 +46,8 @@ type Job struct {
 	// stopped records that the registry itself ended the command: the wait
 	// then reports a kill, but the cause was the stop.
 	stopped bool
+	// byUser says that a person stopped it, not an agent.
+	byUser bool
 	// known says that the session the job belongs to has seen the end, or
 	// caused it, and need not be told.
 	known bool
@@ -56,6 +63,8 @@ type Ended struct {
 	Command  string
 	Status   Status
 	ExitCode *int
+	// ByUser says that a person stopped the job.
+	ByUser bool
 	// Text is what the model reads.
 	Text string
 	job  *Job
@@ -78,6 +87,12 @@ func (j *Job) ended() Ended {
 		command += "…"
 	}
 	text := fmt.Sprintf("Background job %s ended: %s.\nCommand: %s\n", j.ID, j.standing(), command)
+	j.mu.Lock()
+	byUser := j.byUser && status == StatusStopped
+	j.mu.Unlock()
+	if byUser {
+		text += "Do not start it again unless the user asks for it.\n"
+	}
 	output = strings.TrimRight(output, "\r\n")
 	switch {
 	case err != nil:
@@ -90,7 +105,7 @@ func (j *Job) ended() Ended {
 			text += fmt.Sprintf("\n\n[Only the end of the output is shown. Full output: %s]", path)
 		}
 	}
-	return Ended{ID: j.ID, Session: j.Session, Command: j.Command, Status: status, ExitCode: j.exitCode, Text: text, job: j}
+	return Ended{ID: j.ID, Session: j.Session, Command: j.Command, Status: status, ExitCode: j.exitCode, ByUser: byUser, Text: text, job: j}
 }
 
 // Text returns the last bytes of the job's output as plain text, where the whole
@@ -119,11 +134,22 @@ func (j *Job) Text(tail int64) (string, string, Status, error) {
 type Registry struct {
 	// OnEnd hears of every job that ended without its session knowing. It is
 	// set before the first job.
-	OnEnd  func(Ended)
-	spills *spill.Store
-	mu     sync.Mutex
-	jobs   map[string]*Job
-	seq    int
+	OnEnd func(Ended)
+	// OnChange hears of every session whose running jobs are others than before.
+	// It is set before the first job, too.
+	OnChange func(sessionID string)
+	spills   *spill.Store
+	mu       sync.Mutex
+	jobs     map[string]*Job
+	seq      int
+}
+
+// Running is a job that still runs, as people are shown it.
+type Running struct {
+	ID         string    `json:"id"`
+	ToolCallID string    `json:"tool_call_id"`
+	Command    string    `json:"command"`
+	Since      time.Time `json:"since"`
 }
 
 // NewRegistry prepares a node's job registry.
@@ -137,7 +163,7 @@ func NewRegistry(spills *spill.Store) *Registry {
 // done is the caller's wait for the command: the caller started it, so the
 // job listens to that wait instead of starting a second one. unwatch is called
 // before the file moves, which Windows refuses while somebody reads it.
-func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error) {
+func (r *Registry) Promote(sessionID, callID, command, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("the node keeps no background jobs")
 	}
@@ -152,7 +178,9 @@ func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd,
 	job := &Job{
 		ID:         fmt.Sprintf("job-%d", r.seq),
 		Session:    sessionID,
+		Call:       callID,
 		Command:    command,
+		Since:      time.Now().UTC(),
 		cmd:        cmd,
 		outputPath: outputPath,
 		status:     StatusRunning,
@@ -184,11 +212,33 @@ func (r *Registry) Promote(sessionID, command, outputPath string, cmd *exec.Cmd,
 		}
 		known := job.known
 		job.mu.Unlock()
+		r.changed(sessionID)
 		if r.OnEnd != nil && !known {
 			r.OnEnd(job.ended())
 		}
 	}()
+	r.changed(sessionID)
 	return job.ID, nil
+}
+
+func (r *Registry) changed(sessionID string) {
+	if r.OnChange != nil {
+		r.OnChange(sessionID)
+	}
+}
+
+// Running says which jobs of a session still run, oldest first.
+func (r *Registry) Running(sessionID string) []Running {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	running := []Running{}
+	for seq := 1; seq <= r.seq; seq++ {
+		job, ok := r.jobs[fmt.Sprintf("job-%d", seq)]
+		if ok && job.Session == sessionID && job.ReadStatus() == StatusRunning {
+			running = append(running, Running{ID: job.ID, ToolCallID: job.Call, Command: job.Command, Since: job.Since})
+		}
+	}
+	return running
 }
 
 // List says what the registry keeps, oldest first.
@@ -233,18 +283,38 @@ func (r *Registry) Stop(sessionID, id string) (bool, error) {
 	if !ok {
 		return false, unknownJob(id)
 	}
-	job.mu.Lock()
-	if job.status != StatusRunning {
-		job.mu.Unlock()
+	return job.stop(sessionID == job.Session, false)
+}
+
+// StopForUser ends a job of a session because a person said so, which the session
+// is told. It says whether there was such a job that still ran.
+func (r *Registry) StopForUser(sessionID, id string) (bool, error) {
+	r.mu.Lock()
+	job, ok := r.jobs[id]
+	r.mu.Unlock()
+	if !ok || job.Session != sessionID {
+		return false, nil
+	}
+	return job.stop(false, true)
+}
+
+func (j *Job) stop(known, byUser bool) (bool, error) {
+	j.mu.Lock()
+	if j.status != StatusRunning {
+		j.mu.Unlock()
 		return false, nil
 	}
 	// The stop decided the cause: the wait's report of the kill stands down.
-	job.stopped, job.known = true, sessionID == job.Session
-	job.mu.Unlock()
-	if err := proc.KillTree(job.cmd); err != nil {
-		job.mu.Lock()
-		job.stopped, job.known = false, false
-		job.mu.Unlock()
+	j.stopped, j.known, j.byUser = true, known, byUser
+	j.mu.Unlock()
+	if err := proc.KillTree(j.cmd); err != nil {
+		j.mu.Lock()
+		j.stopped, j.known, j.byUser = false, false, false
+		j.mu.Unlock()
+		if errors.Is(err, os.ErrProcessDone) {
+			// It came to its end by itself in the meantime.
+			return false, nil
+		}
 		return true, err
 	}
 	return true, nil
@@ -279,6 +349,9 @@ func (j *Job) standing() string {
 	defer j.mu.Unlock()
 	if j.exitCode != nil {
 		return fmt.Sprintf("%s with exit code %d", j.status, *j.exitCode)
+	}
+	if j.byUser && j.status == StatusStopped {
+		return "stopped by the user"
 	}
 	return string(j.status)
 }
