@@ -95,18 +95,18 @@ func (live *liveSession) newsToAnswer() bool {
 
 // takeSupplements hands over what the next model call reads besides what the
 // user said.
-func (live *liveSession) takeSupplements() []string {
+func (live *liveSession) takeSupplements() []agent.Supplement {
 	live.mu.Lock()
 	defer live.mu.Unlock()
-	texts := live.supplements
+	added := live.supplements
 	for _, ended := range live.news() {
-		texts = append(texts, notTheUser+ended.Text)
+		added = append(added, agent.Supplement{Origin: model.OriginJob, Text: notTheUser + ended.Text})
 	}
-	if live.woken && len(texts) > 0 {
-		texts[len(texts)-1] += "\n\nThe user has not sent a new message. Continue the work that was waiting for this. If none was, only tell the user briefly how it ended."
+	if live.woken && len(added) > 0 {
+		added[len(added)-1].Text += "\n\nThe user has not sent a new message. Continue the work that was waiting for this. If none was, only tell the user briefly how it ended."
 	}
 	live.supplements, live.ended, live.woken = nil, nil, false
-	return texts
+	return added
 }
 
 // openJobs needs the record to be open.

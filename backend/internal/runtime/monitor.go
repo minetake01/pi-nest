@@ -104,7 +104,7 @@ func (r *Runtime) deliverMonitorNote(live *liveSession, delivery sessionmonitor.
 	for _, id := range delivery.UnitIDs {
 		live.delivered[id] = true
 	}
-	live.supplements = append(live.supplements, notTheUser+delivery.Content)
+	live.supplements = append(live.supplements, agent.Supplement{Origin: model.OriginMemory, Text: notTheUser + delivery.Content})
 	return true
 }
 

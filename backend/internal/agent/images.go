@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,9 +12,34 @@ import (
 	"github.com/yuin/goldmark/util"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/picture"
 	"github.com/minetake01/pi-nest/backend/internal/snapshot"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
+
+// withFittedImages is a message of the person whose images every provider takes.
+// One that cannot be made so is refused, before it is in the history.
+func withFittedImages(message model.Message) (model.Message, error) {
+	message.Content = slices.Clone(message.Content)
+	for at, part := range message.Content {
+		if part.Image == nil {
+			continue
+		}
+		fitted, _, err := picture.Fit(*part.Image)
+		switch {
+		case errors.Is(err, picture.ErrKind):
+			return message, fmt.Errorf("画像 %s を渡せません: 使えるのは PNG、JPEG、GIF、WebP です", part.Image.Name)
+		case errors.Is(err, picture.ErrDamaged):
+			return message, fmt.Errorf("画像 %s を渡せません: ファイルが壊れています", part.Image.Name)
+		case errors.Is(err, picture.ErrTooBig):
+			return message, fmt.Errorf("画像 %s を渡せません: 縮小しても大きすぎます", part.Image.Name)
+		case err != nil:
+			return message, fmt.Errorf("画像 %s を渡せません: %w", part.Image.Name, err)
+		}
+		message.Content[at].Image = &fitted
+	}
+	return message, nil
+}
 
 // storeImage keeps the bytes once, when the image enters the session. The event
 // log and the context log only refer to them.

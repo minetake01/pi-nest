@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -217,19 +218,24 @@ func (a *Agent) compactIfFull(ctx context.Context, session *Session, request mod
 }
 
 // keptWindow says how much of the end of the context stays word for word
-// past a summary. The person's own latest words stay whatever they weigh;
-// beyond them a window of recent messages joins them, as long as what is
-// left for the summary does not shrink smaller than what was kept.
+// past a summary. The person's own latest words stay whatever they weigh, with
+// what came along with them; beyond them a window of recent messages joins them,
+// as long as what is left for the summary does not shrink smaller than what was
+// kept. What PiNest added by itself has no more right to stay than those.
 func (a *Agent) keptWindow(messages []model.Message) int {
+	// What nobody has answered yet stands at the end.
+	unanswered := len(messages)
+	for unanswered > 0 && messages[unanswered-1].Role == model.RoleUser {
+		unanswered--
+	}
 	keep := len(messages)
-	for keep > 0 && messages[keep-1].Role == model.RoleUser {
-		keep--
+	if said := slices.IndexFunc(messages[unanswered:], model.Message.FromUser); said >= 0 {
+		keep = unanswered + said
 	}
 	kept := messageTokens(messages[keep:])
 	total := messageTokens(messages)
-	// A cut that already keeps nothing keeps still: the whole context goes
-	// into the summary.
-	if keep < len(messages) {
+	// In the middle of the work the whole context goes into the summary.
+	if unanswered < len(messages) {
 		for keep > 0 {
 			weight := messageTokens(messages[keep-1 : keep])
 			if kept+weight > keepRecentTokens || kept+weight > total-kept-weight {
@@ -259,7 +265,7 @@ func isToolResult(message model.Message) bool {
 // Compact summarizes the whole context at a person's request.
 func (a *Agent) Compact(ctx context.Context, session *Session) error {
 	if len(contextMessages(session)) == 0 {
-		return fmt.Errorf("There is nothing to compact yet")
+		return errors.New("圧縮する会話がまだありません")
 	}
 	request, limits, err := a.request(session)
 	if err != nil {
@@ -297,16 +303,16 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 		return err
 	}
 	if response.StopReason == model.StopMaxTokens {
-		return fmt.Errorf("compact the context: the summary was cut off at the token cap and is not a checkpoint to continue from")
+		return errors.New("文脈を圧縮できません: 要約が出力の上限で途切れました")
 	}
 	for _, part := range response.Message.Content {
 		if part.ToolCall != nil {
-			return fmt.Errorf("compact the context: the summary attempted to call a tool")
+			return errors.New("文脈を圧縮できません: モデルが要約せずにツールを呼びました")
 		}
 	}
 	summary := strings.TrimSpace(joinText(response.Message.Content))
 	if summary == "" {
-		return fmt.Errorf("compact the context: the summary was empty")
+		return errors.New("文脈を圧縮できません: 要約が空でした")
 	}
 	read, modified := fileLists(session.Messages)
 	summary += renderFileLists(read, modified)

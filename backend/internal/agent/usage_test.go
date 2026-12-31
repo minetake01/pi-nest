@@ -9,8 +9,6 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/prompt"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
-	"github.com/minetake01/pi-nest/backend/internal/skills"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
 )
 
@@ -91,7 +89,7 @@ func TestTheUsageSaysWhereTheContextComesFrom(t *testing.T) {
 
 func TestTheUsageAddsUpWhateverWasMeasured(t *testing.T) {
 	note := say("abcdefgh")
-	note.Origin = model.OriginAdded
+	note.Origin = model.OriginMemory
 	messages := []model.Message{say("abcd"), note, answer("abcdefgh"), toolResult("abcdefghijkl")}
 	for _, limits := range []*model.Capabilities{nil, {}, {Tools: true, ContextWindow: 1000}} {
 		agent := usageAgent(t, limits)
@@ -113,11 +111,11 @@ func TestMessagesAreCountedByWhatTheyAre(t *testing.T) {
 		return message
 	}
 	added := say("abcd")
-	added.Origin = model.OriginAdded
-	memory := say("Not the user:\n" + sessionmonitor.Heading + "abcd")
-	memory.Origin = model.OriginAdded
-	skill := say(skills.Skill{Name: "review", Dir: "/skills/review", Body: strings.Repeat("abcd", 100)}.Invoked())
-	skill.Origin = model.OriginAdded
+	added.Origin = model.OriginJob
+	memory := say("a note of the monitor")
+	memory.Origin = model.OriginMemory
+	skill := say(strings.Repeat("abcd", 100))
+	skill.Origin = model.OriginSkill
 	summary := say("abcdefgh")
 	summary.Origin = model.OriginSummary
 	user, agent, noted, summarized := messageItems([]model.Message{
@@ -149,26 +147,10 @@ func TestMessagesAreCountedByWhatTheyAre(t *testing.T) {
 	}
 }
 
-func TestMessagesSavedWithoutAnOriginAreRecognized(t *testing.T) {
-	for text, want := range map[string]model.Origin{
-		"The earlier conversation was replaced by the summary below to free up context.": model.OriginSummary,
-		"Added automatically by PiNest, not written by the user:\nnote":                  model.OriginAdded,
-		"The user loaded the skill below with /review. Follow":                           model.OriginAdded,
-		"Say: Added automatically by PiNest, not written by the user:":                   "",
-	} {
-		if got := originOf(say(text)); got != want {
-			t.Errorf("%q is %q, want %q", text, got, want)
-		}
-		if got := originOf(answer(text)); got != "" {
-			t.Errorf("the answer %q is %q", text, got)
-		}
-	}
-}
-
 func TestACompactionLeavesASummaryApartFromTheMessages(t *testing.T) {
 	client := &scriptedClient{responses: []model.Response{used(textResponse(testModel, "first"), 700), textResponse(testModel, "SUMMARY")}}
 	agent := limitedAgent(t, client, nil, &model.Capabilities{ContextWindow: 1000})
-	agent.options.Supplements = func(*Session) []string { return []string{"a note"} }
+	agent.options.Supplements = func(*Session) []Supplement { return []Supplement{{model.OriginMemory, "a note"}} }
 	session := NewSession("s", "n", t.TempDir(), nil, testModel)
 	if _, err := agent.RunTurn(context.Background(), session, say("go")); err != nil {
 		t.Fatal(err)

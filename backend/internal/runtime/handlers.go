@@ -348,7 +348,7 @@ func (r *Runtime) prompt(ctx context.Context, live *liveSession, blocks []prompt
 		// The user said the command, not the skill: the skill follows it as a
 		// supplement, so the log does not hold it as the user's words.
 		live.mu.Lock()
-		live.supplements = append([]string{skill.Invoked()}, live.supplements...)
+		live.supplements = append([]agent.Supplement{{Origin: model.OriginSkill, Text: skill.Invoked()}}, live.supplements...)
 		live.mu.Unlock()
 	}
 
@@ -389,10 +389,10 @@ func (r *Runtime) handleSessionSteer(raw json.RawMessage) (any, error) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	if !live.steerable {
-		return map[string]any{"accepted": false, "delivered": "unsupported"}, nil
+		return map[string]any{"accepted": false}, nil
 	}
 	live.steer = append(live.steer, params.Text)
-	return map[string]any{"accepted": true, "delivered": "steer"}, nil
+	return map[string]any{"accepted": true}, nil
 }
 
 func (r *Runtime) handleSessionCancel(raw json.RawMessage) (any, error) {

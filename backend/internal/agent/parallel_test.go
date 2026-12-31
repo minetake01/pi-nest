@@ -208,7 +208,7 @@ func TestASpilledResultIsCutBetweenCharacters(t *testing.T) {
 		t.Errorf("the preview does not say %q", omitted)
 	}
 
-	fits := strings.Repeat("x", 4*(maxInlineTokens-1))
+	fits := strings.Repeat("x", maxInlineBytes)
 	if cut(tools.Result{Text: fits}) != fits {
 		t.Error("a result that fits was spilled")
 	}
@@ -262,5 +262,21 @@ func TestAnOversizedResultIsSpilled(t *testing.T) {
 	}
 	if len(spilled) != len(strings.Repeat("word ", 40*1024)) {
 		t.Fatalf("the spill file keeps %d bytes, want the whole result", len(spilled))
+	}
+}
+
+func TestToolsThatCutTheirOwnResultAreNotCutAgain(t *testing.T) {
+	spills, err := spill.Open(filepath.Join(t.TempDir(), "spills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "ja.txt"), []byte(strings.Repeat("日本語の長い行です。\n", 1900)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := &Agent{options: Options{Spills: spills, Tools: tools.NewRegistry(tools.ReadTool{})}}
+	answer := agent.executeCall(context.Background(), model.ToolCall{ID: "c", Name: "read", Arguments: []byte(`{"path":"ja.txt"}`)}, &tools.Environment{Cwd: folder, SessionID: "s"})
+	if answer.IsError || len(answer.Text) < tools.MaxResultBytes-100 || strings.Contains(answer.Text, "omitted") || !strings.Contains(answer.Text, "to continue.]") {
+		t.Fatalf("%d bytes: %q", len(answer.Text), answer.Text[max(0, len(answer.Text)-300):])
 	}
 }

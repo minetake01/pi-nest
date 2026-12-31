@@ -113,22 +113,8 @@ func imagesOf(event agent.Event) []domain.Image {
 }
 
 func (s *recordSink) Stream(_ context.Context, session *agent.Session, notification agent.StreamNotification) error {
-	params := map[string]any{
-		"session_id": session.SessionID,
-		"kind":       notification.Kind,
-	}
-	if notification.Text != "" {
-		params["text"] = notification.Text
-	}
-	if notification.ToolCallID != "" {
-		params["tool_call_id"] = notification.ToolCallID
-	}
-	if notification.ToolName != "" {
-		params["tool_name"] = notification.ToolName
-	}
-	if notification.ToolStatus != "" {
-		params["tool_status"] = notification.ToolStatus
-	}
-	s.runtime.record.Tell(session.SessionID, "session.stream", params)
+	s.runtime.record.Tell(session.SessionID, "session.stream", map[string]any{
+		"session_id": session.SessionID, "kind": notification.Kind, "text": notification.Text,
+	})
 	return nil
 }

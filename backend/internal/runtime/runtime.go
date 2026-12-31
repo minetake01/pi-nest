@@ -53,7 +53,7 @@ type liveSession struct {
 	steer    []string
 	// supplements are the monitor's notes and the skill a command loaded. They
 	// ride along with the next step but never cause one.
-	supplements []string
+	supplements []agent.Supplement
 	steerable   bool
 	// ended are the jobs whose end the model has not read of. They cause a step,
 	// and a turn when none is running.
@@ -408,7 +408,7 @@ func (r *Runtime) newAgent(live *liveSession) (*agent.Agent, error) {
 		SystemPrompt: func(session *agent.Session) (string, error) {
 			return prompt.System(r.place(session)), nil
 		},
-		Supplements: func(*agent.Session) []string { return live.takeSupplements() },
+		Supplements: func(*agent.Session) []agent.Supplement { return live.takeSupplements() },
 		Steer: func(*agent.Session) []model.Message {
 			live.mu.Lock()
 			defer live.mu.Unlock()

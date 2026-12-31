@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -27,6 +30,15 @@ func toolCall(id string) model.Response {
 	}}
 }
 
+// onePixel is the smallest picture that every provider takes.
+var onePixel = func() []byte {
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		panic(err)
+	}
+	return data.Bytes()
+}()
+
 type pictureTool struct{}
 
 func (pictureTool) Name() string { return "picture" }
@@ -34,7 +46,7 @@ func (pictureTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{Name: "picture", Parameters: json.RawMessage(`{}`)}
 }
 func (pictureTool) Execute(context.Context, json.RawMessage, *tools.Environment) (tools.Result, error) {
-	return tools.Result{Text: "a chart", Images: []model.Image{{MIMEType: "image/png", Data: []byte{1}}}}, nil
+	return tools.Result{Text: "a chart", Images: []model.Image{{MIMEType: "image/png", Data: onePixel}}}, nil
 }
 
 func limitedAgent(t *testing.T, client *scriptedClient, sink Sink, limits *model.Capabilities) *Agent {
@@ -351,6 +363,28 @@ func TestKeptWindowKeepsPairsTogether(t *testing.T) {
 	}
 }
 
+func TestOnlyThePersonsWordsStayWhateverTheyWeigh(t *testing.T) {
+	added := func(origin model.Origin, tokens int) model.Message {
+		message := say(strings.Repeat("x", 4*tokens))
+		message.Origin = origin
+		return message
+	}
+	work := answer(strings.Repeat("x", 4*30_000))
+	for name, c := range map[string]struct {
+		messages []model.Message
+		want     int
+	}{
+		"a long note after the work goes into the summary": {[]model.Message{say("old"), work, added(model.OriginJob, 25_000)}, 3},
+		"a short one stays":                            {[]model.Message{say("old"), work, added(model.OriginJob, 100)}, 2},
+		"what came along with the words stays":         {[]model.Message{say("old"), work, say("new"), added(model.OriginSkill, 25_000)}, 2},
+		"what came before them does not count as said": {[]model.Message{say("old"), work, added(model.OriginJob, 25_000), say("new")}, 3},
+	} {
+		if got := new(Agent).keptWindow(c.messages); got != c.want {
+			t.Errorf("%s: the cut is at %d, want %d", name, got, c.want)
+		}
+	}
+}
+
 func TestKeptWindowKeepsThePersonsWords(t *testing.T) {
 	messages := []model.Message{say("old work"), {Role: model.RoleAssistant, Content: []model.Content{model.TextContent("an answer")}}, say("exact new wish")}
 	if keep := new(Agent).keptWindow(messages); keep != 2 {
@@ -451,7 +485,7 @@ func TestARequestStaysWithinWhatTheModelCanDo(t *testing.T) {
 	if blind.ThinkingLevel != "" || len(blind.Tools) != 0 || len(result.Images) != 0 || !strings.Contains(result.Text, "cannot see images") {
 		t.Fatalf("request = %+v, result = %+v", blind, result)
 	}
-	picture := model.Message{Content: []model.Content{model.ImageContent(model.Image{MIMEType: "image/png", Data: []byte{1}})}}
+	picture := model.Message{Content: []model.Content{model.ImageContent(model.Image{MIMEType: "image/png", Data: onePixel})}}
 	if _, err := agent.RunTurn(context.Background(), session, picture); err == nil {
 		t.Fatal("an image was sent to a model that cannot see it")
 	}

@@ -1,94 +1,43 @@
 package tools
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	_ "image/gif"
-	"image/jpeg"
-	"image/png"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
-	"golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
-
 	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pi-nest/backend/internal/picture"
 )
 
-const (
-	// maxImageSide and maxImageBytes are what every provider takes, also in a
-	// request with many images.
-	maxImageSide  = 2000
-	maxImageBytes = 3 * 1024 * 1024
-	// maxImagePixels keeps a small file from unpacking into gigabytes.
-	maxImagePixels = 100_000_000
-	// maxShownBytes bounds an image an answer shows, which is stored as it is.
-	maxShownBytes = 10 * 1024 * 1024
-)
+// maxShownBytes bounds an image an answer shows, which is stored as it is.
+const maxShownBytes = 10 * 1024 * 1024
 
-// imageType is empty for content that models do not accept as an image.
-func imageType(content []byte) string {
-	switch mimeType := http.DetectContentType(content); mimeType {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-		return mimeType
+// fit makes the images ones that every provider takes, and says in words what the
+// model is looking at. An image that cannot be shown is only said to be there.
+func (r Result) fit() Result {
+	if r.fitted || len(r.Images) == 0 {
+		return r
 	}
-	return ""
-}
-
-// imageForModel scales an image down when a provider would refuse it, and says
-// in words what the model is looking at.
-func imageForModel(content []byte, mimeType string) (model.Image, string, error) {
-	config, _, err := image.DecodeConfig(bytes.NewReader(content))
-	if err != nil {
-		return model.Image{}, "", err
-	}
-	width, height := config.Width, config.Height
-	if width*height > maxImagePixels {
-		return model.Image{}, "", fmt.Errorf("%dx%d is too large", width, height)
-	}
-	// Decoded even when it is sent as it is: a provider refuses a broken image,
-	// and once in the history it would fail every later call too.
-	source, _, err := image.Decode(bytes.NewReader(content))
-	if err != nil {
-		return model.Image{}, "", err
-	}
-	note := fmt.Sprintf("[image: %s, %dx%d]", mimeType, width, height)
-	if max(width, height) <= maxImageSide && len(content) <= maxImageBytes {
-		return model.Image{MIMEType: mimeType, Data: content}, note, nil
-	}
-	if longest := max(width, height); longest > maxImageSide {
-		width, height = max(1, width*maxImageSide/longest), max(1, height*maxImageSide/longest)
-	}
-	scaled := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(scaled, scaled.Bounds(), source, source.Bounds(), draw.Src, nil)
-	var encoded bytes.Buffer
-	shownType := "image/png"
-	if mimeType != "image/jpeg" {
-		if err := png.Encode(&encoded, scaled); err != nil {
-			return model.Image{}, "", err
+	shown, lines := []model.Image{}, []string{}
+	for index, given := range r.Images {
+		name := "image"
+		if len(r.Images) > 1 {
+			name = fmt.Sprintf("image %d", index+1)
 		}
-	}
-	if mimeType == "image/jpeg" || encoded.Len() > maxImageBytes {
-		// JPEG has no transparency; without a ground it would turn black.
-		opaque := image.NewRGBA(scaled.Bounds())
-		draw.Draw(opaque, opaque.Bounds(), image.White, image.Point{}, draw.Src)
-		draw.Draw(opaque, opaque.Bounds(), scaled, image.Point{}, draw.Over)
-		encoded.Reset()
-		shownType = "image/jpeg"
-		if err := jpeg.Encode(&encoded, opaque, &jpeg.Options{Quality: 85}); err != nil {
-			return model.Image{}, "", err
+		image, about, err := picture.Fit(given)
+		if err != nil {
+			lines = append(lines, fmt.Sprintf("[%s not shown: %v]", name, err))
+			continue
 		}
+		shown = append(shown, image)
+		lines = append(lines, fmt.Sprintf("[%s: %s]", name, about))
 	}
-	if encoded.Len() > maxImageBytes {
-		return model.Image{}, "", fmt.Errorf("it is still too large after scaling it to %dx%d", width, height)
-	}
-	note = fmt.Sprintf("%s\n[shown to you as %s, %dx%d]", note, shownType, width, height)
-	return model.Image{MIMEType: shownType, Data: encoded.Bytes()}, note, nil
+	r.Images, r.fitted = shown, true
+	r.Text = strings.TrimSpace(r.Text + "\n" + strings.Join(lines, "\n"))
+	return r
 }
 
 // A drive letter is not a scheme.
@@ -124,7 +73,7 @@ func ImageFile(cwd, address string) (model.Image, bool) {
 		if err != nil {
 			continue
 		}
-		mimeType := imageType(content)
+		mimeType := picture.Type(content)
 		if strings.EqualFold(filepath.Ext(path), ".svg") {
 			mimeType = "image/svg+xml"
 		}

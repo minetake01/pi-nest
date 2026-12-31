@@ -19,9 +19,7 @@ import (
 )
 
 const (
-	defaultMaxShellLines = 2000
-	defaultMaxShellBytes = 50 * 1024
-	maxShellTimeoutSecs  = 2147483.647
+	maxShellTimeoutSecs = 2147483.647
 	// defaultShellTimeout keeps a command that hangs from holding up its turn. The
 	// command goes on as a job, so a slow one loses nothing.
 	defaultShellTimeout = 120 * time.Second
@@ -247,7 +245,7 @@ func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Out
 	if err != nil {
 		return fmt.Sprintf("Could not size the command's output: %v", err), &Outcome{Kind: OutcomeFailed}
 	}
-	if info.Size() > defaultMaxShellBytes {
+	if info.Size() > MaxResultBytes {
 		spilled := ""
 		if env.Spills != nil {
 			if moved, spillErr := env.Spills.Adopt(outputPath, env.SessionID, "shell-output"); spillErr == nil {
@@ -285,15 +283,19 @@ func lastOutput(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text, err := termtext.ReadTail(file, info.Size(), defaultMaxShellBytes)
+	text, err := termtext.ReadTail(file, info.Size(), MaxResultBytes)
+	if len(text) > MaxResultBytes {
+		// What is no text takes more room once it is made readable.
+		text = string(termtext.FromMiddle([]byte(text[len(text)-MaxResultBytes:])))
+	}
 	return strings.TrimRight(text, "\n"), err
 }
 
 // truncateShellLines keeps the last lines of an already byte-limited tail.
 func truncateShellLines(text string) string {
 	lines := strings.Split(text, "\n")
-	if len(lines) > defaultMaxShellLines {
-		return strings.Join(lines[len(lines)-defaultMaxShellLines:], "\n")
+	if len(lines) > MaxResultLines {
+		return strings.Join(lines[len(lines)-MaxResultLines:], "\n")
 	}
 	return text
 }

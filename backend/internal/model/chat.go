@@ -74,14 +74,22 @@ type Message struct {
 	Origin Origin `json:"origin,omitempty"`
 }
 
+// Origin says what a message in the user's place is that the user did not write.
 type Origin string
 
 const (
-	// OriginAdded is what PiNest added: notes, a loaded skill, the end of a job.
-	OriginAdded Origin = "added"
+	// OriginSkill is the text of a skill that the user called by a command.
+	OriginSkill Origin = "skill"
+	// OriginMemory is a note of the Session Monitor.
+	OriginMemory Origin = "memory"
+	// OriginJob is the news that a background job ended.
+	OriginJob Origin = "job"
 	// OriginSummary is what a compaction put in the place of what was said.
 	OriginSummary Origin = "summary"
 )
+
+// FromUser says whether the message is what the person wrote.
+func (m Message) FromUser() bool { return m.Role == RoleUser && m.Origin == "" }
 
 // ReasoningSource is where thinking came from and the message field it came in.
 // The Chat Completions shape has no standard field for it, so only the endpoint

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,13 +18,24 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/spill"
 )
 
+// MaxResultLines and MaxResultBytes are how much text one call returns at most. A
+// tool that can say how to get at the rest cuts its own result; the results of all
+// others are cut for them.
+const (
+	MaxResultLines = 2000
+	MaxResultBytes = 50 * 1024
+)
+
 type Result struct {
-	Text    string
+	Text string
+	// Images are as the tool got them; the registry makes them fit for a model.
 	Images  []model.Image
 	IsError bool
 	// Outcome says how the call came to its end, for whoever wants the facts
 	// apart from the words. nil says nothing beyond the text is known.
 	Outcome *Outcome
+	// fitted says that the images are ones every provider takes.
+	fitted bool
 }
 
 // How a call came to its end. The kinds are one first cause each: a command
@@ -230,7 +242,8 @@ func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Enviro
 	if env.ReadState == nil {
 		env.ReadState = NewReadState()
 	}
-	return tool.Execute(ctx, call.Arguments, env)
+	result, err := tool.Execute(ctx, call.Arguments, env)
+	return result.fit(), err
 }
 
 type ReadRecord struct {
@@ -302,7 +315,7 @@ func stateKey(path string) string {
 }
 
 func sha256Sum(content []byte) [32]byte {
-	return sha256Bytes(content)
+	return sha256.Sum256(content)
 }
 
 func resolvePath(cwd, path string) (string, error) {

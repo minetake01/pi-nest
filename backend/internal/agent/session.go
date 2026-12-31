@@ -56,11 +56,11 @@ func NewSession(sessionID, nodeID, cwd string, projectID *string, reference mode
 	}
 }
 
-// Said are the texts of the conversation, without what tools and thinking add.
+// Said are the texts that the person and the agent wrote to each other.
 func (s *Session) Said() []string {
 	said := []string{}
 	for _, message := range s.Messages {
-		if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
+		if !message.FromUser() && message.Role != model.RoleAssistant {
 			continue
 		}
 		for _, content := range message.Content {

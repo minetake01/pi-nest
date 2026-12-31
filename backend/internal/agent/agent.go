@@ -42,8 +42,8 @@ type Event struct {
 	Decision   string
 	DecidedBy  string
 	Reason     string
-	// Attempt and DelayMS say which try a retry event follows and how long it
-	// waited.
+	// Attempt counts the retries for the same reason from 1, and DelayMS is how long
+	// this one waits.
 	Attempt int
 	DelayMS int64
 	// Outcome is how the call came to its end, for the record that wants the
@@ -56,17 +56,21 @@ type Event struct {
 	Turn int
 }
 
+// StreamNotification is a piece of the answer that is being written.
 type StreamNotification struct {
-	Kind       string
-	Text       string
-	ToolCallID string
-	ToolName   string
-	ToolStatus string
+	Kind string
+	Text string
 }
 
 type Sink interface {
 	Record(ctx context.Context, session *Session, event Event) error
 	Stream(ctx context.Context, session *Session, notification StreamNotification) error
+}
+
+// Supplement is a text that the model reads besides what the person said.
+type Supplement struct {
+	Origin model.Origin
+	Text   string
 }
 
 type Options struct {
@@ -77,10 +81,9 @@ type Options struct {
 	Approval     approval.Authorizer
 	Sink         Sink
 	SystemPrompt func(*Session) (string, error)
-	// Supplements are reference texts for the next model call. Nobody said them,
-	// so they are no user message in the event log; whoever offers them records
-	// them.
-	Supplements func(session *Session) []string
+	// Supplements are for the next model call. Nobody said them, so they are no
+	// user message in the event log; whoever offers them records them.
+	Supplements func(session *Session) []Supplement
 	Steer       func(session *Session) []model.Message
 	// SteerPending reports whether something waits that the final answer has not
 	// seen and that needs one, such as the person's words; the turn then takes
@@ -156,11 +159,11 @@ func (a *Agent) turn(ctx context.Context, session *Session, input *model.Message
 	}
 	session.UpdatedAt = time.Now().UTC()
 	if input != nil {
-		session.Turn++
 		if err := a.addUserMessage(ctx, session, *input); err != nil {
 			a.finishSession(session)
 			return "", err
 		}
+		session.Turn++
 	}
 	if err := a.options.Sessions.Save(session); err != nil {
 		a.finishSession(session)
@@ -228,9 +231,9 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 	recoveries := 0
 	for {
 		if a.options.Supplements != nil {
-			for _, text := range a.options.Supplements(session) {
+			for _, added := range a.options.Supplements(session) {
 				session.Messages = append(session.Messages, model.Message{
-					Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}, Origin: model.OriginAdded,
+					Role: model.RoleUser, Content: []model.Content{model.TextContent(added.Text)}, Origin: added.Origin,
 				})
 			}
 		}
@@ -373,7 +376,7 @@ func (a *Agent) runCalls(ctx context.Context, session *Session, calls []model.To
 }
 
 // answerToolCall appends a call's result to the session and records it. The
-// status is what the event and the live stream say the call came to.
+// status is what the event says the call came to.
 func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model.ToolCall, result toolAnswer, status string) error {
 	event := Event{
 		Kind:       EventToolResult,
@@ -403,14 +406,6 @@ func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model
 		}
 	}
 	if err := a.record(ctx, session, event); err != nil {
-		return err
-	}
-	if err := a.stream(ctx, session, StreamNotification{
-		Kind:       "tool_update",
-		ToolCallID: call.ID,
-		ToolName:   call.Name,
-		ToolStatus: status,
-	}); err != nil {
 		return err
 	}
 	return a.options.Sessions.Save(session)
@@ -472,8 +467,6 @@ func (a *Agent) forward(ctx context.Context, session *Session, event model.Strea
 		return a.stream(ctx, session, StreamNotification{Kind: "thought", Text: event.Text})
 	case model.EventTextDelta:
 		return a.stream(ctx, session, StreamNotification{Kind: "text", Text: event.Text})
-	case model.EventToolCallStart:
-		return a.stream(ctx, session, StreamNotification{Kind: "tool_start", ToolCallID: event.ToolCallID, ToolName: event.ToolName})
 	}
 	return nil
 }
@@ -595,6 +588,10 @@ func toolCalls(message model.Message) []model.ToolCall {
 }
 
 func (a *Agent) addUserMessage(ctx context.Context, session *Session, message model.Message) error {
+	message, err := withFittedImages(message)
+	if err != nil {
+		return err
+	}
 	event := Event{Kind: EventUserMessage, Text: joinText(message.Content)}
 	for _, part := range message.Content {
 		if part.Type == model.ContentImage && part.Image != nil {

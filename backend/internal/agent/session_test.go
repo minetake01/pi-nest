@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +33,8 @@ func TestOnlyTheWordsOfAConversationAreSaid(t *testing.T) {
 		say("a question"),
 		{Role: model.RoleAssistant, Content: []model.Content{{Type: model.ContentThinking, Thinking: "a thought"}, model.TextContent(""), model.TextContent("an answer")}},
 		{Role: model.RoleTool, Content: []model.Content{model.TextContent("a result")}},
+		{Role: model.RoleUser, Origin: model.OriginJob, Content: []model.Content{model.TextContent("a job ended")}},
+		{Role: model.RoleUser, Origin: model.OriginSummary, Content: []model.Content{model.TextContent("a summary")}},
 	}}
 	if got := strings.Join(session.Said(), "|"); got != "a question|an answer" {
 		t.Fatalf("said = %q", got)
@@ -193,7 +197,12 @@ func TestTheJournalRefersToStoredImages(t *testing.T) {
 		toolCall("call-1"), textResponse(testModel, "done"), textResponse(testModel, "again"), textResponse(testModel, "blind"),
 	}}
 	agent, sessions, snapshots := newTestAgentWith(t, client, &recordingSink{}, tools.NewRegistry(pictureTool{}), nil)
-	attached := bytes.Repeat([]byte("attached bytes"), 100)
+	// Another picture than that of the tool.
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	attached := picture.Bytes()
 	message := model.Message{Role: model.RoleUser, Content: []model.Content{
 		model.ImageContent(model.Image{Name: "a.png", MIMEType: "image/png", Data: attached}),
 	}}
@@ -219,11 +228,11 @@ func TestTheJournalRefersToStoredImages(t *testing.T) {
 		return client.requests[len(client.requests)-1].Messages
 	}
 	seen := next()
-	if !bytes.Equal(seen[0].Content[0].Image.Data, attached) || !bytes.Equal(seen[2].Content[0].ToolResult.Images[0].Data, []byte{1}) {
+	if !bytes.Equal(seen[0].Content[0].Image.Data, attached) || !bytes.Equal(seen[2].Content[0].ToolResult.Images[0].Data, onePixel) {
 		t.Fatal("the model did not get the images of a session that was read back")
 	}
 
-	for _, data := range [][]byte{attached, {1}} {
+	for _, data := range [][]byte{attached, onePixel} {
 		if err := snapshots.Remove(snapshot.DigestOf(data)); err != nil {
 			t.Fatal(err)
 		}

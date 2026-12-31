@@ -14,11 +14,10 @@ import (
 // maxParallelToolCalls is how many promised-safe calls run side by side.
 const maxParallelToolCalls = 4
 
-// maxInlineTokens keeps a tool result out of the answer once its text alone
-// would cost this much of the context. The tools that cap their own output
-// stay under it; a tool that cannot know its size does not get to fill the
-// context with one answer.
-const maxInlineTokens = 16000
+// maxInlineBytes keeps a longer result out of the answer, so that a tool that
+// cannot know its size does not fill the context with it. The tools that cut their
+// own results stay under it, with what they say about the rest.
+const maxInlineBytes = tools.MaxResultBytes + 1024
 
 // planRuns groups the calls a response made: the calls that promised they can
 // run beside their siblings and are allowed form runs that execute together;
@@ -70,7 +69,7 @@ func (a *Agent) executeCall(ctx context.Context, call model.ToolCall, environmen
 // bounded preview and the file's path instead. A save that fails changes
 // nothing: a call that answered keeps its answer.
 func (a *Agent) spillResult(call model.ToolCall, environment *tools.Environment, result tools.Result) tools.Result {
-	if a.options.Spills == nil || result.IsError || result.Text == "" || textTokens(result.Text) <= maxInlineTokens {
+	if a.options.Spills == nil || result.IsError || len(result.Text) <= maxInlineBytes {
 		return result
 	}
 	spilled, err := a.options.Spills.Spill(environment.SessionID, call.Name+"-output", []byte(result.Text))

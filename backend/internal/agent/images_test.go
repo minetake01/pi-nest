@@ -17,14 +17,14 @@ func TestAnImageIsStoredOnceAndReferredToEverywhere(t *testing.T) {
 	client := &scriptedClient{responses: []model.Response{toolCall("call-1"), textResponse(testModel, "done")}}
 	sink := &recordingSink{}
 	agent, sessions, snapshots := newTestAgentWith(t, client, sink, tools.NewRegistry(pictureTool{}), nil)
-	attached := []byte("attached bytes")
+	attached := onePixel
 	message := model.Message{Role: model.RoleUser, Content: []model.Content{
 		model.ImageContent(model.Image{Name: "a.png", MIMEType: "image/png", Data: attached}),
 	}}
 	if _, err := agent.RunTurn(context.Background(), NewSession("s", "n", t.TempDir(), nil, testModel), message); err != nil {
 		t.Fatal(err)
 	}
-	if last := client.requests[1].Messages; !bytes.Equal(last[0].Content[0].Image.Data, attached) || len(last[2].Content[0].ToolResult.Images[0].Data) != 1 {
+	if last := client.requests[1].Messages; !bytes.Equal(last[0].Content[0].Image.Data, attached) || !bytes.Equal(last[2].Content[0].ToolResult.Images[0].Data, onePixel) {
 		t.Fatal("the model did not get the image itself")
 	}
 
@@ -38,7 +38,7 @@ func TestAnImageIsStoredOnceAndReferredToEverywhere(t *testing.T) {
 			seen[event.Kind] = data
 		}
 	}
-	if !bytes.Equal(seen[EventUserMessage], attached) || !bytes.Equal(seen[EventToolResult], []byte{1}) {
+	if !bytes.Equal(seen[EventUserMessage], attached) || !bytes.Equal(seen[EventToolResult], onePixel) {
 		t.Fatalf("images in the log = %v", seen)
 	}
 
@@ -47,6 +47,21 @@ func TestAnImageIsStoredOnceAndReferredToEverywhere(t *testing.T) {
 		if image.SHA256 == "" || len(image.Data) != 0 {
 			t.Errorf("image in the recorded model call = %+v", image)
 		}
+	}
+}
+
+func TestABrokenAttachmentDoesNotEnterTheHistory(t *testing.T) {
+	client := &scriptedClient{}
+	agent, _, _ := newTestAgentWith(t, client, nil, tools.NewRegistry(), nil)
+	session := NewSession("s", "n", t.TempDir(), nil, testModel)
+	message := model.Message{Role: model.RoleUser, Content: []model.Content{
+		model.ImageContent(model.Image{Name: "a.png", MIMEType: "image/png", Data: onePixel[:len(onePixel)-20]}),
+	}}
+	if _, err := agent.RunTurn(context.Background(), session, message); err == nil || !strings.Contains(err.Error(), "a.png") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(session.Messages) != 0 || session.Turn != 0 || len(client.requests) != 0 {
+		t.Fatalf("session = %+v", session)
 	}
 }
 

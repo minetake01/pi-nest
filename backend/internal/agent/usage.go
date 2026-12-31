@@ -2,11 +2,9 @@ package agent
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/prompt"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
 
 // ContextUsage is how full the context of a session is. The groups add up to
@@ -160,7 +158,6 @@ func messageItems(messages []model.Message) (user, agent, added tally, summary i
 	var results, additions tally
 	said, attached, answers, thinking, calls, images := 0, 0, 0, 0, 0, 0
 	for _, message := range messages {
-		origin := originOf(message)
 		for _, part := range message.Content {
 			if part.Image != nil {
 				attached += imageTokens
@@ -180,10 +177,10 @@ func messageItems(messages []model.Message) (user, agent, added tally, summary i
 			}
 			tokens := textTokens(part.Text)
 			switch {
-			case origin == model.OriginSummary:
+			case message.Origin == model.OriginSummary:
 				summary += tokens
-			case origin == model.OriginAdded:
-				additions.add(addedKind(part.Text), "", tokens)
+			case message.Origin != "":
+				additions.add(string(message.Origin), "", tokens)
 			case message.Role == model.RoleAssistant:
 				answers += tokens
 			default:
@@ -208,40 +205,4 @@ func messageItems(messages []model.Message) (user, agent, added tally, summary i
 	user.largestFirst()
 	agent.largestFirst()
 	return user, agent, added, summary
-}
-
-const skillBeginning = "The user loaded the skill below with /"
-
-// addedKind tells apart what PiNest adds: a loaded skill, a note of the Session
-// Monitor below the line that says who wrote it, and the end of a job.
-func addedKind(text string) string {
-	if strings.HasPrefix(text, skillBeginning) {
-		return "skill"
-	}
-	if _, note, _ := strings.Cut(text, "\n"); strings.HasPrefix(note, sessionmonitor.Heading) {
-		return "memory"
-	}
-	return "job"
-}
-
-// unmarked is how the texts begin that were saved before messages had an origin.
-var unmarked = []struct {
-	beginning string
-	origin    model.Origin
-}{
-	{"The earlier conversation was replaced by the summary below", model.OriginSummary},
-	{"Added automatically by PiNest, not written by the user:", model.OriginAdded},
-	{skillBeginning, model.OriginAdded},
-}
-
-func originOf(message model.Message) model.Origin {
-	if message.Origin != "" || message.Role != model.RoleUser || len(message.Content) == 0 {
-		return message.Origin
-	}
-	for _, known := range unmarked {
-		if strings.HasPrefix(message.Content[0].Text, known.beginning) {
-			return known.origin
-		}
-	}
-	return ""
 }

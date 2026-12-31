@@ -27,7 +27,7 @@ func TestTheMonitorDoesNotGiveASessionTheSameMemoryTwice(t *testing.T) {
 	if !rt.deliverMonitorNote(live, note) {
 		t.Fatal("the note was not delivered")
 	}
-	if !live.delivered["u1"] || len(live.supplements) != 1 || !strings.Contains(live.supplements[0], "Use tabs.") {
+	if !live.delivered["u1"] || len(live.supplements) != 1 || !strings.Contains(live.supplements[0].Text, "Use tabs.") {
 		t.Fatalf("live = %+v", live)
 	}
 	events, err := rt.recordDB.ReadEvents(context.Background(), recorddb.EventQuery{

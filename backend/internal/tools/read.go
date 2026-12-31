@@ -10,11 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
-)
-
-const (
-	defaultMaxReadLines = 2000
-	defaultMaxReadBytes = 50 * 1024
+	"github.com/minetake01/pi-nest/backend/internal/picture"
 )
 
 type ReadTool struct{}
@@ -28,7 +24,7 @@ func (ReadTool) ConcurrencySafe(json.RawMessage) bool { return true }
 func (ReadTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "read",
-		Description: fmt.Sprintf("Read a UTF-8 text file, or look at an image (PNG, JPEG, GIF, WebP). One call returns at most %d lines or %dKB of text.", defaultMaxReadLines, defaultMaxReadBytes/1024),
+		Description: fmt.Sprintf("Read a UTF-8 text file, or look at an image (PNG, JPEG, GIF, WebP). One call returns at most %d lines or %dKB of text.", MaxResultLines, MaxResultBytes/1024),
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -68,17 +64,18 @@ func (ReadTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 	if err != nil {
 		return Result{Text: fmt.Sprintf("Could not read file: %s. %v", args.Path, err), IsError: true}, nil
 	}
-	if mimeType := imageType(content); mimeType != "" {
-		image, note, err := imageForModel(content, mimeType)
-		if err != nil {
-			return Result{Text: fmt.Sprintf("Could not read image: %s. %v", args.Path, err), IsError: true}, nil
+	if mimeType := picture.Type(content); mimeType != "" {
+		result := Result{Images: []model.Image{{Name: args.Path, MIMEType: mimeType, Data: content}}}.fit()
+		if len(result.Images) == 0 {
+			// It was not seen, so it does not count as read.
+			result.IsError = true
+			return result, nil
 		}
-		image.Name = args.Path
 		if env.ReadState == nil {
 			env.ReadState = NewReadState()
 		}
 		env.ReadState.MarkRead(path, content)
-		return Result{Text: note, Images: []model.Image{image}}, nil
+		return result, nil
 	}
 	if bytes.IndexByte(content, 0) >= 0 {
 		return Result{Text: fmt.Sprintf("Could not read file: %s appears to be binary. This tool reads only UTF-8 text and images; inspect it with the shell.", args.Path), IsError: true}, nil
@@ -129,7 +126,7 @@ func (ReadTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 	output, truncated, shownLines := truncateRead(selected)
 	if truncated {
 		if shownLines == 0 {
-			return Result{Text: fmt.Sprintf("%s\n\n[Line %d of %d is longer than %dKB and is cut here. Read the rest of it with the shell; offset=%d is the next line.]", output, offset, totalLines, defaultMaxReadBytes/1024, offset+1)}, nil
+			return Result{Text: fmt.Sprintf("%s\n\n[Line %d of %d is longer than %dKB and is cut here. Read the rest of it with the shell; offset=%d is the next line.]", output, offset, totalLines, MaxResultBytes/1024, offset+1)}, nil
 		}
 		endLine := offset + shownLines - 1
 		return Result{Text: fmt.Sprintf("%s\n\n[Showing lines %d-%d of %d. Use offset=%d to continue.]", output, offset, endLine, totalLines, endLine+1)}, nil
@@ -146,16 +143,16 @@ func (ReadTool) Execute(_ context.Context, raw json.RawMessage, env *Environment
 func truncateRead(text string) (string, bool, int) {
 	lines := strings.Split(text, "\n")
 	shown := len(lines)
-	if shown > defaultMaxReadLines {
-		shown = defaultMaxReadLines
+	if shown > MaxResultLines {
+		shown = MaxResultLines
 		text = strings.Join(lines[:shown], "\n")
 	}
-	if len(text) > defaultMaxReadBytes {
-		if end := strings.LastIndex(text[:defaultMaxReadBytes+1], "\n"); end >= 0 {
+	if len(text) > MaxResultBytes {
+		if end := strings.LastIndex(text[:MaxResultBytes+1], "\n"); end >= 0 {
 			text = text[:end]
 			return text, true, strings.Count(text, "\n") + 1
 		}
-		text = text[:defaultMaxReadBytes]
+		text = text[:MaxResultBytes]
 		// Do not end on an invalid UTF-8 sequence introduced by the byte cut.
 		for len(text) > 0 && !utf8.ValidString(text) {
 			text = text[:len(text)-1]

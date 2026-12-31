@@ -18,6 +18,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pi-nest/backend/internal/version"
 )
 
 const (
@@ -70,7 +71,7 @@ func newConnection(config ServerConfig) *Connection {
 }
 
 func (c *Connection) open(ctx context.Context, transport mcp.Transport) (err error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: "pi-nest-node", Version: "0.1.0"}, &mcp.ClientOptions{
+	client := mcp.NewClient(&mcp.Implementation{Name: "pi-nest-node", Version: version.Version}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, request *mcp.ProgressNotificationClientRequest) {
 			if timer, ok := c.silence.Load(fmt.Sprint(request.Params.ProgressToken)); ok {
 				timer.(*time.Timer).Reset(c.timeout)
@@ -210,13 +211,8 @@ func convertResult(result *mcp.CallToolResult) tools.Result {
 		case *mcp.TextContent:
 			parts = append(parts, value.Text)
 		case *mcp.ImageContent:
-			switch value.MIMEType {
-			case "image/png", "image/jpeg", "image/gif", "image/webp":
-				images = append(images, model.Image{MIMEType: value.MIMEType, Data: value.Data})
-				parts = append(parts, fmt.Sprintf("[image %d: %s]", len(images), value.MIMEType))
-			default:
-				parts = append(parts, fmt.Sprintf("[image not shown: models do not accept %s]", value.MIMEType))
-			}
+			images = append(images, model.Image{MIMEType: value.MIMEType, Data: value.Data})
+			parts = append(parts, fmt.Sprintf("[image %d]", len(images)))
 		case *mcp.ResourceLink:
 			parts = append(parts, fmt.Sprintf("[resource: %s]", value.URI))
 		default:

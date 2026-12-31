@@ -240,7 +240,7 @@ func TestAgentExecutesToolAndContinues(t *testing.T) {
 	if !containsAll(joined, []string{"user_message", "tool_call", "tool_result", "assistant_message"}) {
 		t.Fatalf("event kinds = %v", eventKinds)
 	}
-	if len(sink.streams) == 0 || !strings.Contains(streamKinds(sink.streams), "tool_update") {
+	if len(sink.streams) != 1 || sink.streams[0].Kind != "text" {
 		t.Fatalf("streams = %+v", sink.streams)
 	}
 }
@@ -335,14 +335,6 @@ func containsAll(values []string, wanted []string) bool {
 		}
 	}
 	return true
-}
-
-func streamKinds(values []StreamNotification) string {
-	parts := make([]string, 0, len(values))
-	for _, value := range values {
-		parts = append(parts, value.Kind)
-	}
-	return strings.Join(parts, ",")
 }
 
 func textResponse(reference model.Reference, text string) model.Response {
@@ -447,7 +439,7 @@ func TestASupplementReachesTheModelButIsNotRecordedAsSaid(t *testing.T) {
 	client := &scriptedClient{responses: []model.Response{textResponse(testModel, "done")}}
 	sink := &recordingSink{}
 	agent, _, _ := newTestAgent(t, client, sink)
-	agent.options.Supplements = func(*Session) []string { return []string{"from memory"} }
+	agent.options.Supplements = func(*Session) []Supplement { return []Supplement{{model.OriginMemory, "from memory"}} }
 	agent.options.Steer = func(*Session) []model.Message { return []model.Message{say("a correction")} }
 	session := NewSession("session-1", "node-1", t.TempDir(), nil, testModel)
 	if _, err := agent.RunTurn(context.Background(), session, say("go")); err != nil {

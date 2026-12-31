@@ -157,7 +157,7 @@ func (p RetryPolicy) delay(attempt int) time.Duration {
 }
 
 // Retry does the work again after a temporary failure. waiting is told before
-// each wait, and may be nil.
+// each wait which retry follows, from 1, and may be nil.
 func Retry(ctx context.Context, policy RetryPolicy, work func() error, waiting func(attempt int, delay time.Duration, cause error) error) error {
 	for attempt := 0; ; attempt++ {
 		err := work()
@@ -166,7 +166,7 @@ func Retry(ctx context.Context, policy RetryPolicy, work func() error, waiting f
 		}
 		delay := policy.delay(attempt + 1)
 		if waiting != nil {
-			if err := waiting(attempt, delay, err); err != nil {
+			if err := waiting(attempt+1, delay, err); err != nil {
 				return err
 			}
 		}
