@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/tools"
@@ -31,6 +32,21 @@ var Definitions = []model.ToolDefinition{
 		Parameters: json.RawMessage(`{"type":"object","properties":{"event_id":{"type":"string","description":"The event at the center of the window."},"before":{"type":"integer","minimum":0,"maximum":20,"description":"Number of preceding events to include. Defaults to 3."},"after":{"type":"integer","minimum":0,"maximum":20,"description":"Number of following events to include. Defaults to 3."}},"required":["event_id"]}`)},
 	{Name: "event_get", Description: "Fetch one session event by id with its complete text and data.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"event_id":{"type":"string"}},"required":["event_id"]}`)},
+}
+
+var memoryID = regexp.MustCompile(`"id":"([^"]+)"`)
+
+// MemoriesIn names the memories that the result of a tool shows. It reads the
+// text and not the JSON, because a long result may have been cut.
+func MemoriesIn(tool, result string) []string {
+	if tool != "memory_search" && tool != "memory_get" {
+		return nil
+	}
+	ids := []string{}
+	for _, match := range memoryID.FindAllStringSubmatch(result, -1) {
+		ids = append(ids, match[1])
+	}
+	return ids
 }
 
 func NewTools(caller Caller) []tools.Tool {

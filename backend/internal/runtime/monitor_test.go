@@ -9,7 +9,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
 )
 
-func TestANodeRemembersAfterARestartWhichMemoriesASessionWasGiven(t *testing.T) {
+func TestANodeRemembersAfterARestartWhichMemoriesASessionKnows(t *testing.T) {
 	rt := newNode(t, "")
 	var created struct {
 		SessionID string `json:"session_id"`
@@ -30,11 +30,18 @@ func TestANodeRemembersAfterARestartWhichMemoriesASessionWasGiven(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
+	stored := session.Owned()
+	stored.Messages = append(stored.Messages, model.Message{Role: model.RoleTool, Content: []model.Content{
+		model.ToolResultContent(model.ToolResult{ToolCallID: "c1", Name: "memory_search", Text: `{"units":[{"id":"u2"}]}`}),
+	}})
+	if err := rt.sessions.Save(stored); err != nil {
+		t.Fatal(err)
+	}
 	again, err := rt.loadSession(created.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if delivered := again.Delivered(); !delivered["u1"] || len(delivered) != 1 {
-		t.Fatalf("delivered after a restart = %v", delivered)
+	if known := again.KnownMemories(); !known["u1"] || !known["u2"] || len(known) != 2 {
+		t.Fatalf("known after a restart = %v", known)
 	}
 }

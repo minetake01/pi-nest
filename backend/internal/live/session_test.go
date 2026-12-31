@@ -84,8 +84,25 @@ func TestANoteIsGivenOnlyToATurnAndRemembered(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if delivered := session.Delivered(); !delivered["u0"] || !delivered["u1"] || len(log.events) != 1 {
-		t.Fatalf("delivered = %v, events = %+v", delivered, log.events)
+	if known := session.KnownMemories(); !known["u0"] || !known["u1"] || len(log.events) != 1 {
+		t.Fatalf("known = %v, events = %+v", known, log.events)
+	}
+}
+
+func TestAMemoryTheAgentLookedUpIsKnown(t *testing.T) {
+	session := newSession(&kept{}, "u0")
+	sink := session.Sink(func(string, string, any) {})
+	for tool, text := range map[string]string{
+		"memory_search": `{"units":[{"id":"u1","content":"see \"id\":\"u8\""},{"id":"u2","content":"cut o`,
+		"memory_get":    `{"unit":{"id":"u3","sources":[{"event_id":"e1"}]}}`,
+		"read":          `{"id":"u9"}`,
+	} {
+		if err := sink.Record(context.Background(), session.Owned(), agent.Event{Kind: agent.EventToolResult, ToolCallID: "c1", ToolName: tool, ToolStatus: "completed", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if known := session.KnownMemories(); len(known) != 4 || !known["u0"] || !known["u1"] || !known["u2"] || !known["u3"] {
+		t.Fatalf("known = %v", known)
 	}
 }
 

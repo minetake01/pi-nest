@@ -30,9 +30,9 @@ type Options struct {
 	Choose func(context.Context, model.Reference, model.DecisionQuestion) (model.DecisionAnswer, error)
 	// QueryMemory searches global memory and, when there is one, the project's.
 	QueryMemory func(ctx context.Context, query string, limit int) ([]Candidate, error)
-	// Delivered returns the memories this session was already given, also in
-	// earlier turns. The monitor never gives one of them again.
-	Delivered func() map[string]bool
+	// Known returns the memories this session was already given or has looked up
+	// itself, also in earlier turns. The monitor does not give them again.
+	Known func() map[string]bool
 	// Deliver says false for a note that the turn did not take.
 	Deliver func(Delivery) bool
 	Logger  func(string)
@@ -142,6 +142,12 @@ func (m *Monitor) look(now ModelContext, phase Phase) error {
 	if err != nil || len(plan.Sources) == 0 {
 		return err
 	}
+	// The agent may have looked them up while the model was thinking. A note that
+	// also holds something new still goes, as a whole.
+	known := m.options.Known()
+	if !slices.ContainsFunc(plan.Sources, func(id string) bool { return !known[id] }) {
+		return nil
+	}
 	if ctx.Err() != nil || !m.options.Deliver(Delivery{
 		Phase:      phase,
 		ModelType:  m.options.Config.Type,
@@ -171,12 +177,12 @@ func (m *Monitor) findCandidates(ctx context.Context, now ModelContext) ([]Candi
 	if utf8.RuneCountInString(query) > 4000 {
 		query = string([]rune(query)[:4000])
 	}
-	delivered := m.options.Delivered()
-	found, err := m.options.QueryMemory(ctx, query, min(candidateLimit+len(delivered), maxMemorySearch))
+	known := m.options.Known()
+	found, err := m.options.QueryMemory(ctx, query, min(candidateLimit+len(known), maxMemorySearch))
 	if err != nil {
 		return nil, err
 	}
-	found = slices.DeleteFunc(found, func(candidate Candidate) bool { return delivered[candidate.UnitID] })
+	found = slices.DeleteFunc(found, func(candidate Candidate) bool { return known[candidate.UnitID] })
 	return found[:min(len(found), candidateLimit)], nil
 }
 

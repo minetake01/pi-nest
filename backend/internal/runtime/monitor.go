@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/live"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/recorddb"
@@ -44,7 +46,7 @@ func (r *Runtime) startMonitor(session *live.Session, prompt string) error {
 		QueryMemory: func(ctx context.Context, query string, limit int) ([]sessionmonitor.Candidate, error) {
 			return r.queryMonitorMemory(ctx, session.ID, project, query, limit)
 		},
-		Delivered: session.Delivered,
+		Known: session.KnownMemories,
 		Deliver: func(note sessionmonitor.Delivery) bool {
 			taken, err := session.Deliver(note)
 			if err != nil {
@@ -57,29 +59,39 @@ func (r *Runtime) startMonitor(session *live.Session, prompt string) error {
 	return nil
 }
 
-// deliveredMemories reads which memories the Session Monitor has already given
-// a session, from the notes in its record, so that a restarted node remembers.
-func (r *Runtime) deliveredMemories(sessionID string) map[string]bool {
-	delivered := map[string]bool{}
+// knownMemories finds out which memories a session has when it is loaded: those
+// the Session Monitor gave it, from its record, and those its agent looked up, from
+// its messages. Those from before a compaction count too: the session keeps them.
+func (r *Runtime) knownMemories(session *agent.Session) map[string]bool {
+	known := map[string]bool{}
+	for _, message := range session.Messages {
+		for _, content := range message.Content {
+			if result := content.ToolResult; result != nil {
+				for _, id := range harness.MemoriesIn(result.Name, result.Text) {
+					known[id] = true
+				}
+			}
+		}
+	}
 	if r.recordDB == nil {
-		return delivered
+		return known
 	}
 	events, err := r.recordDB.ReadEvents(context.Background(), recorddb.EventQuery{
-		SessionID: &sessionID, Kinds: []string{"session_monitor_note"}, Limit: 5000,
+		SessionID: &session.SessionID, Kinds: []string{"session_monitor_note"}, Limit: 5000,
 	})
 	if err != nil {
-		r.logger(fmt.Sprintf("[session-monitor] read delivered memories: %v", err))
-		return delivered
+		r.logger(fmt.Sprintf("[session-monitor] read known memories: %v", err))
+		return known
 	}
 	for _, event := range events {
 		ids, _ := event.Payload["unit_ids"].([]any)
 		for _, id := range ids {
 			if id, ok := id.(string); ok {
-				delivered[id] = true
+				known[id] = true
 			}
 		}
 	}
-	return delivered
+	return known
 }
 
 // queryMonitorMemory searches memory for a session's monitor. Memories written

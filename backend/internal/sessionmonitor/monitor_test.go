@@ -49,8 +49,8 @@ const usePnpm, buildArm = "Use pnpm, never npm.", "Build for arm64."
 func watched(t *testing.T, options Options) (monitor *Monitor, delivered chan Delivery) {
 	t.Helper()
 	delivered = make(chan Delivery, 4)
-	if options.Delivered == nil {
-		options.Delivered = func() map[string]bool { return nil }
+	if options.Known == nil {
+		options.Known = func() map[string]bool { return nil }
 	}
 	if options.Config.Interval == 0 {
 		options.Config.Interval = time.Hour
@@ -91,7 +91,7 @@ func TestAMemoryGivenInAnEarlierTurnIsNotGivenAgain(t *testing.T) {
 			limit = want
 			return []Candidate{{UnitID: "u1", Content: usePnpm}, {UnitID: "u2", Content: buildArm}}, nil
 		},
-		Delivered: func() map[string]bool { return map[string]bool{"u1": true} },
+		Known: func() map[string]bool { return map[string]bool{"u1": true} },
 	})
 	delivery := arrives(t, delivered)
 	if len(delivery.UnitIDs) != 1 || delivery.UnitIDs[0] != "u2" || limit != candidateLimit+1 {
@@ -99,6 +99,31 @@ func TestAMemoryGivenInAnEarlierTurnIsNotGivenAgain(t *testing.T) {
 	}
 	if strings.Contains(asked, `"unit_id":"u1"`) || !strings.Contains(asked, `"unit_id":"u2"`) {
 		t.Fatalf("asked = %s", asked)
+	}
+}
+
+func TestWhatTheAgentLooksUpMeanwhileIsNotGiven(t *testing.T) {
+	known := make(chan map[string]bool, 2)
+	known <- nil
+	known <- map[string]bool{"u1": true}
+	_, delivered := watched(t, Options{
+		Config: Config{Type: "llm", Model: model.Reference{Backend: model.BackendDirect, Provider: "openai", Model: "monitor"}},
+		Prompt: "fix the build",
+		Ask: func(context.Context, model.Request) (*model.Response, error) {
+			return answers(usePnpm, "u1"), nil
+		},
+		QueryMemory: func(context.Context, string, int) ([]Candidate, error) {
+			return []Candidate{{UnitID: "u1", Content: usePnpm}}, nil
+		},
+		Known: func() map[string]bool { return <-known },
+	})
+	select {
+	case delivery := <-delivered:
+		t.Fatalf("delivery = %+v", delivery)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if len(known) != 0 {
+		t.Fatal("the monitor did not check again")
 	}
 }
 

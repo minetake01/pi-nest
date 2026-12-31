@@ -25,7 +25,7 @@ func (r *Runtime) loadSession(id string) (*live.Session, error) {
 	}
 	return live.NewSession(session, &live.Recorder{Log: r.record, SessionID: id, Meta: domain.EventMeta{
 		NodeID: r.config.NodeID, HostOS: r.config.HostOS, ProjectID: session.ProjectID, GitHead: project.GitHead(session.Cwd),
-	}}, r.deliveredMemories(id)), nil
+	}}, r.knownMemories(session)), nil
 }
 
 func (r *Runtime) turnStarted(sessionID string) {

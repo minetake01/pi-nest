@@ -9,6 +9,7 @@ import (
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pi-nest/backend/internal/harness"
 	"github.com/minetake01/pi-nest/backend/internal/jobs"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
@@ -49,15 +50,15 @@ type Session struct {
 
 	// The monitor lives for one turn, so a changed setting applies to the next.
 	monitor *sessionmonitor.Monitor
-	// delivered are the memories the Session Monitor has already given this
-	// session, in this turn or an earlier one.
-	delivered map[string]bool
+	// known are the memories the Session Monitor has already given this session
+	// and those its agent looked up, in this turn or an earlier one.
+	known map[string]bool
 }
 
-// NewSession takes a stored session into use. delivered are the memories that it
-// was given before.
-func NewSession(session *agent.Session, recorder *Recorder, delivered map[string]bool) *Session {
-	return &Session{ID: session.SessionID, session: session, recorder: recorder, delivered: delivered}
+// NewSession takes a stored session into use. known are the memories that it was
+// given or looked up before.
+func NewSession(session *agent.Session, recorder *Recorder, known map[string]bool) *Session {
+	return &Session{ID: session.SessionID, session: session, recorder: recorder, known: known}
 }
 
 // Record adds an event to what happened in the session.
@@ -194,11 +195,11 @@ func (s *Session) Watch(monitor *sessionmonitor.Monitor) {
 	s.monitor = monitor
 }
 
-// Delivered are the memories that the session was given already.
-func (s *Session) Delivered() map[string]bool {
+// KnownMemories are those that the session was given or looked up already.
+func (s *Session) KnownMemories() map[string]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return maps.Clone(s.delivered)
+	return maps.Clone(s.known)
 }
 
 // Deliver records a note the Session Monitor wrote and offers it to the running
@@ -220,18 +221,24 @@ func (s *Session) Deliver(note sessionmonitor.Delivery) (bool, error) {
 		return false, err
 	}
 	for _, id := range note.UnitIDs {
-		s.delivered[id] = true
+		s.known[id] = true
 	}
 	s.supplements = append(s.supplements, agent.Supplement{Origin: model.OriginMemory, Text: notTheUser + note.Content})
 	return true, nil
 }
 
 // follow keeps what others may see of the turn, and shows the monitor the thinking
-// and the tool calls. It does not get the results of tools.
+// and the tool calls. Of the results of tools it learns only which memories the
+// agent has read.
 func (s *Session) follow(session *agent.Session, event agent.Event) {
 	s.mu.Lock()
 	s.seen = *session
 	monitor := s.monitor
+	if event.Kind == agent.EventToolResult {
+		for _, id := range harness.MemoriesIn(event.ToolName, event.Text) {
+			s.known[id] = true
+		}
+	}
 	s.mu.Unlock()
 	if monitor == nil {
 		return
