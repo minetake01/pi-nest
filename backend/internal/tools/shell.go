@@ -25,18 +25,23 @@ const (
 	// defaultShellTimeout keeps a command that hangs from holding up its turn. The
 	// command goes on as a job, so a slow one loses nothing.
 	defaultShellTimeout = 120 * time.Second
+	// defaultSlowShell is the time from which a command's result says how long it
+	// took. Below it, the time would not change what the model does next.
+	defaultSlowShell = 10 * time.Second
 )
 
 type ShellTool struct {
 	name string
 	// timeout is for a call that names none.
 	timeout time.Duration
+	// slow is how long a command has to take for its result to say so.
+	slow time.Duration
 }
 
 func NewShellTool(name string) (*ShellTool, error) {
 	switch name {
 	case "bash", "pwsh", "zsh":
-		return &ShellTool{name: name, timeout: defaultShellTimeout}, nil
+		return &ShellTool{name: name, timeout: defaultShellTimeout, slow: defaultSlowShell}, nil
 	default:
 		return nil, fmt.Errorf("unsupported shell tool %q", name)
 	}
@@ -113,6 +118,7 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		return Result{Text: err.Error(), IsError: true}, nil
 	}
 	shell := env.Ready.take()
+	started := time.Now()
 	if shell != nil {
 		shell.give(args.Command)
 	} else if shell, err = s.start(env, &args.Command); err != nil {
@@ -131,16 +137,17 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	var waitErr error
 	select {
 	case waitErr = <-done:
+		took := time.Since(started)
 		unwatch()
 		output.Close()
-		return s.finish(env, outputPath, waitErr)
+		return s.finish(env, outputPath, waitErr, took)
 	case <-timer.C:
 		output.Close()
 		if env.Jobs != nil {
 			// Read before the handover: the job moves the file when it ends.
 			soFar, _ := lastOutput(outputPath)
 			soFar = truncateShellLines(soFar)
-			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, env.CallID, args.Command, outputPath, cmd, done, unwatch); promoteErr == nil {
+			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, env.CallID, args.Command, started, outputPath, cmd, done, unwatch); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
 				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends; use the jobs tool to read its output before that or to stop it.", timeout.Seconds(), jobID)
@@ -156,7 +163,8 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		_ = proc.KillTree(cmd)
 		<-done
 		unwatch()
-		return s.finish(env, outputPath, fmt.Errorf("Command timed out after %g seconds and was stopped. What it did until then remains.", timeout.Seconds()))
+		// The message has the time already.
+		return s.finish(env, outputPath, fmt.Errorf("Command timed out after %g seconds and was stopped. What it did until then remains.", timeout.Seconds()), 0)
 	case <-ctx.Done():
 		_ = proc.KillTree(cmd)
 		<-done
@@ -222,8 +230,9 @@ func (s *ShellTool) start(env *Environment, command *string) (*startedShell, err
 }
 
 // finish answers a command that came to an end on its own. Whether it
-// succeeded says so in the outcome, not by guessing from the output.
-func (s *ShellTool) finish(env *Environment, outputPath string, waitErr error) (Result, error) {
+// succeeded says so in the outcome, not by guessing from the output. A command
+// that took long says how long, so that the model can plan the next run.
+func (s *ShellTool) finish(env *Environment, outputPath string, waitErr error, took time.Duration) (Result, error) {
 	text, outcome := s.collected(env, outputPath)
 	var exitError *exec.ExitError
 	isExit := errors.As(waitErr, &exitError)
@@ -231,12 +240,19 @@ func (s *ShellTool) finish(env *Environment, outputPath string, waitErr error) (
 		if text == "" {
 			text = "(the command succeeded without output)"
 		}
+		if took >= s.slow {
+			text = appendStatus(text, "Took "+Took(took))
+		}
 		return Result{Text: text, Outcome: outcome}, nil
 	}
 	if isExit {
 		code := exitError.ExitCode()
+		status := fmt.Sprintf("Command exited with code %d", code)
+		if took >= s.slow {
+			status += " after " + Took(took)
+		}
 		return Result{
-			Text:    appendStatus(text, fmt.Sprintf("Command exited with code %d", code)),
+			Text:    appendStatus(text, status),
 			IsError: true,
 			Outcome: &Outcome{Kind: OutcomeFailed, ExitCode: &code},
 		}, nil
@@ -339,6 +355,11 @@ func shellArgv(name, command string) []string {
 	default:
 		return []string{"-lc", command}
 	}
+}
+
+// Took writes how long a command ran, to the second: 42s, 3m5s.
+func Took(took time.Duration) string {
+	return took.Round(time.Second).String()
 }
 
 func appendStatus(text, status string) string {

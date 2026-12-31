@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -71,7 +72,7 @@ func TestShellPromotesATimedOutCommandToAJob(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		_, _, status, _ := registry.Output("session-job", stop.ID, 1000)
-		if status == string(StatusStopped) {
+		if strings.HasPrefix(status, string(StatusStopped)+" after ") {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -101,7 +102,7 @@ func TestAPromotedCommandShowsItsOutputSoFar(t *testing.T) {
 	}
 	// The directory can be removed only once the job let go of its file.
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if registry.List()[0].Status == string(StatusStopped) {
+		if strings.HasPrefix(registry.List()[0].Status, string(StatusStopped)) {
 			return
 		}
 	}
@@ -137,7 +138,8 @@ func TestTheSessionIsToldOfAnEndItDoesNotKnow(t *testing.T) {
 	runShell(t, env, name, failing, 0.2)
 	ended := wait()
 	if ended.Session != "session-job" || ended.Status != StatusFailed || ended.ExitCode == nil || *ended.ExitCode != 3 ||
-		!strings.Contains(ended.Text, "job-1 ended: failed with exit code 3") || !strings.Contains(ended.Text, "Output:\nbroken") {
+		// The command sleeps for 2 seconds.
+		!regexp.MustCompile(`job-1 ended: failed with exit code 3 after ([2-9]|\d\d)s\.`).MatchString(ended.Text) || !strings.Contains(ended.Text, "Output:\nbroken") {
 		t.Fatalf("ended = %+v", ended)
 	}
 	if ended.Known() {
@@ -162,7 +164,7 @@ func TestTheSessionIsToldOfAnEndItDoesNotKnow(t *testing.T) {
 	if ended := wait(); ended.ID != "job-3" || ended.Status != StatusStopped {
 		t.Fatalf("ended = %+v", ended)
 	}
-	for deadline := time.Now().Add(10 * time.Second); registry.List()[1].Status != string(StatusStopped); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); !strings.HasPrefix(registry.List()[1].Status, string(StatusStopped)); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("job-2 did not stop")
 		}
@@ -196,7 +198,7 @@ func TestAFinishedJobKeepsItsWholeOutput(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the job's output: %v", err)
 		}
-		if status == string(StatusCompleted) && path != "" {
+		if strings.HasPrefix(status, string(StatusCompleted)+" after ") && path != "" {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)

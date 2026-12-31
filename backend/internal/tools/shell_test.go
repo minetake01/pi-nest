@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -39,6 +40,39 @@ func TestShellToolRunsAndReportsExitCode(t *testing.T) {
 	result = executeTool(t, tool, env, mustJSON(t, map[string]any{"command": failureCommand}))
 	if !result.IsError || !strings.Contains(result.Text, "Command exited with code 3") {
 		t.Fatalf("failure result = %+v", result)
+	}
+}
+
+func TestOnlyASlowCommandSaysHowLongItTook(t *testing.T) {
+	name, success, failure := testShell(t)
+	tool, _ := NewShellTool(name)
+	if tool.slow != 10*time.Second {
+		t.Fatalf("slow = %s", tool.slow)
+	}
+	run := func(command string) string {
+		return executeTool(t, tool, testEnvironment(t), mustJSON(t, map[string]any{"command": command})).Text
+	}
+	// Far above what the start of a shell takes on a busy PC.
+	tool.slow = time.Hour
+	if text := run(success); text != "hello" {
+		t.Errorf("quick success = %q", text)
+	}
+	if text := run(failure); !strings.HasSuffix(text, "Command exited with code 3") {
+		t.Errorf("quick failure = %q", text)
+	}
+	tool.slow = time.Second
+	wait := "sleep 2; "
+	if name == "pwsh" {
+		wait = "Start-Sleep -Seconds 2; "
+	}
+	if text := run(wait + success); !regexp.MustCompile(`^hello\n\nTook \d+s$`).MatchString(text) {
+		t.Errorf("slow success = %q", text)
+	}
+	if text := run(wait + failure); !regexp.MustCompile(`^bad\n\nCommand exited with code 3 after \d+s$`).MatchString(text) {
+		t.Errorf("slow failure = %q", text)
+	}
+	if got := Took(185*time.Second + 300*time.Millisecond); got != "3m5s" {
+		t.Errorf("Took = %q", got)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/model"
@@ -74,10 +75,11 @@ type LiveOutput interface {
 // BackgroundJobs answers for the commands that outlived their calls.
 type BackgroundJobs interface {
 	// Promote hands a running command over to the background and names the
-	// job it became. callID names the call that started it. done is the caller's one and only wait for the command:
+	// job it became. callID names the call that started it, and started is when
+	// the command began. done is the caller's one and only wait for the command:
 	// a process can be waited for once, and the caller already does. unwatch
 	// stops whoever follows the output, which the job then does at its end.
-	Promote(sessionID, callID, command, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error)
+	Promote(sessionID, callID, command string, started time.Time, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error)
 	// List says what the node keeps, oldest first.
 	List() []JobView
 	// Output reads the end of a job's output. The path is where the whole of

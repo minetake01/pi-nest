@@ -37,12 +37,16 @@ type Job struct {
 	Command string
 	// Since is when the command moved to the background.
 	Since time.Time
-	cmd   *exec.Cmd
+	// started is when the command itself began.
+	started time.Time
+	cmd     *exec.Cmd
 
 	mu         sync.Mutex
 	outputPath string
 	status     Status
 	exitCode   *int
+	// took is how long the command ran in all, once it has ended.
+	took time.Duration
 	// stopped records that the registry itself ended the command: the wait
 	// then reports a kill, but the cause was the stop.
 	stopped bool
@@ -163,7 +167,7 @@ func NewRegistry(spills *spill.Store) *Registry {
 // done is the caller's wait for the command: the caller started it, so the
 // job listens to that wait instead of starting a second one. unwatch is called
 // before the file moves, which Windows refuses while somebody reads it.
-func (r *Registry) Promote(sessionID, callID, command, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error) {
+func (r *Registry) Promote(sessionID, callID, command string, started time.Time, outputPath string, cmd *exec.Cmd, done <-chan error, unwatch func()) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("the node keeps no background jobs")
 	}
@@ -181,6 +185,7 @@ func (r *Registry) Promote(sessionID, callID, command, outputPath string, cmd *e
 		Call:       callID,
 		Command:    command,
 		Since:      time.Now().UTC(),
+		started:    started,
 		cmd:        cmd,
 		outputPath: outputPath,
 		status:     StatusRunning,
@@ -190,8 +195,10 @@ func (r *Registry) Promote(sessionID, callID, command, outputPath string, cmd *e
 	r.mu.Unlock()
 	go func() {
 		waitErr := <-done
+		took := time.Since(started)
 		unwatch()
 		job.mu.Lock()
+		job.took = took
 		switch {
 		case waitErr == nil:
 			job.status = StatusCompleted
@@ -342,18 +349,22 @@ func (j *Job) ReadStatus() Status {
 	return j.status
 }
 
-// standing is the status in words, with the exit code of a command that
-// failed.
+// standing is the status in words, with the exit code of a command that failed
+// and the time that an ended one took. A session that reads of the end here gets
+// no news of it, so the time has to be in both.
 func (j *Job) standing() string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.status == StatusRunning {
+		return string(j.status)
+	}
+	standing := string(j.status)
 	if j.exitCode != nil {
-		return fmt.Sprintf("%s with exit code %d", j.status, *j.exitCode)
+		standing += fmt.Sprintf(" with exit code %d", *j.exitCode)
+	} else if j.byUser && j.status == StatusStopped {
+		standing += " by the user"
 	}
-	if j.byUser && j.status == StatusStopped {
-		return "stopped by the user"
-	}
-	return string(j.status)
+	return standing + " after " + tools.Took(j.took)
 }
 
 func unknownJob(id string) error {
