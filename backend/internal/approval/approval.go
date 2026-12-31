@@ -38,6 +38,17 @@ type Request struct {
 	// means depends on it.
 	Cwd     string
 	Options []Option
+	// Verdict is what the judge said ahead of the request; nil lets it be asked.
+	Verdict *Verdict
+}
+
+// Verdict is the answer of a judge. With an Err there is none.
+type Verdict struct {
+	Safe   bool
+	Reason string
+	Err    error
+	// By names the judge.
+	By string
 }
 
 type Result struct {
@@ -61,6 +72,13 @@ type Judge interface {
 
 type Authorizer interface {
 	Authorize(ctx context.Context, request Request) (Result, error)
+}
+
+// EarlyJudge is an Authorizer whose judge can look at requests before it is their
+// turn, several at a time. The verdict decides nothing by itself: it goes along
+// with the request, and is nil when the judge has no say now.
+type EarlyJudge interface {
+	JudgeEarly(ctx context.Context, request Request) *Verdict
 }
 
 type Gate struct {
@@ -97,12 +115,13 @@ func (g *Gate) Authorize(ctx context.Context, request Request) (Result, error) {
 		if g.judge == nil {
 			return g.askHuman(ctx, request)
 		}
-		safe, reason, err := g.judge.Judge(ctx, request)
-		if err != nil {
-			return g.askHuman(ctx, request)
+		verdict := request.Verdict
+		if verdict == nil {
+			verdict = &Verdict{}
+			verdict.Safe, verdict.Reason, verdict.Err = g.judge.Judge(ctx, request)
 		}
-		if safe {
-			return Result{Decision: DecisionAllowOnce, DecidedBy: "gate", Reason: reason}, nil
+		if verdict.Err == nil && verdict.Safe {
+			return Result{Decision: DecisionAllowOnce, DecidedBy: "gate", Reason: verdict.Reason}, nil
 		}
 		return g.askHuman(ctx, request)
 	default:

@@ -319,40 +319,10 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 				return "", err
 			}
 		}
-		// The permissions are settled one by one, in the order the model wrote
-		// them, before anything runs: a call that may run beside its siblings
-		// still needs its own answer first.
-		allowed := make([]bool, len(calls))
 		results := make([]toolAnswer, len(calls))
-		for index, call := range calls {
-			allowed[index] = ctx.Err() == nil
-			if tool, ok := a.options.Tools.Get(call.Name); ok && allowed[index] {
-				if candidate, ok := tool.(tools.ApprovalCandidate); ok {
-					permission, needsApproval := candidate.ApprovalRequest(call)
-					if needsApproval {
-						permission.RequestID = call.ID
-						permission.SessionID = session.SessionID
-						permission.Cwd = session.Cwd
-						authorization, authorizeErr := a.authorize(ctx, permission)
-						if authorizeErr != nil {
-							results[index].Result = tools.Result{Text: fmt.Sprintf("The call was not run, because asking for approval failed: %v", authorizeErr), IsError: true}
-							allowed[index] = false
-							continue
-						}
-						if err := a.recordPermission(ctx, session, permission, authorization); err != nil {
-							return "", err
-						}
-						if authorization.Decision != approval.DecisionAllowOnce {
-							allowed[index] = false
-							// A turn cancelled while the question was open is no
-							// rejection; runCalls answers it as cancelled.
-							if ctx.Err() == nil {
-								results[index].Result = tools.Result{Text: refusal(authorization), IsError: true}
-							}
-						}
-					}
-				}
-			}
+		allowed, err := a.settlePermissions(ctx, session, calls, results)
+		if err != nil {
+			return "", err
 		}
 		if err := a.runCalls(ctx, session, calls, results, allowed, environment); err != nil {
 			return "", err

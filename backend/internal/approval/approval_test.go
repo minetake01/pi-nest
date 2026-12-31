@@ -100,3 +100,23 @@ func TestGateFailsClosedWithoutHuman(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+func TestAnEarlyVerdictCountsOnlyWhereTheJudgeDecides(t *testing.T) {
+	for _, test := range []struct {
+		mode    Mode
+		verdict Verdict
+		human   int
+	}{
+		{ModeAutoSafe, Verdict{Safe: true}, 0},
+		{ModeAutoSafe, Verdict{}, 1},
+		{ModeAutoSafe, Verdict{Safe: true, Err: errors.New("unavailable")}, 1},
+		{ModeSupervised, Verdict{Safe: true}, 1},
+	} {
+		judge, human := &fakeJudge{safe: true}, &fakeHuman{decision: DecisionRejectOnce}
+		gate, _ := NewGate(test.mode, judge, human)
+		result, err := gate.Authorize(context.Background(), Request{Command: "x", Verdict: &test.verdict})
+		if err != nil || judge.calls != 0 || human.calls != test.human || (result.Decision == DecisionAllowOnce) != (test.human == 0) {
+			t.Errorf("%+v: result = %+v, %v, judge=%d human=%d", test, result, err, judge.calls, human.calls)
+		}
+	}
+}
