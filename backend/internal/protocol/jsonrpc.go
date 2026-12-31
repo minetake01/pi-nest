@@ -5,13 +5,6 @@ import (
 	"fmt"
 )
 
-const (
-	MethodNotFound = -32601
-	InvalidParams  = -32602
-	InternalError  = -32603
-	ServerError    = -32000
-)
-
 // RPCError is both the wire error object and a Go error.
 type RPCError struct {
 	Code    int             `json:"code"`
@@ -58,10 +51,6 @@ func (m *Message) IsResponse() bool {
 	return m.Method == "" && m.ID != nil
 }
 
-func IDKey(id json.RawMessage) string {
-	return string(id)
-}
-
 func MarshalRequest(id int64, method string, params any) ([]byte, error) {
 	idJSON, err := json.Marshal(id)
 	if err != nil {
@@ -104,9 +93,6 @@ func MarshalResult(id json.RawMessage, result any) ([]byte, error) {
 }
 
 func MarshalError(id json.RawMessage, rpcErr *RPCError) ([]byte, error) {
-	if rpcErr == nil {
-		rpcErr = &RPCError{Code: InternalError, Message: "internal error"}
-	}
 	return marshal(messageWire{
 		JSONRPC: "2.0",
 		ID:      id,

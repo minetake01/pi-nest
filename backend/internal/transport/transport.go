@@ -1,3 +1,5 @@
+// Package transport keeps a node registered with the Hub: it connects, says what the
+// node is, and comes back after every loss.
 package transport
 
 import (
@@ -10,17 +12,16 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/protocol"
 )
 
 const (
 	defaultHeartbeatInterval = 15 * time.Second
-	defaultRequestTimeout    = 30 * time.Second
-	// A Hub that lost its power says nothing: it counts as gone after this.
-	heartbeatTimeout  = 15 * time.Second
-	writeTimeout      = 30 * time.Second
-	maxReconnectDelay = 30 * time.Second
+	heartbeatTimeout         = 15 * time.Second
+	requestTimeout           = 30 * time.Second
+	maxReconnectDelay        = 30 * time.Second
 )
 
 type Options struct {
@@ -37,33 +38,17 @@ type Options struct {
 	Logger         func(string)
 }
 
-type pendingCall struct {
-	ch     chan *protocol.Message
-	method string
-}
-
-// outgoing is what waits to be written to one connection. One goroutine writes
-// it, so that a slow Hub never holds up the work of the node.
-type outgoing struct {
-	queue [][]byte
-	wake  chan struct{}
-	gone  chan struct{}
-}
-
 type Transport struct {
 	opts Options
 
-	mu            sync.Mutex
-	conn          *websocket.Conn
-	out           *outgoing
-	registered    bool
-	pending       map[string]*pendingCall
-	nextID        int64
-	epoch         uint64
-	stopped       bool
-	reconnecting  bool
-	heartbeatStop chan struct{}
-	wg            sync.WaitGroup
+	mu sync.Mutex
+	// line is nil while there is no connection.
+	line         *conn.Line
+	registered   bool
+	epoch        uint64
+	stopped      bool
+	reconnecting bool
+	wg           sync.WaitGroup
 	// life ends with Stop, which so waits for no Hub.
 	life context.Context
 	stop context.CancelFunc
@@ -89,7 +74,7 @@ func New(opts Options) (*Transport, error) {
 		opts.Logger = func(string) {}
 	}
 	life, stop := context.WithCancel(context.Background())
-	return &Transport{opts: opts, pending: make(map[string]*pendingCall), life: life, stop: stop}, nil
+	return &Transport{opts: opts, life: life, stop: stop}, nil
 }
 
 // Start connects once. After a failure the caller decides between Retry and Stop.
@@ -98,15 +83,19 @@ func (t *Transport) Start(ctx context.Context) error { return t.connect(ctx) }
 // Retry goes on trying to connect in the background.
 func (t *Transport) Retry() {
 	t.mu.Lock()
-	start := !t.stopped && !t.reconnecting && t.conn == nil
-	if start {
-		t.reconnecting = true
-		t.wg.Add(1)
+	defer t.mu.Unlock()
+	if t.line == nil {
+		t.reconnect()
 	}
-	t.mu.Unlock()
-	if start {
-		go t.reconnectLoop()
+}
+
+// reconnect begins to try, unless that is going on. The caller holds the lock.
+func (t *Transport) reconnect() {
+	if t.stopped || t.reconnecting {
+		return
 	}
+	t.reconnecting = true
+	t.wg.Go(t.reconnectLoop)
 }
 
 // Connected says whether the Hub knows this node right now.
@@ -120,10 +109,10 @@ func (t *Transport) Stop() {
 	t.stop()
 	t.mu.Lock()
 	t.stopped = true
-	conn := t.conn
+	line := t.line
 	t.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
+	if line != nil {
+		line.Close()
 	}
 	t.wg.Wait()
 }
@@ -134,74 +123,42 @@ func (t *Transport) Epoch() uint64 {
 	return t.epoch
 }
 
+func (t *Transport) current() (*conn.Line, uint64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.line == nil {
+		return nil, 0, conn.ErrLost
+	}
+	return t.line, t.epoch, nil
+}
+
 func (t *Transport) Notify(method string, params any) error {
-	data, err := protocol.MarshalNotification(method, params)
+	line, _, err := t.current()
 	if err != nil {
 		return err
 	}
-	return t.write(data)
-}
-
-func (t *Transport) Request(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	t.mu.Lock()
-	if t.conn == nil {
-		t.mu.Unlock()
-		return nil, fmt.Errorf("node transport is not connected")
-	}
-	t.nextID++
-	id := t.nextID
-	key := protocol.IDKey(mustMarshalID(id))
-	pending := &pendingCall{
-		ch:     make(chan *protocol.Message, 1),
-		method: method,
-	}
-	t.pending[key] = pending
-	t.mu.Unlock()
-
-	data, err := protocol.MarshalRequest(id, method, params)
-	if err != nil {
-		t.removePending(key)
-		return nil, err
-	}
-	if err := t.write(data); err != nil {
-		t.removePending(key)
-		return nil, err
-	}
-
-	select {
-	case message := <-pending.ch:
-		t.removePending(key)
-		if message.Error != nil {
-			return nil, message.Error
-		}
-		return message.Result, nil
-	case <-ctx.Done():
-		t.removePending(key)
-		return nil, fmt.Errorf("node RPC %s: %w", method, ctx.Err())
-	}
+	return line.Notify(method, params)
 }
 
 // PublishStatus tells the Hub what changed about the node after it registered.
 func (t *Transport) PublishStatus(ctx context.Context) error {
-	return t.sendStatus(ctx, "node.status", t.Epoch())
+	line, epoch, err := t.current()
+	if err != nil {
+		return err
+	}
+	return t.sendStatus(ctx, line, "node.status", epoch)
 }
 
-func (t *Transport) sendStatus(ctx context.Context, method string, epoch uint64) error {
+func (t *Transport) sendStatus(ctx context.Context, line *conn.Line, method string, epoch uint64) error {
 	status, err := t.opts.Status(ctx)
 	if err != nil {
 		return fmt.Errorf("read the node's status: %w", err)
 	}
-	_, err = t.Request(ctx, method, struct {
+	_, err = line.Request(ctx, method, struct {
 		domain.NodeStatus
 		Epoch uint64 `json:"epoch"`
 	}{status, epoch})
 	return err
-}
-
-func (t *Transport) removePending(key string) {
-	t.mu.Lock()
-	delete(t.pending, key)
-	t.mu.Unlock()
 }
 
 func (t *Transport) connect(ctx context.Context) error {
@@ -209,236 +166,84 @@ func (t *Transport) connect(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("allocate node epoch: %w", err)
 	}
-
-	conn, err := t.opts.Dial(ctx)
+	ws, err := t.opts.Dial(ctx)
 	if err != nil {
 		return fmt.Errorf("connect to Hub WebSocket: %w", err)
 	}
-
-	heartbeatStop := make(chan struct{})
+	line := conn.NewLine(ws)
 	t.mu.Lock()
 	if t.stopped {
 		t.mu.Unlock()
-		_ = conn.Close()
+		line.Close()
 		return context.Canceled
 	}
-	out := &outgoing{wake: make(chan struct{}, 1), gone: make(chan struct{})}
-	t.conn, t.out = conn, out
-	t.epoch = epoch
-	t.heartbeatStop = heartbeatStop
+	t.line, t.epoch, t.registered = line, epoch, false
+	t.wg.Go(func() {
+		<-line.Life().Done()
+		t.lost(line)
+	})
 	t.mu.Unlock()
+	line.Listen(func(message *protocol.Message) {
+		if t.opts.OnNotification != nil {
+			// The work that follows from one must not hold up the answers.
+			go t.opts.OnNotification(message.Method, message.Params)
+		}
+	})
 
-	t.wg.Add(2)
-	go t.readLoop(conn)
-	go t.writeLoop(conn, out)
-
-	registerCtx, cancel := context.WithTimeout(ctx, defaultRequestTimeout)
-	err = t.sendStatus(registerCtx, "node.register", epoch)
+	registering, cancel := context.WithTimeout(ctx, requestTimeout)
+	err = t.sendStatus(registering, line, "node.register", epoch)
 	cancel()
 	if err != nil {
-		t.handleDisconnect(conn)
+		line.Close()
 		return fmt.Errorf("register with Hub: %w", err)
 	}
-
 	t.mu.Lock()
-	t.registered = t.conn == conn
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	if t.line != line || t.stopped {
+		return conn.ErrLost
+	}
+	t.registered = true
 	if t.opts.OnRegistered != nil {
 		go t.opts.OnRegistered()
 	}
-
-	t.wg.Add(1)
-	go t.heartbeatLoop(conn, heartbeatStop)
+	t.wg.Go(func() {
+		line.Watch(t.opts.HeartbeatInterval, heartbeatTimeout, "node.heartbeat", map[string]any{"node_id": t.opts.NodeID, "epoch": epoch})
+	})
 	return nil
 }
 
-func (t *Transport) readLoop(conn *websocket.Conn) {
-	defer t.wg.Done()
-	defer t.handleDisconnect(conn)
-
-	for {
-		_, data, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		message, err := protocol.Parse(data)
-		if err != nil {
-			t.opts.Logger(fmt.Sprintf("[node] ignore malformed Hub message: %v", err))
-			continue
-		}
-		switch {
-		case message.IsResponse():
-			t.dispatchResponse(message)
-		case message.IsNotification():
-			if t.opts.OnNotification != nil {
-				go t.opts.OnNotification(message.Method, message.Params)
-			} else {
-				t.opts.Logger(fmt.Sprintf("[node] ignore Hub notification %s", message.Method))
-			}
-		}
-	}
-}
-
-func (t *Transport) dispatchResponse(message *protocol.Message) {
-	key := protocol.IDKey(message.ID)
+// lost follows the end of a line.
+func (t *Transport) lost(line *conn.Line) {
 	t.mu.Lock()
-	pending := t.pending[key]
-	if pending != nil {
-		delete(t.pending, key)
-	}
-	t.mu.Unlock()
-	if pending == nil {
+	defer t.mu.Unlock()
+	if t.line != line {
 		return
 	}
-	select {
-	case pending.ch <- message:
-	default:
-	}
-}
-
-func (t *Transport) heartbeatLoop(conn *websocket.Conn, stop <-chan struct{}) {
-	defer t.wg.Done()
-	ticker := time.NewTicker(t.opts.HeartbeatInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
-			_, err := t.Request(ctx, "node.heartbeat", map[string]any{
-				"node_id": t.opts.NodeID,
-				"epoch":   t.Epoch(),
-			})
-			cancel()
-			if err != nil {
-				t.opts.Logger(fmt.Sprintf("[node] heartbeat failed: %v", err))
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				t.handleDisconnect(conn)
-				return
-			}
-		}
-	}
-}
-
-func (t *Transport) handleDisconnect(conn *websocket.Conn) {
-	t.mu.Lock()
-	if t.conn != conn {
-		t.mu.Unlock()
-		return
-	}
-	t.conn, t.registered = nil, false
-	close(t.out.gone)
-	heartbeatStop := t.heartbeatStop
-	t.heartbeatStop = nil
-	pending := t.pending
-	t.pending = make(map[string]*pendingCall)
-	stopped := t.stopped
-	startReconnect := !stopped && !t.reconnecting
-	if startReconnect {
-		t.reconnecting = true
-	}
-	t.mu.Unlock()
-
-	if heartbeatStop != nil {
-		close(heartbeatStop)
-	}
-	_ = conn.Close()
-	for _, call := range pending {
-		select {
-		case call.ch <- &protocol.Message{
-			Error: &protocol.RPCError{Code: protocol.ServerError, Message: "Hub WebSocket closed"},
-		}:
-		default:
-		}
-	}
-
-	if startReconnect {
-		t.wg.Add(1)
-		go t.reconnectLoop()
-	}
+	t.line, t.registered = nil, false
+	t.reconnect()
 }
 
 func (t *Transport) reconnectLoop() {
-	defer t.wg.Done()
-	delay := time.Second
-	for {
+	for delay := time.Second; ; delay = min(2*delay, maxReconnectDelay) {
 		select {
 		case <-t.life.Done():
 			return
 		case <-time.After(delay):
 		}
-
-		ctx, cancel := context.WithTimeout(t.life, defaultRequestTimeout)
+		ctx, cancel := context.WithTimeout(t.life, requestTimeout)
 		err := t.connect(ctx)
 		cancel()
 		if err == nil {
 			t.mu.Lock()
-			alive := t.conn != nil
-			if alive {
-				t.reconnecting = false
-			}
+			// A line that is lost already leaves the next try to this loop.
+			t.reconnecting = t.line == nil
+			again := t.reconnecting
 			t.mu.Unlock()
-			if alive {
+			if !again {
 				return
 			}
-		} else {
+		} else if !errors.Is(err, context.Canceled) {
 			t.opts.Logger(fmt.Sprintf("[node] reconnect failed: %v", err))
 		}
-		if delay < maxReconnectDelay {
-			delay *= 2
-			if delay > maxReconnectDelay {
-				delay = maxReconnectDelay
-			}
-		}
 	}
-}
-
-func (t *Transport) write(data []byte) error { return t.writeTo(nil, data) }
-
-// writeTo queues a message for the connection, or for whichever there is.
-func (t *Transport) writeTo(conn *websocket.Conn, data []byte) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.conn == nil || (conn != nil && conn != t.conn) {
-		return fmt.Errorf("node transport is not connected")
-	}
-	t.out.queue = append(t.out.queue, data)
-	select {
-	case t.out.wake <- struct{}{}:
-	default:
-	}
-	return nil
-}
-
-func (t *Transport) writeLoop(conn *websocket.Conn, out *outgoing) {
-	defer t.wg.Done()
-	for {
-		select {
-		case <-out.gone:
-			return
-		case <-out.wake:
-		}
-		t.mu.Lock()
-		queue := out.queue
-		out.queue = nil
-		t.mu.Unlock()
-		for _, data := range queue {
-			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-				t.opts.Logger(fmt.Sprintf("[node] write Hub WebSocket: %v", err))
-				t.handleDisconnect(conn)
-				return
-			}
-		}
-	}
-}
-
-func mustMarshalID(id int64) json.RawMessage {
-	data, err := json.Marshal(id)
-	if err != nil {
-		return json.RawMessage("null")
-	}
-	return data
 }

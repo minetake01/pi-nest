@@ -145,3 +145,59 @@ func TestTransportRegistersAndHearsTheHub(t *testing.T) {
 
 	tr.Stop()
 }
+
+func TestTheNodeComesBackAfterALoss(t *testing.T) {
+	epochs := make(chan uint64, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		_, data, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		register, _ := protocol.Parse(data)
+		var params registerParams
+		_ = json.Unmarshal(register.Params, &params)
+		answer, _ := protocol.MarshalResult(register.ID, map[string]any{"ok": true})
+		_ = ws.WriteMessage(websocket.TextMessage, answer)
+		epochs <- params.Epoch
+		if params.Epoch > 1 {
+			_, _, _ = ws.ReadMessage()
+		}
+	}))
+	defer server.Close()
+	var epoch uint64
+	tr, err := New(Options{
+		Dial: func(ctx context.Context) (*websocket.Conn, error) {
+			ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			return ws, err
+		},
+		NodeID:    "node-1",
+		NextEpoch: func() (uint64, error) { epoch++; return epoch, nil },
+		Status:    func(context.Context) (domain.NodeStatus, error) { return domain.NodeStatus{NodeID: "node-1"}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Stop()
+	// The Hub may be gone before the answer is looked at.
+	_ = tr.Start(context.Background())
+	for want := uint64(1); want <= 2; want++ {
+		select {
+		case got := <-epochs:
+			if got != want {
+				t.Fatalf("epoch = %d, want %d", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("registration %d did not come", want)
+		}
+	}
+	for deadline := time.Now().Add(5 * time.Second); !tr.Connected(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the node does not count as connected")
+		}
+	}
+}

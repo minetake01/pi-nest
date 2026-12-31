@@ -11,7 +11,6 @@ const (
 	RPCInvalidRequest = -32600
 	RPCMethodNotFound = -32601
 	RPCInvalidParams  = -32602
-	RPCInternalError  = -32603
 )
 
 // Implementation-defined server errors live inside JSON-RPC's reserved
@@ -28,10 +27,11 @@ const (
 	RPCDuplicateEvent       = -32018
 )
 
-// Error is a failure a Hub client can act on. It is classified once, by what
-// went wrong, and each transport projects it: HTTP as a status and an
+// Error is a failure that the one who asked can tell from others. It is classified
+// once, by what went wrong, and each transport projects it: HTTP as a status and an
 // envelope, WebSocket as a JSON-RPC error whose data carries the code as kind.
-// Any other error is internal and its text stays in the log.
+// Any other error is told to a registered device in its own words, and to nobody
+// else.
 type Error struct {
 	Code    string
 	RPC     int

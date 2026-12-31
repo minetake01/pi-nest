@@ -123,7 +123,7 @@ func Mux(routes Routes, authenticate Authenticator, log Logger) *http.ServeMux {
 				err = domain.HTTPError(404, "not_found", "Route not found")
 			}
 			if err != nil {
-				sendError(w, err, log)
+				sendError(w, err, who.Role, log)
 				return
 			}
 			endpoint, ok := methods[r.Method]
@@ -135,7 +135,7 @@ func Mux(routes Routes, authenticate Authenticator, log Logger) *http.ServeMux {
 				err = endpoint.Handle(&Call{Request: r, W: w, Who: who, query: r.URL.Query()})
 			}
 			if err != nil {
-				sendError(w, err, log)
+				sendError(w, err, who.Role, log)
 			}
 		}
 	}
@@ -155,7 +155,7 @@ func Unregistered(handle func(c *Call, key string) error, log Logger) http.Handl
 			err = handle(&Call{Request: r, W: w, query: r.URL.Query()}, key)
 		}
 		if err != nil {
-			sendError(w, err, log)
+			sendError(w, err, "", log)
 		}
 	}
 }
@@ -182,13 +182,24 @@ func methodNotAllowed(w http.ResponseWriter, methods map[string]Endpoint) {
 	sendJSON(w, 405, map[string]any{"error": map[string]any{"code": "method_not_allowed", "message": "Method not allowed"}})
 }
 
-func sendError(w http.ResponseWriter, err error, log Logger) {
+// Failure is what one with that role is told of an error. Devices belong to the
+// person who has to fix what is wrong, so they get the reason, however they asked. A
+// program with a token, or a stranger, learns only that something is.
+func Failure(err error, role string, log Logger) *domain.Error {
 	var failure *domain.Error
-	if !errors.As(err, &failure) {
-		log("unhandled HTTP error: %v", err)
-		sendJSON(w, 500, map[string]any{"error": map[string]any{"code": "internal_error", "message": "Internal server error"}})
-		return
+	if errors.As(err, &failure) {
+		return failure
 	}
+	log("%v", err)
+	message := "Internal server error"
+	if slices.Contains(Devices, role) {
+		message = err.Error()
+	}
+	return &domain.Error{Code: "internal_error", RPC: domain.RPCHubError, HTTP: http.StatusInternalServerError, Message: message}
+}
+
+func sendError(w http.ResponseWriter, err error, role string, log Logger) {
+	failure := Failure(err, role, log)
 	if failure.HTTP == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}

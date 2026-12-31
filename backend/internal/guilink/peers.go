@@ -145,7 +145,7 @@ func (l *Link) followNodes() {
 	}
 	l.mu.Unlock()
 	for _, s := range closing {
-		s.close()
+		s.Close()
 	}
 	if len(closing) > 0 {
 		l.tellLinks()
@@ -218,7 +218,7 @@ func (l *Link) keep(p *peer, key *trust.Key) {
 		select {
 		case <-p.life.Done():
 			return
-		case <-s.life.Done():
+		case <-s.Life().Done():
 			continue
 		case <-p.wake:
 			direct = minDirectRetry
@@ -237,17 +237,17 @@ func (l *Link) keep(p *peer, key *trust.Key) {
 // take puts a new connection in the place of the given one.
 func (l *Link) take(p *peer, before, made *session) bool {
 	l.mu.Lock()
-	current := p.life.Err() == nil && p.session == before && made.life.Err() == nil && (before == nil || before.idle())
+	current := p.life.Err() == nil && p.session == before && made.Life().Err() == nil && (before == nil || before.idle())
 	if current {
 		l.connections++
 		p.session, p.number = made, l.connections
 	}
 	l.mu.Unlock()
 	if !current {
-		made.close()
+		made.Close()
 		return false
 	}
-	go l.watch(made)
+	go made.watch()
 	l.tellLinks()
 	if before != nil {
 		go p.drain(before)
@@ -258,12 +258,12 @@ func (l *Link) take(p *peer, before, made *session) bool {
 // drain closes a connection that was replaced, once those who had just taken it
 // up are done with it.
 func (p *peer) drain(s *session) {
-	defer s.close()
+	defer s.Close()
 	for {
 		select {
 		case <-p.life.Done():
 			return
-		case <-s.life.Done():
+		case <-s.Life().Done():
 			return
 		case <-time.After(2 * time.Second):
 		}
@@ -373,10 +373,10 @@ func (l *Link) meet(p *peer, client *conn.Client, ws *websocket.Conn, tunnel boo
 	defer cancel()
 	s := newSession(client, ws)
 	s.node, s.tunnel = p.node.Name, tunnel
-	go l.read(s)
+	l.follow(s)
 	for _, method := range []string{"nodes.list", "sessions.list"} {
 		if _, err := l.ask(ctx, s, method, listAll); err != nil {
-			s.close()
+			s.Close()
 			return nil, err
 		}
 	}
@@ -387,7 +387,7 @@ func (l *Link) meet(p *peer, client *conn.Client, ws *websocket.Conn, tunnel boo
 // shareDevices hands a node the device log, which it may not have got from the
 // Hub. A node that knows more keeps what it has.
 func (l *Link) shareDevices(s *session) {
-	ctx, cancel := context.WithTimeout(s.life, pingTimeout)
+	ctx, cancel := context.WithTimeout(s.Life(), pingTimeout)
 	defer cancel()
 	_, _ = s.call(ctx, "devices.follow", map[string]any{"log": l.store.Registry().Log()})
 }

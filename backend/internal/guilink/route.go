@@ -24,24 +24,6 @@ const (
 	pingTimeout  = 15 * time.Second
 )
 
-// watch closes a connection whose other end went silent, as after a power cut.
-func (l *Link) watch(s *session) {
-	for {
-		select {
-		case <-s.life.Done():
-			return
-		case <-time.After(pingInterval):
-		}
-		ctx, cancel := context.WithTimeout(s.life, pingTimeout)
-		err := s.ping(ctx)
-		cancel()
-		if err != nil {
-			s.close()
-			return
-		}
-	}
-}
-
 // lost follows the end of a connection.
 func (l *Link) lost(s *session) {
 	l.mu.Lock()
@@ -126,7 +108,7 @@ func (l *Link) ownerOf(ctx context.Context, id string) (string, error) {
 		}
 	}
 	for _, s := range sides {
-		if _, err := l.ask(ctx, s, "sessions.list", listAll); err != nil && s.life.Err() == nil {
+		if _, err := l.ask(ctx, s, "sessions.list", listAll); err != nil && s.Life().Err() == nil {
 			return "", err
 		}
 		if owner := s.owner(id); owner != "" {
@@ -200,7 +182,7 @@ func gather[T any](sides []*session, field string, read func(*session) (json.Raw
 			var body map[string][]T
 			if err == nil {
 				err = json.Unmarshal(raw, &body)
-			} else if s.life.Err() != nil {
+			} else if s.Life().Err() != nil {
 				err = nil
 			}
 			done <- answer{body[field], err}
@@ -376,7 +358,7 @@ func (l *Link) unsubscribe(ctx context.Context, id string, raw json.RawMessage) 
 	s := l.subscribed[id]
 	delete(l.subscribed, id)
 	l.mu.Unlock()
-	if s == nil || s.life.Err() != nil {
+	if s == nil || s.Life().Err() != nil {
 		return map[string]any{"ok": true}, nil
 	}
 	return s.call(ctx, "sessions.unsubscribe", raw)

@@ -6,7 +6,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -220,11 +219,6 @@ func (h *Hub) Handle(c *serve.Client, message *protocol.Message) (any, error) {
 	result, ok, err := h.handleModels(ctx, method, message.Params)
 	if !ok {
 		return nil, serve.Unknown(method)
-	}
-	var known *domain.Error
-	if err != nil && !errors.As(err, &known) {
-		// These failures explain what a person has to fix, as a node's do.
-		return nil, &protocol.RPCError{Code: domain.RPCHubError, Message: err.Error()}
 	}
 	return result, err
 }

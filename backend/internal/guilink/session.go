@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -18,9 +17,7 @@ import (
 	"github.com/minetake01/pi-nest/backend/internal/version"
 )
 
-var (
-	errClosed = errors.New("Hub との接続が切れました")
-)
+var errClosed = errors.New("Hub との接続が切れました")
 
 // mismatch means that the Hub is another version. It is told, and passes when
 // either side is updated.
@@ -30,25 +27,16 @@ func (m mismatch) Error() string { return string(m) }
 
 // session is one connection, to the Hub or to a node.
 type session struct {
+	*conn.Line
 	// node is the name of the node at the other end, empty for the Hub.
 	node string
 	// tunnel says that the connection to the node runs through the Hub.
 	tunnel bool
-	// life ends with the connection.
-	life    context.Context
-	end     context.CancelFunc
-	client  *conn.Client
-	ws      *websocket.Conn
-	writing sync.Mutex
+	client *conn.Client
 
-	mu      sync.Mutex
-	next    int64
-	pending map[int64]chan *protocol.Message
-	// pings are those of the calls that only see whether the other end is there.
-	pings int
+	mu sync.Mutex
 	// reads are the requests besides the WebSocket.
-	reads  int
-	closed bool
+	reads int
 	// What the other end says about where things are. A wrong answer makes an
 	// instruction fail, but cannot make a node carry out another one.
 	runs   map[string]string
@@ -59,56 +47,61 @@ type session struct {
 type askedPermission struct{ node, digest string }
 
 func newSession(client *conn.Client, ws *websocket.Conn) *session {
-	life, end := context.WithCancel(context.Background())
-	return &session{
-		life: life, end: end, client: client, ws: ws, pending: map[int64]chan *protocol.Message{},
-		runs: map[string]string{}, owners: map[string]string{},
-	}
+	return &session{Line: conn.NewLine(ws), client: client, runs: map[string]string{}, owners: map[string]string{}}
 }
+
+// follow begins to hear the other end, until the connection ends.
+func (l *Link) follow(s *session) {
+	s.Listen(func(message *protocol.Message) { l.notified(s, message) })
+	go func() {
+		<-s.Life().Done()
+		s.client.CloseIdle()
+		l.lost(s)
+	}()
+}
+
+// watch closes a connection whose other end went silent.
+func (s *session) watch() { s.Watch(pingInterval, pingTimeout, "hello", nil) }
 
 // within ends a request together with the connection.
 func (s *session) within(ctx context.Context) (context.Context, context.CancelFunc) {
-	s.mu.Lock()
-	s.reads++
-	s.mu.Unlock()
+	count := func(change int) {
+		s.mu.Lock()
+		s.reads += change
+		s.mu.Unlock()
+	}
+	count(1)
 	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(s.life, cancel)
+	stop := context.AfterFunc(s.Life(), cancel)
 	return ctx, func() {
 		stop()
 		cancel()
-		s.mu.Lock()
-		s.reads--
-		s.mu.Unlock()
+		count(-1)
 	}
 }
 
 // atHub is for the connection to the Hub.
 func (s *session) atHub() *hubclient.Client { return &hubclient.Client{Client: s.client} }
 
-func (s *session) lostError() error {
-	if s.node != "" {
-		return fmt.Errorf("ノード %s との接続が切れました", s.node)
-	}
-	return errClosed
-}
-
 // idle says that no answer is awaited over the connection.
 func (s *session) idle() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reads == 0 && len(s.pending) <= s.pings
+	return s.reads == 0 && s.Idle()
 }
 
-func (s *session) ping(ctx context.Context) error {
-	count := func(change int) {
-		s.mu.Lock()
-		s.pings += change
-		s.mu.Unlock()
+// call sets no limit: the other end has its own, and a prompt answers only when its
+// turn ends.
+func (s *session) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	result, err := s.Request(ctx, method, params)
+	switch {
+	case !errors.Is(err, conn.ErrLost):
+		return result, err
+	case s.node != "":
+		return nil, fmt.Errorf("ノード %s との接続が切れました", s.node)
+	default:
+		return nil, errClosed
 	}
-	count(1)
-	defer count(-1)
-	_, err := s.call(ctx, "hello", nil)
-	return err
 }
 
 // open connects to the Hub, unless the person has begun another attempt.
@@ -145,7 +138,7 @@ func (l *Link) open(ctx context.Context, address string, registry *trust.Registr
 	l.mu.Lock()
 	if l.attempt != attempt {
 		l.mu.Unlock()
-		s.close()
+		s.Close()
 		return errClosed
 	}
 	old := l.session
@@ -153,62 +146,20 @@ func (l *Link) open(ctx context.Context, address string, registry *trust.Registr
 	l.answered = map[string]answeredPairing{}
 	l.mu.Unlock()
 	if old != nil {
-		old.close()
+		old.Close()
 	}
-	go l.read(s)
-	go l.watch(s)
+	l.follow(s)
+	go s.watch()
 	l.tellLinks()
 	l.followNodes()
 	go func() {
-		ctx, cancel := context.WithTimeout(s.life, pingTimeout)
+		ctx, cancel := context.WithTimeout(s.Life(), pingTimeout)
 		defer cancel()
 		// It says where the nodes are.
 		_, _ = l.ask(ctx, s, "nodes.list", nil)
 		l.wakePeers()
 	}()
 	return nil
-}
-
-func (s *session) close() {
-	s.end()
-	_ = s.ws.Close()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	for id, answer := range s.pending {
-		delete(s.pending, id)
-		close(answer)
-	}
-}
-
-func (l *Link) read(s *session) {
-	for {
-		_, data, err := s.ws.ReadMessage()
-		if err != nil {
-			break
-		}
-		message, err := protocol.Parse(data)
-		if err != nil {
-			continue
-		}
-		if message.IsNotification() {
-			l.notified(s, message)
-			continue
-		}
-		var id int64
-		if json.Unmarshal(message.ID, &id) != nil {
-			continue
-		}
-		s.mu.Lock()
-		if answer := s.pending[id]; answer != nil {
-			delete(s.pending, id)
-			answer <- message
-		}
-		s.mu.Unlock()
-	}
-	s.close()
-	s.client.CloseIdle()
-	l.lost(s)
 }
 
 func (l *Link) notified(s *session, message *protocol.Message) {
@@ -282,48 +233,6 @@ func (s *session) learnSessions(raw json.RawMessage) {
 	defer s.mu.Unlock()
 	for _, item := range body.Sessions {
 		s.owners[item.SessionID] = item.NodeID
-	}
-}
-
-// call waits as long as the Hub does: it times out nodes itself, and a prompt
-// answers only when its turn ends.
-func (s *session) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	if params == nil {
-		params = map[string]any{}
-	}
-	answer := make(chan *protocol.Message, 1)
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, s.lostError()
-	}
-	s.next++
-	id := s.next
-	s.pending[id] = answer
-	s.mu.Unlock()
-	data, err := protocol.MarshalRequest(id, method, params)
-	if err != nil {
-		return nil, err
-	}
-	s.writing.Lock()
-	_ = s.ws.SetWriteDeadline(time.Now().Add(time.Minute))
-	err = s.ws.WriteMessage(websocket.TextMessage, data)
-	s.writing.Unlock()
-	if err != nil {
-		_ = s.ws.Close()
-		return nil, s.lostError()
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case message, ok := <-answer:
-		if !ok {
-			return nil, s.lostError()
-		}
-		if message.Error != nil {
-			return nil, errors.New(message.Error.Message)
-		}
-		return message.Result, nil
 	}
 }
 

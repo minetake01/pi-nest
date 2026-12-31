@@ -76,7 +76,7 @@ func New(options Options, emit func(event string, payload any)) (*Link, error) {
 func (l *Link) Close() {
 	l.end()
 	for _, s := range l.sides() {
-		s.close()
+		s.Close()
 	}
 }
 
@@ -322,7 +322,7 @@ func (l *Link) enroll(ctx context.Context, address string, way func(*hubclient.C
 	l.attempt++
 	l.mu.Unlock()
 	for _, s := range closing {
-		s.close()
+		s.Close()
 	}
 	if err := key.Save(l.Dir); err != nil {
 		return err

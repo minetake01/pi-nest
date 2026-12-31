@@ -2,7 +2,6 @@ package serve
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -92,13 +91,12 @@ func (s *Sockets) belongs(c *Client) bool {
 // Upgrade serves one device until its connection ends.
 func (s *Sockets) Upgrade(w http.ResponseWriter, request *http.Request) {
 	who, err := s.authenticate(request)
-	if err != nil {
-		sendError(w, err, s.log)
-		return
+	id := ""
+	if err == nil {
+		id, err = domain.NewUUIDv7()
 	}
-	id, err := domain.NewUUIDv7()
 	if err != nil {
-		sendError(w, err, s.log)
+		sendError(w, err, who.Role, s.log)
 		return
 	}
 	ws, err := s.upgrader.Upgrade(w, request, nil)
@@ -279,23 +277,14 @@ func (s *Sockets) Answer(c *Client, id json.RawMessage, result any) {
 }
 
 func (s *Sockets) fail(c *Client, id json.RawMessage, err error) {
-	rpc := &protocol.RPCError{Code: domain.RPCInternalError, Message: "Internal server error"}
-	var failure *domain.Error
-	var plain *protocol.RPCError
-	switch {
-	case errors.As(err, &plain):
-		rpc = plain
-	case errors.As(err, &failure):
-		rpc = &protocol.RPCError{Code: failure.RPC, Message: failure.Message}
-		if failure.Data != nil {
-			data := map[string]any{"kind": failure.Code}
-			for key, value := range failure.Data {
-				data[key] = value
-			}
-			rpc.Data, _ = json.Marshal(data)
+	failure := Failure(err, c.Who.Role, s.log)
+	rpc := &protocol.RPCError{Code: failure.RPC, Message: failure.Message}
+	if failure.Data != nil {
+		data := map[string]any{"kind": failure.Code}
+		for key, value := range failure.Data {
+			data[key] = value
 		}
-	default:
-		s.log("unhandled RPC error: %v", err)
+		rpc.Data, _ = json.Marshal(data)
 	}
 	message, err := protocol.MarshalError(id, rpc)
 	if err != nil {
