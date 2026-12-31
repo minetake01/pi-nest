@@ -28,7 +28,7 @@ func (ReadTool) ConcurrencySafe(json.RawMessage) bool { return true }
 func (ReadTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "read",
-		Description: fmt.Sprintf("Read a UTF-8 text file, or look at an image (PNG, JPEG, GIF, WebP). One call returns at most %d lines or %dKB of text and says which offset continues.", defaultMaxReadLines, defaultMaxReadBytes/1024),
+		Description: fmt.Sprintf("Read a UTF-8 text file, or look at an image (PNG, JPEG, GIF, WebP). One call returns at most %d lines or %dKB of text.", defaultMaxReadLines, defaultMaxReadBytes/1024),
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

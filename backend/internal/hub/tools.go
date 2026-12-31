@@ -60,7 +60,7 @@ func scopesOf(project *string) []string {
 	return domain.ScopesForProject(*project)
 }
 
-func (h *Hub) findMemory(ctx context.Context, query memoryQuery) (any, error) {
+func (h *Hub) findMemory(ctx context.Context, query memoryQuery) (map[string]any, error) {
 	var keep func(memory.StoredUnit) (bool, error)
 	if query.exclude != nil {
 		keep = func(unit memory.StoredUnit) (bool, error) {
@@ -111,7 +111,11 @@ func (h *Hub) readTool(ctx context.Context, project *string, name string, object
 		if args.Err != nil {
 			return nil, args.Err
 		}
-		return h.findMemory(ctx, memoryQuery{project: args.Project, text: text, limit: limit})
+		result, err := h.findMemory(ctx, memoryQuery{project: args.Project, text: text, limit: limit})
+		if units, _ := result["units"].([]foundMemory); len(units) > 0 {
+			result["note"] = "stated_at is when the user said it. A wish may have been carried out since: check the current state before you rely on it."
+		}
+		return result, err
 	case "memory_get":
 		id := args.Required("id")
 		if args.Err != nil {
@@ -123,7 +127,11 @@ func (h *Hub) readTool(ctx context.Context, project *string, name string, object
 		}
 		unit := found(*stored)
 		unit.Sources = stored.Unit.Sources
-		return map[string]any{"unit": unit}, nil
+		result := map[string]any{"unit": unit}
+		if unit.EditedByUser {
+			result["note"] = "The user corrected the content after it was written from the quotes. Where they differ, the content counts."
+		}
+		return result, nil
 	}
 	return nil, record.BadArgument("Unknown harness read tool: " + name)
 }

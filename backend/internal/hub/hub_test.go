@@ -289,8 +289,11 @@ func TestOnlyTheGUIChangesAMemory(t *testing.T) {
 		t.Fatal(answer)
 	}
 	_, found := h.request("node-a", "POST", "/api/harness-tools", []byte(`{"name":"memory_search","args":{"query":"tabs"}}`))
-	if !strings.Contains(found, "Use tabs in Go") || !strings.Contains(found, `"edited_by_user":true`) {
+	if !strings.Contains(found, "Use tabs in Go") || !strings.Contains(found, `"edited_by_user":true`) || !strings.Contains(found, "check the current state") {
 		t.Fatalf("found = %s", found)
+	}
+	if _, got := h.request("node-a", "POST", "/api/harness-tools", []byte(`{"name":"memory_get","args":{"id":"`+id+`"}}`)); !strings.Contains(got, "the content counts") {
+		t.Fatalf("got = %s", got)
 	}
 	for _, step := range []struct {
 		method string
@@ -332,7 +335,8 @@ func TestAMemoryAddedInASessionIsNotOfferedToThatSession(t *testing.T) {
 	}
 	search := func(more string) string {
 		status, found := h.request("node-a", "GET", "/api/memory/search?q=Use+tabs+never+spaces+Build+for+arm64&limit="+more, nil)
-		if status != 200 {
+		// The Session Monitor reads this, and has no use for notes to an agent.
+		if status != 200 || strings.Contains(found, `"note"`) {
 			t.Fatalf("%d: %s", status, found)
 		}
 		return found
@@ -345,6 +349,26 @@ func TestAMemoryAddedInASessionIsNotOfferedToThatSession(t *testing.T) {
 	} {
 		if found := search(more); strings.Contains(found, "Use tabs") != want[0] || strings.Contains(found, "Build for arm64") != want[1] {
 			t.Errorf("limit=%s found %s", more, found)
+		}
+	}
+}
+
+func TestACutEventTextSaysSo(t *testing.T) {
+	h := startHub(t)
+	for id, text := range map[string]string{"whole": strings.Repeat("あ", 2000), "long": strings.Repeat("あ", 2005)} {
+		if status, body := h.request("node-a", "POST", "/api/events", event(id, "s-"+id, "node-a", text)); status != 201 {
+			t.Fatal(body)
+		}
+		for _, call := range []string{
+			`{"name":"session_read","args":{"session_id":"s-` + id + `"}}`,
+			`{"name":"session_search","args":{"query":"あああ","session_id":"s-` + id + `"}}`,
+			`{"name":"session_context","args":{"event_id":"` + id + `"}}`,
+		} {
+			status, got := h.request("node-a", "POST", "/api/harness-tools", []byte(call))
+			cut := strings.Contains(got, `"cut_characters":5`) && strings.Contains(got, "event_get returns the complete text")
+			if status != 200 || !strings.Contains(got, `"event_id":"`+id+`"`) || cut != (id == "long") || strings.Contains(got, `"note"`) != cut {
+				t.Errorf("%s = %d %s", call, status, got)
+			}
 		}
 	}
 }

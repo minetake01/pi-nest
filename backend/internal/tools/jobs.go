@@ -17,7 +17,7 @@ func (JobsTool) Name() string { return "jobs" }
 func (JobsTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name:        "jobs",
-		Description: "Follow up on shell commands that moved to the background at their timeout. list shows every job on this machine with its status, including jobs of other sessions: stop only those you started. output returns the end of a job's output and its status. stop ends a job and all processes it started. When a job you started ends, you are told automatically, with the end of its output, even after your final answer: do not wait or poll for it. Go on with work that does not need it, or end your turn and say what is still running.",
+		Description: "Follow up on shell commands that moved to the background at their timeout. list shows every job on this machine, including jobs of other sessions: stop only those you started. output returns the end of a job's output. stop ends a job and all processes it started.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

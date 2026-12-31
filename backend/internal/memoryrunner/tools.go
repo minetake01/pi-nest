@@ -286,7 +286,7 @@ func (d *desk) tools() []tools.Tool {
 	return []tools.Tool{
 		tool("conversation_read", "Read what the user and the agent said in a session up to a message, oldest first and complete. The agent's tool calls are not included.",
 			`{"type":"object","properties":{"event_id":{"type":"string","description":"The message to read up to."},"before":{"type":"integer","minimum":1,"maximum":20,"description":"How many messages before it to include. Defaults to 2."}},"required":["event_id"]}`, d.read),
-		tool("memory_draft", "Write one memory as a draft. Nothing is saved yet. Every quote is checked against its event.",
+		tool("memory_draft", "Write one memory as a draft. Nothing is saved yet.",
 			`{"type":"object","properties":{
 				"content":{"type":"string","description":"The memory, in the user's language: one matter, without line breaks or lists."},
 				"project_id":{"type":"string","description":"The project the memory is about, which can differ from the one the message was sent in; global for what is not about any one of them."},

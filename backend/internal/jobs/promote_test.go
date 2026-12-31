@@ -97,7 +97,7 @@ func TestAPromotedCommandShowsItsOutputSoFar(t *testing.T) {
 	if _, err := registry.Stop("session-job", job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(result.Text, "listening") || !strings.Contains(result.Text, "background job "+job.ID) {
+	if !strings.HasPrefix(result.Text, "listening") || !strings.Contains(result.Text, "background job "+job.ID) || !strings.Contains(result.Text, "do not wait or poll") {
 		t.Fatalf("promotion result = %+v", result)
 	}
 	// The directory can be removed only once the job let go of its file.

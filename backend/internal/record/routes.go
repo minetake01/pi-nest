@@ -160,18 +160,31 @@ type eventSummary struct {
 	Kind      string  `json:"kind"`
 	ProjectID *string `json:"project_id"`
 	Text      string  `json:"text"`
+	// CutCharacters is how much of the text is missing at its end.
+	CutCharacters int `json:"cut_characters,omitempty"`
 }
 
-func summarize(events []domain.Event) []eventSummary {
+// maxSummaryText is how many characters of an event's text a summary holds.
+const maxSummaryText = 2000
+
+// summarize answers with the events. When it had to cut a text, the answer says
+// how to get the whole.
+func summarize(events []domain.Event) map[string]any {
+	result := map[string]any{}
 	summaries := make([]eventSummary, 0, len(events))
 	for _, event := range events {
 		text := []rune(event.Text())
+		shown := min(len(text), maxSummaryText)
+		if shown < len(text) {
+			result["note"] = "Where cut_characters is set, the end of the text is missing. event_get returns the complete text."
+		}
 		summaries = append(summaries, eventSummary{
 			EventID: event.EventID, Seq: event.Seq, SessionID: event.SessionID, Ts: event.Ts, Actor: event.Actor,
-			Kind: event.Kind, ProjectID: event.Meta.ProjectID, Text: string(text[:min(len(text), 2000)]),
+			Kind: event.Kind, ProjectID: event.Meta.ProjectID, Text: string(text[:shown]), CutCharacters: len(text) - shown,
 		})
 	}
-	return summaries
+	result["events"] = summaries
+	return result
 }
 
 // Tool runs one of the tools that read sessions. ok is false for another tool.
@@ -223,7 +236,7 @@ func (r *Record) searchTool(ctx context.Context, args *Args) (any, error) {
 		return nil, args.Err
 	}
 	events, err := r.DB.SearchEvents(ctx, recorddb.SearchQuery{Query: query, ProjectID: args.Project, SessionID: args.Optional("session_id"), Limit: limit})
-	return map[string]any{"events": summarize(events)}, err
+	return summarize(events), err
 }
 
 func (r *Record) readTool(ctx context.Context, args *Args) (any, error) {
@@ -232,7 +245,7 @@ func (r *Record) readTool(ctx context.Context, args *Args) (any, error) {
 		return nil, args.Err
 	}
 	events, err := r.DB.ReadEvents(ctx, recorddb.EventQuery{SessionID: &session, AfterEventID: args.Optional("after_event_id"), Limit: limit})
-	return map[string]any{"events": summarize(events)}, err
+	return summarize(events), err
 }
 
 func (r *Record) contextTool(ctx context.Context, args *Args) (any, error) {
@@ -262,5 +275,7 @@ func (r *Record) contextTool(ctx context.Context, args *Args) (any, error) {
 		}
 		window = append(window, events...)
 	}
-	return map[string]any{"event_id": target.EventID, "session_id": target.SessionID, "events": summarize(window)}, nil
+	result := summarize(window)
+	result["event_id"], result["session_id"] = target.EventID, target.SessionID
+	return result, nil
 }

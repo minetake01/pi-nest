@@ -69,8 +69,8 @@ func (s *ShellTool) Definition() model.ToolDefinition {
 	return model.ToolDefinition{
 		Name: s.name,
 		Description: fmt.Sprintf(
-			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Of output over %dKB only the end is returned, with the path of a file that holds all of it. Colors and other terminal control sequences are left out of what is returned. A command still running at its timeout moves to the background: you are told when it ends, and the jobs tool can read its output or stop it. Before you delete or move something by a computed path, check what the path resolves to.",
-			s.name, defaultMaxShellBytes/1024,
+			"Run a %s command and return its stdout and stderr together. Every call is a new process in the working directory: a changed directory or variable does not carry over to the next call, and nothing can be typed into a prompt. Before you delete or move something by a computed path, check what the path resolves to.",
+			s.name,
 		) + encoding,
 		Parameters: json.RawMessage(fmt.Sprintf(`{
   "type": "object",
@@ -150,7 +150,7 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, env.CallID, args.Command, started, outputPath, cmd, done, unwatch); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
-				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends; use the jobs tool to read its output before that or to stop it.", timeout.Seconds(), jobID)
+				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends, with the end of its output, even after your final answer: do not wait or poll for it. Go on with work that does not need it, or end your turn and say what is still running. The jobs tool can read its output before that or stop it.", timeout.Seconds(), jobID)
 				if soFar != "" {
 					status = "[Above is the end of the output so far.]\n" + status
 				}
