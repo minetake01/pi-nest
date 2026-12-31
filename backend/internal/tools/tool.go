@@ -59,6 +59,9 @@ type Environment struct {
 	// Output shows people what a command writes while it runs. nil shows it to
 	// nobody.
 	Output LiveOutput
+	// Ready has the shells that wait for a command. nil says that every call starts
+	// its own.
+	Ready *ReadyShells
 }
 
 // LiveOutput shows people what a command writes while it runs.
@@ -110,6 +113,13 @@ type ConcurrencySafe interface {
 	// ConcurrencySafe says whether this call may run beside its siblings. It
 	// answers from the arguments alone and says false when unsure.
 	ConcurrencySafe(args json.RawMessage) bool
+}
+
+// Preparer is a tool that can get ready for a call before its arguments are
+// known. Nothing of the call may happen by it: the call is not approved yet, and
+// may never come.
+type Preparer interface {
+	Prepare(env *Environment)
 }
 
 type Registry struct {
@@ -194,6 +204,15 @@ func (r *Registry) ConcurrencySafe(name string, args json.RawMessage) bool {
 		return false
 	}
 	return promise.ConcurrencySafe(args)
+}
+
+// Prepare lets a tool get ready for a call that the model has begun to write.
+func (r *Registry) Prepare(name string, env *Environment) {
+	if tool, ok := r.Get(name); ok {
+		if preparer, ok := tool.(Preparer); ok {
+			preparer.Prepare(env)
+		}
+	}
 }
 
 func (r *Registry) Execute(ctx context.Context, call model.ToolCall, env *Environment) (Result, error) {

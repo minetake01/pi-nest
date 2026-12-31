@@ -222,7 +222,9 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		Spills:    a.options.Spills,
 		Jobs:      a.options.Jobs,
 		Output:    a.options.Output,
+		Ready:     &tools.ReadyShells{},
 	}
+	defer environment.Ready.Close()
 	recoveries := 0
 	for {
 		if a.options.Supplements != nil {
@@ -255,7 +257,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 				return "", err
 			}
 		}
-		response, measured, err := a.call(ctx, session, request, true)
+		response, measured, err := a.call(ctx, session, request, environment)
 		if err == nil && response.StopReason == model.StopMaxTokens &&
 			(stoppedByContext(session, request, response, limits) ||
 				recoveries < maxOverflowRecoveries && a.cutByContext(session, request, limits)) {
@@ -415,9 +417,10 @@ func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model
 }
 
 // call makes one model call, retrying the temporary failures, and records what
-// it was given and answered. A summary is not streamed to the GUI, and its
-// retries stay out of the record: it is not part of the conversation.
-func (a *Agent) call(ctx context.Context, session *Session, request model.Request, live bool) (*model.Response, *model.Call, error) {
+// it was given and answered. environment is where the tools it calls will run. It
+// is nil for a summary, which is not streamed to the GUI and whose retries stay
+// out of the record: it is not part of the conversation.
+func (a *Agent) call(ctx context.Context, session *Session, request model.Request, environment *tools.Environment) (*model.Response, *model.Call, error) {
 	if err := a.recordCall(session, request); err != nil {
 		return nil, nil, err
 	}
@@ -431,8 +434,13 @@ func (a *Agent) call(ctx context.Context, session *Session, request model.Reques
 	}
 	var heard func(model.StreamEvent) error
 	var waiting func(int, time.Duration, error) error
-	if live {
-		heard = func(event model.StreamEvent) error { return a.forward(ctx, session, event) }
+	if environment != nil {
+		heard = func(event model.StreamEvent) error {
+			if event.Type == model.EventToolCallStart {
+				a.options.Tools.Prepare(event.ToolName, environment)
+			}
+			return a.forward(ctx, session, event)
+		}
 		waiting = func(attempt int, delay time.Duration, cause error) error {
 			return a.recordRetry(ctx, session, attempt, delay, cause)
 		}

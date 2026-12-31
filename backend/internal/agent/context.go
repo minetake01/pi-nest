@@ -288,7 +288,7 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 		tokens += textTokens(summaryInstruction) - messageTokens(kept)
 	}
 	request.MaxOutputTokens = fittedOutput(limits, tokens)
-	response, measured, err := a.call(ctx, session, request, false)
+	response, measured, err := a.call(ctx, session, request, nil)
 	if err != nil {
 		return fmt.Errorf("文脈を圧縮できません: %w", err)
 	}

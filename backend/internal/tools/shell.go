@@ -112,34 +112,14 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 	if err != nil {
 		return Result{Text: err.Error(), IsError: true}, nil
 	}
-	path, err := exec.LookPath(s.name)
-	if err != nil {
-		return Result{Text: fmt.Sprintf("Could not find %s: %v", s.name, err), IsError: true}, nil
+	shell := env.Ready.take()
+	if shell != nil {
+		shell.give(args.Command)
+	} else if shell, err = s.start(env, &args.Command); err != nil {
+		return Result{Text: err.Error(), IsError: true}, nil
 	}
-	output, err := shellOutput(env)
-	if err != nil {
-		return Result{Text: fmt.Sprintf("Could not prepare the output file: %v", err), IsError: true}, nil
-	}
+	cmd, output, done := shell.cmd, shell.output, shell.done
 	outputPath := output.Name()
-	cmd := exec.Command(path, shellArgv(s.name, args.Command)...)
-	cmd.Dir = env.Cwd
-	// On Windows, Python before 3.15 writes to a file in the system's code page
-	// and fails at a character that is not in it. It comes first, so that a value
-	// set on this PC wins.
-	cmd.Env = append([]string{"PYTHONUTF8=1"}, os.Environ()...)
-	// Nobody sees the colors, and not every program notices that by itself.
-	cmd.Env = append(cmd.Env, "NO_COLOR=1")
-	proc.Configure(cmd)
-	cmd.Stdout = output
-	cmd.Stderr = output
-	if err := cmd.Start(); err != nil {
-		output.Close()
-		os.Remove(outputPath)
-		return Result{Text: fmt.Sprintf("Could not start %s: %v", s.name, err), IsError: true}, nil
-	}
-
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	unwatch := func() {}
 	if env.Output != nil {
 		unwatch = env.Output.Watch(env.SessionID, env.CallID, outputPath)
@@ -186,6 +166,59 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		text = appendStatus(text, "Command stopped because the turn was cancelled. What it did until then remains.")
 		return Result{Text: text, IsError: true, Outcome: &Outcome{Kind: OutcomeAborted}}, nil
 	}
+}
+
+// Prepare starts a shell for a call that the model is still writing.
+func (s *ShellTool) Prepare(env *Environment) {
+	if env.Ready != nil && s.waits() {
+		env.Ready.add(func() (*startedShell, error) { return s.start(env, nil) })
+	}
+}
+
+// start starts the shell with its command, or one that waits for it when command
+// is nil.
+func (s *ShellTool) start(env *Environment, command *string) (*startedShell, error) {
+	path, err := exec.LookPath(s.name)
+	if err != nil {
+		return nil, fmt.Errorf("Could not find %s: %v", s.name, err)
+	}
+	cmd := exec.Command(path)
+	cmd.Dir = env.Cwd
+	// On Windows, Python before 3.15 writes to a file in the system's code page
+	// and fails at a character that is not in it. It comes first, so that a value
+	// set on this PC wins.
+	cmd.Env = append([]string{"PYTHONUTF8=1"}, os.Environ()...)
+	// Nobody sees the colors, and not every program notices that by itself.
+	cmd.Env = append(cmd.Env, "NO_COLOR=1")
+	proc.Configure(cmd)
+	shell := &startedShell{cmd: cmd, done: make(chan error, 1)}
+	if command != nil {
+		cmd.Args = append(cmd.Args, shellArgv(s.name, *command)...)
+	} else {
+		commands, theirs, err := expectCommand(cmd)
+		if err != nil {
+			return nil, fmt.Errorf("Could not prepare %s: %v", s.name, err)
+		}
+		defer theirs.Close()
+		shell.commands = commands
+	}
+	if shell.output, err = shellOutput(env); err != nil {
+		if shell.commands != nil {
+			shell.commands.Close()
+		}
+		return nil, fmt.Errorf("Could not prepare the output file: %v", err)
+	}
+	cmd.Stdout, cmd.Stderr = shell.output, shell.output
+	if err := cmd.Start(); err != nil {
+		if shell.commands != nil {
+			shell.commands.Close()
+		}
+		shell.output.Close()
+		os.Remove(shell.output.Name())
+		return nil, fmt.Errorf("Could not start %s: %v", s.name, err)
+	}
+	go func() { shell.done <- cmd.Wait() }()
+	return shell, nil
 }
 
 // finish answers a command that came to an end on its own. Whether it
