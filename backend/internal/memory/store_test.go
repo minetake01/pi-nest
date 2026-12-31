@@ -225,6 +225,20 @@ func TestSearchFindsJapaneseAndEnglishAndPrefersNewerOnATie(t *testing.T) {
 	}
 }
 
+func TestSearchTakesEnglishByTheWord(t *testing.T) {
+	store, log := newStore(t)
+	save(t, store, log.say("e1", "user_message", "Session Monitor はやり直しを admin に任せる", 1))
+	save(t, store, log.say("e2", "user_message", "SessionStats.tsx の凡例", 2))
+	save(t, store, log.say("e3", "user_message", "CLIProxyAPI は go で書く", 3))
+	for query, want := range map[string]string{
+		"in": "", "stats": "", "go": "CLIProxyAPI は go で書く", "CLIProxy": "CLIProxyAPI は go で書く", "tsx": "SessionStats.tsx の凡例",
+	} {
+		if got := found(t, store, query); got != want {
+			t.Errorf("%s = %q, want %q", query, got, want)
+		}
+	}
+}
+
 func found(t *testing.T, store *Store, query string) string {
 	t.Helper()
 	units, err := store.Search(ctx, []string{scope}, query, 10, nil)

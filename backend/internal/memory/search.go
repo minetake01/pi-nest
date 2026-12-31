@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -46,6 +47,29 @@ func tokenize(normalized string) map[string]bool {
 	return tokens
 }
 
+// has says whether a text contains a term. Nothing separates Japanese words, so
+// theirs may stand anywhere. An ASCII term has to begin where a word does, and a
+// short one to end there too: "in" does not match "admin".
+func has(text, term string) bool {
+	if strings.IndexFunc(term, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		return strings.Contains(text, term)
+	}
+	inWord := func(at int) bool {
+		return at >= 0 && at < len(text) && (text[at] >= 'a' && text[at] <= 'z' || text[at] >= '0' && text[at] <= '9')
+	}
+	for from := 0; ; {
+		at := strings.Index(text[from:], term)
+		if at < 0 {
+			return false
+		}
+		start := from + at
+		if !inWord(start-1) && (len(term) >= 4 || !inWord(start+len(term))) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
 // rank scores units in the manner of BM25: rarer matched tokens count more,
 // and a unit that contains the whole query ranks above partial matches.
 func rank(units []StoredUnit, query string) []StoredUnit {
@@ -57,7 +81,8 @@ func rank(units []StoredUnit, query string) []StoredUnit {
 	type document struct {
 		unit   StoredUnit
 		text   string
-		tokens map[string]bool
+		length float64
+		terms  []string
 		score  float64
 	}
 	documents := make([]document, 0, len(units))
@@ -72,25 +97,24 @@ func rank(units []StoredUnit, query string) []StoredUnit {
 			}
 		}
 		text := normalize(strings.Join(parts, "\n"))
-		tokens := tokenize(text)
-		for token := range tokens {
-			frequency[token]++
+		doc := document{unit: unit, text: text, length: math.Max(1, float64(len(tokenize(text))))}
+		for term := range terms {
+			if has(text, term) {
+				doc.terms = append(doc.terms, term)
+				frequency[term]++
+			}
 		}
-		total += math.Max(1, float64(len(tokens)))
-		documents = append(documents, document{unit: unit, text: text, tokens: tokens})
+		total += doc.length
+		documents = append(documents, doc)
 	}
 	const k1, b = 1.2, 0.75
 	count := float64(len(documents))
 	matches := documents[:0]
 	for _, doc := range documents {
-		length := math.Max(1, float64(len(doc.tokens)))
-		for term := range terms {
-			if !doc.tokens[term] && !strings.Contains(doc.text, term) {
-				continue
-			}
+		for _, term := range doc.terms {
 			found := float64(frequency[term])
 			idf := math.Log((count-found+0.5)/(found+0.5) + 1)
-			doc.score += idf * (k1 + 1) / (1 + k1*(1-b+b*length/(total/count)))
+			doc.score += idf * (k1 + 1) / (1 + k1*(1-b+b*doc.length/(total/count)))
 		}
 		if doc.score <= 0 {
 			continue
