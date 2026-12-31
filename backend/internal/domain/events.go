@@ -2,9 +2,14 @@ package domain
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/minetake01/pi-nest/backend/internal/digest"
 )
 
 const (
@@ -270,14 +275,12 @@ func (p payloadReader) cost() {
 	})
 }
 
-var sha256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
-
 func digestOf(c *Check, record Object, path string) string {
-	digest := c.String(Field(record, "sha256"), path+".sha256")
-	if !sha256Hex.MatchString(digest) {
+	sum := c.String(Field(record, "sha256"), path+".sha256")
+	if !digest.Valid(sum) {
 		c.Fail(path+".sha256", "expected 64 lowercase hex chars")
 	}
-	return digest
+	return sum
 }
 
 func (p payloadReader) images() {
@@ -320,34 +323,88 @@ func parseAttachments(c *Check, value any) []any {
 	return result
 }
 
+// passages are the texts in an event, as they were written.
+func (e Event) passages() []string {
+	var keys []string
+	switch e.Kind {
+	case "user_message", "thought", "assistant_message", "tool_result", "retry", "job_ended":
+		keys = []string{"text"}
+	case "tool_call":
+		keys = []string{"name", "title"}
+	case "session_monitor_note":
+		keys = []string{"content"}
+	case "permission":
+		keys = []string{"title", "command", "reason"}
+	case "permission_requested":
+		keys = []string{"title", "command"}
+	case "compaction":
+		keys = []string{"summary"}
+	}
+	found := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if text, ok := e.Payload[key].(string); ok {
+			found = append(found, text)
+		}
+	}
+	return found
+}
+
 // Text is the one projection of an event to plain text. Memory citations are
 // checked against it, so a quote must appear in it word for word.
 func (e Event) Text() string {
-	parts := func(separator string, keys ...string) string {
-		found := make([]string, 0, len(keys))
-		for _, key := range keys {
-			if text, ok := e.Payload[key].(string); ok {
-				found = append(found, text)
-			}
+	if e.Kind == "tool_call" {
+		return strings.Join(e.passages(), " ")
+	}
+	return strings.Join(e.passages(), "\n")
+}
+
+// Find looks for a piece of text in any case, and shows its surroundings in one
+// line. In a call it looks also through the whole input, of which the text names
+// only the subject.
+func (e Event) Find(query string) (excerpt string, ok bool) {
+	passages := e.passages()
+	if e.Kind == "tool_call" {
+		passages = append(passages, stringsIn(e.Payload["input"])...)
+	}
+	wanted := lower(query)
+	for _, passage := range passages {
+		folded := lower(passage)
+		if at := strings.Index(folded, wanted); at >= 0 {
+			// Both have the same number of characters, if not of bytes.
+			return excerptAt([]rune(passage), utf8.RuneCountInString(folded[:at]), utf8.RuneCountInString(wanted)), true
 		}
-		return strings.Join(found, separator)
 	}
-	switch e.Kind {
-	case "user_message", "thought", "assistant_message", "tool_result":
-		return parts("", "text")
-	case "tool_call":
-		return parts(" ", "name", "title")
-	case "session_monitor_note":
-		return parts("", "content")
-	case "permission":
-		return parts("\n", "title", "command", "reason")
-	case "permission_requested":
-		return parts("\n", "title", "command")
-	case "retry", "job_ended":
-		return parts("", "text")
-	case "compaction":
-		return parts("", "summary")
-	default:
-		return ""
+	return "", false
+}
+
+func lower(text string) string { return strings.Map(unicode.ToLower, text) }
+
+func stringsIn(value any) []string {
+	found := []string{}
+	switch value := value.(type) {
+	case string:
+		found = append(found, value)
+	case []any:
+		for _, item := range value {
+			found = append(found, stringsIn(item)...)
+		}
+	case Object:
+		for _, key := range slices.Sorted(maps.Keys(value)) {
+			found = append(found, stringsIn(value[key])...)
+		}
 	}
+	return found
+}
+
+func excerptAt(text []rune, at, length int) string {
+	const before, after = 20, 100
+	from, to := max(0, at-before), min(len(text), at+length+after)
+	excerpt := strings.Join(strings.Fields(string(text[from:to])), " ")
+	if from > 0 {
+		excerpt = "…" + excerpt
+	}
+	if to < len(text) {
+		excerpt += "…"
+	}
+	return excerpt
 }

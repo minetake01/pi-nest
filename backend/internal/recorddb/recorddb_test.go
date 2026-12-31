@@ -2,6 +2,7 @@ package recorddb
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -66,8 +67,50 @@ func TestAProjectOwnsWhatWasSaidBeforeItsSessionJoined(t *testing.T) {
 	if got := ids(db.ReadEvents(ctx, EventQuery{ProjectID: &p1})); got != "early joined" {
 		t.Errorf("read = %q", got)
 	}
-	if got := ids(db.SearchEvents(ctx, SearchQuery{Query: "note", ProjectID: &p1})); got != "joined early" {
-		t.Errorf("search = %q", got)
+	matches, err := db.SearchEvents(ctx, SearchQuery{Query: "note", ProjectID: &p1})
+	if err != nil || len(matches) != 2 || matches[0].EventID != "joined" || matches[1].EventID != "early" {
+		t.Errorf("search = %+v, %v", matches, err)
+	}
+}
+
+func TestOnlyWhatWasWrittenIsFound(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	put := func(id, kind string, payload domain.Object) {
+		t.Helper()
+		if err := db.AppendEvent(ctx, domain.Event{EventID: id, SessionID: "s", Ts: "2026-01-01T00:00:00Z", Actor: "agent", Kind: kind,
+			Payload: payload, Meta: domain.EventMeta{NodeID: "n", HostOS: "linux"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("said", "user_message", domain.Object{"text": "C:\\Work を開いて、\n\"Go\" で書いて。100% で"})
+	put("call", "tool_call", domain.Object{"tool_call_id": "text-1", "name": "edit", "title": "a.go",
+		"input": domain.Object{"path": "a.go", "edits": []any{domain.Object{"newText": "func Deep() {}"}}}})
+	put("asked", "permission_requested", domain.Object{"text": "a.go", "title": "a.go"})
+	put("measured", "turn_usage", domain.Object{"model": "direct:openai/a.go"})
+	for query, want := range map[string]string{
+		`c:\work`: "said", "、\n\"go\"": "said", `"Go"`: "said", "100%": "said", "1%": "",
+		"func deep": "call", "a.go": "call", "newText": "", "text-1": "", "user_message": "",
+	} {
+		found := []string{}
+		matches, err := db.SearchEvents(ctx, SearchQuery{Query: query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range matches {
+			found = append(found, match.EventID)
+		}
+		if got := strings.Join(found, " "); got != want {
+			t.Errorf("%q finds %q, want %q", query, got, want)
+		}
+	}
+	for index := range 5 {
+		put(fmt.Sprintf("more-%d", index), "thought", domain.Object{"text": strings.Repeat("長", 30) + "見つける" + strings.Repeat("い", 200)})
+	}
+	matches, err := db.SearchEvents(ctx, SearchQuery{Query: "見つける", Limit: 2})
+	want := "…" + strings.Repeat("長", 20) + "見つける" + strings.Repeat("い", 100) + "…"
+	if err != nil || len(matches) != 2 || matches[0].EventID != "more-4" || matches[0].Excerpt != want {
+		t.Errorf("found %+v, %v", matches, err)
 	}
 }
 

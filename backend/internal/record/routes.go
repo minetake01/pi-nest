@@ -64,11 +64,11 @@ func (r *Record) searchEvents(c *serve.Call) error {
 	if err := errors.Join(failures[:]...); err != nil {
 		return err
 	}
-	events, err := r.DB.SearchEvents(c.Context(), query)
+	matches, err := r.DB.SearchEvents(c.Context(), query)
 	if err != nil {
 		return err
 	}
-	return c.Send(200, map[string]any{"events": events})
+	return c.Send(200, map[string]any{"events": matches})
 }
 
 func (r *Record) getEvent(c *serve.Call) error {
@@ -162,6 +162,9 @@ type eventSummary struct {
 	Text      string  `json:"text"`
 	// CutCharacters is how much of the text is missing at its end.
 	CutCharacters int `json:"cut_characters,omitempty"`
+	// Match is where a search found what it looked for: the text may be cut before
+	// that, and does not have the whole input of a call.
+	Match string `json:"match,omitempty"`
 }
 
 // maxSummaryText is how many characters of an event's text a summary holds.
@@ -170,9 +173,17 @@ const maxSummaryText = 2000
 // summarize answers with the events. When it had to cut a text, the answer says
 // how to get the whole.
 func summarize(events []domain.Event) map[string]any {
+	matches := make([]recorddb.Match, len(events))
+	for index, event := range events {
+		matches[index].Event = event
+	}
+	return summarizeMatches(matches)
+}
+
+func summarizeMatches(matches []recorddb.Match) map[string]any {
 	result := map[string]any{}
-	summaries := make([]eventSummary, 0, len(events))
-	for _, event := range events {
+	summaries := make([]eventSummary, 0, len(matches))
+	for _, event := range matches {
 		text := []rune(event.Text())
 		shown := min(len(text), maxSummaryText)
 		if shown < len(text) {
@@ -180,7 +191,7 @@ func summarize(events []domain.Event) map[string]any {
 		}
 		summaries = append(summaries, eventSummary{
 			EventID: event.EventID, Seq: event.Seq, SessionID: event.SessionID, Ts: event.Ts, Actor: event.Actor,
-			Kind: event.Kind, ProjectID: event.Meta.ProjectID, Text: string(text[:shown]), CutCharacters: len(text) - shown,
+			Kind: event.Kind, ProjectID: event.Meta.ProjectID, Text: string(text[:shown]), CutCharacters: len(text) - shown, Match: event.Excerpt,
 		})
 	}
 	result["events"] = summaries
@@ -235,8 +246,8 @@ func (r *Record) searchTool(ctx context.Context, args *Args) (any, error) {
 	if args.Err != nil {
 		return nil, args.Err
 	}
-	events, err := r.DB.SearchEvents(ctx, recorddb.SearchQuery{Query: query, ProjectID: args.Project, SessionID: args.Optional("session_id"), Limit: limit})
-	return summarize(events), err
+	matches, err := r.DB.SearchEvents(ctx, recorddb.SearchQuery{Query: query, ProjectID: args.Project, SessionID: args.Optional("session_id"), Limit: limit})
+	return summarizeMatches(matches), err
 }
 
 func (r *Record) readTool(ctx context.Context, args *Args) (any, error) {

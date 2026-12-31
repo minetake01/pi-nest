@@ -217,34 +217,44 @@ const eventColumns = `seq, event_id, session_id, parent_session_id, ts, actor, k
 	payload_json, node_id, host_os, project_id, git_head`
 
 func (d *DB) events(ctx context.Context, query string, args ...any) ([]domain.Event, error) {
+	events := []domain.Event{}
+	err := d.eachEvent(ctx, func(event domain.Event) bool {
+		events = append(events, event)
+		return true
+	}, query, args...)
+	return events, err
+}
+
+// eachEvent reads events until there are no more or take says that it has enough.
+func (d *DB) eachEvent(ctx context.Context, take func(domain.Event) bool, query string, args ...any) error {
 	rows, err := d.sql.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	events := []domain.Event{}
 	for rows.Next() {
 		var event domain.Event
 		var payload string
 		if err := rows.Scan(&event.Seq, &event.EventID, &event.SessionID, &event.ParentSessionID, &event.Ts,
 			&event.Actor, &event.Kind, &payload, &event.Meta.NodeID, &event.Meta.HostOS,
 			&event.Meta.ProjectID, &event.Meta.GitHead); err != nil {
-			return nil, err
+			return err
 		}
 		decoded, err := domain.Decode([]byte(payload))
 		if err != nil {
-			return nil, fmt.Errorf("event %s has invalid payload JSON: %w", event.EventID, err)
+			return fmt.Errorf("event %s has invalid payload JSON: %w", event.EventID, err)
 		}
 		object, ok := decoded.(domain.Object)
 		if !ok {
-			return nil, fmt.Errorf("event %s has a payload that is not an object", event.EventID)
+			return fmt.Errorf("event %s has a payload that is not an object", event.EventID)
 		}
 		event.Payload = object
-		events = append(events, event)
+		if !take(event) {
+			return nil
+		}
 	}
-	return events, rows.Err()
+	return rows.Err()
 }
-
 func (d *DB) Event(ctx context.Context, id string) (*domain.Event, error) {
 	events, err := d.events(ctx, "SELECT "+eventColumns+" FROM canonical_events WHERE event_id = ?", id)
 	if err != nil || len(events) == 0 {
@@ -470,8 +480,14 @@ type SearchQuery struct {
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
+// Match is an event with the place where the text was found in it.
+type Match struct {
+	domain.Event
+	Excerpt string `json:"excerpt"`
+}
+
 // SearchEvents returns the newest matches first.
-func (d *DB) SearchEvents(ctx context.Context, query SearchQuery) ([]domain.Event, error) {
+func (d *DB) SearchEvents(ctx context.Context, query SearchQuery) ([]Match, error) {
 	if strings.TrimSpace(query.Query) == "" {
 		return nil, domain.Invalid("query", "must not be blank")
 	}
@@ -479,15 +495,30 @@ func (d *DB) SearchEvents(ctx context.Context, query SearchQuery) ([]domain.Even
 	if err != nil {
 		return nil, err
 	}
+	// Whatever is found in a text is also in the JSON of it, written as JSON does.
+	// SQLite is quick to leave out the events without it.
+	written, err := domain.Marshal(query.Query)
+	if err != nil {
+		return nil, err
+	}
 	var f filter
-	f.add(`payload_json LIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(query.Query)+"%")
+	f.add(`payload_json LIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(string(written[1:len(written)-1]))+"%")
+	// The call that is asked about has the same words.
+	f.add("kind <> 'permission_requested'")
 	if query.SessionID != nil {
 		f.add("session_id = ?", *query.SessionID)
 	}
 	if query.ProjectID != nil {
 		f.add(membership, *query.ProjectID, *query.ProjectID)
 	}
-	return d.events(ctx, "SELECT "+eventColumns+" FROM canonical_events"+f.where()+" ORDER BY seq DESC LIMIT ?", append(f.args, limit)...)
+	matches := []Match{}
+	err = d.eachEvent(ctx, func(event domain.Event) bool {
+		if excerpt, ok := event.Find(query.Query); ok {
+			matches = append(matches, Match{event, excerpt})
+		}
+		return len(matches) < limit
+	}, "SELECT "+eventColumns+" FROM canonical_events"+f.where()+" ORDER BY seq DESC", f.args...)
+	return matches, err
 }
 
 // The plus is there for the reason sessionKind gives.

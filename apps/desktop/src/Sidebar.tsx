@@ -34,25 +34,8 @@ const sessionRow = (row: InboxRow) => (row.kind === "session" ? row : null);
 /** Sessions shown under a project before the first press of "show more". */
 const PROJECT_PAGE = 5;
 
-/** The kinds whose recorded text a person would search for. */
-const SEARCHED_KINDS = new Set([
-  "user_message",
-  "assistant_message",
-  "thought",
-  "tool_call",
-  "tool_result",
-  "compaction",
-  "session_monitor_note",
-  "permission",
-  "job_ended",
-]);
-
-function snippet(event: CanonicalEvent, query: string): string {
-  const p = event.payload;
-  const text = String(p.text ?? p.content ?? p.summary ?? p.command ?? JSON.stringify(p.input ?? p.title ?? "")).replace(/\s+/g, " ");
-  const at = text.toLowerCase().indexOf(query.toLowerCase());
-  return at > 20 ? `…${text.slice(at - 12, at + 80)}` : text.slice(0, 90);
-}
+/** An event with what was found in it. */
+type Hit = CanonicalEvent & { excerpt: string };
 
 export default function Sidebar(props: {
   sessions: SessionSummary[];
@@ -75,16 +58,16 @@ export default function Sidebar(props: {
   onError: (cause: unknown) => void;
 }) {
   const [query, setQuery] = createSignal("");
-  const [hits, setHits] = createSignal<CanonicalEvent[]>([]);
+  const [hits, setHits] = createSignal<Hit[]>([]);
   createEffect(
     () => (props.connected ? query().trim() : ""),
     (text) => {
       setHits([]);
       if (!text) return;
       const timer = setTimeout(() => {
-        httpGet<{ events: CanonicalEvent[] }>(`/api/events/search?q=${encodeURIComponent(text)}&limit=100`)
+        httpGet<{ events: Hit[] }>(`/api/events/search?q=${encodeURIComponent(text)}&limit=100`)
           .then((result) => {
-            if (query().trim() === text) setHits(result.events.filter((event) => SEARCHED_KINDS.has(event.kind)));
+            if (query().trim() === text) setHits(result.events);
           })
           .catch(props.onError);
       }, 250);
@@ -301,7 +284,7 @@ export default function Sidebar(props: {
           <For each={hits()}>
             {(event) => (
               <button class="hit-row row-btn" onClick={() => props.onOpen(event.session_id, event.event_id)}>
-                <span class="hit-text">{snippet(event, query().trim())}</span>
+                <span class="hit-text">{event.excerpt}</span>
                 <span class="dim">
                   {relativeTime(event.ts, now())} ·{" "}
                   {props.sessions.find((item) => item.session_id === event.session_id)?.title ?? event.session_id}
