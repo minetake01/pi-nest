@@ -35,7 +35,7 @@ func TestASpillFileIsCreatedOnceAndMovedByAdopt(t *testing.T) {
 	}
 	temp.WriteString("the output")
 	temp.Close()
-	moved, err := store.Adopt(temp.Name(), "session-1", "shell-output")
+	moved, err := store.Adopt(temp.Name(), "session-1")
 	if err != nil {
 		t.Fatal(err)
 	}

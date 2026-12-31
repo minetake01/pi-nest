@@ -77,7 +77,7 @@ func (r *Record) getEvent(c *serve.Call) error {
 		return err
 	}
 	if event == nil {
-		return domain.HTTPError(404, "event_not_found", "Event does not exist")
+		return domain.HTTPError(404, "event_not_found", "この発言や操作の記録はありません")
 	}
 	return c.Send(200, map[string]any{"event": event})
 }

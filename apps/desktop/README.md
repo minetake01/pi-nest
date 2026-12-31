@@ -47,6 +47,8 @@ settings dialog holds what outlives a session.
   what was said and done, and what the model was given.
 - `src/activity.ts`, `src/SessionStats.tsx` — the speed, tokens and cost of a
   session.
+- `src/Stat.tsx` — a fact under the composer with the panel it opens.
+- `src/format.ts` — how numbers, times and failures read on every screen.
 - `src/drafts.ts` — what was typed for a session and not sent yet. Each session
   keeps its own, including the session that is not created yet; closing the app
   lets them go.
@@ -58,7 +60,8 @@ settings dialog holds what outlives a session.
   system browser. An image is shown only from the session's history, never from
   the web.
 - `src/Thumbnail.tsx` — an image that was attached or that a tool returned.
-- `src/settings/` — one file per settings page.
+- `src/settings/` — one file per settings page. `Installation.tsx` shows how far the
+  installation of a program is, for the pages that have one.
 
 The local node is the one installed beside the app, or, in a development build,
 the one in `backend/bin/`; `PI_NEST_NODE_BIN` names another. It starts when the

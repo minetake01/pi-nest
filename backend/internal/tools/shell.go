@@ -248,7 +248,7 @@ func (s *ShellTool) collected(env *Environment, outputPath string) (string, *Out
 	if info.Size() > MaxResultBytes {
 		spilled := ""
 		if env.Spills != nil {
-			if moved, spillErr := env.Spills.Adopt(outputPath, env.SessionID, "shell-output"); spillErr == nil {
+			if moved, spillErr := env.Spills.Adopt(outputPath, env.SessionID); spillErr == nil {
 				spilled = moved
 				outputPath = moved
 			}

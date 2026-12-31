@@ -35,13 +35,9 @@ func (s *Store) Spill(sessionID, suggestedName string, data []byte) (string, err
 	if s == nil {
 		return "", fmt.Errorf("spill store is not configured")
 	}
-	if strings.TrimSpace(sessionID) == "" {
-		return "", fmt.Errorf("session id is required")
-	}
-	digest := sha256.Sum256([]byte(sessionID))
-	dir := filepath.Join(s.root, "session-"+hex.EncodeToString(digest[:8]))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create spill directory: %w", err)
+	dir, err := s.sessionDir(sessionID)
+	if err != nil {
+		return "", err
 	}
 	name := suggestedName
 	if index := strings.LastIndexAny(name, `\/`); index >= 0 {
@@ -70,7 +66,7 @@ func (s *Store) Spill(sessionID, suggestedName string, data []byte) (string, err
 
 // Adopt moves a file the shell already wrote into the session's spill
 // directory. The file's bytes are not touched, only its place.
-func (s *Store) Adopt(tempPath, sessionID, suggestedName string) (string, error) {
+func (s *Store) Adopt(tempPath, sessionID string) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("spill store is not configured")
 	}

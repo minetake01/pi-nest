@@ -92,7 +92,7 @@ func InvalidCursor(sessionID, eventID, reason string) *Error {
 
 func ProjectNotFound(id string) *Error {
 	return &Error{Code: "project_not_found", RPC: RPCInvalidParams, HTTP: http.StatusNotFound,
-		Message: fmt.Sprintf("Project %s does not exist", id), Data: map[string]any{"project_id": id}}
+		Message: fmt.Sprintf("プロジェクト %s はありません", id), Data: map[string]any{"project_id": id}}
 }
 
 func ProjectAliasConflict(alias, owner string) *Error {
@@ -128,7 +128,7 @@ func InvalidBlobKey(key, reason string) *Error {
 
 func BlobNotFound(key string) *Error {
 	return &Error{Code: "blob_not_found", RPC: RPCHubError, HTTP: http.StatusNotFound,
-		Message: fmt.Sprintf("Blob %s does not exist", key), Data: map[string]any{"key": key}}
+		Message: fmt.Sprintf("保存されたデータ %s はありません", key), Data: map[string]any{"key": key}}
 }
 
 func NodeAlreadyRegistered(id string) *Error {
@@ -138,12 +138,12 @@ func NodeAlreadyRegistered(id string) *Error {
 
 func NodeNotFound(id string) *Error {
 	return &Error{Code: "node_not_found", RPC: RPCNodeOffline, HTTP: http.StatusConflict,
-		Message: fmt.Sprintf("Node %s is not connected", id), Data: map[string]any{"node_id": id}}
+		Message: fmt.Sprintf("ノード %s は接続していません", id), Data: map[string]any{"node_id": id}}
 }
 
 func NodeDisconnected(id string) *Error {
 	return &Error{Code: "node_disconnected", RPC: RPCNodeOffline, HTTP: http.StatusBadGateway,
-		Message: fmt.Sprintf("Node %s disconnected before responding", id), Data: map[string]any{"node_id": id}}
+		Message: fmt.Sprintf("ノード %s が、応答する前に切断しました", id), Data: map[string]any{"node_id": id}}
 }
 
 func NodeEpochConflict(id string, epoch int64) *Error {
@@ -160,7 +160,7 @@ func SessionBindingConflict(sessionID, existing, requested string) *Error {
 
 func SessionNotFound(id string) *Error {
 	return &Error{Code: "session_not_found", RPC: RPCSessionNotFound, HTTP: http.StatusNotFound,
-		Message: fmt.Sprintf("Session %s does not exist", id), Data: map[string]any{"session_id": id}}
+		Message: fmt.Sprintf("セッション %s はありません", id), Data: map[string]any{"session_id": id}}
 }
 
 func AlreadySubscribed(sessionID string) *Error {

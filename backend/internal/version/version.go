@@ -6,7 +6,7 @@ var Version = "dev"
 
 // Protocol numbers what the devices say to each other. A GUI and a node need a
 // Hub with the same number.
-const Protocol = 7
+const Protocol = 8
 
 // About is what a device tells of the program it runs.
 type About struct {

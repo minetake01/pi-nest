@@ -323,7 +323,7 @@ func (s *Store) change(ctx context.Context, scope, runID string, edit func(*Stat
 }
 
 func notFound(id string) error {
-	return domain.HTTPError(404, "memory_not_found", "There is no such memory: "+id)
+	return domain.HTTPError(404, "memory_not_found", fmt.Sprintf("記憶 %s はありません", id))
 }
 
 // newID is short, because models copy it.

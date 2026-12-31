@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/minetake01/pi-nest/backend/internal/domain"
 	"github.com/minetake01/pi-nest/backend/internal/model"
 	"github.com/minetake01/pi-nest/backend/internal/sidecar"
 )
@@ -436,7 +437,7 @@ func decode(raw json.RawMessage, target any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("invalid params: %w", err)
+		return domain.Invalid("params", err.Error())
 	}
 	return nil
 }

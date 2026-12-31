@@ -213,7 +213,7 @@ func (r *Registry) Promote(sessionID, callID, command string, started time.Time,
 			}
 		}
 		if spills != nil {
-			if adopted, adoptErr := spills.Adopt(job.outputPath, job.Session, "job-output"); adoptErr == nil {
+			if adopted, adoptErr := spills.Adopt(job.outputPath, job.Session); adoptErr == nil {
 				job.outputPath = adopted
 			}
 		}

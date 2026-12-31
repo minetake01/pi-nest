@@ -116,7 +116,7 @@ func TestAReplacedMemoryIsOutOfUse(t *testing.T) {
 	draft, err := store.Draft(ctx, scope, "Other", []domain.Evidence{next})
 	must(t, err)
 	_, err = store.Save(ctx, draft, []string{old}, "run")
-	wantError(t, err, "no such memory")
+	wantError(t, err, "はありません")
 }
 
 func TestWhatTheUserEditedYieldsOnlyToLaterWords(t *testing.T) {
@@ -159,8 +159,8 @@ func TestADeletedMemoryIsShownToTheRunnerAndCanReturn(t *testing.T) {
 	if got := active(t, store); got != "Use tabs" {
 		t.Fatalf("active = %q", got)
 	}
-	wantError(t, store.Restore(ctx, scope, id), "no such memory")
-	wantError(t, store.Delete(ctx, scope, "mem-0"), "no such memory")
+	wantError(t, store.Restore(ctx, scope, id), "はありません")
+	wantError(t, store.Delete(ctx, scope, "mem-0"), "はありません")
 }
 
 func TestAnErasedMemoryLeavesNothingBehind(t *testing.T) {
@@ -179,7 +179,7 @@ func TestAnErasedMemoryLeavesNothingBehind(t *testing.T) {
 	if stored := string(object.Data); strings.Contains(stored, "secret") || strings.Contains(stored, id) || !strings.Contains(stored, "the rest") {
 		t.Fatalf("stored = %s", stored)
 	}
-	wantError(t, store.Erase(ctx, scope, id), "no such memory")
+	wantError(t, store.Erase(ctx, scope, id), "はありません")
 }
 
 func TestConcurrentChangesAreAllKept(t *testing.T) {
@@ -260,7 +260,7 @@ func TestAnEarlierStateIsStillRead(t *testing.T) {
 		"history":[{"patch_id":"p","applied_at":"2026-01-01T00:00:00Z","run_id":"r","ops":[{"op":"put","unit":`+unit+`}]}]}`), "application/json")
 	must(t, err)
 	must(t, store.Edit(ctx, scope, "old-slug", "Use spaces"))
-	wantError(t, store.Restore(ctx, scope, "gone"), "no such memory")
+	wantError(t, store.Restore(ctx, scope, "gone"), "はありません")
 	must(t, store.Erase(ctx, scope, "gone"))
 	must(t, store.Erase(ctx, scope, "old-slug"))
 	if state, err := store.Scope(ctx, scope); err != nil || len(state.Units)+len(state.Tombstones)+len(state.History) != 0 {
