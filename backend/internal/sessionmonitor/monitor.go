@@ -111,6 +111,10 @@ func (m *Monitor) watch() {
 			}
 		}
 		now := m.now()
+		// The turn may have ended just as the interval did.
+		if m.life.Err() != nil {
+			return
+		}
 		if signature := mustJSON(now); signature != seen || phase == PhaseInitial {
 			err := m.look(now, phase)
 			if m.life.Err() != nil {
