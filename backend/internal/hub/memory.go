@@ -164,6 +164,19 @@ func (h *Hub) handleMemory(ctx context.Context, method string, params domain.Obj
 	if !ok {
 		return nil, false, nil
 	}
+	switch operation {
+	case "movable":
+		check := &domain.Check{}
+		sessionID := check.String(domain.Field(params, "session_id"), "params.session_id")
+		if check.Err != nil {
+			return nil, true, check.Err
+		}
+		groups, err := h.movableMemories(ctx, sessionID)
+		return map[string]any{"groups": groups}, true, err
+	case "move":
+		result, err := h.moveMemories(ctx, params)
+		return result, true, err
+	}
 	check := &domain.Check{}
 	scope, id := check.Scope(domain.Field(params, "scope"), "params.scope"), check.String(domain.Field(params, "id"), "params.id")
 	content := ""

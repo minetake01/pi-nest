@@ -136,6 +136,11 @@
   overflow-wrap: anywhere;
 }
 
+/* A memory can be long, so its box stands at the first line. */
+.move-memory {
+  align-items: flex-start;
+}
+
 .list-row > .list-desc {
   flex: 1;
 }

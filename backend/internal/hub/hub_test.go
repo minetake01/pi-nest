@@ -441,6 +441,77 @@ func TestASessionTellsWhatItHadToDoWithMemory(t *testing.T) {
 	}
 }
 
+func TestAMovedSessionTakesItsMemoriesAlong(t *testing.T) {
+	h := startHub(t)
+	ctx := context.Background()
+	runner, err := memoryrunner.New(memoryrunner.Config{Dir: t.TempDir(), DB: h.hub.DB, Memory: h.hub.Memory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hub.Runner = runner
+	from, err := h.hub.DB.CreateProject(ctx, "from", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.session("s", "node-a")
+	h.session("other", "node-a")
+	for id, session := range map[string]string{"e1": "s", "e2": "s", "o1": "other"} {
+		if status, body := h.request("node-a", "POST", "/api/events", event(id, session, "node-a", "tabs")); status != 201 {
+			t.Fatal(body)
+		}
+	}
+	scope := domain.ProjectScope(from.ProjectID)
+	save := func(text string, events ...string) string {
+		t.Helper()
+		sources := []domain.Evidence{}
+		for _, id := range events {
+			sources = append(sources, domain.Evidence{EventID: id, Quote: "tabs"})
+		}
+		draft, err := h.hub.Memory.Draft(ctx, scope, text, sources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := h.hub.Memory.Save(ctx, draft, nil, "run")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	own, shared := save("Own", "e1"), save("Shared", "e2", "o1")
+	save("Foreign", "o1")
+
+	ui := h.connect("ui")
+	found := fmt.Sprint(ui.call("memory.movable", map[string]any{"session_id": "s"})["result"])
+	if !strings.Contains(found, own) || !strings.Contains(found, shared) || strings.Contains(found, "Foreign") || strings.Count(found, "shared:true") != 1 {
+		t.Errorf("movable = %s", found)
+	}
+
+	to, folder := "01a2a251-0000-70d0-840c-000000000001", "/right"
+	move := map[string]any{"scope": scope, "to": domain.ProjectScope(to), "ids": []string{own}}
+	if answer := ui.call("memory.move", move); fmt.Sprint(answer["result"]) != "map[wait:project]" {
+		t.Errorf("before the project is known: %v", answer)
+	}
+	node := h.client("node-a")
+	if err := node.EnsureProject(ctx, domain.Project{ProjectID: to, Name: "to", Aliases: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.PutSession(ctx, domain.Session{SessionID: "s", ProjectID: &to, Cwd: &folder, CreatedAt: domain.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if session, err := h.hub.DB.Session(ctx, "s"); err != nil || *session.ProjectID != to || *session.Cwd != folder {
+		t.Errorf("session = %+v, %v", session, err)
+	}
+	if answer := ui.call("memory.move", move); fmt.Sprint(answer["result"]) != "map[wait:]" {
+		t.Errorf("move = %v", answer)
+	}
+	if unit, err := h.hub.Memory.Unit(ctx, []string{domain.ProjectScope(to)}, own); err != nil || unit == nil {
+		t.Errorf("moved = %+v, %v", unit, err)
+	}
+	if unit, err := h.hub.Memory.Unit(ctx, []string{scope}, shared); err != nil || unit == nil {
+		t.Errorf("left = %+v, %v", unit, err)
+	}
+}
+
 func TestACutEventTextSaysSo(t *testing.T) {
 	h := startHub(t)
 	for id, text := range map[string]string{"whole": strings.Repeat("あ", 2000), "long": strings.Repeat("あ", 2005)} {

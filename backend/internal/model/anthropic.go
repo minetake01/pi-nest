@@ -80,7 +80,7 @@ func (c *Anthropic) Stream(ctx context.Context, request Request) (<-chan StreamE
 
 // boundToAnotherConversation recognizes the refusal of earlier thinking. The
 // newer models tie it to the system prompt and the tools it was made under, and
-// here both follow the instruction files and skills as they are now.
+// a compaction can change both while recent messages stay.
 func boundToAnotherConversation(err error) bool {
 	var refused *anthropic.Error
 	return errors.As(err, &refused) && refused.StatusCode == http.StatusBadRequest &&

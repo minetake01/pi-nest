@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
 	"github.com/minetake01/pod-harness/backend/internal/snapshot"
 	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
@@ -119,7 +120,9 @@ func TestEveryCallCanBeRebuiltAfterTheContextChanged(t *testing.T) {
 	limits := &model.Capabilities{Tools: true, Images: true, Thinking: true, MaxOutputTokens: 77}
 	agent.options.Limits = func(model.Reference) *model.Capabilities { return limits }
 	system := "first instructions"
-	agent.options.SystemPrompt = func(*Session) (string, error) { return system, nil }
+	agent.options.Instructions = func(*Session) []prompt.Section {
+		return []prompt.Section{{Kind: prompt.SectionBase, Text: system}}
+	}
 	session := NewSession("s", "n", t.TempDir(), nil, testModel)
 	session.ThinkingLevel = "high"
 	turn := func(text string) {

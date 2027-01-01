@@ -10,6 +10,7 @@ import FolderDialog from "./FolderDialog";
 import MemoryPage, { MemoryTitle, createMemoryView } from "./MemoryPage";
 import NewSession, { createNewPlace } from "./NewSession";
 import PermissionCard from "./PermissionCard";
+import MoveDialog from "./MoveDialog";
 import ProjectDialog from "./ProjectDialog";
 import SessionDialog from "./SessionDialog";
 import SessionLog from "./SessionLog";
@@ -57,6 +58,8 @@ export default function App() {
   const [openProject, setOpenProject] = createSignal<string | null>(null);
   /** The session whose settings are open, which need not be the selected one. */
   const [managedSession, setManagedSession] = createSignal<string | null>(null);
+  /** The session that is being given another project. */
+  const [movedSession, setMovedSession] = createSignal<string | null>(null);
   /** The node this app runs on this PC; null when it was started without one. */
   const [localNodeId, setLocalNodeId] = createSignal<string | null>(null);
   /** Why that node stopped; empty while it starts or runs. */
@@ -217,6 +220,7 @@ export default function App() {
     closeSettings();
     setOpenProject(null);
     setManagedSession(null);
+    setMovedSession(null);
     endPicking(null);
     void opened.open(sessionId);
   }
@@ -593,7 +597,24 @@ export default function App() {
             title={titleOf(item())}
             projectName={lists.projectName(item().project_id)}
             hasOtherNodes={hasOtherNodes()}
+            onMove={() => {
+              setMovedSession(item().session_id);
+              setManagedSession(null);
+            }}
             onClose={() => setManagedSession(null)}
+          />
+        )}
+      </Show>
+      <Show when={lists.sessions().find((item) => item.session_id === movedSession())}>
+        {(item) => (
+          <MoveDialog
+            session={item()}
+            node={onlineNodes().find((node) => node.node_id === item().node_id)}
+            projects={lists.projects()}
+            projectName={lists.projectName}
+            hub={links().hub}
+            pickFolder={pickFolder}
+            onClose={() => setMovedSession(null)}
           />
         )}
       </Show>

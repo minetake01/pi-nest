@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/minetake01/pod-harness/backend/internal/approval"
 	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
 	"github.com/minetake01/pod-harness/backend/internal/snapshot"
 	"github.com/minetake01/pod-harness/backend/internal/spill"
 	"github.com/minetake01/pod-harness/backend/internal/tools"
@@ -74,13 +76,15 @@ type Supplement struct {
 }
 
 type Options struct {
-	Sessions     *SessionStore
-	Snapshots    *snapshot.Store
-	Tools        *tools.Registry
-	ClientFor    func(context.Context, model.Reference) (model.Client, error)
-	Approval     approval.Authorizer
-	Sink         Sink
-	SystemPrompt func(*Session) (string, error)
+	Sessions  *SessionStore
+	Snapshots *snapshot.Store
+	Tools     *tools.Registry
+	ClientFor func(context.Context, model.Reference) (model.Client, error)
+	Approval  approval.Authorizer
+	Sink      Sink
+	// Instructions are those that hold now. A session begins with them, and is told
+	// later what changed: see opening.
+	Instructions func(*Session) []prompt.Section
 	// Supplements are for the next model call. Nobody said them, so they are no
 	// user message in the event log; whoever offers them records them.
 	Supplements func(session *Session) []Supplement
@@ -155,6 +159,9 @@ func (a *Agent) turn(ctx context.Context, session *Session, input *model.Message
 		session.Reads = map[string]tools.ReadRecord{}
 	}
 	if err := a.repairOpenCalls(ctx, session); err != nil {
+		return "", err
+	}
+	if err := a.tellChanges(session); err != nil {
 		return "", err
 	}
 	session.UpdatedAt = time.Now().UTC()
@@ -233,7 +240,7 @@ func (a *Agent) run(ctx context.Context, session *Session) (model.StopReason, er
 		if a.options.Supplements != nil {
 			for _, added := range a.options.Supplements(session) {
 				session.Messages = append(session.Messages, model.Message{
-					Role: model.RoleUser, Content: []model.Content{model.TextContent(added.Text)}, Origin: added.Origin,
+					Role: model.RoleUser, Content: []model.Content{model.TextContent(strings.ToValidUTF8(added.Text, "\uFFFD"))}, Origin: added.Origin,
 				})
 			}
 		}
@@ -378,6 +385,9 @@ func (a *Agent) runCalls(ctx context.Context, session *Session, calls []model.To
 // answerToolCall appends a call's result to the session and records it. The
 // status is what the event says the call came to.
 func (a *Agent) answerToolCall(ctx context.Context, session *Session, call model.ToolCall, result toolAnswer, status string) error {
+	// Other bytes would not come back the same from the journal, and the context
+	// would differ from the one that was sent.
+	result.Text = strings.ToValidUTF8(result.Text, "\uFFFD")
 	event := Event{
 		Kind:       EventToolResult,
 		ToolCallID: call.ID,

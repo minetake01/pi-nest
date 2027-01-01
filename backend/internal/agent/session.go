@@ -31,6 +31,10 @@ type Session struct {
 	ThinkingLevel string          `json:"thinking_level,omitempty"`
 	Messages      []model.Message `json:"messages"`
 	ContextStart  int             `json:"context_start,omitempty"`
+	// Opening is the snapshot of what is sent before the messages, and Told that of
+	// what the model knows by now: the changes since then are among the messages.
+	Opening snapshot.Digest `json:"opening,omitempty"`
+	Told    snapshot.Digest `json:"told,omitempty"`
 	// MeasuredTokens is the context size the provider reported when the session
 	// had MeasuredMessages messages.
 	MeasuredTokens   int `json:"measured_tokens,omitempty"`

@@ -157,6 +157,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	for _, tool := range harness.NewTools(r) {
 		r.toolbox.Register(tool)
 	}
+	r.toolbox.Register(tools.RelayTool{Tools: r.toolbox})
 	r.projects = project.NewResolver(projectDirectory{r}, filepath.Join(r.config.StateDir, "projects.json"))
 	if err := r.loadNodeSettings(); err != nil {
 		return err

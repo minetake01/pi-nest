@@ -36,6 +36,7 @@ func usageAgent(t *testing.T, limits *model.Capabilities) *Agent {
 		definedTool{name: "mcp__a__x", server: "a"}, definedTool{name: "mcp__a__y", server: "a"}, definedTool{name: "mcp__b__x", server: "b"})
 	agent, _, _ := newTestAgentWith(t, &scriptedClient{}, nil, registry, nil)
 	agent.options.Limits = func(model.Reference) *model.Capabilities { return limits }
+	agent.options.Instructions = func(*Session) []prompt.Section { return usageSections }
 	return agent
 }
 
@@ -44,7 +45,7 @@ func usageOf(t *testing.T, agent *Agent, measured int, messages ...model.Message
 	session := NewSession("s", "n", t.TempDir(), nil, testModel)
 	session.Messages = messages
 	session.MeasuredTokens, session.MeasuredMessages = measured, len(messages)
-	usage, err := agent.Usage(session, usageSections)
+	usage, err := agent.Usage(session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestACompactionLeavesASummaryApartFromTheMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		usage, err := agent.Usage(saved, nil)
+		usage, err := agent.Usage(saved)
 		if err != nil {
 			t.Fatal(err)
 		}

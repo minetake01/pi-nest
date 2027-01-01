@@ -56,14 +56,32 @@ func TestStoredEventsCannotBeChanged(t *testing.T) {
 	}
 }
 
-func TestAProjectOwnsWhatWasSaidBeforeItsSessionJoined(t *testing.T) {
+func TestAProjectOwnsAllThatWasSaidInTheSessionsItHasNow(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()
+	for session, project := range map[string]string{"s1": "p2", "s2": "p2", "s3": ""} {
+		created := domain.Session{SessionID: session, NodeID: "n", CreatedAt: "2026-01-01T00:00:00Z"}
+		if project != "" {
+			created.ProjectID = &project
+		}
+		if _, err := db.EnsureSession(ctx, created); err != nil {
+			t.Fatal(err)
+		}
+	}
 	add(t, db, "early", "s1", "", "note")
-	add(t, db, "joined", "s1", "p1", "note")
+	add(t, db, "joined", "s1", "p2", "note")
 	add(t, db, "foreign", "s2", "p2", "note")
 	add(t, db, "alone", "s3", "", "note")
-	p1 := "p1"
+	p1, p2, folder := "p1", "p2", "/p1"
+	if err := db.MoveSession(ctx, "s1", &p1, &folder); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := db.Session(ctx, "s1"); err != nil || *moved.ProjectID != p1 || *moved.Cwd != folder {
+		t.Errorf("moved = %+v, %v", moved, err)
+	}
+	if got := ids(db.ReadEvents(ctx, EventQuery{ProjectID: &p2})); got != "foreign" {
+		t.Errorf("left = %q", got)
+	}
 	if got := ids(db.ReadEvents(ctx, EventQuery{ProjectID: &p1})); got != "early joined" {
 		t.Errorf("read = %q", got)
 	}

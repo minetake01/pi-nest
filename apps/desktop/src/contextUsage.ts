@@ -87,6 +87,7 @@ const ITEM_NAMES: Record<string, string> = {
   memory: "記憶",
   skill: "スキル",
   job: "ジョブの通知",
+  change: "変更の通知",
   said: "発言",
   attached: "添付した画像",
   answers: "回答",

@@ -8,6 +8,7 @@ export default function SessionDialog(props: {
   title: string;
   projectName: string;
   hasOtherNodes: boolean;
+  onMove: () => void;
   onClose: () => void;
 }) {
   const sessionId = untrack(() => props.session.session_id);
@@ -58,7 +59,12 @@ export default function SessionDialog(props: {
         </Field>
         <TaskNote task={stopping} />
         <Field label="プロジェクト">
-          <span class="project-alias">{props.projectName}</span>
+          <div class="inline-fields">
+            <span class="project-alias">{props.projectName}</span>
+            <button class="btn sm" onClick={() => props.onMove()}>
+              移動
+            </button>
+          </div>
         </Field>
         <Show when={props.hasOtherNodes}>
           <Field label="ノード">

@@ -19,7 +19,7 @@ func TestTheSystemPromptKeepsInstructionFilesApartAndTheNearestLast(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	prompt := System(Place{Model: "gpt-test", Cwd: cwd, HostOS: "linux"})
+	prompt := Join(Sections(Place{Model: "gpt-test", Cwd: cwd, HostOS: "linux"}))
 	at := 0
 	for _, want := range []string{
 		"the model gpt-test.\nWorking directory: " + cwd + "\n",

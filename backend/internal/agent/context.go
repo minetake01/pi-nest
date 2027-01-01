@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
 )
 
 const (
@@ -122,19 +123,17 @@ func toolTokens(definitions []model.ToolDefinition) int {
 // request builds the next model call from the session, within what the model
 // can take.
 func (a *Agent) request(session *Session) (model.Request, *model.Capabilities, error) {
+	sent, _, err := a.openings(session)
+	if err != nil {
+		return model.Request{}, nil, err
+	}
 	request := model.Request{
 		Model:         session.Model,
 		SessionID:     session.SessionID,
+		System:        prompt.Join(sent.Sections),
 		Messages:      contextMessages(session),
-		Tools:         a.options.Tools.Definitions(),
+		Tools:         sent.definitions(),
 		ThinkingLevel: session.ThinkingLevel,
-	}
-	if a.options.SystemPrompt != nil {
-		prompt, err := a.options.SystemPrompt(session)
-		if err != nil {
-			return request, nil, fmt.Errorf("build system prompt: %w", err)
-		}
-		request.System = prompt
 	}
 	limits := a.limits(session)
 	if limits == nil {
@@ -277,11 +276,12 @@ func (a *Agent) Compact(ctx context.Context, session *Session) error {
 // compact appends the summary as a new message and moves the start of the
 // context to it. Earlier messages and the context log stay as they are.
 func (a *Agent) compact(ctx context.Context, session *Session, request model.Request, limits *model.Capabilities, kept []model.Message) error {
-	summarized := withoutThinking(request.Messages[:len(request.Messages)-len(kept)])
+	// As it was sent before, so that the provider can reuse its work on it.
+	summarized := request.Messages[:len(request.Messages)-len(kept)]
 	tokens := session.contextTokens(request)
 	clip := limits != nil && limits.ContextWindow > 0 && float64(tokens) > 0.95*float64(limits.ContextWindow)
 	if clip {
-		summarized = clipped(summarized)
+		summarized = clipped(withoutThinking(summarized))
 	}
 	request.Messages = append(slices.Clone(summarized), model.Message{
 		Role:    model.RoleUser,
@@ -325,6 +325,18 @@ func (a *Agent) compact(ctx context.Context, session *Session, request model.Req
 	} else {
 		text += "\n\nThe messages after this one are the most recent part of the conversation, word for word. Where they differ from the summary, they are right."
 	}
+	// The context begins anew here, so its front can follow the changes. Messages
+	// that stay may tell of some, which must not contradict it.
+	_, told, err := a.openings(session)
+	if err == nil && len(kept) == 0 {
+		told, err = a.currentOpening(session)
+	}
+	if err != nil {
+		return err
+	}
+	if err := a.keepOpenings(session, told, told); err != nil {
+		return err
+	}
 	session.ContextStart = len(session.Messages)
 	session.Messages = append(session.Messages, model.Message{Role: model.RoleUser, Content: []model.Content{model.TextContent(text)}, Origin: model.OriginSummary})
 	session.Messages = append(session.Messages, kept...)
@@ -356,9 +368,8 @@ const summaryInstruction = `Summarize the conversation above. The summary replac
 
 Keep every section. Preserve exact file paths, and the exact words of requirements and error messages. If an earlier summary is part of the conversation, fold what it says into these sections instead of copying it forward. Lists of the files read and modified are added automatically. Answer with the summary only and do not call tools.`
 
-// withoutThinking drops the thinking from messages. The summary reads what
-// was said and done; the reasoning would make the summary request larger
-// than what it summarizes.
+// withoutThinking drops the thinking from messages, for a summary request that
+// would not fit otherwise.
 func withoutThinking(messages []model.Message) []model.Message {
 	result := make([]model.Message, 0, len(messages))
 	for _, message := range messages {

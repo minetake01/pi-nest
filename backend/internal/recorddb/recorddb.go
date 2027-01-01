@@ -332,22 +332,9 @@ func (d *DB) seqOf(ctx context.Context, sessionID, eventID string) (int64, error
 	return cursor.Seq, nil
 }
 
-// membership selects every event of the sessions a project owns: those that
-// name it, and the earlier events of a session that joined it later.
-const membership = `session_id IN (
-  SELECT session_id FROM canonical_events
-  WHERE project_id = ?
-  UNION
-  SELECT session_id FROM canonical_events
-  WHERE project_id IS NOT NULL
-  GROUP BY session_id
-  HAVING MAX(CASE WHEN project_id = ? THEN 1 ELSE 0 END) = 1
-    AND MAX(seq) = (
-      SELECT MAX(inner_event.seq) FROM canonical_events inner_event
-      WHERE inner_event.session_id = canonical_events.session_id
-        AND inner_event.project_id IS NOT NULL
-    )
-)`
+// membership selects every event of the sessions that are in a project now. An
+// event names the one its session was in at that time.
+const membership = "session_id IN (SELECT session_id FROM sessions WHERE project_id = ?)"
 
 // sessionKind is the kind where a session is asked for as well. The plus keeps
 // SQLite from going through all events of that kind instead of the session's.
@@ -394,7 +381,7 @@ func (d *DB) ReadEvents(ctx context.Context, query EventQuery) ([]domain.Event, 
 		f.add("session_id = ?", *query.SessionID)
 	}
 	if query.ProjectID != nil {
-		f.add(membership, *query.ProjectID, *query.ProjectID)
+		f.add(membership, *query.ProjectID)
 	}
 	if query.SessionID != nil {
 		f.in(sessionKind, query.Kinds)
@@ -522,7 +509,7 @@ func (d *DB) SearchEvents(ctx context.Context, query SearchQuery) ([]Match, erro
 		f.add("session_id = ?", *query.SessionID)
 	}
 	if query.ProjectID != nil {
-		f.add(membership, *query.ProjectID, *query.ProjectID)
+		f.add(membership, *query.ProjectID)
 	}
 	matches := []Match{}
 	err = d.eachEvent(ctx, func(event domain.Event) bool {
@@ -642,6 +629,14 @@ func (d *DB) SetSessionTitle(ctx context.Context, id, title string) error {
 	if err == nil && count == 0 {
 		return domain.SessionNotFound(id)
 	}
+	return err
+}
+
+// MoveSession sets the project and the folder of a session. It does nothing to one
+// that already is there.
+func (d *DB) MoveSession(ctx context.Context, id string, projectID, cwd *string) error {
+	_, err := d.change(ctx, ParcelSession, id, `UPDATE sessions SET project_id = ?1, cwd = ?2
+	  WHERE session_id = ?3 AND (project_id IS NOT ?1 OR cwd IS NOT ?2)`, projectID, cwd, id)
 	return err
 }
 

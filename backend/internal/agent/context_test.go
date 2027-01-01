@@ -301,7 +301,7 @@ func TestACompactionAskedForSummarizesEverything(t *testing.T) {
 			t.Fatal(err)
 		}
 		asked := allText(client.requests[0].Messages)
-		if !strings.Contains(asked, "a word") || strings.Contains(asked, "a thought") {
+		if !strings.Contains(asked, "a word") || strings.Contains(asked, "a thought") == c.clipped {
 			t.Errorf("the summary is made of %s", asked)
 		}
 		if strings.Contains(asked, long) == c.clipped {

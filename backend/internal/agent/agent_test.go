@@ -15,6 +15,7 @@ import (
 	"github.com/minetake01/pod-harness/backend/internal/approval"
 	"github.com/minetake01/pod-harness/backend/internal/domain"
 	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
 	"github.com/minetake01/pod-harness/backend/internal/shell"
 	"github.com/minetake01/pod-harness/backend/internal/snapshot"
 	"github.com/minetake01/pod-harness/backend/internal/tools"
@@ -102,8 +103,8 @@ func newTestAgentWith(t *testing.T, client model.Client, sink Sink, registry *to
 		},
 		Approval: authorizer,
 		Sink:     sink,
-		SystemPrompt: func(*Session) (string, error) {
-			return "system prompt", nil
+		Instructions: func(*Session) []prompt.Section {
+			return []prompt.Section{{Kind: prompt.SectionBase, Text: "system prompt"}}
 		},
 	})
 	if err != nil {

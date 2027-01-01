@@ -61,6 +61,8 @@ func (a *Agent) recoverOverflow(ctx context.Context, session *Session, request m
 	if keep < 2 {
 		return false, nil
 	}
+	// The model has just refused the context as it is.
+	request.Messages = withoutThinking(request.Messages)
 	return true, a.compact(ctx, session, request, limits, slices.Clone(messages[keep:]))
 }
 

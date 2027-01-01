@@ -22,6 +22,13 @@ type Recorder struct {
 	mu        sync.Mutex
 }
 
+// Place says where the session is from now on.
+func (r *Recorder) Place(projectID, gitHead *string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Meta.ProjectID, r.Meta.GitHead = projectID, gitHead
+}
+
 func (r *Recorder) Append(ctx context.Context, actor, kind string, payload any) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

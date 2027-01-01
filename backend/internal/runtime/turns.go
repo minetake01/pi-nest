@@ -77,20 +77,18 @@ func (r *Runtime) run(ctx context.Context, session *live.Session, request string
 
 func (r *Runtime) newAgent(session *live.Session) (*agent.Agent, error) {
 	return agent.NewAgent(agent.Options{
-		Sessions:  r.sessions,
-		Snapshots: r.snapshots,
-		Tools:     r.toolbox,
-		ClientFor: r.models.Client,
-		Limits:    r.models.Limits,
-		Price:     r.models.Price,
-		Approval:  r,
-		Spills:    r.spills,
-		Jobs:      r.background,
-		Output:    r.output,
-		Sink:      session.Sink(r.record.Tell),
-		SystemPrompt: func(session *agent.Session) (string, error) {
-			return prompt.System(r.place(session)), nil
-		},
+		Sessions:     r.sessions,
+		Snapshots:    r.snapshots,
+		Tools:        r.toolbox,
+		ClientFor:    r.models.Client,
+		Limits:       r.models.Limits,
+		Price:        r.models.Price,
+		Approval:     r,
+		Spills:       r.spills,
+		Jobs:         r.background,
+		Output:       r.output,
+		Sink:         session.Sink(r.record.Tell),
+		Instructions: func(session *agent.Session) []prompt.Section { return prompt.Sections(r.place(session)) },
 		Supplements:  func(*agent.Session) []agent.Supplement { return session.TakeSupplements() },
 		Steer:        func(*agent.Session) []model.Message { return session.TakeSteering() },
 		SteerPending: session.GoesOn,

@@ -16,10 +16,6 @@ import (
 	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
-// notTheUser opens a text that rides as a user message although the user did
-// not say it: the model reads whose words it is looking at.
-const notTheUser = "Added automatically by Pod Harness, not written by the user:\n"
-
 // Session is a session that is in use, with what waits for its model.
 type Session struct {
 	ID       string
@@ -86,7 +82,7 @@ func (s *Session) Change(edit func(*agent.Session) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running {
-		return errors.New("ターンが動いている間は、モデルと思考の設定を変えられません")
+		return errors.New("実行中は変えられません。終わるのを待つか、停止してください")
 	}
 	changed := *s.session
 	if err := edit(&changed); err != nil {
@@ -95,6 +91,10 @@ func (s *Session) Change(edit func(*agent.Session) error) error {
 	*s.session = changed
 	return nil
 }
+
+// Place lets the events that follow name another project. An edit that moves the
+// session calls it.
+func (s *Session) Place(projectID, gitHead *string) { s.recorder.Place(projectID, gitHead) }
 
 // Cancel stops the running turn, if there is one.
 func (s *Session) Cancel() {
@@ -159,7 +159,7 @@ func (s *Session) TakeSupplements() []agent.Supplement {
 	defer s.mu.Unlock()
 	added := s.supplements
 	for _, ended := range s.news() {
-		added = append(added, agent.Supplement{Origin: model.OriginJob, Text: notTheUser + ended.Text})
+		added = append(added, agent.Supplement{Origin: model.OriginJob, Text: agent.NotTheUser + ended.Text})
 	}
 	if s.woken && len(added) > 0 {
 		added[len(added)-1].Text += "\n\nThe user has not sent a new message. Continue the work that was waiting for this. If none was, only tell the user briefly how it ended."
@@ -223,7 +223,7 @@ func (s *Session) Deliver(note sessionmonitor.Delivery) (bool, error) {
 	for _, id := range note.UnitIDs {
 		s.known[id] = true
 	}
-	s.supplements = append(s.supplements, agent.Supplement{Origin: model.OriginMemory, Text: notTheUser + note.Content})
+	s.supplements = append(s.supplements, agent.Supplement{Origin: model.OriginMemory, Text: agent.NotTheUser + note.Content})
 	return true, nil
 }
 

@@ -90,15 +90,18 @@ func (t tally) fit(total int) {
 	}
 }
 
-// Usage measures what the next call would be given, as compaction does. The
-// sections are those of the system prompt.
+// Usage measures what the next call would be given, as compaction does.
 //
 // Providers count only the whole. What stands before the conversation is
 // estimated, and the messages share the rest by their estimates.
 //
 // What every session has in the system group comes first; other items are in
 // the order of their size.
-func (a *Agent) Usage(session *Session, sections []prompt.Section) (ContextUsage, error) {
+func (a *Agent) Usage(session *Session) (ContextUsage, error) {
+	sent, _, err := a.openings(session)
+	if err != nil {
+		return ContextUsage{}, err
+	}
 	request, limits, err := a.request(session)
 	if err != nil {
 		return ContextUsage{}, err
@@ -109,7 +112,7 @@ func (a *Agent) Usage(session *Session, sections []prompt.Section) (ContextUsage
 	}
 
 	var system, custom tally
-	for _, section := range sections {
+	for _, section := range sent.Sections {
 		target := &custom
 		if section.Kind == prompt.SectionBase {
 			target = &system

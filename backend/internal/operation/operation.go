@@ -64,6 +64,7 @@ var All = map[string]Operation{
 	"sessions.steer":                  {Session: true},
 	"sessions.cancel":                 {Session: true},
 	"sessions.set_config":             {Session: true},
+	"sessions.move":                   {Timeout: start, Session: true},
 	"sessions.get_config":             {Session: true},
 	"sessions.context":                {Session: true},
 	"sessions.context_usage":          {Session: true},

@@ -286,6 +286,10 @@ func (h *Hub) putSession(c *serve.Call) error {
 	if stored.NodeID != session.NodeID {
 		return domain.SessionBindingConflict(session.SessionID, stored.NodeID, session.NodeID)
 	}
+	// Its node decides where a session belongs.
+	if err := h.DB.MoveSession(c.Context(), session.SessionID, session.ProjectID, session.Cwd); err != nil {
+		return err
+	}
 	if title != nil && (stored.Title == nil || *stored.Title != *title) {
 		if err := h.DB.SetSessionTitle(c.Context(), session.SessionID, *title); err != nil {
 			return err

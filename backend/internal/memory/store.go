@@ -312,13 +312,17 @@ func (s *Store) change(ctx context.Context, scope, runID string, edit func(*Stat
 		}
 		state.History = append(state.History, AppliedPatch{PatchID: id, AppliedAt: now, RunID: runID, Ops: []any{op}})
 	}
+	return s.put(ctx, state, now)
+}
+
+func (s *Store) put(ctx context.Context, state *State, now string) error {
 	state.Revision++
 	state.UpdatedAt = now
 	data, err := domain.Marshal(state)
 	if err != nil {
 		return err
 	}
-	_, err = s.blobs.Put(ctx, stateKey(scope), data, "application/json")
+	_, err = s.blobs.Put(ctx, stateKey(state.Scope), data, "application/json")
 	return err
 }
 

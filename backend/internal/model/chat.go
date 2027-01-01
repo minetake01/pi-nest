@@ -86,6 +86,8 @@ const (
 	OriginJob Origin = "job"
 	// OriginSummary is what a compaction put in the place of what was said.
 	OriginSummary Origin = "summary"
+	// OriginChange tells what differs by now from what stands before the conversation.
+	OriginChange Origin = "change"
 )
 
 // FromUser says whether the message is what the person wrote.

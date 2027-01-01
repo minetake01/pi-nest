@@ -14,7 +14,6 @@ import (
 	"github.com/minetake01/pod-harness/backend/internal/model"
 	"github.com/minetake01/pod-harness/backend/internal/operation"
 	"github.com/minetake01/pod-harness/backend/internal/project"
-	"github.com/minetake01/pod-harness/backend/internal/prompt"
 	"github.com/minetake01/pod-harness/backend/internal/serve"
 	"github.com/minetake01/pod-harness/backend/internal/skills"
 )
@@ -59,6 +58,8 @@ func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.Raw
 		return r.handleSessionCancel(raw)
 	case "sessions.set_config":
 		return r.handleSessionSetConfig(raw)
+	case "sessions.move":
+		return r.handleSessionMove(ctx, raw)
 	case "sessions.get_config":
 		return r.handleSessionGetConfig(raw)
 	case "sessions.context":
@@ -194,37 +195,17 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	cwd := params.Cwd
-	if params.ProjectID != "" {
-		if cwd != "" {
-			return nil, domain.Invalid("params", "at most one of local_path or project_id is allowed")
-		}
-		if cwd, err = r.projects.Folder(params.ProjectID); err != nil {
-			return nil, err
-		}
-	}
-	if cwd == "" {
+	var cwd string
+	var projectID *string
+	if params.ProjectID == "" && params.Cwd == "" {
 		cwd = filepath.Join(r.config.StateDir, "workspaces", sessionID)
 		if err := os.MkdirAll(cwd, 0o700); err != nil {
 			return nil, fmt.Errorf("作業用のフォルダを作れません: %w", err)
 		}
-	} else if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("ノード %s に %s というフォルダはありません", r.config.NodeID, cwd)
+	} else if cwd, projectID, err = r.workplace(ctx, params.ProjectID, params.Cwd); err != nil {
+		return nil, err
 	}
 	nodeCfg := r.nodeConfig()
-	var projectID *string
-	if params.ProjectID != "" {
-		id := params.ProjectID
-		projectID = &id
-	} else if params.Cwd != "" {
-		if projectID, err = r.projects.Resolve(ctx, cwd); err != nil {
-			return nil, err
-		}
-		// The project is offered for the next session.
-		if err := r.publishStatus(); err != nil {
-			return nil, err
-		}
-	}
 	modelString := params.Model
 	if modelString == "" {
 		modelString = nodeCfg.DefaultModel
@@ -258,6 +239,69 @@ func (r *Runtime) handleSessionCreate(ctx context.Context, raw json.RawMessage) 
 		"project_id": projectID,
 		"cwd":        cwd,
 	}, nil
+}
+
+// workplace finds the folder of a project, or the project of a folder.
+func (r *Runtime) workplace(ctx context.Context, projectID, folder string) (string, *string, error) {
+	if (projectID == "") == (folder == "") {
+		return "", nil, domain.Invalid("params", "exactly one of local_path or project_id is needed")
+	}
+	if projectID != "" {
+		var err error
+		if folder, err = r.projects.Folder(projectID); err != nil {
+			return "", nil, err
+		}
+	}
+	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
+		return "", nil, fmt.Errorf("ノード %s に %s というフォルダはありません", r.config.NodeID, folder)
+	}
+	if projectID != "" {
+		return folder, &projectID, nil
+	}
+	resolved, err := r.projects.Resolve(ctx, folder)
+	if err != nil {
+		return "", nil, err
+	}
+	// The project is offered for the next session.
+	return folder, resolved, r.publishStatus()
+}
+
+// handleSessionMove gives a session another project, and with it the folder it
+// works in. The next turn tells the model.
+func (r *Runtime) handleSessionMove(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string `json:"session_id"`
+		Cwd       string `json:"local_path"`
+		ProjectID string `json:"project_id"`
+	}
+	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	session, err := r.live.Get(params.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	cwd, projectID, err := r.workplace(ctx, params.ProjectID, params.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	gitHead := project.GitHead(cwd)
+	if err := session.Change(func(stored *agent.Session) error {
+		before := *stored
+		stored.ProjectID, stored.Cwd = projectID, cwd
+		if err := r.sessions.Save(stored); err != nil {
+			return err
+		}
+		if err := r.recordDB.MoveSession(ctx, params.SessionID, projectID, &cwd); err != nil {
+			return errors.Join(err, r.sessions.Save(&before))
+		}
+		session.Place(projectID, gitHead)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	r.record.SessionsChanged()
+	return map[string]any{"project_id": projectID, "cwd": cwd}, nil
 }
 
 func (r *Runtime) handleSessionPrompt(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -403,8 +447,7 @@ func (r *Runtime) handleSessionContextUsage(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := session.View()
-	return reader.Usage(view, prompt.Sections(r.place(view)))
+	return reader.Usage(session.View())
 }
 
 func (r *Runtime) handleCommands(raw json.RawMessage) (any, error) {
