@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
 )
 
 const ModelsDevURL = "https://models.dev/api.json"
@@ -49,7 +49,7 @@ func LoadCatalogWithCache(ctx context.Context, cachePath, url string, client *ht
 }
 
 func saveCatalog(path string, catalog *Catalog) error {
-	// Only what PiNest reads of it, in the shape of models.dev.
+	// Only what Pod Harness reads of it, in the shape of models.dev.
 	data, err := json.Marshal(catalog.providers)
 	if err != nil {
 		return fmt.Errorf("encode models.dev cache: %w", err)

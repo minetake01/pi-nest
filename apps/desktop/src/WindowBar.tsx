@@ -20,7 +20,7 @@ export default function WindowBar(props: { onError: (cause: unknown) => void }) 
     <header class="window-bar" data-tauri-drag-region>
       <div class="brand">
         <BrandMark size={18} />
-        <span>PiNest</span>
+        <span>Pod Harness</span>
       </div>
       <div class="window-controls">
         <button aria-label="最小化" onClick={() => run(appWindow.minimize())}>

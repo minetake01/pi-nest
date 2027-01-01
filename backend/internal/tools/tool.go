@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
 )
 
 // MaxResultLines and MaxResultBytes are how much text one call returns at most. A

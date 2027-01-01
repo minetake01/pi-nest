@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/operation"
-	"github.com/minetake01/pi-nest/backend/internal/protocol"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/operation"
+	"github.com/minetake01/pod-harness/backend/internal/protocol"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 // The node answers GUIs about its own sessions and nothing else. What all PCs

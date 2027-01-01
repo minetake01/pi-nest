@@ -235,7 +235,7 @@ func (r *Registry) add(device Device, at string, recovered bool) error {
 			return fmt.Errorf("a node's companion must be a registered GUI")
 		}
 		if _, taken := r.Node(device.Name); taken {
-			return fmt.Errorf("%s という名前のノードはすでに登録されています。古い登録を取り消すか、PI_NEST_NODE_ID で別の名前を付けてください", device.Name)
+			return fmt.Errorf("%s という名前のノードはすでに登録されています。古い登録を取り消すか、POD_HARNESS_NODE_ID で別の名前を付けてください", device.Name)
 		}
 	default:
 		return fmt.Errorf("unknown device role %q", device.Role)

@@ -5,15 +5,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
 )
 
 func TestLoadFromReadsTheEnvironment(t *testing.T) {
 	env := map[string]string{
 
-		"PI_NEST_NODE_ID":            "node-1",
-		"PI_NEST_NODE_STATE_DIR":     "state",
-		"PI_NEST_NODE_APPROVAL_MODE": "supervised",
+		"POD_HARNESS_NODE_ID":            "node-1",
+		"POD_HARNESS_NODE_STATE_DIR":     "state",
+		"POD_HARNESS_NODE_APPROVAL_MODE": "supervised",
 	}
 	cfg, err := LoadFrom(func(key string) string { return env[key] })
 	if err != nil {
@@ -51,8 +51,8 @@ func TestLoadFromRejectsAnUnknownApprovalMode(t *testing.T) {
 	}{
 		{name: "approval mode", env: map[string]string{
 
-			"PI_NEST_NODE_ID":            "node-1",
-			"PI_NEST_NODE_APPROVAL_MODE": "sometimes",
+			"POD_HARNESS_NODE_ID":            "node-1",
+			"POD_HARNESS_NODE_APPROVAL_MODE": "sometimes",
 		}},
 	}
 	for _, test := range tests {
@@ -65,7 +65,7 @@ func TestLoadFromRejectsAnUnknownApprovalMode(t *testing.T) {
 }
 
 func TestSessionMonitorConfiguration(t *testing.T) {
-	base := map[string]string{"PI_NEST_NODE_ID": "node-1"}
+	base := map[string]string{"POD_HARNESS_NODE_ID": "node-1"}
 	disabled, err := LoadFrom(func(key string) string { return base[key] })
 	if err != nil {
 		t.Fatalf("disabled monitor: %v", err)
@@ -74,9 +74,9 @@ func TestSessionMonitorConfiguration(t *testing.T) {
 		t.Fatalf("monitor should be disabled by default: %+v", disabled)
 	}
 	enabled := map[string]string{
-		"PI_NEST_SESSION_MONITOR_TYPE":        "llm",
-		"PI_NEST_SESSION_MONITOR_MODEL":       "direct:openai/gpt-test",
-		"PI_NEST_SESSION_MONITOR_INTERVAL_MS": "5000",
+		"POD_HARNESS_SESSION_MONITOR_TYPE":        "llm",
+		"POD_HARNESS_SESSION_MONITOR_MODEL":       "direct:openai/gpt-test",
+		"POD_HARNESS_SESSION_MONITOR_INTERVAL_MS": "5000",
 	}
 	cfg, err := LoadFrom(func(key string) string { return enabled[key] })
 	if err != nil {
@@ -86,13 +86,13 @@ func TestSessionMonitorConfiguration(t *testing.T) {
 		t.Fatalf("monitor config = %+v", cfg)
 	}
 	missingModel := map[string]string{
-		"PI_NEST_SESSION_MONITOR_TYPE": "llm",
+		"POD_HARNESS_SESSION_MONITOR_TYPE": "llm",
 	}
 	if _, err := LoadFrom(func(key string) string { return missingModel[key] }); err == nil {
 		t.Fatal("accepted an enabled monitor without a model")
 	}
 	badType := map[string]string{
-		"PI_NEST_SESSION_MONITOR_TYPE": "magic", "PI_NEST_SESSION_MONITOR_MODEL": "direct:openai/gpt-test",
+		"POD_HARNESS_SESSION_MONITOR_TYPE": "magic", "POD_HARNESS_SESSION_MONITOR_MODEL": "direct:openai/gpt-test",
 	}
 	if _, err := LoadFrom(func(key string) string { return badType[key] }); err == nil {
 		t.Fatal("accepted an unknown monitor type")

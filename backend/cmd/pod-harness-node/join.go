@@ -6,17 +6,17 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/guilink"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/guilink"
+	"github.com/minetake01/pod-harness/backend/internal/hubclient"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // runJoin registers a PC without a GUI, or tells a registered one where its Hub
 // is now.
 func runJoin(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("使い方: pi-nest-node join <Hub の場所。例: 192.168.1.10:8080>")
+		return fmt.Errorf("使い方: pod-harness-node join <Hub の場所。例: 192.168.1.10:8080>")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -71,14 +71,14 @@ func runJoin(args []string) error {
 	if err := store.Pin(address, registry); err != nil {
 		return err
 	}
-	fmt.Println("登録しました。pi-nest-node を起動してください")
+	fmt.Println("登録しました。pod-harness-node を起動してください")
 	return nil
 }
 
 // runGUILink serves the desktop shell, which passes its own folder.
 func runGUILink(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: pi-nest-node gui-link <folder>")
+		return fmt.Errorf("usage: pod-harness-node gui-link <folder>")
 	}
 	cfg, err := config.Load()
 	if err != nil {

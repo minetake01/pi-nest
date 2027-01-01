@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/inside"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/inside"
 )
 
 // validateFilePath accepts only a relative path with its own segments. It is

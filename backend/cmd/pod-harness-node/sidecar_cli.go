@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/sidecar"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/sidecar"
 )
 
 // runSidecar installs and updates CLIProxyAPI on a node without a GUI.
@@ -17,7 +17,7 @@ func runSidecar(args []string) error {
 		command = args[0]
 	}
 	if len(args) > 1 || (command != "status" && command != "install" && command != "update") {
-		return errors.New("使い方: pi-nest-node sidecar [status|install|update]")
+		return errors.New("使い方: pod-harness-node sidecar [status|install|update]")
 	}
 	cfg, err := config.Load()
 	if err != nil {

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
 )
 
 // Store keeps the device log a device has verified, so that nobody can later

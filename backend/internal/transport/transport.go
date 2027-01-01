@@ -12,9 +12,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/conn"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/protocol"
+	"github.com/minetake01/pod-harness/backend/internal/conn"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/protocol"
 )
 
 const (

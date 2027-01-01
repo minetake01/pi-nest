@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/skills"
+	"github.com/minetake01/pod-harness/backend/internal/skills"
 )
 
 // Place is what the prompt says about where and as what the agent works.
@@ -19,7 +19,7 @@ type Place struct {
 type SectionKind string
 
 const (
-	// SectionBase is what PiNest itself says.
+	// SectionBase is what Pod Harness itself says.
 	SectionBase SectionKind = "base"
 	// SectionInstructions is one AGENTS.md, named by its path.
 	SectionInstructions SectionKind = "instructions"
@@ -46,7 +46,7 @@ func System(place Place) string {
 func Sections(place Place) []Section {
 	sections := []Section{}
 	for _, text := range []string{
-		"You are PiNest's coding agent. Complete the user's request with the available tools. When you change something, check that it works before you report it as done.",
+		"You are Pod Harness's coding agent. Complete the user's request with the available tools. When you change something, check that it works before you report it as done.",
 		"Use the shell to list and search files, edit to change part of a file, and write for new files and complete rewrites.",
 		"When a tool call fails, its result says why. Correct the cause before you try again, and do not report a failed step as done.",
 		"To show the user an image file (PNG, JPEG, GIF, WebP, SVG), write it in your answer as Markdown: ![description](path). The path is absolute or relative to the working directory, uses forward slashes, and stands in <angle brackets> if it contains spaces. The file must exist when you answer. Images on the web appear only as links.",

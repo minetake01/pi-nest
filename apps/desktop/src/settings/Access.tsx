@@ -7,7 +7,7 @@ type Token = { id: string; name: string; created_at: string; expires_at: string;
 
 const day = (ts: string) => new Date(ts).toLocaleDateString("ja-JP");
 
-/** Tokens for programs that are not PiNest. They can only read. */
+/** Tokens for programs that are not Pod Harness. They can only read. */
 export default function Access() {
   const [tokens, setTokens] = createSignal<Token[]>([]);
   const [name, setName] = createSignal("");

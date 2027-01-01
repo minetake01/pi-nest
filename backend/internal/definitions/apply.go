@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/mcptools"
-	"github.com/minetake01/pi-nest/backend/internal/shell"
-	"github.com/minetake01/pi-nest/backend/internal/skills"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/mcptools"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/skills"
 )
 
 // File names one file of a definition; its content is in the archive.
@@ -188,7 +188,7 @@ func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiv
 			return err
 		}
 		running, cancel := context.WithTimeout(ctx, installTimeout)
-		output, err := shell.Run(running, shell.For(domain.HostOS(runtime.GOOS)), staging, *skill.InstallCommand, "PINEST_SKILL_DIR="+staging)
+		output, err := shell.Run(running, shell.For(domain.HostOS(runtime.GOOS)), staging, *skill.InstallCommand, "POD_HARNESS_SKILL_DIR="+staging)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("install command failed: %v: %s", err, truncate(string(output), 2000))

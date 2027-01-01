@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // recordedCalls rebuilds from the log what each model call was given.

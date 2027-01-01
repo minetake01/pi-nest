@@ -9,12 +9,12 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/conn"
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
-	"github.com/minetake01/pi-nest/backend/internal/operation"
-	"github.com/minetake01/pi-nest/backend/internal/protocol"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/conn"
+	"github.com/minetake01/pod-harness/backend/internal/hubclient"
+	"github.com/minetake01/pod-harness/backend/internal/operation"
+	"github.com/minetake01/pod-harness/backend/internal/protocol"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 var errClosed = errors.New("Hub との接続が切れました")

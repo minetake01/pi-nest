@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "PiNest",
+  "productName": "Pod Harness",
   "version": "0.1.0",
-  "identifier": "dev.pinest.desktop",
+  "identifier": "dev.pod-harness.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "PiNest",
+        "title": "Pod Harness",
         "width": 1360,
         "height": 880,
         "minWidth": 980,
@@ -28,7 +28,7 @@
   "bundle": {
     "active": false,
     "icon": ["icons/icon.ico"],
-    "publisher": "PiNest",
+    "publisher": "Pod Harness",
     "windows": {
       "nsis": { "languages": ["Japanese", "English"] }
     }

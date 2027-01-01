@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 func TestADeviceIsToldTheReasonAndAProgramIsNot(t *testing.T) {

@@ -7,12 +7,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/sessionmonitor"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 func newSession(log EventLog, delivered ...string) *Session {

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/live"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/live"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 // sideUsage is what is known of a model call beside a conversation.

@@ -59,7 +59,7 @@ test("the bar is filled by its groups and what is free, closed and opened", () =
 });
 
 test("an instruction file is named with its folder, and what is unknown by what is there", () => {
-  assert.equal(itemName({ kind: "instructions", name: "I:\\Develop\\pi-nest\\AGENTS.md", tokens: 1 }), "pi-nest/AGENTS.md");
+  assert.equal(itemName({ kind: "instructions", name: "I:\\Develop\\pod-harness\\AGENTS.md", tokens: 1 }), "pod-harness/AGENTS.md");
   assert.equal(itemName({ kind: "instructions", name: "/AGENTS.md", tokens: 1 }), "AGENTS.md");
   assert.equal(itemName({ kind: "mcp", name: "github", tokens: 1 }), "MCP: github");
   assert.equal(itemName({ kind: "tool", name: "read", tokens: 1 }), "read");

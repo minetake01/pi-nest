@@ -12,12 +12,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/shell"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 type scriptedClient struct {

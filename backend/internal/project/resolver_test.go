@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 // directory numbers projects as it creates them.

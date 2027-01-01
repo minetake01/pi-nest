@@ -1,4 +1,4 @@
-//! The `pi-nest-node` program, which runs both the node and the link to the Hub.
+//! The `pod-harness-node` program, which runs both the node and the link to the Hub.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -6,15 +6,15 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use tokio::process::Command;
 
-const BINARY: &str = if cfg!(windows) { "pi-nest-node.exe" } else { "pi-nest-node" };
+const BINARY: &str = if cfg!(windows) { "pod-harness-node.exe" } else { "pod-harness-node" };
 
 /// An installed app has the program beside it; a development build finds the one
 /// built in the repository.
 fn find() -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var("PI_NEST_NODE_BIN") {
+    if let Ok(value) = std::env::var("POD_HARNESS_NODE_BIN") {
         let path = PathBuf::from(&value);
         if !path.is_file() {
-            return Err(format!("PI_NEST_NODE_BIN のファイルがありません: {value}"));
+            return Err(format!("POD_HARNESS_NODE_BIN のファイルがありません: {value}"));
         }
         return Ok(path);
     }

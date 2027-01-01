@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/inside"
+	"github.com/minetake01/pod-harness/backend/internal/inside"
 )
 
 const (

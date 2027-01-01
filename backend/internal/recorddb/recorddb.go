@@ -18,7 +18,7 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 const schemaVersion = 2

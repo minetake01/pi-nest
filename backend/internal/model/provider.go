@@ -22,7 +22,7 @@ const (
 	wireGoogle
 )
 
-// Provider is all that PiNest knows of one it calls with an API key.
+// Provider is all that Pod Harness knows of one it calls with an API key.
 type Provider struct {
 	ID, Name string
 	// BaseURL is empty for a custom endpoint: a person says where that is, and it
@@ -82,7 +82,7 @@ var Providers = []Provider{
 	{
 		ID: ProviderOpenCodeGo, Name: "OpenCode Go", BaseURL: "https://opencode.ai/inference/go/openai/v1", CatalogID: "opencode-go",
 		// It asks clients not to call under an SDK's name.
-		headers:       map[string]string{"User-Agent": "pi-nest"},
+		headers:       map[string]string{"User-Agent": "pod-harness"},
 		sessionHeader: "x-opencode-session",
 		decisions:     &decisions{list: "/models", only: "decision"},
 	},

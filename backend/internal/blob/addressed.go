@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/packed"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/packed"
 )
 
 // Addressed keeps objects under the digest of their content. The content is

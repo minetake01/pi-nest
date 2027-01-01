@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/modelhost"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/modelhost"
 )
 
 // openModels saves the settings, when given, and opens them the way a node does.

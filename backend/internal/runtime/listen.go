@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // The node answers GUIs over connections of its own and over tunnels through the

@@ -108,7 +108,7 @@ type ToolDefinition struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters"`
-	// Server is the MCP server the tool is from; empty for PiNest's own.
+	// Server is the MCP server the tool is from; empty for Pod Harness's own.
 	Server string `json:"-"`
 }
 

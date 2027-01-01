@@ -6,9 +6,9 @@ import (
 	goruntime "runtime"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/shell"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // A command that writes nothing is the one that most needs to be seen.

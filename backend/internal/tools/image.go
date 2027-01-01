@@ -8,8 +8,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/picture"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/picture"
 )
 
 // maxShownBytes bounds an image an answer shows, which is stored as it is.

@@ -1,6 +1,6 @@
 package domain
 
-// These are the names every part of PiNest uses for a node's system.
+// These are the names every part of Pod Harness uses for a node's system.
 const (
 	Windows = "windows"
 	MacOS   = "macos"

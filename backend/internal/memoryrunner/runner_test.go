@@ -16,13 +16,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/blob"
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/memory"
-	"github.com/minetake01/pi-nest/backend/internal/modelhost"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/blob"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/memory"
+	"github.com/minetake01/pod-harness/backend/internal/modelhost"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
 )
 
 type call struct {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 func TestEverySystemHasItsShell(t *testing.T) {

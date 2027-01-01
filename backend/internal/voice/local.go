@@ -1,5 +1,5 @@
 // Package voice turns speech into text on this machine, and finds the words a
-// speaker is likely to use. The program and the models are not part of PiNest:
+// speaker is likely to use. The program and the models are not part of Pod Harness:
 // a person downloads them when they want them.
 package voice
 
@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/fetch"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/program"
+	"github.com/minetake01/pod-harness/backend/internal/fetch"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/program"
 )
 
 type file struct {
@@ -277,6 +277,6 @@ func (l *Local) Prepare(ctx context.Context, id string) error {
 	if running := l.running(); running != nil && running.model == id && time.Since(running.used) < idle-time.Minute {
 		return nil
 	}
-	_, err := l.transcribe(ctx, model.TranscriptionRequest{Model: id, Audio: silence(), Terms: []model.Term{{Text: "PiNest"}}})
+	_, err := l.transcribe(ctx, model.TranscriptionRequest{Model: id, Audio: silence(), Terms: []model.Term{{Text: "Pod Harness"}}})
 	return err
 }

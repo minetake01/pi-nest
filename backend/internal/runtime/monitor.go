@@ -6,14 +6,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/harness"
-	"github.com/minetake01/pi-nest/backend/internal/live"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/picture"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/harness"
+	"github.com/minetake01/pod-harness/backend/internal/live"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/picture"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/sessionmonitor"
 )
 
 // startMonitor begins watching one turn, unless the monitor is off. The end of the

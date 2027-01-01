@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
 )
 
 const harmless = `git status --short; git log --oneline -5

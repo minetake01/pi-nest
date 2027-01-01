@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // workKeeper allows everything and keeps what it was told of the work.

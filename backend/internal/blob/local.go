@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 type Local struct{ root string }

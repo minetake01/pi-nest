@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/jobs"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/jobs"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 // Work is what a turn does. The session is locked for others until it returns.

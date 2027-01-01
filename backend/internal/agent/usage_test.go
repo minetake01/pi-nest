@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/prompt"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // definedTool takes 2 tokens: 1 for each of its empty texts.

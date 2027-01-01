@@ -8,8 +8,8 @@ import (
 	"image/png"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/sessionmonitor"
 )
 
 func TestANodeRemembersAfterARestartWhichMemoriesASessionKnows(t *testing.T) {

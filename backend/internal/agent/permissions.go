@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // maxParallelJudgements is how many calls are put to the judge side by side.

@@ -3,7 +3,7 @@ package voice
 import (
 	"regexp"
 
-	"github.com/minetake01/pi-nest/backend/internal/program"
+	"github.com/minetake01/pod-harness/backend/internal/program"
 )
 
 // platforms name the build for each system. The Vulkan ones use the GPU of any

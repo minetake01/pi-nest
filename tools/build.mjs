@@ -20,7 +20,7 @@ export function build(program, { os = process.platform === "win32" ? "windows" :
   const path = join(out, os === "windows" ? `${program}.exe` : program);
   run("go", [
     "build", "-C", join(repo, "backend"), "-trimpath",
-    "-ldflags", `-s -w -X github.com/minetake01/pi-nest/backend/internal/version.Version=${version}`,
+    "-ldflags", `-s -w -X github.com/minetake01/pod-harness/backend/internal/version.Version=${version}`,
     "-o", path, `./cmd/${program}`,
   ], { env: { ...process.env, CGO_ENABLED: "0", GOOS: os, ...(arch ? { GOARCH: arch } : {}) } });
   return path;
@@ -31,7 +31,7 @@ export function buildGui() {
   run(process.execPath, [
     join("node_modules", "@tauri-apps", "cli", "tauri.js"), "build", "--no-bundle",
   ], { cwd: join(repo, "apps", "desktop") });
-  build("pi-nest-node", { out: join(repo, "apps", "desktop", "src-tauri", "target", "release") });
+  build("pod-harness-node", { out: join(repo, "apps", "desktop", "src-tauri", "target", "release") });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -41,7 +41,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [os, arch] = target?.split("/") ?? [];
     console.log(build(program, { os, arch }));
   } else {
-    for (const each of ["pi-nest-hub", "pi-nest-node"]) build(each);
+    for (const each of ["pod-harness-hub", "pod-harness-node"]) build(each);
     buildGui();
   }
 }

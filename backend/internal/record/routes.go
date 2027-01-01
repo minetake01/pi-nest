@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
 )
 
 // Routes are read-only.

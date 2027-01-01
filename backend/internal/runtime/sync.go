@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/conn"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/record"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/conn"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/record"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 const (

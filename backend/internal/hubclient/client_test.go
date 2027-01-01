@@ -8,9 +8,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/conn"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/conn"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // serve answers as a Hub that the client knows.

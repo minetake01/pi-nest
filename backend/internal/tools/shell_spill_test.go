@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
 )
 
 // bigOutputCommand prints more than the shell answer keeps inline.

@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/minetake01/pi-nest/backend/internal/conn"
-	"github.com/minetake01/pi-nest/backend/internal/definitions"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/conn"
+	"github.com/minetake01/pod-harness/backend/internal/definitions"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 const changeAttempts = 3

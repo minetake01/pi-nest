@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/proc"
-	"github.com/minetake01/pi-nest/backend/internal/shell"
-	"github.com/minetake01/pi-nest/backend/internal/termtext"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/proc"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/termtext"
 )
 
 const (
@@ -313,7 +313,7 @@ func shellOutput(env *Environment) (*os.File, error) {
 	if env.Spills != nil && env.SessionID != "" {
 		return env.Spills.TempFile(env.SessionID, "shell")
 	}
-	return os.CreateTemp("", "pi-nest-shell-")
+	return os.CreateTemp("", "pod-harness-shell-")
 }
 
 func (s *ShellTool) resolveTimeout(value *float64) (time.Duration, error) {

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
 )
 
 // releases serves the releases of a program whose archive holds the given file.

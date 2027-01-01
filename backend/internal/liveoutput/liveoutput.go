@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/termtext"
+	"github.com/minetake01/pod-harness/backend/internal/termtext"
 )
 
 const (

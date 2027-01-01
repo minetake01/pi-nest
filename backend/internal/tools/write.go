@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 type WriteTool struct{}

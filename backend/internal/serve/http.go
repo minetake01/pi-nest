@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // Logger takes what a caller is not told.
@@ -51,7 +51,7 @@ func Registered(devices *trust.Store) Authenticator {
 	return func(r *http.Request) (Principal, error) {
 		key, ok := trust.PeerKey(r.TLS)
 		if !ok {
-			return Principal{}, domain.Unauthorized("A PiNest device has to identify itself")
+			return Principal{}, domain.Unauthorized("A Pod Harness device has to identify itself")
 		}
 		registry := devices.Registry()
 		if registry == nil {
@@ -150,7 +150,7 @@ func Mux(routes Routes, authenticate Authenticator, log Logger) *http.ServeMux {
 func Unregistered(handle func(c *Call, key string) error, log Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, ok := trust.PeerKey(r.TLS)
-		err := error(domain.Unauthorized("A PiNest device has to identify itself"))
+		err := error(domain.Unauthorized("A Pod Harness device has to identify itself"))
 		if ok {
 			err = handle(&Call{Request: r, W: w, query: r.URL.Query()}, key)
 		}

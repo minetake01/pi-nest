@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 func settingsRuntime(t *testing.T, stateDir string) *Runtime {

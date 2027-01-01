@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 const (
@@ -221,7 +221,7 @@ func (a *Agent) compactIfFull(ctx context.Context, session *Session, request mod
 // past a summary. The person's own latest words stay whatever they weigh, with
 // what came along with them; beyond them a window of recent messages joins them,
 // as long as what is left for the summary does not shrink smaller than what was
-// kept. What PiNest added by itself has no more right to stay than those.
+// kept. What Pod Harness added by itself has no more right to stay than those.
 func (a *Agent) keptWindow(messages []model.Message) int {
 	// What nobody has answered yet stands at the end.
 	unanswered := len(messages)

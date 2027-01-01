@@ -11,10 +11,10 @@ import (
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/picture"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/picture"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // withFittedImages is a message of the person whose images every provider takes.

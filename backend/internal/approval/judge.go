@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 const judgeTimeout = 30 * time.Second

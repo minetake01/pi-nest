@@ -9,16 +9,16 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 const usage = `使い方:
-  pi-nest-node auth list                 API キーを保存してあるプロバイダーを表示する
-  pi-nest-node auth set <プロバイダー>    標準入力から読んだ API キーを保存する
-  pi-nest-node auth remove <プロバイダー> 保存した API キーを消す
+  pod-harness-node auth list                 API キーを保存してあるプロバイダーを表示する
+  pod-harness-node auth set <プロバイダー>    標準入力から読んだ API キーを保存する
+  pod-harness-node auth remove <プロバイダー> 保存した API キーを消す
 
-保存先はノードのモデル設定（PI_NEST_MODEL_SETTINGS、またはノードの状態フォルダー）です。
+保存先はノードのモデル設定（POD_HARNESS_MODEL_SETTINGS、またはノードの状態フォルダー）です。
 `
 
 // Run returns the exit code. A key travels on stdin, never in the arguments or the

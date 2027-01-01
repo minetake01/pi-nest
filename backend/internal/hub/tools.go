@@ -7,13 +7,13 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/harness"
-	"github.com/minetake01/pi-nest/backend/internal/memory"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/record"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/harness"
+	"github.com/minetake01/pod-harness/backend/internal/memory"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/record"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 // foundMemory is a memory as an agent reads it.
@@ -154,7 +154,7 @@ func (h *Hub) mcp(ctx context.Context, body any, project *string) (int, any) {
 		return answer("result", map[string]any{
 			"protocolVersion": "2025-03-26",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "pi-nest-hub-mcp", "version": version.Version},
+			"serverInfo":      map[string]any{"name": "pod-harness-hub-mcp", "version": version.Version},
 		})
 	case "tools/list":
 		tools := make([]map[string]any, 0, len(harness.Definitions))

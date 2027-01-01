@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 // TestRealLocalModel downloads llama.cpp and the small model into the folder
-// PI_NEST_VOICE_REAL names, unless they are there, and transcribes the WAV files
+// POD_HARNESS_VOICE_REAL names, unless they are there, and transcribes the WAV files
 // in it. It is skipped otherwise, because that is over a gigabyte.
 func TestRealLocalModel(t *testing.T) {
-	folder := os.Getenv("PI_NEST_VOICE_REAL")
+	folder := os.Getenv("POD_HARNESS_VOICE_REAL")
 	if folder == "" {
-		t.Skip("set PI_NEST_VOICE_REAL to use the real program and model")
+		t.Skip("set POD_HARNESS_VOICE_REAL to use the real program and model")
 	}
 	const id = "qwen3-asr-0.6b"
 	local := Open(filepath.Join(folder, "voice"), func(line string) { t.Log(line) })
@@ -49,7 +49,7 @@ func TestRealLocalModel(t *testing.T) {
 		}
 		began := time.Now()
 		text, err := local.Transcribe(ctx, model.TranscriptionRequest{Model: id, Audio: audio, Language: "ja", Terms: []model.Term{
-			{Text: "PiNest", Reading: "パイネスト"}, {Text: "CLIProxyAPI", Reading: "クリップロキシ"}, {Text: "Composer"}, {Text: "createSignal"}, {Text: "SolidJS"}, {Text: "Session Monitor"},
+			{Text: "Pod Harness", Reading: "ポッドハーネス"}, {Text: "CLIProxyAPI", Reading: "クリップロキシ"}, {Text: "Composer"}, {Text: "createSignal"}, {Text: "SolidJS"}, {Text: "Session Monitor"},
 		}})
 		if err != nil || strings.TrimSpace(text) == "" {
 			t.Fatalf("%s: %q, %v", recording, text, err)

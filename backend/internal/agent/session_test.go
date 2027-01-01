@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 func openTestStore(t *testing.T, root string) *SessionStore {

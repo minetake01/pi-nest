@@ -3,8 +3,8 @@ package live
 import (
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // Ask is a question to a person that a turn waits for.

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 // maxTerms is what the model that takes the most can use.

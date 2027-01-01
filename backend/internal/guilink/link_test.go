@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/blob"
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/guilink"
-	"github.com/minetake01/pi-nest/backend/internal/hub"
-	"github.com/minetake01/pi-nest/backend/internal/memory"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/runtime"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/blob"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/guilink"
+	"github.com/minetake01/pod-harness/backend/internal/hub"
+	"github.com/minetake01/pod-harness/backend/internal/memory"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/runtime"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // world is a real Hub that real GUIs and nodes connect to.
@@ -172,7 +172,7 @@ func (g *gui) node() *runtime.Runtime {
 	catalog := httptest.NewServer(http.NotFoundHandler())
 	g.Cleanup(catalog.Close)
 	cfg, err := config.LoadFrom(func(name string) string {
-		return map[string]string{"PI_NEST_NODE_ID": "ignored", "PI_NEST_NODE_STATE_DIR": g.nodeDir, "PI_NEST_NODE_HOST": "127.0.0.1", "PI_NEST_NODE_PORT": "0", "PI_NEST_MODELS_DEV_URL": catalog.URL}[name]
+		return map[string]string{"POD_HARNESS_NODE_ID": "ignored", "POD_HARNESS_NODE_STATE_DIR": g.nodeDir, "POD_HARNESS_NODE_HOST": "127.0.0.1", "POD_HARNESS_NODE_PORT": "0", "POD_HARNESS_MODELS_DEV_URL": catalog.URL}[name]
 	})
 	if err != nil {
 		g.Fatal(err)

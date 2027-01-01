@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/blob"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/blob"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 type fakeLog map[string]domain.Event

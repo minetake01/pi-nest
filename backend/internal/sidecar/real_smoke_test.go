@@ -8,12 +8,12 @@ import (
 )
 
 // TestRealCLIProxyAPI downloads CLIProxyAPI into the folder that
-// PI_NEST_CLIPROXYAPI_REAL names, unless it is there, and runs it. It is skipped
+// POD_HARNESS_CLIPROXYAPI_REAL names, unless it is there, and runs it. It is skipped
 // otherwise.
 func TestRealCLIProxyAPI(t *testing.T) {
-	folder := os.Getenv("PI_NEST_CLIPROXYAPI_REAL")
+	folder := os.Getenv("POD_HARNESS_CLIPROXYAPI_REAL")
 	if folder == "" {
-		t.Skip("set PI_NEST_CLIPROXYAPI_REAL to use the real sidecar")
+		t.Skip("set POD_HARNESS_CLIPROXYAPI_REAL to use the real sidecar")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

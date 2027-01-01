@@ -8,9 +8,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/minetake01/pi-nest/backend/internal/authcli"
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/runtime"
+	"github.com/minetake01/pod-harness/backend/internal/authcli"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/runtime"
 )
 
 func main() {
@@ -19,7 +19,7 @@ func main() {
 			os.Exit(authcli.Run(os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
 		}
 		run, ok := map[string]func([]string) error{"join": runJoin, "gui-link": runGUILink, "sidecar": runSidecar}[os.Args[1]]
-		err := fmt.Errorf("使い方: pi-nest-node [join|auth|sidecar]")
+		err := fmt.Errorf("使い方: pod-harness-node [join|auth|sidecar]")
 		if ok {
 			err = run(os.Args[2:])
 		}

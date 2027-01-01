@@ -5,9 +5,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/memory"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/memory"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
 )
 
 type sourceView struct {

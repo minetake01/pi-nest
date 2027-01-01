@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A throwaway local PiNest stack for manual testing: Hub + Node + GUI on
+// A throwaway local Pod Harness stack for manual testing: Hub + Node + GUI on
 // 127.0.0.1, with its own data under data/dev, so development never lands in
 // the real session history.
 
@@ -20,7 +20,7 @@ if (argv.includes("-h") || argv.includes("--help")) {
   別のデータで 127.0.0.1 に起動します。データと機器の鍵は data/dev/
   に置きます。最初の起動では、入力済みの登録コードでセットアップします。
 
-  --port <n>   Hub のポート。外部ツール用には次の番号を使う（既定 8090。環境変数 PI_NEST_DEV_PORT でも指定可）
+  --port <n>   Hub のポート。外部ツール用には次の番号を使う（既定 8090。環境変数 POD_HARNESS_DEV_PORT でも指定可）
   --no-gui     Hub だけを起動し、接続情報を表示して待つ
   --no-build   Hub・Node・GUI のビルドを省略する`);
   process.exit(0);
@@ -37,7 +37,7 @@ function option(name, fallback) {
   return value;
 }
 
-const port = Number(option("--port", process.env.PI_NEST_DEV_PORT ?? "8090"));
+const port = Number(option("--port", process.env.POD_HARNESS_DEV_PORT ?? "8090"));
 if (!Number.isSafeInteger(port) || port < 1 || port > 65534) {
   console.error(`ポートは 1..65534 の整数で指定してください: ${port}`);
   process.exit(2);
@@ -48,9 +48,9 @@ const noBuild = argv.includes("--no-build");
 const dataDir = join(repo, "data", "dev");
 const hubDir = join(dataDir, "hub");
 const suffix = process.platform === "win32" ? ".exe" : "";
-const hubBin = join(repo, "backend", "bin", `pi-nest-hub${suffix}`);
-const nodeBin = join(repo, "backend", "bin", `pi-nest-node${suffix}`);
-const guiBin = join(repo, "apps", "desktop", "src-tauri", "target", "debug", `pinest-desktop${suffix}`);
+const hubBin = join(repo, "backend", "bin", `pod-harness-hub${suffix}`);
+const nodeBin = join(repo, "backend", "bin", `pod-harness-node${suffix}`);
+const guiBin = join(repo, "apps", "desktop", "src-tauri", "target", "debug", `pod-harness-desktop${suffix}`);
 const viteBin = join(repo, "apps", "desktop", "node_modules", "vite", "bin", "vite.js");
 
 mkdirSync(hubDir, { recursive: true });
@@ -99,8 +99,8 @@ function stop(exitCode = 0) {
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
-/// The shell's PiNest variables must not steer the throwaway stack: a
-/// PI_NEST_HUB_DATA_DIR or PI_NEST_GUI_STATE_DIR left in the terminal would
+/// The shell's Pod Harness variables must not steer the throwaway stack: a
+/// POD_HARNESS_HUB_DATA_DIR or POD_HARNESS_GUI_STATE_DIR left in the terminal would
 /// otherwise point the dev Hub or GUI at real data.
 function without(prefix) {
   const env = { ...process.env };
@@ -165,8 +165,8 @@ function setupCode() {
 
 async function main() {
   if (!noBuild) {
-    build("pi-nest-hub");
-    build("pi-nest-node");
+    build("pod-harness-hub");
+    build("pod-harness-node");
     if (withGui) {
       run("cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml");
     }
@@ -185,12 +185,12 @@ async function main() {
   console.log(`[dev] データ    : ${dataDir}\n`);
 
   const hub = start("Hub", hubBin, [], {
-    ...without("PI_NEST_"),
-    PI_NEST_HUB_HOST: "127.0.0.1",
-    PI_NEST_HUB_PORT: String(port),
-    PI_NEST_HUB_TOOLS_PORT: String(port + 1),
-    PI_NEST_HUB_DATA_DIR: hubDir,
-    PI_NEST_HUB_SETUP_CODE: code,
+    ...without("POD_HARNESS_"),
+    POD_HARNESS_HUB_HOST: "127.0.0.1",
+    POD_HARNESS_HUB_PORT: String(port),
+    POD_HARNESS_HUB_TOOLS_PORT: String(port + 1),
+    POD_HARNESS_HUB_DATA_DIR: hubDir,
+    POD_HARNESS_HUB_SETUP_CODE: code,
   });
   hub.on("exit", (exitCode, signal) => {
     if (!stopping) {
@@ -215,11 +215,11 @@ async function main() {
   // The GUI starts the node itself. Everything it remembers stays in the dev
   // tree, so a dev run cannot rewrite the usual registration.
   const guiEnv = {
-    ...without("PI_NEST_"),
-    PI_NEST_NODE_ID: "dev-node",
-    PI_NEST_NODE_STATE_DIR: join(dataDir, "node"),
-    PI_NEST_NODE_BIN: nodeBin,
-    PI_NEST_GUI_STATE_DIR: join(dataDir, "gui"),
+    ...without("POD_HARNESS_"),
+    POD_HARNESS_NODE_ID: "dev-node",
+    POD_HARNESS_NODE_STATE_DIR: join(dataDir, "node"),
+    POD_HARNESS_NODE_BIN: nodeBin,
+    POD_HARNESS_GUI_STATE_DIR: join(dataDir, "gui"),
     WEBVIEW2_USER_DATA_FOLDER: join(dataDir, "webview"),
   };
   start("Vite", process.execPath, [viteBin, "apps/desktop"], { ...process.env });

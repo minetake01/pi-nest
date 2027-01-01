@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/modelhost"
-	"github.com/minetake01/pi-nest/backend/internal/voice"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/modelhost"
+	"github.com/minetake01/pod-harness/backend/internal/voice"
 )
 
 // localVoice stands where a reference to a provider's model has its connection.
@@ -265,7 +265,7 @@ func (r *Runtime) voiceTerms(ctx context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
-	place := voice.Place{Folder: params.LocalPath, Draft: params.Text, Names: []string{"PiNest"}}
+	place := voice.Place{Folder: params.LocalPath, Draft: params.Text, Names: []string{"Pod Harness"}}
 	if params.SessionID != "" {
 		// From the store: the running turn changes the session in memory.
 		session, err := r.sessions.Load(params.SessionID)

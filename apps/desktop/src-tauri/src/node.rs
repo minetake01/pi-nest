@@ -35,7 +35,7 @@ struct Running {
 impl LocalNode {
     pub fn new(enabled: bool) -> Self {
         let name = enabled.then(|| {
-            std::env::var("PI_NEST_NODE_ID")
+            std::env::var("POD_HARNESS_NODE_ID")
                 .ok()
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty())

@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
 )
 
 // An endpoint is where a running node answers the GUI of the same PC. It proves

@@ -10,8 +10,8 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/proc"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/proc"
 )
 
 const (

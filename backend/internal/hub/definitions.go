@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/blob"
-	"github.com/minetake01/pi-nest/backend/internal/definitions"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/record"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/blob"
+	"github.com/minetake01/pod-harness/backend/internal/definitions"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/record"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
 )
 
 const definitionsKey = "definitions/signed.json"

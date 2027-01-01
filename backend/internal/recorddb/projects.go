@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 func decodeRun(payload string) (domain.MemoryRun, error) {

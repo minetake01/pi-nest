@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/definitions"
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/skills"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/definitions"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/skills"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // The skills and MCP servers of all nodes are signed here. The Hub keeps them, and

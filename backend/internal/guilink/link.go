@@ -1,4 +1,4 @@
-// Package guilink is the GUI's side of PiNest's trust: it holds the GUI's key,
+// Package guilink is the GUI's side of Pod Harness's trust: it holds the GUI's key,
 // signs what the person does, and checks what comes back before it is shown. The
 // desktop shell runs it as a child and speaks JSON lines with it.
 package guilink
@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/hubclient"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/hubclient"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 type Options struct {
@@ -284,7 +284,7 @@ func (l *Link) connect(ctx context.Context, address string, withNode bool) (any,
 
 func explain(err error) error {
 	if strings.Contains(err.Error(), "does not look like a TLS handshake") {
-		return errors.New("接続先は、このバージョンの PiNest Hub ではありません。Hub を更新してください")
+		return errors.New("接続先は、このバージョンの Pod Harness Hub ではありません。Hub を更新してください")
 	}
 	return err
 }

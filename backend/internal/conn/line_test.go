@@ -11,7 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/protocol"
+	"github.com/minetake01/pod-harness/backend/internal/protocol"
 )
 
 // lineTo is a line to a device that does with every message what other says.

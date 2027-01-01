@@ -10,7 +10,7 @@ type View = { devices: Device[]; self: string; codes_left: number };
 
 const day = (ts: string) => new Date(ts).toLocaleDateString("ja-JP");
 
-/** Who belongs to this PiNest: letting devices in, putting them out, and the way back in. */
+/** Who belongs to this Pod Harness: letting devices in, putting them out, and the way back in. */
 export default function Devices() {
   const [view, setView] = createSignal<View | null>(null);
   const [pairings, setPairings] = createSignal<Pairing[]>([]);
@@ -134,7 +134,7 @@ export default function Devices() {
         </For>
       </div>
       <TaskNote task={listing} />
-      <Note>別の PC を加えるには、その PC の PiNest で同じ Hub に接続し、「登録を申し込む」を押します。取り消した機器は、すぐに接続できなくなります。</Note>
+      <Note>別の PC を加えるには、その PC の Pod Harness で同じ Hub に接続し、「登録を申し込む」を押します。取り消した機器は、すぐに接続できなくなります。</Note>
 
       <Section label="バックアップコード" />
       <Show

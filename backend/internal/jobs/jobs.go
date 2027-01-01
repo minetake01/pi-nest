@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/proc"
-	"github.com/minetake01/pi-nest/backend/internal/spill"
-	"github.com/minetake01/pi-nest/backend/internal/termtext"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/proc"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/termtext"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // Status is where a job stands.
@@ -368,5 +368,5 @@ func (j *Job) standing() string {
 }
 
 func unknownJob(id string) error {
-	return fmt.Errorf("There is no background job %s. Use list to see the ids; jobs do not survive a restart of PiNest.", id)
+	return fmt.Errorf("There is no background job %s. Use list to see the ids; jobs do not survive a restart of Pod Harness.", id)
 }

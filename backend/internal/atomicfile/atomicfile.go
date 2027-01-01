@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Private is the mode of everything PiNest keeps for itself.
+// Private is the mode of everything Pod Harness keeps for itself.
 const Private fs.FileMode = 0o600
 
 // Write puts data in the place of the file, and creates its folder if needed.

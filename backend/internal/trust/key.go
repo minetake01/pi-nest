@@ -1,4 +1,4 @@
-// Package trust is what one PiNest device needs to know another: its own keys,
+// Package trust is what one Pod Harness device needs to know another: its own keys,
 // the signed list of the devices that belong together, and the instructions a
 // GUI signs for a node. Nothing in it relies on the Hub being honest.
 package trust
@@ -21,7 +21,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
 )
 
 // Key is a device's identity. The signing key also authenticates its
@@ -172,7 +172,7 @@ func (k *Key) unseal(data []byte) ([]byte, error) {
 // certificate only carries the key: peers compare the key and nothing else.
 func (k *Key) certificate() (tls.Certificate, error) {
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "PiNest"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Pod Harness"},
 		NotBefore: time.Unix(0, 0), NotAfter: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, k.sign.Public(), k.sign)

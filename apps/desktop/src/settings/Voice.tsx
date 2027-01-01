@@ -122,7 +122,7 @@ export default function Voice(props: { nodeId: string; onOpenModels: () => void 
         </Show>
         <Field
           label="用語"
-          hint="1 行に 1 つ。読みにくいものは「PiNest=パイネスト」のように読みを付けます。会話やプロジェクトに出てくる名前は、書かなくても自動で渡します"
+          hint="1 行に 1 つ。読みにくいものは「Pod Harness=ポッドハーネス」のように読みを付けます。会話やプロジェクトに出てくる名前は、書かなくても自動で渡します"
         >
           <textarea class="textarea short" aria-label="用語" value={draft()!.terms} onInput={(e) => edit({ terms: e.currentTarget.value })} />
         </Field>

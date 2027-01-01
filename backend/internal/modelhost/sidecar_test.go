@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/sidecar"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/sidecar"
 )
 
 // TestMain lets a copy of this test binary stand in for CLIProxyAPI.

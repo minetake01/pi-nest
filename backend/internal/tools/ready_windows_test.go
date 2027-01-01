@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
 )
 
 func readyShell(t *testing.T) (*ShellTool, *Environment, string) {

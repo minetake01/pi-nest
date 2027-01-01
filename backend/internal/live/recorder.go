@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 // EventLog takes the events of a session. It is the node's own record, which

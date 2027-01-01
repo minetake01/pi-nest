@@ -1,4 +1,4 @@
-// Package conn is how one PiNest device reaches another: over TLS, with the keys
+// Package conn is how one Pod Harness device reaches another: over TLS, with the keys
 // of both sides checked. What is asked of the Hub is in hubclient.
 package conn
 
@@ -17,8 +17,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 const (

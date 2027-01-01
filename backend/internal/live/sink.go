@@ -3,9 +3,9 @@ package live
 import (
 	"context"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // sink takes what happens in a turn: the record keeps it, and those who watch are

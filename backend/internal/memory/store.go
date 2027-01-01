@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/blob"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/blob"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 type EventLog interface {

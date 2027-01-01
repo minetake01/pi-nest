@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 type asked struct {

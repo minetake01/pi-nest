@@ -3,8 +3,8 @@ package agent
 import (
 	"slices"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/prompt"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
 )
 
 // ContextUsage is how full the context of a session is. The groups add up to
@@ -19,7 +19,7 @@ type ContextUsage struct {
 }
 
 const (
-	// UsageSystem is what PiNest itself brings.
+	// UsageSystem is what Pod Harness itself brings.
 	UsageSystem = "system"
 	// UsageCustom is what the user set up: instructions, skills, MCP servers.
 	UsageCustom = "custom"
@@ -153,7 +153,7 @@ func group(kind string, items tally) UsageGroup {
 }
 
 // messageItems estimates the messages by who made them and what they are. What
-// PiNest added and the summary are nobody's words.
+// Pod Harness added and the summary are nobody's words.
 func messageItems(messages []model.Message) (user, agent, added tally, summary int) {
 	var results, additions tally
 	said, attached, answers, thinking, calls, images := 0, 0, 0, 0, 0, 0

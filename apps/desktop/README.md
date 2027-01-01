@@ -1,8 +1,8 @@
-# PiNest desktop (Tauri + SolidJS)
+# Pod Harness desktop (Tauri + SolidJS)
 
 The Tauri shell hosts the Hub client and the window; the UI is SolidJS 2.
 The Rust side owns the window, the tray, and two children it runs from the
-`pi-nest-node` program: the link, which holds this GUI's key and speaks with the
+`pod-harness-node` program: the link, which holds this GUI's key and speaks with the
 Hub and with the nodes, and the node of this PC.
 
 ## Run
@@ -64,9 +64,9 @@ settings dialog holds what outlives a session.
   installation of a program is, for the pages that have one.
 
 The local node is the one installed beside the app, or, in a development build,
-the one in `backend/bin/`; `PI_NEST_NODE_BIN` names another. It starts when the
+the one in `backend/bin/`; `POD_HARNESS_NODE_BIN` names another. It starts when the
 window connects to a Hub: the link registers its key, under the computer name,
-and hands it the device log. `--no-node` or `PI_NEST_NO_NODE` starts the app
+and hands it the device log. `--no-node` or `POD_HARNESS_NO_NODE` starts the app
 without it. Its output is in `node.log` in the app's log folder.
 
 The link connects to every node, directly or by a tunnel through the Hub, and
@@ -78,7 +78,7 @@ link remembers that in `node-addresses.json` beside its key.
 
 Closing the window hides it in the tray and leaves the node running; the tray
 menu quits both. A second launch shows the window of the first. A development
-build has an identifier of its own, so it runs beside an installed PiNest.
+build has an identifier of its own, so it runs beside an installed Pod Harness.
 A new approval request or the end of a turn is shown as a system notification
 unless the window is in front on that session and was used in the last ten
 minutes. It is shown again every five minutes, whatever is in front, until

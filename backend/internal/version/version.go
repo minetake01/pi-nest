@@ -1,4 +1,4 @@
-// Package version names this build of PiNest.
+// Package version names this build of Pod Harness.
 package version
 
 // Version is set by the release build.

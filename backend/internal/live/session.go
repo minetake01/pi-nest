@@ -7,18 +7,18 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/harness"
-	"github.com/minetake01/pi-nest/backend/internal/jobs"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/sessionmonitor"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/harness"
+	"github.com/minetake01/pod-harness/backend/internal/jobs"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/sessionmonitor"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 // notTheUser opens a text that rides as a user message although the user did
 // not say it: the model reads whose words it is looking at.
-const notTheUser = "Added automatically by PiNest, not written by the user:\n"
+const notTheUser = "Added automatically by Pod Harness, not written by the user:\n"
 
 // Session is a session that is in use, with what waits for its model.
 type Session struct {

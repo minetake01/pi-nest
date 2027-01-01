@@ -9,7 +9,7 @@ export default function BackupCodes(props: { codes: string[]; onKept: () => void
   const [kept, setKept] = createSignal(false);
   const task = createTask();
   const text = () =>
-    ["PiNest バックアップコード", `作成: ${new Date().toLocaleDateString("ja-JP")}`, "1 個につき 1 回だけ使えます。", "", ...props.codes, ""].join("\r\n");
+    ["Pod Harness バックアップコード", `作成: ${new Date().toLocaleDateString("ja-JP")}`, "1 個につき 1 回だけ使えます。", "", ...props.codes, ""].join("\r\n");
   return (
     <div class="backup-codes">
       <Note>
@@ -28,7 +28,7 @@ export default function BackupCodes(props: { codes: string[]; onKept: () => void
           onClick={() =>
             void task.run(
               async () => {
-                const path = await save({ defaultPath: "pinest-backup-codes.txt", filters: [{ name: "テキスト", extensions: ["txt"] }] });
+                const path = await save({ defaultPath: "pod-harness-backup-codes.txt", filters: [{ name: "テキスト", extensions: ["txt"] }] });
                 if (path) await invoke("write_text", { path, text: text() });
                 return path;
               },

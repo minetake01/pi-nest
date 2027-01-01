@@ -41,7 +41,7 @@ func callWith(t *testing.T, provider string, credential ProviderCredential, sess
 
 func TestOpenCodeGoIsToldTheSessionOfEveryCall(t *testing.T) {
 	seen, _ := callWith(t, ProviderOpenCodeGo, ProviderCredential{APIKey: "k"}, "session-1")
-	if seen == nil || seen.Header.Get("x-opencode-session") != "session-1" || seen.Header.Get("User-Agent") != "pi-nest" {
+	if seen == nil || seen.Header.Get("x-opencode-session") != "session-1" || seen.Header.Get("User-Agent") != "pod-harness" {
 		t.Fatalf("request = %+v", seen)
 	}
 	if seen, err := callWith(t, ProviderOpenCodeGo, ProviderCredential{APIKey: "k"}, ""); err == nil || seen != nil {

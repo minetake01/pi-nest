@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 func TestSessionsArePackedOnlyWhileNoTurnRuns(t *testing.T) {

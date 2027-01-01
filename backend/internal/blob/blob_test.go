@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 // fakeS3 keeps objects under their path-style URLs.
@@ -43,7 +43,7 @@ func fakeS3(t *testing.T) *S3 {
 	t.Cleanup(server.Close)
 	t.Setenv("AWS_ACCESS_KEY_ID", "key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
-	store, err := NewS3(context.Background(), S3Config{Bucket: "bucket", Region: "auto", Endpoint: server.URL, Prefix: "/pinest/", ForcePathStyle: true})
+	store, err := NewS3(context.Background(), S3Config{Bucket: "bucket", Region: "auto", Endpoint: server.URL, Prefix: "/pod-harness/", ForcePathStyle: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func fakeS3(t *testing.T) *S3 {
 		mu.Lock()
 		defer mu.Unlock()
 		for path := range objects {
-			if path != "/bucket/pinest/a/b.json" {
+			if path != "/bucket/pod-harness/a/b.json" {
 				t.Errorf("unexpected object %s", path)
 			}
 		}

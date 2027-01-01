@@ -15,15 +15,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/blob"
-	"github.com/minetake01/pi-nest/backend/internal/hub"
-	"github.com/minetake01/pi-nest/backend/internal/memory"
-	"github.com/minetake01/pi-nest/backend/internal/memoryrunner"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/modelhost"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/blob"
+	"github.com/minetake01/pod-harness/backend/internal/hub"
+	"github.com/minetake01/pod-harness/backend/internal/memory"
+	"github.com/minetake01/pod-harness/backend/internal/memoryrunner"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/modelhost"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 type config struct {
@@ -134,7 +134,7 @@ func run(ctx context.Context) error {
 	failed := make(chan error, 2)
 	go func() { failed <- server.ServeTLS(listener, "", "") }()
 	go func() { failed <- cfg.tools.serve(tools, toolsListener) }()
-	logger(fmt.Sprintf("PiNest Hub %s listening on %s, for external tools on %s", version.Version, listener.Addr(), toolsListener.Addr()))
+	logger(fmt.Sprintf("Pod Harness Hub %s listening on %s, for external tools on %s", version.Version, listener.Addr(), toolsListener.Addr()))
 	if devices.Registry() == nil {
 		logger("この Hub はまだセットアップされていません。GUI で接続し、次の登録コードを入力してください: " + cfg.setupCode)
 	}
@@ -143,7 +143,7 @@ func run(ctx context.Context) error {
 	case <-ctx.Done():
 	case err = <-failed:
 	}
-	logger("PiNest Hub shutting down")
+	logger("Pod Harness Hub shutting down")
 	stopRunner()
 	service.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -165,16 +165,16 @@ type toolsConfig struct{ host, port, cert, key string }
 
 func loadTools() (toolsConfig, error) {
 	cfg := toolsConfig{
-		host: env("PI_NEST_HUB_TOOLS_HOST", "127.0.0.1"), port: env("PI_NEST_HUB_TOOLS_PORT", "8081"),
-		cert: env("PI_NEST_HUB_TOOLS_TLS_CERT", ""), key: env("PI_NEST_HUB_TOOLS_TLS_KEY", ""),
+		host: env("POD_HARNESS_HUB_TOOLS_HOST", "127.0.0.1"), port: env("POD_HARNESS_HUB_TOOLS_PORT", "8081"),
+		cert: env("POD_HARNESS_HUB_TOOLS_TLS_CERT", ""), key: env("POD_HARNESS_HUB_TOOLS_TLS_KEY", ""),
 	}
 	address := net.ParseIP(cfg.host)
 	local := cfg.host == "localhost" || (address != nil && address.IsLoopback())
 	if (cfg.cert == "") != (cfg.key == "") {
-		return cfg, fmt.Errorf("PI_NEST_HUB_TOOLS_TLS_CERT and PI_NEST_HUB_TOOLS_TLS_KEY belong together")
+		return cfg, fmt.Errorf("POD_HARNESS_HUB_TOOLS_TLS_CERT and POD_HARNESS_HUB_TOOLS_TLS_KEY belong together")
 	}
 	if !local && cfg.cert == "" {
-		return cfg, fmt.Errorf("PI_NEST_HUB_TOOLS_HOST beyond this machine needs PI_NEST_HUB_TOOLS_TLS_CERT and PI_NEST_HUB_TOOLS_TLS_KEY")
+		return cfg, fmt.Errorf("POD_HARNESS_HUB_TOOLS_HOST beyond this machine needs POD_HARNESS_HUB_TOOLS_TLS_CERT and POD_HARNESS_HUB_TOOLS_TLS_KEY")
 	}
 	return cfg, nil
 }
@@ -198,17 +198,17 @@ func env(name, fallback string) string {
 }
 
 func loadConfig() (config, error) {
-	dataDir := env("PI_NEST_HUB_DATA_DIR", "./data")
+	dataDir := env("POD_HARNESS_HUB_DATA_DIR", "./data")
 	cfg := config{
-		address:       net.JoinHostPort(env("PI_NEST_HUB_HOST", "127.0.0.1"), env("PI_NEST_HUB_PORT", "8080")),
+		address:       net.JoinHostPort(env("POD_HARNESS_HUB_HOST", "127.0.0.1"), env("POD_HARNESS_HUB_PORT", "8080")),
 		dataDir:       dataDir,
-		databasePath:  env("PI_NEST_HUB_DB_PATH", filepath.Join(dataDir, "hub.sqlite")),
-		modelSettings: env("PI_NEST_HUB_MODEL_SETTINGS", filepath.Join(dataDir, "models.json")),
-		modelsDevURL:  env("PI_NEST_MODELS_DEV_URL", model.ModelsDevURL),
+		databasePath:  env("POD_HARNESS_HUB_DB_PATH", filepath.Join(dataDir, "hub.sqlite")),
+		modelSettings: env("POD_HARNESS_HUB_MODEL_SETTINGS", filepath.Join(dataDir, "models.json")),
+		modelsDevURL:  env("POD_HARNESS_MODELS_DEV_URL", model.ModelsDevURL),
 	}
-	cfg.setupCode = env("PI_NEST_HUB_SETUP_CODE", trust.NewCode())
+	cfg.setupCode = env("POD_HARNESS_HUB_SETUP_CODE", trust.NewCode())
 	if _, err := trust.SetupProof(cfg.setupCode, "", "", ""); err != nil {
-		return cfg, fmt.Errorf("PI_NEST_HUB_SETUP_CODE: %w", err)
+		return cfg, fmt.Errorf("POD_HARNESS_HUB_SETUP_CODE: %w", err)
 	}
 	var err error
 	if cfg.tools, err = loadTools(); err != nil {
@@ -219,8 +219,8 @@ func loadConfig() (config, error) {
 		fallback int
 		target   *time.Duration
 	}{
-		{"PI_NEST_HUB_HEARTBEAT_INTERVAL_MS", 15_000, &cfg.heartbeatInterval},
-		{"PI_NEST_HUB_HEARTBEAT_TIMEOUT_MS", 45_000, &cfg.heartbeatTimeout},
+		{"POD_HARNESS_HUB_HEARTBEAT_INTERVAL_MS", 15_000, &cfg.heartbeatInterval},
+		{"POD_HARNESS_HUB_HEARTBEAT_TIMEOUT_MS", 45_000, &cfg.heartbeatTimeout},
 	} {
 		value, err := strconv.Atoi(env(duration.name, strconv.Itoa(duration.fallback)))
 		if err != nil || value < 1 {
@@ -232,23 +232,23 @@ func loadConfig() (config, error) {
 }
 
 func openBlobs(ctx context.Context, dataDir string) (blob.Store, error) {
-	switch driver := env("PI_NEST_HUB_BLOB_DRIVER", "local"); driver {
+	switch driver := env("POD_HARNESS_HUB_BLOB_DRIVER", "local"); driver {
 	case "local":
-		return blob.NewLocal(env("PI_NEST_HUB_BLOB_DIR", filepath.Join(dataDir, "blobs")))
+		return blob.NewLocal(env("POD_HARNESS_HUB_BLOB_DIR", filepath.Join(dataDir, "blobs")))
 	case "s3":
 		cfg := blob.S3Config{
-			Bucket: env("PI_NEST_HUB_S3_BUCKET", ""), Region: env("PI_NEST_HUB_S3_REGION", ""),
-			Endpoint: env("PI_NEST_HUB_S3_ENDPOINT", ""), Prefix: env("PI_NEST_HUB_S3_PREFIX", ""),
+			Bucket: env("POD_HARNESS_HUB_S3_BUCKET", ""), Region: env("POD_HARNESS_HUB_S3_REGION", ""),
+			Endpoint: env("POD_HARNESS_HUB_S3_ENDPOINT", ""), Prefix: env("POD_HARNESS_HUB_S3_PREFIX", ""),
 		}
 		if cfg.Bucket == "" || cfg.Region == "" {
-			return nil, fmt.Errorf("PI_NEST_HUB_S3_BUCKET and PI_NEST_HUB_S3_REGION are required")
+			return nil, fmt.Errorf("POD_HARNESS_HUB_S3_BUCKET and POD_HARNESS_HUB_S3_REGION are required")
 		}
 		var err error
-		if cfg.ForcePathStyle, err = strconv.ParseBool(env("PI_NEST_HUB_S3_FORCE_PATH_STYLE", "false")); err != nil {
-			return nil, fmt.Errorf("PI_NEST_HUB_S3_FORCE_PATH_STYLE must be true or false")
+		if cfg.ForcePathStyle, err = strconv.ParseBool(env("POD_HARNESS_HUB_S3_FORCE_PATH_STYLE", "false")); err != nil {
+			return nil, fmt.Errorf("POD_HARNESS_HUB_S3_FORCE_PATH_STYLE must be true or false")
 		}
 		return blob.NewS3(ctx, cfg)
 	default:
-		return nil, fmt.Errorf("PI_NEST_HUB_BLOB_DRIVER must be local or s3: %s", driver)
+		return nil, fmt.Errorf("POD_HARNESS_HUB_BLOB_DRIVER must be local or s3: %s", driver)
 	}
 }

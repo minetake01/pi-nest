@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
 )
 
 type ContextKind string

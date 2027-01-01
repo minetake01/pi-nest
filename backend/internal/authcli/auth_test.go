@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	env := func(key string) string {
-		if key == "PI_NEST_MODEL_SETTINGS" {
+		if key == "POD_HARNESS_MODEL_SETTINGS" {
 			return path
 		}
 		return ""
@@ -66,7 +66,7 @@ func TestAuthSetListRemoveRoundTrip(t *testing.T) {
 func TestAuthTakesOnlyWhatItCanUse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	env := func(key string) string {
-		if key == "PI_NEST_MODEL_SETTINGS" {
+		if key == "POD_HARNESS_MODEL_SETTINGS" {
 			return path
 		}
 		return ""

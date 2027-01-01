@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
 )
 
 func TestSkillCommandSendsOriginalTextAndBodyInOneRequest(t *testing.T) {

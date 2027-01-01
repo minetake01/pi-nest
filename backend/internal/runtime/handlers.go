@@ -9,14 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/operation"
-	"github.com/minetake01/pi-nest/backend/internal/project"
-	"github.com/minetake01/pi-nest/backend/internal/prompt"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/skills"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/operation"
+	"github.com/minetake01/pod-harness/backend/internal/project"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/skills"
 )
 
 func (r *Runtime) handleRequest(ctx context.Context, method string, raw json.RawMessage) (any, error) {

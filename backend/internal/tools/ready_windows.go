@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/minetake01/pi-nest/backend/internal/proc"
-	"github.com/minetake01/pi-nest/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/proc"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
 )
 
 // waitForCommand makes PowerShell load what nearly every command needs, as long as

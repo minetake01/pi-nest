@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 func TestModelJudgeFollowsTheDecisionModel(t *testing.T) {

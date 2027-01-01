@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // tellAddress gives a GUI the address of a node, as the Hub does for one that is

@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/liveoutput"
-	"github.com/minetake01/pi-nest/backend/internal/shell"
-	"github.com/minetake01/pi-nest/backend/internal/spill"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/liveoutput"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 func testShellName(t *testing.T) string {

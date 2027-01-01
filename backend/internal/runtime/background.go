@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/jobs"
-	"github.com/minetake01/pi-nest/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/jobs"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
 )
 
 // openJobs needs the record to be open.

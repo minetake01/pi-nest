@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/packed"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/packed"
 )
 
 // The journal of a session that rests is kept compressed. It can be read as it

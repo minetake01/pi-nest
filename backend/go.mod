@@ -1,4 +1,4 @@
-module github.com/minetake01/pi-nest/backend
+module github.com/minetake01/pod-harness/backend
 
 go 1.26.0
 

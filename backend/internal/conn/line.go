@@ -10,7 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/protocol"
+	"github.com/minetake01/pod-harness/backend/internal/protocol"
 )
 
 const lineWriteLimit = 30 * time.Second

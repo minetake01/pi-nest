@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
 )
 
 func voiceRuntime(t *testing.T) *Runtime {
@@ -43,12 +43,12 @@ func TestSpeechReachesTheChosenModelWithTheWordsOfThePersonFirst(t *testing.T) {
 		t.Fatalf("prepare without a model = %s", got)
 	}
 	mustRequest(t, rt, "nodes.set_provider", `{"provider":"openai-compatible","base_url":"`+server.URL+`"}`)
-	mustRequest(t, rt, "nodes.voice_save", `{"model":"direct:openai-compatible/whisper","language":"ja","smart":true,"terms":[{"text":" PiNest "},{"text":" "}]}`)
+	mustRequest(t, rt, "nodes.voice_save", `{"model":"direct:openai-compatible/whisper","language":"ja","smart":true,"terms":[{"text":" Pod Harness "},{"text":" "}]}`)
 	if got := mustRequest(t, rt, "nodes.voice_prepare", `{}`); got != `{"edits":false,"ready":true}` {
 		t.Fatalf("prepare = %s", got)
 	}
 	wav := base64.StdEncoding.EncodeToString(append([]byte("RIFF"), make([]byte, 60)...))
-	got := mustRequest(t, rt, "nodes.voice_transcribe", `{"audio":"`+wav+`","terms":[{"text":"pinest"},{"text":"Hub"}]}`)
+	got := mustRequest(t, rt, "nodes.voice_transcribe", `{"audio":"`+wav+`","terms":[{"text":"pod harness"},{"text":"Hub"}]}`)
 	var answer struct {
 		Text string
 		Call domain.SideUsagePayload
@@ -56,7 +56,7 @@ func TestSpeechReachesTheChosenModelWithTheWordsOfThePersonFirst(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &answer); err != nil {
 		t.Fatal(err)
 	}
-	if answer.Text != "heard" || prompt != "PiNest, Hub." || tries != 2 || answer.Call.InputTokens == nil || *answer.Call.InputTokens != 14 {
+	if answer.Text != "heard" || prompt != "Pod Harness, Hub." || tries != 2 || answer.Call.InputTokens == nil || *answer.Call.InputTokens != 14 {
 		t.Fatalf("answer = %s, prompt = %q after %d tries", got, prompt, tries)
 	}
 }
@@ -120,7 +120,7 @@ func TestTheWordsOfASessionComeFromItsTalkAndItsFolder(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &result); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"SolidJS", "WebView2", "modelhost", "PiNest"} {
+	for _, want := range []string{"SolidJS", "WebView2", "modelhost", "Pod Harness"} {
 		if !strings.Contains(raw, `"`+want+`"`) {
 			t.Errorf("%s is missing in %s", want, raw)
 		}

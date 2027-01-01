@@ -54,7 +54,7 @@ impl Link {
 }
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Some(folder) = std::env::var_os("PI_NEST_GUI_STATE_DIR").filter(|value| !value.is_empty()) {
+    if let Some(folder) = std::env::var_os("POD_HARNESS_GUI_STATE_DIR").filter(|value| !value.is_empty()) {
         return Ok(folder.into());
     }
     let data = app.path().app_local_data_dir().map_err(|error| error.to_string())?;

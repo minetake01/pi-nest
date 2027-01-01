@@ -1,6 +1,6 @@
-# PiNest
+# Pod Harness
 
-[![CI](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml/badge.svg)](https://github.com/minetake01/pi-nest/actions/workflows/ci.yml)
+[![CI](https://github.com/minetake01/pod-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/minetake01/pod-harness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 複数の PC でコーディングエージェントを動かし、1 つの GUI から操作するハーネスです。会話の記録、記憶、スキル、MCP サーバーの設定をすべてのノードで共有します。
@@ -15,7 +15,7 @@
 
 ```text
 backend/          # Hub とノード（1 つの Go モジュール）
-  cmd/            # pi-nest-hub, pi-nest-node
+  cmd/            # pod-harness-hub, pod-harness-node
   internal/       # hub が Hub、runtime がノード、live がノードで使用中のセッション。記録（record）、機器への応答（serve）、モデル、エージェントは両方が使う
 apps/desktop/     # GUI
 tools/            # 開発用の起動、ビルド、配布物の作成
@@ -40,18 +40,18 @@ tools/            # 開発用の起動、ビルド、配布物の作成
 
 ## 使い始める
 
-配布物は [Releases](https://github.com/minetake01/pi-nest/releases) にあります。
+配布物は [Releases](https://github.com/minetake01/pod-harness/releases) にあります。
 
 | 配布物 | 対象 |
 |---|---|
-| `PiNest_<バージョン>_x64-setup.exe` | GUI とノードのインストーラー（Windows x64） |
-| `pi-nest-node-v<バージョン>-…` | ノードだけ（Windows x64、Linux x64） |
-| `pi-nest-hub-v<バージョン>-…` | Hub だけ（Windows x64、Linux x64 / arm64） |
+| `Pod-Harness_<バージョン>_x64-setup.exe` | GUI とノードのインストーラー（Windows x64） |
+| `pod-harness-node-v<バージョン>-…` | ノードだけ（Windows x64、Linux x64） |
+| `pod-harness-hub-v<バージョン>-…` | Hub だけ（Windows x64、Linux x64 / arm64） |
 
 1. Hub を 1 台で起動します。最初の起動では、画面かログに登録コードが出ます。
 
    ```sh
-   PI_NEST_HUB_HOST=0.0.0.0 ./pi-nest-hub
+   POD_HARNESS_HUB_HOST=0.0.0.0 ./pod-harness-hub
    ```
 
 2. GUI を開き、Hub の場所（例: `192.168.1.10:8080`）と登録コードを入力します。バックアップコードが 10 個表示されるので、この PC とは別の場所に控えます。その PC のノードも一緒に登録され、起動します。
@@ -60,22 +60,37 @@ tools/            # 開発用の起動、ビルド、配布物の作成
    - GUI のない PC では、次のように登録してから起動します。
 
      ```sh
-     ./pi-nest-node join 192.168.1.10:8080
-     ./pi-nest-node
+     ./pod-harness-node join 192.168.1.10:8080
+     ./pod-harness-node
      ```
 
    どちらも、登録済みの GUI の「設定」→「機器」で番号が同じことを確かめて「登録する」を押します。
 4. 設定の「モデル」か「サブスクリプション」で、使うモデルを用意します。
 
-ウィンドウを閉じると PiNest はタスクトレイに入り、ノードは実行を続けます。ノードも止めるときは、トレイのアイコンのメニューから「終了」を選びます。GUI だけを使う PC では、`--no-node` を付けるか、環境変数 `PI_NEST_NO_NODE=1` を設定して起動します。
+ウィンドウを閉じると Pod Harness はタスクトレイに入り、ノードは実行を続けます。ノードも止めるときは、トレイのアイコンのメニューから「終了」を選びます。GUI だけを使う PC では、`--no-node` を付けるか、環境変数 `POD_HARNESS_NO_NODE=1` を設定して起動します。
 
-承認が求められたときや、作業が終わったときは、OS の通知で知らせます。開いているセッションとは別のセッションの出来事は、ウィンドウが手前にあっても通知します。開いているセッションの出来事は、ウィンドウが手前にないときに通知します。手前にあっても、作業中に 10 分以上操作がなければすぐに、そうでなければ操作がないまま 5 分たったときに通知します。その後も PiNest を操作するまで、5 分おきに通知を繰り返します。通知を押すと、ウィンドウが手前に出て、そのセッションが開きます。
+承認が求められたときや、作業が終わったときは、OS の通知で知らせます。開いているセッションとは別のセッションの出来事は、ウィンドウが手前にあっても通知します。開いているセッションの出来事は、ウィンドウが手前にないときに通知します。手前にあっても、作業中に 10 分以上操作がなければすぐに、そうでなければ操作がないまま 5 分たったときに通知します。その後も Pod Harness を操作するまで、5 分おきに通知を繰り返します。通知を押すと、ウィンドウが手前に出て、そのセッションが開きます。
 
 ノードの名前は、登録したときのコンピューター名です。登録後にコンピューター名を変えても、ノードの名前とセッションはそのまま続きます。
 
 ノードは、ほかの PC の GUI からの接続を TCP の 47082 番で受け付けます。直接つなぐには、ノードの PC のファイアウォールでこのポートを許可します。許可しなくても、Hub を通るトンネルで使えます。
 
-Hub は既定で同じ PC からの接続だけを受け付けます。ほかの PC から使うときは、上のように `PI_NEST_HUB_HOST` を指定します。通信は常に暗号化されます。TLS を終端するリバースプロキシは、機器の確認ができなくなるため間に置けません。
+Hub は既定で同じ PC からの接続だけを受け付けます。ほかの PC から使うときは、上のように `POD_HARNESS_HUB_HOST` を指定します。通信は常に暗号化されます。TLS を終端するリバースプロキシは、機器の確認ができなくなるため間に置けません。
+
+### PiNest から移行する
+
+Pod Harness は、以前は PiNest という名前でした。データの置き場所も変わったため、PiNest を使っていた機器では一度だけ移行します。登録、セッション、設定はそのまま使えます。Hub と PC はどちらを先に移行してもかまいません。
+
+- **Windows の PC**: トレイのメニューから PiNest を終了し、`pwsh ./scripts/migrate-from-pi-nest.ps1` を実行してから、Pod Harness を起動します。
+- **サービスとして入れた Hub**: 次の順に実行します。古い Hub は止まりますが、データは消さずに残します。
+
+  ```sh
+  scp ./scripts/migrate-hub-from-pi-nest.sh <SSH のホスト名>:/tmp/
+  ssh <SSH のホスト名> sudo bash /tmp/migrate-hub-from-pi-nest.sh
+  pwsh ./scripts/update-pod-harness.ps1 <SSH のホスト名> -Deploy
+  ```
+
+自分で設定した環境変数は、`PI_NEST_` を `POD_HARNESS_` に、`PINEST_SKILL_DIR` を `POD_HARNESS_SKILL_DIR` に書き換えます。
 
 ## GUI でできること
 
@@ -135,7 +150,7 @@ pnpm installer   # GUI とノードのインストーラーを作る（Windows�
 - `pnpm build` は Hub とノードを `backend/bin` に、GUI とその隣で動かすノードを `apps/desktop/src-tauri/target/release` に作ります。インストーラーは作りません。
 - GUI、ノード、Hub のやり取りの形式には番号があります。番号が違うバージョンどうしはつながらず、どちらを更新すればよいかを表示します。形式を変えたら `backend/internal/version` の番号を上げます。
 - バージョンは `package.json` の `version` が唯一の値です。`v<バージョン>` のタグを push すると配布物が公開されます。
-- `pwsh ./scripts/update-pi-nest.ps1 <SSH のホスト名> -Deploy` は、64 ビットの Raspberry Pi にサービスとして入れた Hub を更新します。`-Deploy` を付けなければ、ビルドと事前の確認だけをします。設定ファイル `/etc/pi-nest-hub/hub.env` は先に用意します。起動や確認に失敗すると、前のバージョンに戻します。保存形式の変わるバージョンでは、データの変換が別に必要です。
+- `pwsh ./scripts/update-pod-harness.ps1 <SSH のホスト名> -Deploy` は、64 ビットの Raspberry Pi にサービスとして入れた Hub を更新します。`-Deploy` を付けなければ、ビルドと事前の確認だけをします。設定ファイル `/etc/pod-harness-hub/hub.env` は先に用意します。起動や確認に失敗すると、前のバージョンに戻します。保存形式の変わるバージョンでは、データの変換が別に必要です。
 - 実アカウントでのサブスクリプションのログインは、利用者の認証操作が必要なため自動では確認していません。
 
 ## 環境変数
@@ -144,27 +159,27 @@ pnpm installer   # GUI とノードのインストーラーを作る（Windows�
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `PI_NEST_HUB_HOST` / `PI_NEST_HUB_PORT` | `127.0.0.1` / `8080` | 待ち受け |
-| `PI_NEST_HUB_SETUP_CODE` | 起動ごとに生成 | 最初の GUI を登録するコード（英数字 16 文字）。セットアップ後は使わない |
-| `PI_NEST_HUB_TOOLS_HOST` / `PI_NEST_HUB_TOOLS_PORT` | `127.0.0.1` / `8081` | 外部ツール用の待ち受け |
-| `PI_NEST_HUB_TOOLS_TLS_CERT` / `_KEY` | なし | 外部ツール用の証明書と鍵のファイル。ほかの機器に公開するなら必須 |
-| `PI_NEST_HUB_DATA_DIR` | `./data` | データ、Hub の鍵、機器の登録の置き場所 |
-| `PI_NEST_HUB_DB_PATH` | `<DATA_DIR>/hub.sqlite` | データベース |
-| `PI_NEST_HUB_MODEL_SETTINGS` | `<DATA_DIR>/models.json` | Hub が使うモデルの認証情報 |
-| `PI_NEST_HUB_BLOB_DRIVER` | `local` | `local` または `s3` |
-| `PI_NEST_HUB_BLOB_DIR` | `<DATA_DIR>/blobs` | `local` の保存先 |
-| `PI_NEST_HUB_S3_BUCKET` / `_REGION` | `s3` では必須 | 認証は AWS SDK の標準の変数 |
-| `PI_NEST_HUB_S3_ENDPOINT` / `_PREFIX` / `_FORCE_PATH_STYLE` | なし | R2 や MinIO など互換サービス用 |
-| `PI_NEST_HUB_HEARTBEAT_INTERVAL_MS` / `_TIMEOUT_MS` | `15000` / `45000` | ノードの生存確認 |
-| `PI_NEST_MODELS_DEV_URL` | `https://models.dev/api.json` | モデルカタログ（ノードと共通） |
+| `POD_HARNESS_HUB_HOST` / `POD_HARNESS_HUB_PORT` | `127.0.0.1` / `8080` | 待ち受け |
+| `POD_HARNESS_HUB_SETUP_CODE` | 起動ごとに生成 | 最初の GUI を登録するコード（英数字 16 文字）。セットアップ後は使わない |
+| `POD_HARNESS_HUB_TOOLS_HOST` / `POD_HARNESS_HUB_TOOLS_PORT` | `127.0.0.1` / `8081` | 外部ツール用の待ち受け |
+| `POD_HARNESS_HUB_TOOLS_TLS_CERT` / `_KEY` | なし | 外部ツール用の証明書と鍵のファイル。ほかの機器に公開するなら必須 |
+| `POD_HARNESS_HUB_DATA_DIR` | `./data` | データ、Hub の鍵、機器の登録の置き場所 |
+| `POD_HARNESS_HUB_DB_PATH` | `<DATA_DIR>/hub.sqlite` | データベース |
+| `POD_HARNESS_HUB_MODEL_SETTINGS` | `<DATA_DIR>/models.json` | Hub が使うモデルの認証情報 |
+| `POD_HARNESS_HUB_BLOB_DRIVER` | `local` | `local` または `s3` |
+| `POD_HARNESS_HUB_BLOB_DIR` | `<DATA_DIR>/blobs` | `local` の保存先 |
+| `POD_HARNESS_HUB_S3_BUCKET` / `_REGION` | `s3` では必須 | 認証は AWS SDK の標準の変数 |
+| `POD_HARNESS_HUB_S3_ENDPOINT` / `_PREFIX` / `_FORCE_PATH_STYLE` | なし | R2 や MinIO など互換サービス用 |
+| `POD_HARNESS_HUB_HEARTBEAT_INTERVAL_MS` / `_TIMEOUT_MS` | `15000` / `45000` | ノードの生存確認 |
+| `POD_HARNESS_MODELS_DEV_URL` | `https://models.dev/api.json` | モデルカタログ（ノードと共通） |
 
 ### GUI
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `PI_NEST_NO_NODE` | なし | 空でなければノードを起動しない（起動引数 `--no-node` と同じ） |
-| `PI_NEST_NODE_BIN` | GUI と同じ場所 | 起動するノードのプログラム |
-| `PI_NEST_GUI_STATE_DIR` | アプリのデータフォルダ | GUI の鍵と登録の置き場所 |
+| `POD_HARNESS_NO_NODE` | なし | 空でなければノードを起動しない（起動引数 `--no-node` と同じ） |
+| `POD_HARNESS_NODE_BIN` | GUI と同じ場所 | 起動するノードのプログラム |
+| `POD_HARNESS_GUI_STATE_DIR` | アプリのデータフォルダ | GUI の鍵と登録の置き場所 |
 
 GUI が起動するノードは、GUI の環境変数を引き継ぎます。
 
@@ -172,16 +187,16 @@ GUI が起動するノードは、GUI の環境変数を引き継ぎます。
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `PI_NEST_NODE_ID` | コンピューター名 | 登録するときの名前。登録後は変わらない |
-| `PI_NEST_NODE_STATE_DIR` | `~/.pi-nest/node` | ノードの鍵と登録、セッションとその記録、設定、スナップショット |
-| `PI_NEST_NODE_HOST` / `PI_NEST_NODE_PORT` | すべて / `47082` | ほかの PC の GUI からの待ち受け。`127.0.0.1` にすると、ほかの PC からはトンネルだけを使う。ポートが使用中なら空いているものを使う |
-| `PI_NEST_NODE_APPROVAL_MODE` | `auto_safe` | GUI で保存した値が優先 |
-| `PI_NEST_MODEL_SETTINGS` | `<STATE_DIR>/models.json` | ノードが使うモデルの認証情報 |
-| `PI_NEST_SESSION_MONITOR_TYPE` | なし（オフ） | `llm` または `decision`。GUI で保存した値が優先 |
-| `PI_NEST_SESSION_MONITOR_MODEL` | オンなら必須 | モデル |
-| `PI_NEST_SESSION_MONITOR_INTERVAL_MS` | `30000` | 1000 以上 |
+| `POD_HARNESS_NODE_ID` | コンピューター名 | 登録するときの名前。登録後は変わらない |
+| `POD_HARNESS_NODE_STATE_DIR` | `~/.pod-harness/node` | ノードの鍵と登録、セッションとその記録、設定、スナップショット |
+| `POD_HARNESS_NODE_HOST` / `POD_HARNESS_NODE_PORT` | すべて / `47082` | ほかの PC の GUI からの待ち受け。`127.0.0.1` にすると、ほかの PC からはトンネルだけを使う。ポートが使用中なら空いているものを使う |
+| `POD_HARNESS_NODE_APPROVAL_MODE` | `auto_safe` | GUI で保存した値が優先 |
+| `POD_HARNESS_MODEL_SETTINGS` | `<STATE_DIR>/models.json` | ノードが使うモデルの認証情報 |
+| `POD_HARNESS_SESSION_MONITOR_TYPE` | なし（オフ） | `llm` または `decision`。GUI で保存した値が優先 |
+| `POD_HARNESS_SESSION_MONITOR_MODEL` | オンなら必須 | モデル |
+| `POD_HARNESS_SESSION_MONITOR_INTERVAL_MS` | `30000` | 1000 以上 |
 
-ノードは `pi-nest-node auth` で API キーを、`pi-nest-node sidecar status|install|update` でサイドカーを、GUI なしでも設定できます。`sidecar update` は、動作中のノードに触れずに新しいバージョンが起動することを確かめてから切り替えます。ノードは次の起動から新しいバージョンを使います。
+ノードは `pod-harness-node auth` で API キーを、`pod-harness-node sidecar status|install|update` でサイドカーを、GUI なしでも設定できます。`sidecar update` は、動作中のノードに触れずに新しいバージョンが起動することを確かめてから切り替えます。ノードは次の起動から新しいバージョンを使います。
 
 ## 機器の登録と信頼
 

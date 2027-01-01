@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-var spokenTerms = []Term{{Text: "PiNest", Reading: "パイネスト"}, {Text: "createSignal"}}
+var spokenTerms = []Term{{Text: "Pod Harness", Reading: "ポッドハーネス"}, {Text: "createSignal"}}
 
 func TestGoogleTranscribesWithTheSmartModeAndTheVocabulary(t *testing.T) {
 	var sent struct {
@@ -39,7 +39,7 @@ func TestGoogleTranscribesWithTheSmartModeAndTheVocabulary(t *testing.T) {
 	if err != nil || text != "直してください" || used == nil || used.InputTokens != 50 || used.OutputTokens != 4 {
 		t.Fatalf("text = %q, usage = %+v, %v", text, used, err)
 	}
-	want := map[string]any{"mode": "SMART", "sourceText": "元の文", "languageCodes": []any{"ja-JP"}, "customVocabulary": []any{"PiNest", "createSignal"}}
+	want := map[string]any{"mode": "SMART", "sourceText": "元の文", "languageCodes": []any{"ja-JP"}, "customVocabulary": []any{"Pod Harness", "createSignal"}}
 	if got := sent.GenerationConfig.AudioTranscriptionConfig; !reflect.DeepEqual(got, want) {
 		t.Fatalf("config = %v", got)
 	}
@@ -91,10 +91,10 @@ func TestEachOpenAIModelGetsTheContextItKnows(t *testing.T) {
 	}
 	terms := append([]Term{{Text: "a<b"}}, spokenTerms...)
 	for id, want := range map[string]map[string][]string{
-		"gpt-transcribe": {"keywords[]": {"PiNest", "createSignal"}, "languages[]": {"ja"}, "language": nil,
-			"prompt": {"Instructions dictated to a coding agent. PiNest（パイネスト）"}},
-		"qwen3-asr-0.6b": {"language": {"ja"}, "keywords[]": nil, "prompt": {"読み: パイネストはPiNest\n用語: a<b、PiNest、createSignal"}},
-		"whisper-1":      {"language": {"ja"}, "keywords[]": nil, "prompt": {"a<b, PiNest, createSignal."}},
+		"gpt-transcribe": {"keywords[]": {"Pod Harness", "createSignal"}, "languages[]": {"ja"}, "language": nil,
+			"prompt": {"Instructions dictated to a coding agent. Pod Harness（ポッドハーネス）"}},
+		"qwen3-asr-0.6b": {"language": {"ja"}, "keywords[]": nil, "prompt": {"読み: ポッドハーネスはPod Harness\n用語: a<b、Pod Harness、createSignal"}},
+		"whisper-1":      {"language": {"ja"}, "keywords[]": nil, "prompt": {"a<b, Pod Harness, createSignal."}},
 	} {
 		text, used, err := client.Transcribe(context.Background(), TranscriptionRequest{Model: id, Audio: []byte("RIFF"), Language: "ja", Terms: terms})
 		if err != nil || text != "ok" || used == nil || *used != (Usage{InputTokens: 14, OutputTokens: 3, TotalTokens: 17}) {

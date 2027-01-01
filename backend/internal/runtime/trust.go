@@ -8,10 +8,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/minetake01/pi-nest/backend/internal/conn"
-	"github.com/minetake01/pi-nest/backend/internal/definitions"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/conn"
+	"github.com/minetake01/pod-harness/backend/internal/definitions"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 // openTrust reads who this node is and whom it obeys.
@@ -22,7 +22,7 @@ func (r *Runtime) openTrust() error {
 	}
 	registry := r.devices.Registry()
 	if registry == nil {
-		return errors.New("このノードはまだ登録されていません。pi-nest-node join <Hub の場所> で登録してください")
+		return errors.New("このノードはまだ登録されていません。pod-harness-node join <Hub の場所> で登録してください")
 	}
 	if r.key, err = trust.OpenKey(r.config.StateDir); err != nil {
 		return err

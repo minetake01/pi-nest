@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/program"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/program"
 )
 
 var cliProxyAPI = program.Definition{
@@ -70,7 +70,7 @@ func (s *Sidecar) Update(ctx context.Context, release program.Release, got func(
 		return err
 	}
 	return s.Use(release.Version, func() error {
-		place, err := os.MkdirTemp("", "pi-nest-sidecar-*")
+		place, err := os.MkdirTemp("", "pod-harness-sidecar-*")
 		if err != nil {
 			return err
 		}

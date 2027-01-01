@@ -128,7 +128,7 @@ struct LaunchOptions {
 impl LaunchOptions {
     fn read() -> Self {
         let mut options = Self {
-            no_node: std::env::var_os("PI_NEST_NO_NODE").is_some_and(|value| !value.is_empty()),
+            no_node: std::env::var_os("POD_HARNESS_NO_NODE").is_some_and(|value| !value.is_empty()),
             ..Self::default()
         };
         let mut args = std::env::args().skip(1);
@@ -175,11 +175,11 @@ fn show_window(app: &AppHandle) {
 }
 
 fn add_tray(app: &tauri::App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "PiNest を開く", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Pod Harness を開く", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
     TrayIconBuilder::new()
         .icon(app.default_window_icon().expect("the bundle has an icon").clone())
-        .tooltip("PiNest")
+        .tooltip("Pod Harness")
         .menu(&Menu::with_items(app, &[&open, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -205,7 +205,7 @@ fn main() {
     let options = LaunchOptions::read();
     let mut context = tauri::generate_context!();
     if cfg!(debug_assertions) {
-        // Its own identity, or an installed PiNest in the tray would take over
+        // Its own identity, or an installed Pod Harness in the tray would take over
         // the launch of a development build.
         context.config_mut().identifier.push_str(".dev");
     }
@@ -255,7 +255,7 @@ fn main() {
             write_text
         ])
         .build(context)
-        .expect("error while building PiNest desktop")
+        .expect("error while building Pod Harness desktop")
         .run(|app, event| {
             // The process exits without dropping its state, so the node is
             // stopped here.

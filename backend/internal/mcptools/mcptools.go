@@ -15,10 +15,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 const (
@@ -71,7 +71,7 @@ func newConnection(config ServerConfig) *Connection {
 }
 
 func (c *Connection) open(ctx context.Context, transport mcp.Transport) (err error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: "pi-nest-node", Version: version.Version}, &mcp.ClientOptions{
+	client := mcp.NewClient(&mcp.Implementation{Name: "pod-harness-node", Version: version.Version}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, request *mcp.ProgressNotificationClientRequest) {
 			if timer, ok := c.silence.Load(fmt.Sprint(request.Params.ProgressToken)); ok {
 				timer.(*time.Timer).Reset(c.timeout)
@@ -184,7 +184,7 @@ func (c *Connection) call(ctx context.Context, originalName string, arguments js
 		reason := ""
 		switch context.Cause(ctx) {
 		case errSilent:
-			reason = fmt.Sprintf("the server neither answered nor reported progress for %g seconds. If the tool needs longer, tell the user that the timeout of this server can be raised in the settings of PiNest", c.timeout.Seconds())
+			reason = fmt.Sprintf("the server neither answered nor reported progress for %g seconds. If the tool needs longer, tell the user that the timeout of this server can be raised in the settings of Pod Harness", c.timeout.Seconds())
 		case errTooLong:
 			reason = fmt.Sprintf("it still ran after %g minutes, the longest a call may take", c.limit.Minutes())
 		}

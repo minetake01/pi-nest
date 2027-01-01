@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
 )
 
 func TestADecisionIsTriedAgainAndRecordedBesideTheConversation(t *testing.T) {

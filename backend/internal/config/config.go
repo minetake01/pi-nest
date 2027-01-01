@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/model"
 )
 
 // DefaultNodePort is one that other programs seldom take.
@@ -46,64 +46,64 @@ func Load() (Config, error) {
 }
 
 func LoadFrom(getenv func(string) string) (Config, error) {
-	nodeID := strings.TrimSpace(getenv("PI_NEST_NODE_ID"))
+	nodeID := strings.TrimSpace(getenv("POD_HARNESS_NODE_ID"))
 	if nodeID == "" {
 		hostname, err := os.Hostname()
 		if err != nil {
-			return Config{}, fmt.Errorf("PI_NEST_NODE_ID is not set and the computer name is unknown: %w", err)
+			return Config{}, fmt.Errorf("POD_HARNESS_NODE_ID is not set and the computer name is unknown: %w", err)
 		}
 		nodeID = hostname
 	}
 
-	stateDir := strings.TrimSpace(getenv("PI_NEST_NODE_STATE_DIR"))
+	stateDir := strings.TrimSpace(getenv("POD_HARNESS_NODE_STATE_DIR"))
 	if stateDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return Config{}, fmt.Errorf("resolve home directory: %w", err)
 		}
-		stateDir = filepath.Join(home, ".pi-nest", "node")
+		stateDir = filepath.Join(home, ".pod-harness", "node")
 	}
 
-	rawApproval := strings.TrimSpace(getenv("PI_NEST_NODE_APPROVAL_MODE"))
+	rawApproval := strings.TrimSpace(getenv("POD_HARNESS_NODE_APPROVAL_MODE"))
 	if rawApproval == "" {
 		rawApproval = string(approval.ModeAutoSafe)
 	}
 	approvalMode, err := approval.ParseMode(rawApproval)
 	if err != nil {
-		return Config{}, fmt.Errorf("PI_NEST_NODE_APPROVAL_MODE: %w", err)
+		return Config{}, fmt.Errorf("POD_HARNESS_NODE_APPROVAL_MODE: %w", err)
 	}
 
-	modelSettingsPath := strings.TrimSpace(getenv("PI_NEST_MODEL_SETTINGS"))
+	modelSettingsPath := strings.TrimSpace(getenv("POD_HARNESS_MODEL_SETTINGS"))
 	if modelSettingsPath == "" {
 		modelSettingsPath = filepath.Join(stateDir, "models.json")
 	}
-	modelsDevURL := strings.TrimSpace(getenv("PI_NEST_MODELS_DEV_URL"))
+	modelsDevURL := strings.TrimSpace(getenv("POD_HARNESS_MODELS_DEV_URL"))
 	if modelsDevURL == "" {
 		modelsDevURL = model.ModelsDevURL
 	}
-	monitorType := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_TYPE"))
-	monitorModel := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_MODEL"))
+	monitorType := strings.TrimSpace(getenv("POD_HARNESS_SESSION_MONITOR_TYPE"))
+	monitorModel := strings.TrimSpace(getenv("POD_HARNESS_SESSION_MONITOR_MODEL"))
 	if monitorType != "" {
 		if monitorType != "llm" && monitorType != "decision" {
-			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_TYPE must be llm or decision, got %q", monitorType)
+			return Config{}, fmt.Errorf("POD_HARNESS_SESSION_MONITOR_TYPE must be llm or decision, got %q", monitorType)
 		}
 		if monitorModel == "" {
-			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_MODEL is required when PI_NEST_SESSION_MONITOR_TYPE is set")
+			return Config{}, fmt.Errorf("POD_HARNESS_SESSION_MONITOR_MODEL is required when POD_HARNESS_SESSION_MONITOR_TYPE is set")
 		}
 	}
 	listenPort := DefaultNodePort
-	if raw := strings.TrimSpace(getenv("PI_NEST_NODE_PORT")); raw != "" {
+	if raw := strings.TrimSpace(getenv("POD_HARNESS_NODE_PORT")); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 0 || value > 65535 {
-			return Config{}, fmt.Errorf("PI_NEST_NODE_PORT must be a port number, or 0 for any free one")
+			return Config{}, fmt.Errorf("POD_HARNESS_NODE_PORT must be a port number, or 0 for any free one")
 		}
 		listenPort = value
 	}
 	monitorInterval := 30 * time.Second
-	if raw := strings.TrimSpace(getenv("PI_NEST_SESSION_MONITOR_INTERVAL_MS")); raw != "" {
+	if raw := strings.TrimSpace(getenv("POD_HARNESS_SESSION_MONITOR_INTERVAL_MS")); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 1000 {
-			return Config{}, fmt.Errorf("PI_NEST_SESSION_MONITOR_INTERVAL_MS must be an integer >= 1000")
+			return Config{}, fmt.Errorf("POD_HARNESS_SESSION_MONITOR_INTERVAL_MS must be an integer >= 1000")
 		}
 		monitorInterval = time.Duration(value) * time.Millisecond
 	}
@@ -112,7 +112,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		NodeID:             nodeID,
 		HostOS:             domain.HostOS(runtime.GOOS),
 		StateDir:           stateDir,
-		ListenHost:         strings.TrimSpace(getenv("PI_NEST_NODE_HOST")),
+		ListenHost:         strings.TrimSpace(getenv("POD_HARNESS_NODE_HOST")),
 		ListenPort:         listenPort,
 		ApprovalMode:       approvalMode,
 		ModelSettingsPath:  modelSettingsPath,

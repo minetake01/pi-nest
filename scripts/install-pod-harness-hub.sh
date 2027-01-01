@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs a staged Hub as the production service. update-pi-nest.ps1 uploads it
+# Installs a staged Hub as the production service. update-pod-harness.ps1 uploads it
 # together with the program and runs it as root.
 set -Eeuo pipefail
 
@@ -8,14 +8,14 @@ set -Eeuo pipefail
 : "${BINARY_SHA256:?BINARY_SHA256 is required}"
 : "${STAGE_DIR:?STAGE_DIR is required}"
 
-SERVICE_NAME="pi-nest-hub.service"
-RUNTIME_ROOT="/opt/pi-nest-hub"
+SERVICE_NAME="pod-harness-hub.service"
+RUNTIME_ROOT="/opt/pod-harness-hub"
 RELEASES_DIR="$RUNTIME_ROOT/releases"
 RELEASE_DIR="$RELEASES_DIR/$BUILD_ID"
 CURRENT_LINK="$RUNTIME_ROOT/current"
-ENV_FILE="/etc/pi-nest-hub/hub.env"
-STATE_DIR="/var/lib/pi-nest-hub"
-SERVICE_USER="pi-nest-hub"
+ENV_FILE="/etc/pod-harness-hub/hub.env"
+STATE_DIR="/var/lib/pod-harness-hub"
+SERVICE_USER="pod-harness-hub"
 UNIT_FILE="/etc/systemd/system/$SERVICE_NAME"
 PREVIOUS_RELEASE=""
 CHANGED=0
@@ -61,7 +61,7 @@ setting() {
 [[ -f "$ENV_FILE" ]] || fail "the configuration is missing: $ENV_FILE"
 
 log "Checking the staged program"
-printf '%s  %s\n' "$BINARY_SHA256" "$STAGE_DIR/pi-nest-hub" | sha256sum -c -
+printf '%s  %s\n' "$BINARY_SHA256" "$STAGE_DIR/pod-harness-hub" | sha256sum -c -
 
 log "Installing release $BUILD_ID"
 getent passwd "$SERVICE_USER" >/dev/null ||
@@ -70,8 +70,8 @@ install -d -m 0755 "$RUNTIME_ROOT" "$RELEASES_DIR" "$RELEASE_DIR"
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR"
 chown root:root "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
-install -m 0755 "$STAGE_DIR/pi-nest-hub" "$RELEASE_DIR/pi-nest-hub"
-printf '%s  pi-nest-hub\n' "$BINARY_SHA256" >"$RELEASE_DIR/SHA256SUMS"
+install -m 0755 "$STAGE_DIR/pod-harness-hub" "$RELEASE_DIR/pod-harness-hub"
+printf '%s  pod-harness-hub\n' "$BINARY_SHA256" >"$RELEASE_DIR/SHA256SUMS"
 printf '%s\n' "$VERSION" >"$RELEASE_DIR/VERSION"
 
 if [[ -L "$CURRENT_LINK" ]]; then
@@ -84,8 +84,8 @@ log "Switching the service to the new release"
 CHANGED=1
 cat >"$UNIT_FILE" <<EOF
 [Unit]
-Description=PiNest Hub
-Documentation=https://github.com/minetake01/pi-nest
+Description=Pod Harness Hub
+Documentation=https://github.com/minetake01/pod-harness
 After=network-online.target
 Wants=network-online.target
 
@@ -95,11 +95,11 @@ User=$SERVICE_USER
 Group=$SERVICE_USER
 WorkingDirectory=$STATE_DIR
 EnvironmentFile=$ENV_FILE
-ExecStart=$CURRENT_LINK/pi-nest-hub
+ExecStart=$CURRENT_LINK/pod-harness-hub
 Restart=always
 RestartSec=5
 TimeoutStopSec=20
-SyslogIdentifier=pi-nest-hub
+SyslogIdentifier=pod-harness-hub
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
@@ -111,7 +111,7 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=$STATE_DIR
-StateDirectory=pi-nest-hub
+StateDirectory=pod-harness-hub
 StateDirectoryMode=0750
 LimitNOFILE=65536
 
@@ -126,9 +126,9 @@ systemctl restart "$SERVICE_NAME"
 
 # -k: the Hub's certificate is made from its own key, which only registered
 # devices know. What answers is checked by its process below.
-devices="https://127.0.0.1:$(setting PI_NEST_HUB_PORT 8080)"
-tools="http://127.0.0.1:$(setting PI_NEST_HUB_TOOLS_PORT 8081)"
-if [[ -n "$(setting PI_NEST_HUB_TOOLS_TLS_CERT "")" ]]; then tools="https${tools#http}"; fi
+devices="https://127.0.0.1:$(setting POD_HARNESS_HUB_PORT 8080)"
+tools="http://127.0.0.1:$(setting POD_HARNESS_HUB_TOOLS_PORT 8081)"
+if [[ -n "$(setting POD_HARNESS_HUB_TOOLS_TLS_CERT "")" ]]; then tools="https${tools#http}"; fi
 
 log "Waiting for the Hub"
 healthy=0
@@ -152,4 +152,4 @@ for address in "$devices" "$tools"; do
 done
 
 rm -f "$UNIT_FILE.previous"
-log "PiNest Hub $VERSION is running from $RELEASE_DIR"
+log "Pod Harness Hub $VERSION is running from $RELEASE_DIR"

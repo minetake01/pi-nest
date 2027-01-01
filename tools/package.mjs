@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { build, repo, run, version } from "./build.mjs";
 
 const TARGETS = {
-  "pi-nest-hub": [["windows", "amd64"], ["linux", "amd64"], ["linux", "arm64"]],
-  "pi-nest-node": [["windows", "amd64"], ["linux", "amd64"]],
+  "pod-harness-hub": [["windows", "amd64"], ["linux", "amd64"], ["linux", "arm64"]],
+  "pod-harness-node": [["windows", "amd64"], ["linux", "amd64"]],
 };
 const ARCH = { amd64: "x64", arm64: "arm64" };
 

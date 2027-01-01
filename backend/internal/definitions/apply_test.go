@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/mcptools"
-	"github.com/minetake01/pi-nest/backend/internal/trust"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/mcptools"
+	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
 
 type archiveData struct {
@@ -150,9 +150,9 @@ func TestInstallRefusesAnArchiveThatEscapesItsFolder(t *testing.T) {
 
 func TestInstallRunsInstallCommandAndFindsSkill(t *testing.T) {
 	stateDir := t.TempDir()
-	command := `mkdir -p "$PINEST_SKILL_DIR/nested" && printf 'installed' > "$PINEST_SKILL_DIR/nested/SKILL.md"`
+	command := `mkdir -p "$POD_HARNESS_SKILL_DIR/nested" && printf 'installed' > "$POD_HARNESS_SKILL_DIR/nested/SKILL.md"`
 	if runtime.GOOS == "windows" {
-		command = `New-Item -ItemType Directory -Force -Path "$env:PINEST_SKILL_DIR\nested" | Out-Null; Set-Content -Path "$env:PINEST_SKILL_DIR\nested\SKILL.md" -Value "installed"`
+		command = `New-Item -ItemType Directory -Force -Path "$env:POD_HARNESS_SKILL_DIR\nested" | Out-Null; Set-Content -Path "$env:POD_HARNESS_SKILL_DIR\nested\SKILL.md" -Value "installed"`
 	}
 	skill := Skill{ID: "installed", Name: "installed", Source: "command", InstallCommand: &command}
 	if err := Install(context.Background(), []Skill{skill}, nil, stateDir, nil, nil); err != nil {

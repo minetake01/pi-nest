@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
 )
 
 // ProviderCredential has a base URL and headers only for a custom endpoint.

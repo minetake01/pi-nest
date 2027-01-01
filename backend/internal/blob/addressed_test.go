@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
 )
 
 func TestAnAddressedObjectIsWrittenOnceAndRepairedWhenDamaged(t *testing.T) {

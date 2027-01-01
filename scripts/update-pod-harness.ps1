@@ -5,7 +5,7 @@
 .DESCRIPTION
     The Hub is built for Linux arm64, uploaded over SSH and installed with its own
     user, data directory and automatic startup. The configuration in
-    /etc/pi-nest-hub/hub.env must exist and is kept, as is the data. If the new Hub
+    /etc/pod-harness-hub/hub.env must exist and is kept, as is the data. If the new Hub
     does not start or fails its checks, the previous release is started again.
 
     The data is not converted: a release that changes how it is stored needs its
@@ -18,9 +18,9 @@
 .PARAMETER Deploy
     Without this switch, only the build and the remote preflight checks run.
 .EXAMPLE
-    pwsh ./scripts/update-pi-nest.ps1 my-pi
+    pwsh ./scripts/update-pod-harness.ps1 my-pi
 .EXAMPLE
-    pwsh ./scripts/update-pi-nest.ps1 my-pi -Deploy
+    pwsh ./scripts/update-pod-harness.ps1 my-pi -Deploy
 #>
 param(
     [Parameter(Mandatory, Position = 0)][ValidatePattern('^[A-Za-z0-9]')][string]$PiHost,
@@ -32,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Repo = (Get-Item (Join-Path $PSScriptRoot '..')).FullName
-$Installer = Join-Path $PSScriptRoot 'install-pi-nest-hub.sh'
+$Installer = Join-Path $PSScriptRoot 'install-pod-harness-hub.sh'
 $SshOptions = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15')
 
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
@@ -46,23 +46,23 @@ $BuildId = "v$Version-" + (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmss
 
 $Architecture = Invoke-Pi 'uname -m'
 if ($Architecture -ne 'aarch64') { throw "$PiHost reported architecture $Architecture" }
-Invoke-Pi 'sudo -n test -f /etc/pi-nest-hub/hub.env'
+Invoke-Pi 'sudo -n test -f /etc/pod-harness-hub/hub.env'
 
-Invoke-Checked 'node' @((Join-Path $Repo 'tools/build.mjs'), 'pi-nest-hub', 'linux/arm64')
-$Binary = Join-Path $Repo 'backend/bin/pi-nest-hub'
+Invoke-Checked 'node' @((Join-Path $Repo 'tools/build.mjs'), 'pod-harness-hub', 'linux/arm64')
+$Binary = Join-Path $Repo 'backend/bin/pod-harness-hub'
 $Hash = (Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash.ToLowerInvariant()
-Write-Host "Built PiNest Hub $Version for linux/arm64 ($($Hash.Substring(0, 12))...)"
+Write-Host "Built Pod Harness Hub $Version for linux/arm64 ($($Hash.Substring(0, 12))...)"
 
 if (-not $Deploy) {
     Write-Host "Preflight passed for $PiHost. Run again with -Deploy to install."
     exit 0
 }
 
-$Stage = Invoke-Pi 'mktemp -d /tmp/pi-nest-deploy-XXXXXXXX'
-if ($Stage -notmatch '^/tmp/pi-nest-deploy-[A-Za-z0-9]{8}$') { throw "Unexpected staging folder: $Stage" }
+$Stage = Invoke-Pi 'mktemp -d /tmp/pod-harness-deploy-XXXXXXXX'
+if ($Stage -notmatch '^/tmp/pod-harness-deploy-[A-Za-z0-9]{8}$') { throw "Unexpected staging folder: $Stage" }
 try {
     Invoke-Checked 'scp' (@('-q') + $SshOptions + $Binary + $Installer + "${PiHost}:$Stage/")
-    Invoke-Pi "sudo -n env VERSION='$Version' BUILD_ID='$BuildId' BINARY_SHA256='$Hash' STAGE_DIR='$Stage' bash '$Stage/install-pi-nest-hub.sh'"
+    Invoke-Pi "sudo -n env VERSION='$Version' BUILD_ID='$BuildId' BINARY_SHA256='$Hash' STAGE_DIR='$Stage' bash '$Stage/install-pod-harness-hub.sh'"
 } finally {
     & ssh @SshOptions $PiHost "rm -rf '$Stage'"
 }

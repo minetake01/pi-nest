@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/digest"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
 )
 
 // accessToken is a stored token. Its value was shown once and is not kept.
@@ -78,7 +78,7 @@ func (s *tokenStore) list() []map[string]any {
 func (s *tokenStore) create(name string, days int64) (id, value string, err error) {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
-	value = "pinest_" + base64.RawURLEncoding.EncodeToString(raw)
+	value = "podharness_" + base64.RawURLEncoding.EncodeToString(raw)
 	if id, err = domain.NewUUIDv7(); err != nil {
 		return "", "", err
 	}

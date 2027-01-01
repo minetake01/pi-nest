@@ -40,8 +40,8 @@ const SECTIONS = [
   },
   { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, hub: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
   { id: "memory", icon: "memory", label: "記憶", perNode: false, hub: false, lead: "Hub が保持する記憶と、それを整理する仕組みです。" },
-  { id: "devices", icon: "computer", label: "機器", perNode: false, hub: false, lead: "この PiNest を使える機器です。ここに登録された機器だけが、記録を読み、ノードに指示を出せます。" },
-  { id: "access", icon: "key", label: "外部ツール", perNode: false, hub: false, lead: "PiNest 以外のツールから、会話の記録と記憶を読むためのトークンです。ノードへの指示や記録の追加はできません。" },
+  { id: "devices", icon: "computer", label: "機器", perNode: false, hub: false, lead: "この Pod Harness を使える機器です。ここに登録された機器だけが、記録を読み、ノードに指示を出せます。" },
+  { id: "access", icon: "key", label: "外部ツール", perNode: false, hub: false, lead: "Pod Harness 以外のツールから、会話の記録と記憶を読むためのトークンです。ノードへの指示や記録の追加はできません。" },
 ] as const;
 
 export type SectionId = (typeof SECTIONS)[number]["id"];

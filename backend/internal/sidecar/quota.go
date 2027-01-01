@@ -158,7 +158,7 @@ func (m *Management) windows(ctx context.Context, item login) ([]QuotaWindow, er
 func (m *Management) ask(ctx context.Context, authIndex, address string, headers map[string]string, target any) error {
 	headers["Authorization"] = "Bearer $TOKEN$"
 	headers["Accept"] = "application/json"
-	headers["User-Agent"] = "pi-nest"
+	headers["User-Agent"] = "pod-harness"
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	result, err := m.call(ctx, http.MethodPost, "/requests/api-call", map[string]any{

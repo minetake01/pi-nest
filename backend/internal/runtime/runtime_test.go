@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/minetake01/pi-nest/backend/internal/config"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/modelhost"
-	"github.com/minetake01/pi-nest/backend/internal/recorddb"
+	"github.com/minetake01/pod-harness/backend/internal/config"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/modelhost"
+	"github.com/minetake01/pod-harness/backend/internal/recorddb"
 )
 
 func TestRuntimeSessionCreatePromptAndModels(t *testing.T) {

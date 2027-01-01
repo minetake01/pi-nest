@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/program"
-	"github.com/minetake01/pi-nest/backend/internal/sidecar"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/program"
+	"github.com/minetake01/pod-harness/backend/internal/sidecar"
 )
 
 type SidecarStatus struct {

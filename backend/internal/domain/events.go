@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/minetake01/pi-nest/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/digest"
 )
 
 const (

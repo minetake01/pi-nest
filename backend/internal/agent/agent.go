@@ -7,11 +7,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/approval"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/snapshot"
-	"github.com/minetake01/pi-nest/backend/internal/spill"
-	"github.com/minetake01/pi-nest/backend/internal/tools"
+	"github.com/minetake01/pod-harness/backend/internal/approval"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/snapshot"
+	"github.com/minetake01/pod-harness/backend/internal/spill"
+	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
 type EventKind string
@@ -207,7 +207,7 @@ func (a *Agent) repairOpenCalls(ctx context.Context, session *Session) error {
 	}
 	for _, call := range open {
 		if err := a.answerToolCall(ctx, session, call, toolAnswer{Result: tools.Result{
-			Text:    "PiNest was stopped before this call's result was recorded, so its outcome is unknown. If it could have changed anything, check the current state before you repeat it.",
+			Text:    "Pod Harness was stopped before this call's result was recorded, so its outcome is unknown. If it could have changed anything, check the current state before you repeat it.",
 			IsError: true,
 		}}, "unknown"); err != nil {
 			return err

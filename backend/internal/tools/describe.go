@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/shell"
+	"github.com/minetake01/pod-harness/backend/internal/shell"
 )
 
 // titleLength keeps a title to what one line can show.

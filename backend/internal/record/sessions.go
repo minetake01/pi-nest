@@ -3,9 +3,9 @@ package record
 import (
 	"encoding/json"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/protocol"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/protocol"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
 )
 
 // Handle answers what a GUI asks of the record. ok is false for a method that is

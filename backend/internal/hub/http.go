@@ -4,10 +4,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/record"
-	"github.com/minetake01/pi-nest/backend/internal/serve"
-	"github.com/minetake01/pi-nest/backend/internal/version"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/record"
+	"github.com/minetake01/pod-harness/backend/internal/serve"
+	"github.com/minetake01/pod-harness/backend/internal/version"
 )
 
 const (
@@ -15,7 +15,7 @@ const (
 	maxSnapshotBytes = 64 << 20
 )
 
-// Handler serves PiNest's own devices, which TLS client keys identify.
+// Handler serves Pod Harness's own devices, which TLS client keys identify.
 func (h *Hub) Handler() http.Handler {
 	mux := h.mux(serve.Registered(h.Devices))
 	mux.HandleFunc("/ws", h.sockets.Upgrade)

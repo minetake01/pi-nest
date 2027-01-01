@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/minetake01/pi-nest/backend/internal/agent"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
-	"github.com/minetake01/pi-nest/backend/internal/live"
-	"github.com/minetake01/pi-nest/backend/internal/model"
-	"github.com/minetake01/pi-nest/backend/internal/project"
-	"github.com/minetake01/pi-nest/backend/internal/prompt"
-	"github.com/minetake01/pi-nest/backend/internal/skills"
+	"github.com/minetake01/pod-harness/backend/internal/agent"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/live"
+	"github.com/minetake01/pod-harness/backend/internal/model"
+	"github.com/minetake01/pod-harness/backend/internal/project"
+	"github.com/minetake01/pod-harness/backend/internal/prompt"
+	"github.com/minetake01/pod-harness/backend/internal/skills"
 )
 
 // What a turn does on this node. When there is one is for the package live.

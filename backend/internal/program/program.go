@@ -1,4 +1,4 @@
-// Package program keeps an external program that is not part of PiNest: a person
+// Package program keeps an external program that is not part of Pod Harness: a person
 // installs it when they want it, and brings it up to date when they want that.
 // The version in use and the one before it stay on the disk.
 package program
@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/fetch"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/fetch"
 )
 
 // Definition says what the program is and where its releases are.

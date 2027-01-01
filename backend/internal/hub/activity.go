@@ -3,7 +3,7 @@ package hub
 import (
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 // Activity is what the nodes say their sessions are doing. A session is here

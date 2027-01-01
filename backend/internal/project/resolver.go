@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/minetake01/pi-nest/backend/internal/atomicfile"
-	"github.com/minetake01/pi-nest/backend/internal/domain"
+	"github.com/minetake01/pod-harness/backend/internal/atomicfile"
+	"github.com/minetake01/pod-harness/backend/internal/domain"
 )
 
 // mapFile keeps at most one folder for each project.
