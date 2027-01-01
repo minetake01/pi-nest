@@ -1,13 +1,13 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Spinner } from "./design/components";
 import { Disclosure, Icon, type IconName } from "./design/icons";
-import { duration } from "./format";
+import { dateTime, duration } from "./format";
 import type { CanonicalEvent, RunningJob, StoredImage } from "./hub";
 import { StopJob } from "./Jobs";
 import { shownOutput, type LiveOutput, type LiveOutputs } from "./liveOutput";
 import Markdown from "./Markdown";
 import Thumbnail from "./Thumbnail";
-import { itemEvents, items, type Item, type ToolItem } from "./toolRows";
+import { answers, itemEvents, items, type Item, type ToolItem } from "./toolRows";
 
 /** Which rows the user opened; it outlives a row rebuilt by a late result. */
 type Opened = { has: (id: string) => boolean; set: (id: string, open: boolean) => void };
@@ -190,7 +190,39 @@ function Compaction(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (
   );
 }
 
-function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (url: string) => void }) {
+/** Copies an answer as it was written, in Markdown, and says when it was given. */
+function AnswerFoot(props: { event: CanonicalEvent; onError: (cause: unknown) => void }) {
+  const [copied, setCopied] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const label = () => (copied() ? "コピーしました" : "返信をコピー");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(String(props.event.payload.text ?? ""));
+      setCopied(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setCopied(false), 2000);
+    } catch (cause) {
+      props.onError(cause);
+    }
+  }
+  return (
+    <div class="answer-foot">
+      <button class="icon-btn" aria-label={label()} title={label()} onClick={() => void copy()}>
+        <Icon name={copied() ? "check" : "copy"} />
+      </button>
+      <time datetime={props.event.ts}>{dateTime(props.event.ts)}</time>
+    </div>
+  );
+}
+
+function EventRow(props: {
+  event: CanonicalEvent;
+  /** Whether it is a message that answers the user, not one on the way there. */
+  answer: boolean;
+  opened: Opened;
+  onOpenUrl: (url: string) => void;
+  onError: (cause: unknown) => void;
+}) {
   const p = () => props.event.payload;
   return (
     <Switch fallback={<div class="system-line">{String(p().text ?? props.event.kind)}</div>}>
@@ -213,6 +245,9 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
         <div class="assistant">
           <Markdown text={p().text} images={p().images ?? []} onOpenUrl={props.onOpenUrl} />
         </div>
+        <Show when={props.answer}>
+          <AnswerFoot event={props.event} onError={props.onError} />
+        </Show>
       </Match>
       <Match when={props.event.kind === "thought"}>
         <Thought event={props.event} opened={props.opened} />
@@ -265,6 +300,7 @@ function EventRow(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (ur
 
 export default function Transcript(props: {
   events: CanonicalEvent[];
+  running: boolean;
   streaming: string;
   thinking: string;
   outputs: LiveOutputs;
@@ -286,6 +322,7 @@ export default function Transcript(props: {
       }),
   };
   const rows = createMemo(() => items(props.events));
+  const answered = createMemo((before?: Set<string>) => answers(props.events, props.running, before));
   return (
     <div class="lane">
       <For each={rows()} keyed={(item) => item.id}>
@@ -296,7 +333,15 @@ export default function Transcript(props: {
           >
             <Show
               when={toolItem(item())}
-              fallback={<EventRow event={(item() as { event: CanonicalEvent }).event} opened={opened} onOpenUrl={props.onOpenUrl} />}
+              fallback={
+                <EventRow
+                  event={(item() as { event: CanonicalEvent }).event}
+                  answer={answered().has(item().id)}
+                  opened={opened}
+                  onOpenUrl={props.onOpenUrl}
+                  onError={props.onError}
+                />
+              }
             >
               {(tool) => (
                 <ToolLine

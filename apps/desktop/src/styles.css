@@ -701,6 +701,17 @@
   color: var(--text-muted);
 }
 
+/* Below an answer. The icon, not its button, keeps the column's edge. */
+.answer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: calc(-1 * var(--s2)) 0 var(--s4) -7px;
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+
 /* An answer's Markdown, on the conversation's own type and spacing. */
 .markdown > * {
   margin: 0 0 var(--s4);

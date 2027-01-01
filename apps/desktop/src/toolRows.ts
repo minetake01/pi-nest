@@ -46,6 +46,36 @@ export function items(events: CanonicalEvent[]): Item[] {
   return out;
 }
 
+/** What only comes with the next response of the model, or between two of them. */
+const NEXT_RESPONSE = new Set(["user_message", "thought", "assistant_message", "retry", "compaction"]);
+
+/**
+ * The messages that answer the user, by their event ids: those whose response
+ * called no tool. The calls of a response are recorded after its message and its
+ * usage, so the last message is open while the session runs. It then stays what
+ * it was in `before`, as a new turn does not take an answer back.
+ */
+export function answers(events: CanonicalEvent[], running: boolean, before: ReadonlySet<string> = new Set()): Set<string> {
+  const found = new Set<string>();
+  let message: string | undefined;
+  let measured = false;
+  for (const { event_id, kind } of events) {
+    if (message !== undefined) {
+      if (kind === "tool_call") message = undefined;
+      else if (NEXT_RESPONSE.has(kind) || (kind === "turn_usage" && measured)) {
+        found.add(message);
+        message = undefined;
+      } else if (kind === "turn_usage") measured = true;
+    }
+    if (kind === "assistant_message") {
+      message = event_id;
+      measured = false;
+    }
+  }
+  if (message !== undefined && (!running || before.has(message))) found.add(message);
+  return found;
+}
+
 /** Every event a row stands for; a search hit on any of them marks the row. */
 export function itemEvents(item: Item): string[] {
   if (item.kind === "event") return [item.id];

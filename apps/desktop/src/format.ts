@@ -17,6 +17,13 @@ export function duration(ms: number): string {
   return `${Math.floor(whole / 3600)}時間${Math.floor((whole % 3600) / 60)}分`;
 }
 
+/** "2026-12-31 21:39", on the clock of this PC. */
+export function dateTime(ts: string): string {
+  const at = new Date(ts);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
 /** A single call often costs less than a cent. */
 export const dollars = (value: number) => `$${value.toFixed(value > 0 && value < 0.1 ? 4 : 2)}`;
 

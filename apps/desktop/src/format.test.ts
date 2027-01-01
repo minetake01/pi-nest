@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { duration, fileSize, reasonOf, tokenCount } from "./format.ts";
+import { dateTime, duration, fileSize, reasonOf, tokenCount } from "./format.ts";
 
 test("token counts are short", () => {
   for (const [value, want] of [
@@ -29,6 +29,11 @@ test("a time has tenths only while they matter", () => {
   ] as const) {
     assert.equal(duration(ms), want);
   }
+});
+
+test("a date and time are of this PC's clock, each part with its zeros", () => {
+  assert.equal(dateTime(new Date(2026, 11, 31, 21, 39).toISOString()), "2026-12-31 21:39");
+  assert.equal(dateTime(new Date(2027, 0, 2, 3, 4, 59).toISOString()), "2027-01-02 03:04");
 });
 
 test("a download is counted in megabytes until it is a gigabyte", () => {

@@ -22,7 +22,8 @@ export default function SessionLog(props: {
   });
 
   createEffect(
-    () => [props.opened.streaming(), props.opened.thinking(), props.opened.outputs(), props.asking] as const,
+    () =>
+      [props.opened.streaming(), props.opened.thinking(), props.opened.outputs(), props.opened.running(), props.asking] as const,
     toEnd,
   );
 
@@ -66,6 +67,7 @@ export default function SessionLog(props: {
       </Show>
       <Transcript
         events={props.opened.events()}
+        running={props.opened.running()}
         streaming={props.opened.streaming()}
         thinking={props.opened.thinking()}
         outputs={props.opened.outputs()}
