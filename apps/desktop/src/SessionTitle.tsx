@@ -4,7 +4,7 @@ import { Icon } from "./design/icons";
 import { rpc, titleOf, type RunningJob, type SessionSummary } from "./hub";
 import { JobsMenu } from "./Jobs";
 
-export type SessionTab = "chat" | "context";
+export type SessionTab = "chat" | "memory";
 
 /** Names the open session, and renames it in place. */
 export default function SessionTitle(props: {
@@ -77,7 +77,7 @@ export default function SessionTitle(props: {
           <TabStrip
             tabs={[
               { id: "chat", label: "会話" },
-              { id: "context", label: "モデルに渡した文脈" },
+              { id: "memory", label: "記憶" },
             ]}
             selected={props.tab}
             onSelect={(next) => props.onTab(next)}

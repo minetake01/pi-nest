@@ -6,13 +6,14 @@ import Composer, { type Attachment } from "./Composer";
 import type { HeardCall } from "./VoiceInput";
 import { reasonOf } from "./format";
 import Connect, { type Enrollment } from "./Connect";
-import Context from "./Context";
 import FolderDialog from "./FolderDialog";
+import MemoryPage, { MemoryTitle, createMemoryView } from "./MemoryPage";
 import NewSession, { createNewPlace } from "./NewSession";
 import PermissionCard from "./PermissionCard";
 import ProjectDialog from "./ProjectDialog";
 import SessionDialog from "./SessionDialog";
 import SessionLog from "./SessionLog";
+import SessionMemory from "./SessionMemory";
 import SessionStats from "./SessionStats";
 import SessionTitle, { type SessionTab } from "./SessionTitle";
 import Settings, { type SectionId } from "./settings/Settings";
@@ -61,6 +62,9 @@ export default function App() {
   /** Why that node stopped; empty while it starts or runs. */
   const [localProblem, setLocalProblem] = createSignal("");
   const [tab, setTab] = createSignal<SessionTab>("chat");
+  /** Whether the page of all memories stands in place of the session. */
+  const [memoryOpen, setMemoryOpen] = createSignal(false);
+  const memoryView = createMemoryView();
   /** The other node whose folders are being walked, and who waits for the answer. */
   const [picking, setPicking] = createSignal<{ nodeId: string; done: (path: string | null) => void } | null>(null);
 
@@ -68,7 +72,7 @@ export default function App() {
 
   const lists = createLists({
     links,
-    selected: () => opened.selected(),
+    selected: () => (memoryOpen() ? null : opened.selected()),
     onRead: (sessions) => {
       if (sessions.find((item) => item.session_id === opened.selected())?.status === "idle") opened.clearLive();
     },
@@ -80,6 +84,7 @@ export default function App() {
       setError("");
       setEditConnection(false);
       setTab("chat");
+      setMemoryOpen(false);
     },
     fail,
   });
@@ -88,13 +93,33 @@ export default function App() {
   /** Whether the next session is kept out of memory. */
   const [noMemory, setNoMemory] = createSignal(false);
   /** Whether what is on the page, begun or not, is kept out of memory. */
-  const unremembered = () => connected() && !editConnection() && (opened.selected() ? opened.session()?.no_memory === true : noMemory());
+  const unremembered = () =>
+    connected() && !editConnection() && !memoryOpen() && (opened.selected() ? opened.session()?.no_memory === true : noMemory());
 
   /** What was heard before the session it is for exists. */
   const heardEarly: HeardCall[] = [];
   function recordHeard(sessionId: string | null, call: HeardCall) {
     if (sessionId) rpc("sessions.record_speech", { session_id: sessionId, call }).catch(fail);
     else heardEarly.push(call);
+  }
+
+  /** Changes with what the memory tab shows, and when the Hub has got it. */
+  const memoryProgress = () => {
+    const shown = opened.events().filter(
+      ({ kind, payload }) =>
+        kind === "user_message" || kind === "session_monitor_note" || (kind === "tool_result" && String(payload.name).startsWith("memory_")),
+    );
+    return `${shown.length} ${opened.session()?.status} ${lists.sync().waiting > 0} ${links().hub}`;
+  };
+
+  /** Goes on where a conversation was opened from, or begins with the project in use. */
+  function openMemory() {
+    if (memoryView.leftFor === null || memoryView.leftFor !== opened.selected()) {
+      const project = opened.selected() ? opened.session()?.project_id : place.project();
+      memoryView.show(project ? `project:${project}` : "", null);
+    }
+    setEditConnection(false);
+    setMemoryOpen(true);
   }
 
   const permission = () => lists.permissions().find((request) => request.session_id === opened.selected());
@@ -199,6 +224,7 @@ export default function App() {
   function newSession(projectId?: string) {
     opened.close();
     setEditConnection(false);
+    setMemoryOpen(false);
     if (projectId !== undefined) void place.choose(projectId);
   }
 
@@ -335,17 +361,18 @@ export default function App() {
         sessions={lists.sessions()}
         nodes={lists.nodes()}
         projectName={lists.projectName}
-        selected={opened.selected()}
+        selected={memoryOpen() ? null : opened.selected()}
+        memoryOpen={memoryOpen()}
         hasOtherNodes={hasOtherNodes()}
         connected={connected()}
         hub={links().hub}
         busy={busy()}
-        changingConnection={editConnection()}
         onOpen={(sessionId, eventId) => void opened.open(sessionId, eventId)}
         onNew={newSession}
         onProject={setOpenProject}
         onManage={setManagedSession}
-        onConnection={() => setEditConnection(true)}
+        onMemory={openMemory}
+        onConnection={() => setShowSettings("connection")}
         onSettings={() => setShowSettings("models")}
         onError={fail}
       />
@@ -374,7 +401,10 @@ export default function App() {
             </Show>
           }
         >
-          <Show when={!opened.selected()}>
+          <Show when={memoryOpen()}>
+            <MemoryTitle onClose={() => setMemoryOpen(false)} />
+          </Show>
+          <Show when={!memoryOpen() && !opened.selected()}>
             <div class="draft-bar">
               <span class={`no-memory-note${noMemory() ? " shown" : ""}`}>このセッションは記憶が残りません</span>
               <button
@@ -392,7 +422,7 @@ export default function App() {
               </button>
             </div>
           </Show>
-          <Show when={opened.session()}>
+          <Show when={!memoryOpen() && opened.session()}>
             {(session) => (
               <SessionTitle
                 session={session()}
@@ -461,11 +491,36 @@ export default function App() {
             </Banner>
           </Show>
           <Show
-            when={!opened.selected() || tab() === "chat"}
+            when={!memoryOpen() && (!opened.selected() || tab() === "chat")}
             fallback={
-              <div class="scroll">
-                <Context sessionId={opened.selected()!} progress={`${opened.events().length} ${opened.session()?.status}`} />
-              </div>
+              <Show
+                when={memoryOpen()}
+                fallback={
+                  <div class="scroll">
+                    <SessionMemory
+                      sessionId={opened.selected()!}
+                      noMemory={opened.session()?.no_memory === true}
+                      progress={memoryProgress()}
+                      onOpenMessage={(eventId) => void opened.open(opened.selected()!, eventId)}
+                      onOpenAll={() => {
+                        const session = opened.session();
+                        memoryView.show("", { id: opened.selected()!, title: session ? titleOf(session) : opened.selected()! });
+                        setMemoryOpen(true);
+                      }}
+                    />
+                  </div>
+                }
+              >
+                <MemoryPage
+                  view={memoryView}
+                  hub={links().hub}
+                  projectName={lists.projectName}
+                  onOpenEvent={(target) => {
+                    memoryView.leftFor = target.sessionId;
+                    void opened.open(target.sessionId, target.eventId);
+                  }}
+                />
+              </Show>
             }
           >
             <div class={`stage${opened.selected() ? "" : " drafting"}`}>
@@ -553,6 +608,11 @@ export default function App() {
             onOpenEvent={(target: EventTarget) => {
               closeSettings();
               void opened.open(target.sessionId, target.eventId);
+            }}
+            hub={{ url: hubUrl(), online: links().hub, version: hubVersion() }}
+            onConnection={() => {
+              closeSettings();
+              setEditConnection(true);
             }}
             hasOtherNodes={hasOtherNodes()}
             unavailable={blocked() || "オンラインのノードがありません"}

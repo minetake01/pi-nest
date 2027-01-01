@@ -353,6 +353,94 @@ func TestAMemoryAddedInASessionIsNotOfferedToThatSession(t *testing.T) {
 	}
 }
 
+func TestASessionTellsWhatItHadToDoWithMemory(t *testing.T) {
+	h := startHub(t)
+	ctx := context.Background()
+	runner, err := memoryrunner.New(memoryrunner.Config{Dir: t.TempDir(), DB: h.hub.DB, Memory: h.hub.Memory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hub.Runner = runner
+	add := func(id, session, actor, kind string, payload map[string]any) {
+		t.Helper()
+		data, _ := json.Marshal(map[string]any{
+			"event_id": id, "session_id": session, "parent_session_id": nil, "ts": "2026-01-01T00:00:00Z", "actor": actor, "kind": kind, "payload": payload,
+			"meta": map[string]any{"node_id": "node-a", "host_os": "linux", "project_id": nil, "git_head": nil},
+		})
+		if status, body := h.request("node-a", "POST", "/api/events", data); status != 201 {
+			t.Fatal(body)
+		}
+	}
+	save := func(text, eventID string, replaces ...string) string {
+		t.Helper()
+		draft, err := h.hub.Memory.Draft(ctx, domain.GlobalScope, text, []domain.Evidence{{EventID: eventID, Quote: "tabs"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := h.hub.Memory.Save(ctx, draft, replaces, "run")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	user := func(id, session, text string) {
+		t.Helper()
+		add(id, session, "user", "user_message", map[string]any{"text": text})
+	}
+	user("o1", "other", "tabs please")
+	other, unused := save("Maybe tabs", "o1"), save("Wide tabs", "o1")
+	user("e1", "s", "tabs, always")
+	add("n1", "s", "monitor", "session_monitor_note", map[string]any{
+		"phase": "initial", "model_type": "llm", "model": "m", "content": "note", "unit_ids": []string{other}, "duration_ms": 1,
+	})
+	add("c1", "s", "agent", "tool_call", map[string]any{"tool_call_id": "c", "name": "memory_get", "kind": "other"})
+	add("r1", "s", "agent", "tool_result", map[string]any{"tool_call_id": "c", "name": "memory_get", "status": "completed", "text": `{"unit":{"id":"` + other + `"}}`})
+	add("r2", "s", "agent", "tool_result", map[string]any{"tool_call_id": "d", "name": "read", "status": "completed", "text": `{"id":"` + unused + `"}`})
+	user("e2", "s", "commit")
+	user("e3", "s", "and more")
+	learned := save("Always tabs", "e1", other)
+	forgotten := save("Only tabs", "e1")
+	if err := h.hub.Memory.Delete(ctx, domain.GlobalScope, forgotten); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.hub.DB.SetCursor(ctx, memoryrunner.CursorName, "e2", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []domain.MemoryRun{
+		{RunID: "failed", Status: "failed", FromSeq: 1, ToSeq: 99, LeftOut: []domain.LeftOut{{EventID: "e2", Reason: "of a failed run"}}},
+		{RunID: "done", Status: "completed", FromSeq: 1, ToSeq: 99, LeftOut: []domain.LeftOut{{EventID: "e2", Reason: "only an instruction"}, {EventID: "o1", Reason: "elsewhere"}}},
+	} {
+		if err := h.hub.DB.AppendMemoryRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	status, body := h.request("ui", "GET", "/api/memory/sessions/s", nil)
+	var got sessionMemory
+	if err := json.Unmarshal([]byte(body), &got); err != nil || status != 200 || len(got.Messages) != 3 {
+		t.Fatalf("%d %v: %s", status, err, body)
+	}
+	for index, want := range []string{
+		fmt.Sprint("e1", true, []string{}, []string{learned, forgotten}, []string{other}, []string{other}),
+		fmt.Sprint("e2", true, []string{"only an instruction"}, []string{}, []string{}, []string{}),
+		fmt.Sprint("e3", false, []string{}, []string{}, []string{}, []string{}),
+	} {
+		if m := got.Messages[index]; fmt.Sprint(m.EventID, m.Done, m.LeftOut, m.Learned, m.Given, m.LookedUp) != want {
+			t.Errorf("message %d = %+v, want %s", index, m, want)
+		}
+	}
+	units := map[string]sessionUnit{}
+	for _, unit := range got.Units {
+		units[unit.ID] = unit
+	}
+	if len(units) != 3 || !units[forgotten].Deleted || units[other].SupersededBy == nil || fmt.Sprint(units[learned].Replaces) != fmt.Sprint([]string{other}) {
+		t.Errorf("units = %+v", got.Units)
+	}
+	if status, body := h.request("ui", "GET", "/api/memory/sessions/none", nil); status != 200 || !strings.Contains(body, `"messages":[]`) {
+		t.Errorf("a session without messages = %d %s", status, body)
+	}
+}
+
 func TestACutEventTextSaysSo(t *testing.T) {
 	h := startHub(t)
 	for id, text := range map[string]string{"whole": strings.Repeat("あ", 2000), "long": strings.Repeat("あ", 2005)} {

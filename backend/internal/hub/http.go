@@ -52,6 +52,7 @@ func (h *Hub) routes() serve.Routes {
 		"/api/projects/resolve":              {"GET": {Roles: serve.Anyone, Handle: h.resolveProject}},
 		"/api/memory":                        {"GET": {Roles: serve.Anyone, Handle: h.getMemory}},
 		"/api/memory/search":                 {"GET": {Roles: serve.NodeOnly, Handle: h.searchMemory}},
+		"/api/memory/sessions/{id}":          {"GET": {Roles: serve.Anyone, Handle: h.getSessionMemory}},
 		"/api/memory-runs":                   {"GET": {Roles: serve.Anyone, Handle: h.getMemoryRuns}},
 		"/api/memory-runs/{id}/changes":      {"GET": {Roles: serve.Anyone, Handle: h.getMemoryChanges}},
 		"/api/snapshots/{digest}":            {"PUT": {Roles: serve.NodeOnly, Handle: h.putSnapshot}},

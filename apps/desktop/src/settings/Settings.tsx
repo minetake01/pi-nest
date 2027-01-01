@@ -4,6 +4,7 @@ import { Icon } from "../design/icons";
 import type { EventTarget, NodeSummary } from "../hub";
 import Access from "./Access";
 import Approval from "./Approval";
+import Connection, { type HubConnection } from "./Connection";
 import Definitions from "./Definitions";
 import Devices from "./Devices";
 import Memory from "./Memory";
@@ -39,7 +40,8 @@ const SECTIONS = [
     lead: "話した内容を、入力欄に文字で入れます。声は手元のノードの設定で文字にし、手元のノードに設定がなければ、セッションを実行するノードの設定を使います。",
   },
   { id: "definitions", icon: "blocks", label: "スキルと MCP", perNode: false, hub: false, lead: "Hub に保存した定義は、すべてのノードに配布されます。" },
-  { id: "memory", icon: "memory", label: "記憶", perNode: false, hub: false, lead: "Hub が保持する記憶と、それを整理する仕組みです。" },
+  { id: "memory", icon: "memory", label: "記憶", perNode: false, hub: false, lead: "会話から記憶を作る、自動の整理の設定と記録です。記憶そのものは、サイドバーの「記憶」で見たり直したりできます。" },
+  { id: "connection", icon: "link", label: "接続", perNode: false, hub: false, lead: "会話の記録と記憶を保存する Hub への接続です。" },
   { id: "devices", icon: "computer", label: "機器", perNode: false, hub: false, lead: "この Pod Harness を使える機器です。ここに登録された機器だけが、記録を読み、ノードに指示を出せます。" },
   { id: "access", icon: "key", label: "外部ツール", perNode: false, hub: false, lead: "Pod Harness 以外のツールから、会話の記録と記憶を読むためのトークンです。ノードへの指示や記録の追加はできません。" },
 ] as const;
@@ -52,6 +54,9 @@ export default function Settings(props: {
   initialNode: string;
   projectName: (projectId: string | null) => string;
   onOpenEvent: (target: EventTarget) => void;
+  hub: HubConnection;
+  /** Opens the page where another Hub is chosen. */
+  onConnection: () => void;
   hasOtherNodes: boolean;
   /** Why there is no node to set up. */
   unavailable: string;
@@ -136,6 +141,9 @@ export default function Settings(props: {
             <Switch>
               <Match when={sectionId() === "definitions"}>
                 <Definitions />
+              </Match>
+              <Match when={sectionId() === "connection"}>
+                <Connection hub={props.hub} onChange={props.onConnection} />
               </Match>
               <Match when={sectionId() === "devices"}>
                 <Devices />

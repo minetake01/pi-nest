@@ -471,6 +471,19 @@ func (d *DB) SessionActivity(ctx context.Context, sessionID string) ([]Activity,
 	return activity, rows.Err()
 }
 
+// SessionMemoryEvents returns what was said in a session and where memories came
+// into it: the notes of the monitor and the results of the named tools. The other
+// results can be large and are not read.
+func (d *DB) SessionMemoryEvents(ctx context.Context, sessionID string, tools []string) ([]domain.Event, error) {
+	var f filter
+	f.add("session_id = ?", sessionID)
+	f.add(sessionKind + " IN ('user_message', 'session_monitor_note', 'tool_result')")
+	f.in("CASE WHEN kind <> 'tool_result' THEN ? ELSE json_extract(payload_json, '$.name') END", tools)
+	// What is not a result passes as if it were of the first tool.
+	args := append([]any{f.args[0], tools[0]}, f.args[1:]...)
+	return d.events(ctx, "SELECT "+eventColumns+" FROM canonical_events"+f.where()+" ORDER BY seq", args...)
+}
+
 type SearchQuery struct {
 	Query     string
 	SessionID *string
@@ -655,6 +668,15 @@ func (d *DB) AppendMemoryRun(ctx context.Context, run domain.MemoryRun) error {
 // MemoryRuns returns the newest runs first.
 func (d *DB) MemoryRuns(ctx context.Context, limit int) ([]domain.MemoryRun, error) {
 	return d.memoryRuns(ctx, "SELECT seq, payload_json FROM memory_runs ORDER BY seq DESC LIMIT ?", limit)
+}
+
+// MemoryRunsOver returns the completed runs that worked through any of the events
+// between two numbers, oldest first.
+func (d *DB) MemoryRunsOver(ctx context.Context, from, to int64) ([]domain.MemoryRun, error) {
+	return d.memoryRuns(ctx, `SELECT seq, payload_json FROM memory_runs
+	  WHERE json_extract(payload_json, '$.from_seq') <= ? AND json_extract(payload_json, '$.to_seq') >= ?
+	    AND json_extract(payload_json, '$.status') = 'completed'
+	  ORDER BY seq`, to, from)
 }
 
 func (d *DB) MemoryRun(ctx context.Context, id string) (*domain.MemoryRun, error) {

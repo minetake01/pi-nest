@@ -83,6 +83,26 @@
   height: 40px;
 }
 
+/* A place to go to, like the rows below; its icon stands over that of the search. */
+.memory-open {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  height: var(--row);
+  padding: 0 13px;
+  border-radius: var(--r-control);
+  font: var(--ui);
+  letter-spacing: var(--tracking-ui);
+}
+
+.memory-open:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.memory-open.on {
+  background: var(--selected);
+}
+
 .inbox {
   flex: 1;
   min-height: 0;
@@ -309,6 +329,7 @@
 
 .foot-status {
   flex: none;
+  margin-right: auto;
 }
 
 .foot-status:hover:not(:disabled) {
@@ -647,18 +668,6 @@
   gap: var(--s2);
 }
 
-.context-message {
-  padding: var(--s3) 0 var(--s3) 24px;
-}
-
-.context-call {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  padding: var(--s2) 0;
-}
-
 .thumbnail {
   max-width: 320px;
   max-height: 240px;
@@ -948,10 +957,6 @@
 
 .tool-detail.failed {
   color: var(--failure-text);
-}
-
-.context-message > .tool-detail {
-  margin-left: 0;
 }
 
 .thought {
@@ -1823,4 +1828,164 @@
     position: fixed;
     inset: 0 auto auto 0;
   }
+}
+
+/* Memories: a card of them below each message, or below each project. */
+.memory-summary,
+.memory-session,
+.memory-message > header {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.memory-summary {
+  justify-content: space-between;
+  font: var(--small);
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+
+.memory-message {
+  margin-top: var(--s5);
+}
+
+.memory-message > header {
+  margin-bottom: var(--s1);
+}
+
+.memory-message > header > .dim {
+  flex: none;
+}
+
+.memory-said {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--ui-medium);
+}
+
+.memory-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  width: 100%;
+  padding: 11px var(--s4);
+  font: var(--ui);
+  letter-spacing: var(--tracking-ui);
+}
+
+.memory-row:hover {
+  background: var(--layer-03);
+}
+
+.memory-label {
+  flex: none;
+  width: 76px;
+  font: var(--small);
+  line-height: 22px;
+  letter-spacing: 0;
+  color: var(--text-faint);
+}
+
+.memory-label.monitor {
+  color: var(--monitor-ink);
+}
+
+.memory-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: var(--s1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.memory-row > .icon {
+  margin-top: 4px;
+}
+
+.memory-row.unused .memory-body {
+  color: var(--text-muted);
+}
+
+.memory-text.row-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: 0;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.memory-text > .icon {
+  flex: none;
+  margin-top: 4px;
+}
+
+.memory-day,
+.memory-details {
+  margin-left: calc(14px + var(--s3));
+}
+
+/* Over the text, which does not move when they come. */
+.memory-actions {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  display: flex;
+  background: var(--layer-03);
+  box-shadow: -12px 0 12px var(--layer-03);
+}
+
+.memory-row:not(:hover, :has(:focus-visible)) > .memory-actions {
+  opacity: 0;
+}
+
+.memory-row:has(:focus-visible) {
+  background: var(--layer-03);
+}
+
+.memory-edit {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+.memory-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.memory-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: var(--s3);
+}
+
+.memory-session > .muted {
+  flex: none;
+}
+
+.memory-page > .section {
+  margin: var(--s2) 0 calc(-1 * var(--s2));
+  color: var(--text-muted);
+}
+
+.memory-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+}
+
+.memory-erase {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
 }

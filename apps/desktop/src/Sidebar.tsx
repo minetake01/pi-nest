@@ -47,12 +47,14 @@ export default function Sidebar(props: {
   connected: boolean;
   hub: boolean;
   busy: boolean;
-  changingConnection: boolean;
+  /** Whether the page of all memories is open. */
+  memoryOpen: boolean;
   onOpen: (sessionId: string, eventId?: string) => void;
   /** Without a project the place stays what it was. */
   onNew: (projectId?: string) => void;
   onProject: (projectId: string) => void;
   onManage: (sessionId: string) => void;
+  onMemory: () => void;
   onConnection: () => void;
   onSettings: () => void;
   onError: (cause: unknown) => void;
@@ -176,6 +178,14 @@ export default function Sidebar(props: {
           <Icon name="plus" />
           新規セッション
         </button>
+        <button
+          class={`memory-open row-btn${props.memoryOpen ? " on" : ""}`}
+          disabled={!props.connected}
+          onClick={() => props.onMemory()}
+        >
+          <Icon name="memory" />
+          記憶
+        </button>
         <SearchField value={query()} placeholder="名前と本文を検索" onInput={setQuery} />
       </div>
       <div class="inbox">
@@ -298,28 +308,32 @@ export default function Sidebar(props: {
         </Show>
       </div>
       <footer class="sidebar-foot">
-        <button
-          class="foot-status row-btn"
-          title={
-            props.connected && !props.hub
-              ? "Hub に接続していません。直接つながるノードでの作業は続けられ、記録は次につながったときに送ります。押すと接続先を変更できます"
-              : "接続先を変更"
+        {/* Only what is out of order is told; the Hub stays the same otherwise. */}
+        <Show
+          when={props.connected && props.hub}
+          fallback={
+            <button
+              class="foot-status row-btn"
+              title={
+                props.connected
+                  ? "Hub に接続していません。直接つながるノードでの作業は続けられ、記録は次につながったときに送ります。押すと接続の設定を開きます"
+                  : undefined
+              }
+              disabled={!props.connected}
+              onClick={() => props.onConnection()}
+            >
+              <Dot tone="warn" />
+              <span class="muted">{props.connected ? "Hub に未接続" : props.busy ? "接続しています" : "未接続"}</span>
+            </button>
           }
-          aria-label="接続先を変更"
-          disabled={!props.connected || props.changingConnection}
-          onClick={() => props.onConnection()}
         >
-          <Dot tone={props.connected && props.hub ? "ok" : "warn"} />
-          <span class="muted">
-            {props.connected ? (props.hub ? "接続中" : "Hub に未接続") : props.busy ? "接続しています" : "未接続"}
+          <span class="foot-nodes">
+            <Show when={props.hasOtherNodes}>
+              <Dot tone={online().length > 0 ? "ok" : undefined} />
+              <span class="muted">{nodeSummary()}</span>
+            </Show>
           </span>
-        </button>
-        <span class="foot-nodes">
-          <Show when={props.hasOtherNodes}>
-            <Dot tone={online().length > 0 ? "ok" : undefined} />
-            <span class="muted">{nodeSummary()}</span>
-          </Show>
-        </span>
+        </Show>
         <button class="icon-btn" aria-label="設定" title="設定" disabled={!props.connected} onClick={() => props.onSettings()}>
           <Icon name="gear" size={18} />
         </button>

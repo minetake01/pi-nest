@@ -43,8 +43,10 @@ settings dialog holds what outlives a session.
   on each node; a session's name, facts and archive.
 - `src/FolderDialog.tsx` — picks a folder on another PC; this PC's folders
   use the system's own picker.
-- `src/Composer.tsx`, `src/Transcript.tsx`, `src/Context.tsx` — what is written,
-  what was said and done, and what the model was given.
+- `src/Composer.tsx`, `src/Transcript.tsx` — what is written, and what was said and
+  done.
+- `src/SessionMemory.tsx`, `src/MemoryPage.tsx`, `src/MemoryRow.tsx` — what a session
+  had to do with memory, all memories, and one of them on either page.
 - `src/activity.ts`, `src/SessionStats.tsx` — the speed, tokens and cost of a
   session.
 - `src/Stat.tsx` — a fact under the composer with the panel it opens.

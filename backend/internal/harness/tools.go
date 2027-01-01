@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 
 	"github.com/minetake01/pod-harness/backend/internal/model"
 	"github.com/minetake01/pod-harness/backend/internal/tools"
@@ -34,12 +35,15 @@ var Definitions = []model.ToolDefinition{
 		Parameters: json.RawMessage(`{"type":"object","properties":{"event_id":{"type":"string"}},"required":["event_id"]}`)},
 }
 
+// MemoryTools are those whose results show memories.
+var MemoryTools = []string{"memory_search", "memory_get"}
+
 var memoryID = regexp.MustCompile(`"id":"([^"]+)"`)
 
 // MemoriesIn names the memories that the result of a tool shows. It reads the
 // text and not the JSON, because a long result may have been cut.
 func MemoriesIn(tool, result string) []string {
-	if tool != "memory_search" && tool != "memory_get" {
+	if !slices.Contains(MemoryTools, tool) {
 		return nil
 	}
 	ids := []string{}

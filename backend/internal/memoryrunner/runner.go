@@ -29,8 +29,10 @@ import (
 	"github.com/minetake01/pod-harness/backend/internal/tools"
 )
 
+// CursorName is the cursor at the last message that was worked through.
+const CursorName = "memory/global"
+
 const (
-	cursorName = "memory/global"
 	// batchSize is how many messages one run works through; the rest waits for
 	// the next. With many at once, models merge and skip what they should keep.
 	batchSize = 10
@@ -187,7 +189,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	if settings.OnlyWhenIdle && !r.config.Idle() {
 		return nil
 	}
-	cursor, err := r.config.DB.Cursor(ctx, cursorName)
+	cursor, err := r.config.DB.Cursor(ctx, CursorName)
 	if err != nil {
 		return err
 	}
@@ -241,7 +243,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		return nil
 	}
 	if err == nil {
-		_, err = r.config.DB.SetCursor(ctx, cursorName, last.EventID, expected)
+		_, err = r.config.DB.SetCursor(ctx, CursorName, last.EventID, expected)
 	}
 	run.FinishedAt = domain.Now()
 	run.Turn = &used.turn
