@@ -23,9 +23,9 @@ func TestADecisionIsTriedAgainAndRecordedBesideTheConversation(t *testing.T) {
 			http.Error(w, "overloaded", http.StatusServiceUnavailable)
 			return
 		}
-		choice := "safe"
+		choice := "no_loss"
 		if strings.Contains(string(body), "Command: rm") {
-			choice = "ask_human"
+			choice = "local_loss"
 		}
 		usage := `,"usage":{"input_tokens":40,"output_tokens":1}`
 		if tries.Load() > 2 {
@@ -76,7 +76,7 @@ func TestAnEarlyVerdictIsOnlyForTheModeAndTheJudgeOfNow(t *testing.T) {
 	var asked atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		asked.Add(1)
-		_, _ = w.Write([]byte(`{"answers":[{"name":"decision","type":"choice","choice":"safe"}]}`))
+		_, _ = w.Write([]byte(`{"answers":[{"name":"decision","type":"choice","choice":"no_loss"}]}`))
 	}))
 	defer server.Close()
 	rt := newNode(t, server.URL)

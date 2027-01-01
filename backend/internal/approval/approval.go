@@ -41,6 +41,8 @@ type Request struct {
 	// Cwd is where the call would run. What a relative path in the command
 	// means depends on it.
 	Cwd string
+	// Work is what came before in the session; nil when nothing is known of it.
+	Work *Work
 	// Verdict is what the judge said ahead of the request; nil lets it be asked.
 	Verdict *Verdict
 }

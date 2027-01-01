@@ -130,7 +130,7 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 			if jobID, promoteErr := env.Jobs.Promote(env.SessionID, env.CallID, args.Command, started, outputPath, cmd, done, unwatch); promoteErr == nil {
 				// The job's own monitor waits for the end and keeps the
 				// output; this call only reports the handover.
-				status := fmt.Sprintf("Command timed out after %g seconds and is still running as background job %s. Do not start it again. You will be told when it ends, with the end of its output, even after your final answer: do not wait or poll for it. Go on with work that does not need it, or end your turn and say what is still running. The jobs tool can read its output before that or stop it.", timeout.Seconds(), jobID)
+				status := fmt.Sprintf("Command timed out after %g seconds and "+leftRunning+" %s. Do not start it again. You will be told when it ends, with the end of its output, even after your final answer: do not wait or poll for it. Go on with work that does not need it, or end your turn and say what is still running. The jobs tool can read its output before that or stop it.", timeout.Seconds(), jobID)
 				if soFar != "" {
 					status = "[Above is the end of the output so far.]\n" + status
 				}
@@ -155,6 +155,12 @@ func (s *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Envir
 		return Result{Text: text, IsError: true, Outcome: &Outcome{Kind: OutcomeAborted}}, nil
 	}
 }
+
+const leftRunning = "is still running as background job"
+
+// LeftRunning says whether the result of a call is that its command goes on as a
+// job.
+func LeftRunning(result string) bool { return strings.Contains(result, leftRunning) }
 
 // Prepare starts a shell for a call that the model is still writing.
 func (s *ShellTool) Prepare(env *Environment) {

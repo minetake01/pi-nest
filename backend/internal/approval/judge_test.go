@@ -14,8 +14,9 @@ func TestModelJudgeFollowsTheDecisionModel(t *testing.T) {
 		err    error
 		safe   bool
 	}{
-		{choice: "safe", safe: true},
-		{choice: "ask_human"},
+		{choice: "no_loss", safe: true},
+		{choice: "local_loss"},
+		{choice: "beyond_files"},
 		{err: errors.New("unavailable")},
 	} {
 		judge := &ModelJudge{Choose: func(context.Context, model.DecisionQuestion) (model.DecisionAnswer, error) {

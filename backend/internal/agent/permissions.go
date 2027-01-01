@@ -18,6 +18,7 @@ const maxParallelJudgements = 8
 // needs its own answer first. Only the judge looks at them side by side.
 func (a *Agent) settlePermissions(ctx context.Context, session *Session, calls []model.ToolCall, results []toolAnswer) ([]bool, error) {
 	requests := make([]*approval.Request, len(calls))
+	var past *approval.Work
 	for index, call := range calls {
 		tool, _ := a.options.Tools.Get(call.Name)
 		candidate, ok := tool.(tools.ApprovalCandidate)
@@ -25,7 +26,14 @@ func (a *Agent) settlePermissions(ctx context.Context, session *Session, calls [
 			continue
 		}
 		if request, needsApproval := candidate.ApprovalRequest(call); needsApproval {
-			request.RequestID, request.SessionID, request.Cwd = call.ID, session.SessionID, session.Cwd
+			if past == nil {
+				past = workOf(session.Messages)
+			}
+			work := *past
+			for _, earlier := range calls[:index] {
+				work.Pending = append(work.Pending, approval.Step{Tool: earlier.Name, Input: inputOf(earlier)})
+			}
+			request.RequestID, request.SessionID, request.Cwd, request.Work = call.ID, session.SessionID, session.Cwd, &work
 			requests[index] = &request
 		}
 	}
