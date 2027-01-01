@@ -44,7 +44,7 @@ func (r *Runtime) judge(sessionID string) approval.Judge {
 		// None is chosen.
 		return nil
 	}
-	return &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
+	return &approval.RuledJudge{Rules: &r.rules, Logger: r.logger, Others: &approval.ModelJudge{Choose: func(ctx context.Context, question model.DecisionQuestion) (model.DecisionAnswer, error) {
 		answer, call, err := r.models.Choose(ctx, reference, question)
 		if session, err := r.live.Get(sessionID); err == nil {
 			r.recordSide(session, domain.SideApproval, call)
@@ -53,7 +53,7 @@ func (r *Runtime) judge(sessionID string) approval.Judge {
 			r.logger(fmt.Sprintf("[approval] %s: %v", reference.String(), err))
 		}
 		return answer, err
-	}}
+	}}}
 }
 
 func (r *Runtime) RequestApproval(ctx context.Context, request approval.Request) (approval.Result, error) {

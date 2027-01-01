@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/minetake01/pi-nest/backend/internal/agent"
+	"github.com/minetake01/pi-nest/backend/internal/approval"
 	"github.com/minetake01/pi-nest/backend/internal/config"
 	"github.com/minetake01/pi-nest/backend/internal/conn"
 	"github.com/minetake01/pi-nest/backend/internal/domain"
@@ -59,6 +60,7 @@ type Runtime struct {
 	voice       *voice.Local
 	toolbox     *tools.Registry
 	projects    *project.Resolver
+	rules       approval.Rules
 
 	// live are the sessions in use.
 	live *live.Sessions
@@ -221,6 +223,7 @@ func (r *Runtime) installDefinitions(ctx context.Context) {
 
 func (r *Runtime) Stop() {
 	r.live.Stop()
+	r.rules.Close()
 	if r.mcp != nil {
 		r.mcp.Close()
 	}
