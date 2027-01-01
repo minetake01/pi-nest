@@ -50,6 +50,16 @@ type Host struct {
 // Open loads the settings and starts an installed sidecar. A missing catalog
 // or a sidecar that does not start leaves the other models usable.
 func Open(ctx context.Context, config Config) (*Host, error) {
+	host, err := open(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	host.startInstalled(ctx)
+	return host, nil
+}
+
+// open is Open without starting the sidecar.
+func open(ctx context.Context, config Config) (*Host, error) {
 	if config.Logger == nil {
 		config.Logger = func(string) {}
 	}
@@ -68,14 +78,12 @@ func Open(ctx context.Context, config Config) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	host := &Host{
+	return &Host{
 		config: config, catalog: catalog, settings: settings, registry: registry,
 		factory:  model.NewFactory(model.FactoryConfig{Settings: settings}),
 		deciding: map[model.Reference]bool{},
 		sidecar:  sidecar.Open(filepath.Join(config.Dir, "sidecar"), func(line string) { config.Logger("[models] " + line) }),
-	}
-	host.startInstalled(ctx)
-	return host, nil
+	}, nil
 }
 
 func (h *Host) Close() { h.sidecar.Close() }

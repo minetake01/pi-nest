@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,8 +46,9 @@ func status(t *testing.T, host *Host, operation string) SidecarStatus {
 	return result.(SidecarStatus)
 }
 
-// installed is a host that runs version 1.0.0 of the stand-in.
-func installed(t *testing.T) (*Host, []byte) {
+// installed is a host that runs version 1.0.0 of the stand-in, whose program is
+// returned too. What is released is up to the test.
+func installed(t *testing.T) (*Host, *releases, []byte) {
 	t.Helper()
 	dir := t.TempDir()
 	installed := sidecar.Open(filepath.Join(dir, "sidecar"), func(string) {})
@@ -67,10 +69,17 @@ func installed(t *testing.T) (*Host, []byte) {
 	if err := os.WriteFile(filepath.Join(dir, "models.dev.json"), []byte(`{"x":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host, err := Open(context.Background(), Config{Dir: dir, SettingsPath: filepath.Join(dir, "models.json")})
+	host, err := open(context.Background(), Config{Dir: dir, SettingsPath: filepath.Join(dir, "models.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
+	released := &releases{}
+	server := httptest.NewServer(released)
+	t.Cleanup(server.Close)
+	// Starting also looks for a newer version, beside the test.
+	host.sidecar.API = server.URL
+	host.sidecar.Asset = func(version, _, _ string) string { return version + ".zip" }
+	host.startInstalled(context.Background())
 	t.Cleanup(func() {
 		host.Close()
 		if runtime.GOOS == "windows" {
@@ -78,16 +87,39 @@ func installed(t *testing.T) (*Host, []byte) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	})
-	return host, self
+	return host, released, self
+}
+
+// releases stands in for GitHub, and has only the newest one.
+type releases struct{ newest atomic.Pointer[offered] }
+
+type offered struct {
+	version string
+	archive []byte
+}
+
+func (r *releases) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	newest := r.newest.Load()
+	if newest == nil {
+		http.NotFound(w, request)
+		return
+	}
+	if request.URL.Path == "/asset" {
+		_, _ = w.Write(newest.archive)
+		return
+	}
+	fmt.Fprintf(w, `{"tag_name":"v%s","assets":[{"name":"%s.zip","browser_download_url":"http://%s/asset","size":%d,"digest":"sha256:%s"}]}`,
+		newest.version, newest.version, request.Host, len(newest.archive), digest.Of(newest.archive))
 }
 
 // release offers a version whose program is the given one.
-func release(t *testing.T, host *Host, version string, binary []byte) {
+func (r *releases) release(t *testing.T, host *Host, version string, binary []byte) {
 	t.Helper()
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
-	name := filepath.Base(host.sidecar.Path(version))
-	file, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+	header := &zip.FileHeader{Name: filepath.Base(host.sidecar.Path(version)), Method: zip.Store}
+	header.SetMode(0o700)
+	file, err := writer.CreateHeader(header)
 	if err == nil {
 		_, err = file.Write(binary)
 	}
@@ -97,17 +129,7 @@ func release(t *testing.T, host *Host, version string, binary []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/asset" {
-			_, _ = w.Write(archive.Bytes())
-			return
-		}
-		fmt.Fprintf(w, `{"tag_name":"v%s","assets":[{"name":"%s.zip","browser_download_url":"http://%s/asset","size":%d,"digest":"sha256:%s"}]}`,
-			version, version, r.Host, archive.Len(), digest.Of(archive.Bytes()))
-	}))
-	t.Cleanup(server.Close)
-	host.sidecar.API = server.URL
-	host.sidecar.Asset = func(version, _, _ string) string { return version + ".zip" }
+	r.newest.Store(&offered{version: version, archive: archive.Bytes()})
 }
 
 // install waits for what sidecar_install only begins.
@@ -124,20 +146,20 @@ func install(t *testing.T, host *Host) SidecarStatus {
 }
 
 func TestAnUpdateLeavesTheRunningSidecarAloneUntilTheNewOneHasStarted(t *testing.T) {
-	host, self := installed(t)
+	host, released, self := installed(t)
 	before := host.sidecarProcess()
-	release(t, host, "2.0.0", []byte("not a program"))
+	released.release(t, host, "2.0.0", []byte("not a program"))
 	if got := install(t, host); got.Version != "1.0.0" || !got.Running || got.Problem == "" || host.sidecarProcess() != before {
 		t.Fatalf("after an update that does not start: %+v", got)
 	}
-	release(t, host, "3.0.0", self)
+	released.release(t, host, "3.0.0", self)
 	if got := install(t, host); got.Version != "3.0.0" || !got.Running || got.Problem != "" || host.sidecarProcess().Version != "3.0.0" {
 		t.Fatalf("after an update: %+v", got)
 	}
 }
 
 func TestACrashedSidecarIsShownAsStoppedAndCanBeStartedAgain(t *testing.T) {
-	host, _ := installed(t)
+	host, _, _ := installed(t)
 	const reference = "sidecar:codex/gpt-sub"
 	if _, err := host.Usable(reference); err != nil || !status(t, host, "sidecar_status").Running || len(host.Models()) != 1 {
 		t.Fatalf("the installed sidecar did not start: %v", err)
