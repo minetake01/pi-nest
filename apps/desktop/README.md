@@ -124,6 +124,12 @@ turns, and the dialog, a banner and an approval request ease in. All of it uses
 `--ease-out`. What is used all day (lists, tabs, hovers, choices, the command
 menu) does not move, and the reduced-motion setting leaves only the fades.
 
+The window is also used by touch. Nothing scrolls the page as a whole, and the root's
+`overscroll-behavior` keeps a finger from pulling it along. What otherwise
+shows only under a pointer always shows on a PC with a touch screen.
+`design/modal.ts` puts the page behind a dialog out of reach, but not the window's
+own bar.
+
 The fonts are bundled under `src/assets/fonts/` with their licences
 (Inter and Noto Sans JP: OFL; IBM Plex Mono: OFL). A view takes its
 colours and sizes from the tokens rather than writing its own.
@@ -134,6 +140,8 @@ colours and sizes from the tokens rather than writing its own.
   (`backend/internal/guilink`) signs instructions and checks what nodes answered,
   what they ask approval for, and who signed the definitions.
 - The frontend reaches the Hub and the nodes only through `connect` and `link_call`.
+- The content security policy in `tauri.conf.json` lets the window run only its own
+  scripts and connect only to the Rust side. `blob:` is there for the recorder's worklet.
 - An API key typed for a node is sealed for that node, which stores it. The Hub
   keeps the keys typed for itself. No screen can read one
   back.

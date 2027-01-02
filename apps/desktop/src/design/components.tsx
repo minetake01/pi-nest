@@ -1,7 +1,8 @@
-import { For, Show, createEffect, createMemo, createSignal, createUniqueId, flush } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, flush, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { matcher } from "../search";
 import { Icon, type IconName } from "./icons";
+import { isolate } from "./modal";
 
 export type Tone = "plain" | "active" | "warn" | "error" | "ok";
 
@@ -92,13 +93,21 @@ export function TitleBar(props: { title: JSX.Element; describe?: JSX.Element; ac
   );
 }
 
+/**
+ * The arrow keys move between the tabs, and Tab enters at the selected one. A
+ * webview that does not know the attributes leaves each tab a stop of its own.
+ */
+export const tabGroup = (axis: "inline" | "block") => ({ focusgroup: `tablist ${axis} nomemory` }) as object;
+export const tabStart = (selected: boolean) => ({ focusgroupstart: selected ? "" : undefined }) as object;
+
 export function TabStrip<T extends string>(props: {
+  label: string;
   tabs: { id: T; label: string }[];
   selected: T;
   onSelect: (id: T) => void;
 }) {
   return (
-    <nav class="tab-strip" role="tablist">
+    <div class="tab-strip" role="tablist" aria-label={props.label} {...tabGroup("inline")}>
       <For each={props.tabs}>
         {(tab) => (
           <button
@@ -106,12 +115,13 @@ export function TabStrip<T extends string>(props: {
             role="tab"
             aria-selected={tab.id === props.selected ? "true" : "false"}
             onClick={() => props.onSelect(tab.id)}
+            {...tabStart(tab.id === props.selected)}
           >
             <span>{tab.label}</span>
           </button>
         )}
       </For>
-    </nav>
+    </div>
   );
 }
 
@@ -400,10 +410,14 @@ export function TaskNote(props: { task: { error: () => string; notice: () => str
   return (
     <>
       <Show when={props.task.error()}>
-        <Note tone="error">{props.task.error()}</Note>
+        <div role="alert">
+          <Note tone="error">{props.task.error()}</Note>
+        </div>
       </Show>
       <Show when={props.task.notice()}>
-        <Note tone="ok">{props.task.notice()}</Note>
+        <div role="status">
+          <Note tone="ok">{props.task.notice()}</Note>
+        </div>
       </Show>
     </>
   );
@@ -414,14 +428,28 @@ export function Note(props: { tone?: "error" | "ok"; children: JSX.Element }) {
 }
 
 export function Dialog(props: { title: string; compact?: boolean; onClose: () => void; children: JSX.Element }) {
+  let scrim!: HTMLDivElement;
+  const opener = document.activeElement;
+  onSettled(() => {
+    const release = isolate(scrim);
+    return () => {
+      release();
+      // Once the dialog is gone, unless something else took the focus.
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus({ preventScroll: true });
+      });
+    };
+  });
   return (
     <div
+      ref={scrim}
       class="scrim"
       onClick={(e) => {
         if (e.target === e.currentTarget) props.onClose();
       }}
       onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
+        // While a word is being converted, Escape belongs to the input method.
+        if (e.key !== "Escape" || e.isComposing) return;
         // A dialog can stand inside another one, which stays open.
         e.stopPropagation();
         props.onClose();
@@ -430,6 +458,7 @@ export function Dialog(props: { title: string; compact?: boolean; onClose: () =>
       <section
         class={`dialog${props.compact ? " compact" : ""}`}
         role="dialog"
+        aria-modal="true"
         aria-label={props.title}
         tabindex={-1}
         // Escape must reach this dialog, not the one or the page below it.

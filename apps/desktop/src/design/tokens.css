@@ -162,6 +162,11 @@
   box-sizing: border-box;
 }
 
+/* Nothing scrolls the window itself, so a finger must not pull it along either. */
+html {
+  overscroll-behavior: none;
+}
+
 html,
 body {
   margin: 0;

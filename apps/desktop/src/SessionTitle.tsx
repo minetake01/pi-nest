@@ -75,6 +75,7 @@ export default function SessionTitle(props: {
             <JobsMenu sessionId={props.session.session_id} jobs={props.jobs} onError={props.onError} />
           </Show>
           <TabStrip
+            label="表示"
             tabs={[
               { id: "chat", label: "会話" },
               { id: "memory", label: "記憶" },

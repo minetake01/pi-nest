@@ -51,7 +51,7 @@ function spanOf(event: Activity): Span {
 
 function merged(spans: Span[]): Span[] {
   const result: Span[] = [];
-  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+  for (const span of spans.toSorted((a, b) => a.start - b.start)) {
     const last = result.at(-1);
     if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
     else result.push({ ...span });

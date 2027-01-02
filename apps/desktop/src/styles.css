@@ -188,12 +188,25 @@
   right: 3px;
 }
 
-.session-row:not(:hover, :has(:focus-visible)) > .icon-btn {
-  opacity: 0;
+/*
+ * What shows only under a pointer could not be found by a finger, which would
+ * press it unseen. So it always shows where there is a touch screen, also
+ * beside a mouse, and stands next to what it would cover.
+ */
+@media not (any-pointer: coarse) {
+  .session-row:not(:hover, :has(:focus-visible)) > .icon-btn {
+    opacity: 0;
+  }
+
+  .session-row:is(:hover, :has(:focus-visible)) .time {
+    visibility: hidden;
+  }
 }
 
-.session-row:is(:hover, :has(:focus-visible)) .time {
-  visibility: hidden;
+@media (any-pointer: coarse) {
+  .session-open {
+    padding-right: calc(var(--control-sm) + var(--s2));
+  }
 }
 
 /* Under a project the title stands below the project's name, past its icon. */
@@ -241,8 +254,10 @@
   color: var(--text-muted);
 }
 
-.project-row:not(:hover, :focus-within) > .icon-btn {
-  opacity: 0;
+@media not (any-pointer: coarse) {
+  .project-row:not(:hover, :focus-within) > .icon-btn {
+    opacity: 0;
+  }
 }
 
 .project-name {
@@ -952,12 +967,20 @@
   border-radius: var(--r-mark);
 }
 
-.tool-row:not(:hover, :has(:focus-visible)) > .stop-job:not(:disabled) {
-  opacity: 0;
+@media not (any-pointer: coarse) {
+  .tool-row:not(:hover, :has(:focus-visible)) > .stop-job:not(:disabled) {
+    opacity: 0;
+  }
+
+  .tool-row:has(> .stop-job):is(:hover, :has(:focus-visible), :has(> .stop-job:disabled)) .job-mark {
+    visibility: hidden;
+  }
 }
 
-.tool-row:has(> .stop-job):is(:hover, :has(:focus-visible), :has(> .stop-job:disabled)) .job-mark {
-  visibility: hidden;
+@media (any-pointer: coarse) {
+  .tool-row:has(> .stop-job) .job-mark {
+    visibility: hidden;
+  }
 }
 
 .tool-line:hover,
@@ -1678,6 +1701,8 @@
 
 .chart > svg {
   display: block;
+  /* A finger moves along the steps, and still scrolls the panel up and down. */
+  touch-action: pan-y;
 }
 
 .chart .main {
@@ -2018,8 +2043,20 @@
   box-shadow: -12px 0 12px var(--layer-03);
 }
 
-.memory-row:not(:hover, :has(:focus-visible)) > .memory-actions {
-  opacity: 0;
+@media not (any-pointer: coarse) {
+  .memory-row:not(:hover, :has(:focus-visible)) > .memory-actions {
+    opacity: 0;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .memory-actions {
+    position: static;
+    flex: none;
+    margin: -4px -6px -4px 0;
+    background: none;
+    box-shadow: none;
+  }
 }
 
 .memory-row:has(:focus-visible) {

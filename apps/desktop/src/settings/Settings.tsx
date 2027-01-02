@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createSignal, untrack } from "solid-js";
-import { Dialog, Field, Note, Select } from "../design/components";
+import { Dialog, Field, Note, Select, tabGroup, tabStart } from "../design/components";
 import { Icon } from "../design/icons";
 import type { EventTarget, NodeSummary } from "../hub";
 import Access from "./Access";
@@ -84,7 +84,7 @@ export default function Settings(props: {
   return (
     <Dialog title="設定" onClose={() => props.onClose()}>
       <div class="settings-body">
-        <nav class="settings-nav" role="tablist">
+        <div class="settings-nav" role="tablist" aria-label="設定の項目" aria-orientation="vertical" {...tabGroup("block")}>
           <For each={SECTIONS}>
             {(item) => (
               <button
@@ -92,14 +92,15 @@ export default function Settings(props: {
                 role="tab"
                 aria-selected={sectionId() === item.id ? "true" : "false"}
                 onClick={() => setSectionId(item.id)}
+                {...tabStart(sectionId() === item.id)}
               >
                 <Icon name={item.icon} />
                 {item.label}
               </button>
             )}
           </For>
-        </nav>
-        <div class="settings-page">
+        </div>
+        <div class="settings-page" role="tabpanel" aria-label={section().label}>
           <div class="settings-content">
             <div class="settings-title">{section().label}</div>
             <p class="lead">{section().lead}</p>

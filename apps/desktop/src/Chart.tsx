@@ -124,6 +124,8 @@ export default function Chart(props: {
     });
     return [labels.join(" / ")];
   };
+  const point = (e: PointerEvent & { currentTarget: Element }) =>
+    setHovered(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left));
   return (
     <figure class="chart">
       <figcaption>
@@ -137,7 +139,9 @@ export default function Chart(props: {
         height={size()}
         role="img"
         aria-label={`${props.title}、${lines().join("、")}`}
-        onPointerMove={(e) => setHovered(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left))}
+        // A finger that only touches does not move.
+        onPointerDown={point}
+        onPointerMove={point}
         onPointerLeave={() => setHovered(null)}
       >
         {/* From the bottom of the pile up, so that a thin layer is not covered by the edge of the one beneath it. */}

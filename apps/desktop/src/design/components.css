@@ -416,6 +416,8 @@ summary:focus-visible {
   min-height: 0;
   padding-bottom: var(--inset);
   overflow-y: auto;
+  /* At its end it does not move on to the page it was opened from. */
+  overscroll-behavior: contain;
   outline: none;
   /* The rows are as wide without a scrollbar as with one. */
   scrollbar-gutter: stable;
