@@ -3,6 +3,7 @@ import { Select } from "./design/components";
 import { Icon } from "./design/icons";
 import { modelRef, rpc, thinkingOptions, type ModelList, type SlashCommand } from "./hub";
 import ModelSelect from "./ModelSelect";
+import Thumbnail from "./Thumbnail";
 import VoiceInput, { type HeardCall } from "./VoiceInput";
 import { reasonOf } from "./format";
 import { clearDraft, readDraft, writeDraft } from "./drafts";
@@ -230,11 +231,12 @@ export default function Composer(props: {
         <div class="attachments">
           <For each={images()}>
             {(image) => (
-              <span class="badge">
-                {image.name}
+              <span class="attached">
+                <Thumbnail image={image} />
                 <button
                   class="icon-btn"
                   aria-label={`${image.name} を外す`}
+                  title="外す"
                   onClick={() => setAttached(images().filter((item) => item !== image))}
                 >
                   <Icon name="close" size={12} />

@@ -7,6 +7,7 @@ import type { HeardCall } from "./VoiceInput";
 import { reasonOf } from "./format";
 import Connect, { type Enrollment } from "./Connect";
 import FolderDialog from "./FolderDialog";
+import ImageViewer, { closeImage } from "./ImageViewer";
 import MemoryPage, { MemoryTitle, createMemoryView } from "./MemoryPage";
 import NewSession, { createNewPlace } from "./NewSession";
 import PermissionCard from "./PermissionCard";
@@ -217,6 +218,7 @@ export default function App() {
   /** Opens the session of a notification that was clicked, with nothing left in front of it. */
   function openNotified(sessionId: string) {
     lists.windowUsed();
+    closeImage();
     closeSettings();
     setOpenProject(null);
     setManagedSession(null);
@@ -641,6 +643,7 @@ export default function App() {
           />
         )}
       </Show>
+      <ImageViewer />
     </div>
   );
 }

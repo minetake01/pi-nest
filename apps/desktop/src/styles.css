@@ -672,8 +672,49 @@
   max-width: 320px;
   max-height: 240px;
   border-radius: var(--r-control);
+  vertical-align: top;
 }
 
+/* A button that is the image in it. */
+.image-btn {
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: zoom-in;
+}
+
+.image-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* There is nothing to enlarge yet, or there never will be. */
+.image-btn:has(> img:not([src])) {
+  cursor: default;
+}
+
+.image-viewer {
+  padding: calc(var(--control-sm) + 2 * var(--s1));
+  cursor: zoom-out;
+}
+
+.image-viewer > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.image-viewer > .icon-btn {
+  position: absolute;
+  top: var(--s1);
+  right: var(--s1);
+}
 .user-bubble > .attachments:not(:first-child) {
   margin-top: var(--s2);
 }
@@ -752,7 +793,7 @@
   padding-left: 24px;
 }
 
-.markdown li > :is(p, ul, ol, pre, blockquote, .table-scroll) {
+.markdown li > :is(p, ul, ol, .code-block, blockquote, .table-scroll) {
   margin: var(--s1) 0;
 }
 
@@ -776,12 +817,25 @@
   font: var(--mono);
 }
 
-.markdown pre {
-  padding: var(--s3) var(--s4);
-  overflow-x: auto;
+/* The button stands beside the code, not on it, so it covers none. */
+.code-block {
+  display: flex;
   border-radius: var(--r-control);
   background: var(--layer-01);
-  font: var(--mono);
+}
+
+.code-copy {
+  flex: none;
+  width: var(--control-sm);
+  margin: 5px;
+}
+
+.markdown pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: var(--s3) 0 var(--s3) var(--s4);
+  overflow-x: auto;  font: var(--mono);
   overflow-wrap: normal;
 }
 
@@ -1078,7 +1132,7 @@
 }
 
 /* Code needs a surface of its own on the summary's. */
-.compaction-body .markdown pre {
+.compaction-body .code-block {
   background: var(--layer-02);
 }
 
@@ -1182,6 +1236,29 @@
   padding: 0 var(--s2);
 }
 
+/* An image to be sent, with the button that takes it off. */
+.attached {
+  position: relative;
+}
+
+.attached .thumbnail {
+  height: 80px;
+  min-width: 48px;
+  max-width: 160px;
+  object-fit: cover;
+}
+
+.attached > .icon-btn,
+.attached > .icon-btn:hover {
+  position: absolute;
+  top: var(--s1);
+  right: var(--s1);
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-mark);
+  background: var(--layer-04);
+  color: var(--text-base);
+}
 .composer-input {
   min-height: 56px;
   max-height: 240px;

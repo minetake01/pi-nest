@@ -61,7 +61,10 @@ settings dialog holds what outlives a session.
 - `src/Markdown.tsx` — an agent's answer. It shows no HTML; web links open in the
   system browser. An image is shown only from the session's history, never from
   the web.
-- `src/Thumbnail.tsx` — an image that was attached or that a tool returned.
+- `src/Thumbnail.tsx` — an image that is or was attached, or that a tool returned.
+- `src/ImageViewer.tsx` — the image that was pressed, in an answer or a thumbnail,
+  over the whole page.
+- `src/CopyButton.tsx` — copies an answer or one code block of it.
 - `src/settings/` — one file per settings page. `Installation.tsx` shows how far the
   installation of a program is, for the pages that have one.
 

@@ -1,4 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
+import CopyButton from "./CopyButton";
 import { Spinner } from "./design/components";
 import { Disclosure, Icon, type IconName } from "./design/icons";
 import { dateTime, duration } from "./format";
@@ -105,11 +106,12 @@ function ToolLine(props: {
         <Show when={props.item.result?.payload.text}>
           <pre class={`tool-detail output${failed() ? " failed" : ""}`}>{props.item.result!.payload.text}</pre>
         </Show>
-        <Show when={(props.item.result?.payload.images ?? []).length > 0}>
-          <div class="attachments tool-images">
-            <For each={props.item.result!.payload.images}>{(image: StoredImage) => <Thumbnail image={image} />}</For>
-          </div>
-        </Show>
+      </Show>
+      {/* What the agent looked at is seen without opening the row. */}
+      <Show when={(props.item.result?.payload.images ?? []).length > 0}>
+        <div class="attachments tool-images">
+          <For each={props.item.result!.payload.images}>{(image: StoredImage) => <Thumbnail image={image} />}</For>
+        </div>
       </Show>
       {/* A job can run for as long as the session, so it shows its output only when asked. */}
       <Show when={(open() || !job()) && output()}>{(shown) => <RunningOutput output={shown()} />}</Show>
@@ -164,7 +166,12 @@ function Thought(props: { event: CanonicalEvent; opened: Opened }) {
 }
 
 /** Where the context was compacted. It opens to the whole summary that took the place of what was said. */
-function Compaction(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (url: string) => void }) {
+function Compaction(props: {
+  event: CanonicalEvent;
+  opened: Opened;
+  onOpenUrl: (url: string) => void;
+  onError: (cause: unknown) => void;
+}) {
   const open = () => props.opened.has(props.event.event_id);
   const summary = () => String(props.event.payload.summary ?? "");
   return (
@@ -183,7 +190,7 @@ function Compaction(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (
       </div>
       <Show when={open()}>
         <div class="compaction-body">
-          <Markdown text={summary()} images={[]} onOpenUrl={props.onOpenUrl} />
+          <Markdown text={summary()} images={[]} onOpenUrl={props.onOpenUrl} onError={props.onError} />
         </div>
       </Show>
     </div>
@@ -192,24 +199,9 @@ function Compaction(props: { event: CanonicalEvent; opened: Opened; onOpenUrl: (
 
 /** Copies an answer as it was written, in Markdown, and says when it was given. */
 function AnswerFoot(props: { event: CanonicalEvent; onError: (cause: unknown) => void }) {
-  const [copied, setCopied] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const label = () => (copied() ? "コピーしました" : "返信をコピー");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(String(props.event.payload.text ?? ""));
-      setCopied(true);
-      clearTimeout(timer);
-      timer = setTimeout(() => setCopied(false), 2000);
-    } catch (cause) {
-      props.onError(cause);
-    }
-  }
   return (
     <div class="answer-foot">
-      <button class="icon-btn" aria-label={label()} title={label()} onClick={() => void copy()}>
-        <Icon name={copied() ? "check" : "copy"} />
-      </button>
+      <CopyButton label="返信をコピー" text={() => String(props.event.payload.text ?? "")} onError={props.onError} />
       <time datetime={props.event.ts}>{dateTime(props.event.ts)}</time>
     </div>
   );
@@ -243,7 +235,7 @@ function EventRow(props: {
       </Match>
       <Match when={props.event.kind === "assistant_message"}>
         <div class="assistant">
-          <Markdown text={p().text} images={p().images ?? []} onOpenUrl={props.onOpenUrl} />
+          <Markdown text={p().text} images={p().images ?? []} onOpenUrl={props.onOpenUrl} onError={props.onError} />
         </div>
         <Show when={props.answer}>
           <AnswerFoot event={props.event} onError={props.onError} />
@@ -292,7 +284,7 @@ function EventRow(props: {
         </div>
       </Match>
       <Match when={props.event.kind === "compaction"}>
-        <Compaction event={props.event} opened={props.opened} onOpenUrl={props.onOpenUrl} />
+        <Compaction event={props.event} opened={props.opened} onOpenUrl={props.onOpenUrl} onError={props.onError} />
       </Match>
     </Switch>
   );
@@ -361,7 +353,7 @@ export default function Transcript(props: {
       </Show>
       <Show when={props.streaming}>
         <div class="assistant streaming">
-          <Markdown text={props.streaming} images={[]} onOpenUrl={props.onOpenUrl} />
+          <Markdown text={props.streaming} images={[]} streaming onOpenUrl={props.onOpenUrl} onError={props.onError} />
         </div>
       </Show>
     </div>
