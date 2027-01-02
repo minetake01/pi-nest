@@ -430,16 +430,17 @@ func TestAFolderSkillTravelsAsAnArchive(t *testing.T) {
 		t.Fatalf("inspected = %+v", inspected)
 	}
 	g.do("put_definition", map[string]any{"kind": "skill", "id": "reviewer", "value": map[string]any{
-		"source": "folder", "install_command": nil, "folder_path": folder,
+		"source": "folder", "install_command": "npx skills add owner/repo --skill Reviewer", "folder_path": folder,
 	}}, nil)
 	var listed struct {
 		Skills []struct {
 			Name, Description, Archive string
+			InstallCommand             string `json:"install_command"`
 			Files                      []map[string]any
 		}
 	}
 	g.do("definitions", nil, &listed)
-	if len(listed.Skills) != 1 || listed.Skills[0].Name != "Reviewer" || listed.Skills[0].Description != "Looks at a change" ||
+	if len(listed.Skills) != 1 || listed.Skills[0].InstallCommand != "npx skills add owner/repo --skill Reviewer" || listed.Skills[0].Name != "Reviewer" || listed.Skills[0].Description != "Looks at a change" ||
 		listed.Skills[0].Archive == "" || len(listed.Skills[0].Files) != 2 {
 		t.Fatalf("listed = %+v", listed)
 	}

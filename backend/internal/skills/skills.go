@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -103,22 +104,41 @@ func splitFrontmatter(raw string) (front, body string) {
 	return front, body
 }
 
+// blockStart stands in place of a value whose text follows on indented lines.
+var blockStart = regexp.MustCompile(`^[>|][-+0-9]*$`)
+
+// parseFrontmatter reads the keys at the top level. It takes less than YAML has,
+// but also what YAML refuses and people write, such as a colon within a value.
+// A value on several lines becomes one line.
 func parseFrontmatter(front string) map[string]string {
 	fields := make(map[string]string)
+	current := ""
 	for _, line := range strings.Split(front, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if trimmed == "" {
+			continue
+		}
+		if current != "" && (line[0] == ' ' || line[0] == '\t') {
+			if blockStart.MatchString(fields[current]) {
+				fields[current] = ""
+			}
+			fields[current] = strings.TrimSpace(fields[current] + " " + trimmed)
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		key, value, ok := strings.Cut(trimmed, ":")
 		if !ok {
 			continue
 		}
-		value = strings.TrimSpace(value)
+		current = strings.TrimSpace(key)
+		fields[current] = strings.TrimSpace(value)
+	}
+	for key, value := range fields {
 		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
-			value = value[1 : len(value)-1]
+			fields[key] = value[1 : len(value)-1]
 		}
-		fields[strings.TrimSpace(key)] = value
 	}
 	return fields
 }

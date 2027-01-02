@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/minetake01/pod-harness/backend/internal/digest"
@@ -309,13 +308,7 @@ func (s Skill) check() error {
 	if s.Name == "" {
 		return errors.New("スキルの名前がありません")
 	}
-	switch s.Source {
-	case "folder":
-	case "command":
-		if s.InstallCommand == nil || strings.TrimSpace(*s.InstallCommand) == "" {
-			return errors.New("インストール用のコマンドを入力してください")
-		}
-	default:
+	if s.Source != "folder" {
 		return fmt.Errorf("スキルの入れ方 %q はありません", s.Source)
 	}
 	return checkDefinition(s.ID, s.Archive, s.Files)

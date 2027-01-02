@@ -643,7 +643,9 @@ summary:focus-visible {
   color: var(--text-muted);
 }
 
+/* What a program said can take several lines. */
 .note.error {
+  white-space: pre-line;
   color: var(--failure-ink);
 }
 

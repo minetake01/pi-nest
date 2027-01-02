@@ -136,8 +136,9 @@
   overflow-wrap: anywhere;
 }
 
-/* A memory can be long, so its box stands at the first line. */
-.move-memory {
+/* What can be chosen here can be long, so its box stands at the first line. */
+.move-memory,
+.pick-skill {
   align-items: flex-start;
 }
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -145,25 +144,6 @@ func TestInstallRefusesAnArchiveThatEscapesItsFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "skills", "outside.txt")); !os.IsNotExist(err) {
 		t.Fatalf("a file escaped its folder: %v", err)
-	}
-}
-
-func TestInstallRunsInstallCommandAndFindsSkill(t *testing.T) {
-	stateDir := t.TempDir()
-	command := `mkdir -p "$POD_HARNESS_SKILL_DIR/nested" && printf 'installed' > "$POD_HARNESS_SKILL_DIR/nested/SKILL.md"`
-	if runtime.GOOS == "windows" {
-		command = `New-Item -ItemType Directory -Force -Path "$env:POD_HARNESS_SKILL_DIR\nested" | Out-Null; Set-Content -Path "$env:POD_HARNESS_SKILL_DIR\nested\SKILL.md" -Value "installed"`
-	}
-	skill := Skill{ID: "installed", Name: "installed", Source: "command", InstallCommand: &command}
-	if err := Install(context.Background(), []Skill{skill}, nil, stateDir, nil, nil); err != nil {
-		t.Fatalf("Install: %v", err)
-	}
-	content, err := os.ReadFile(filepath.Join(stateDir, "skills", "installed", "SKILL.md"))
-	if err != nil {
-		t.Fatalf("installed skill missing: %v", err)
-	}
-	if strings.TrimSpace(string(content)) != "installed" {
-		t.Fatalf("content = %q", content)
 	}
 }
 

@@ -59,6 +59,21 @@ func TestOnlyAPairOfQuotesIsTakenOffAValue(t *testing.T) {
 	}
 }
 
+func TestAValueCanTakeSeveralLines(t *testing.T) {
+	for name, front := range map[string]string{
+		"folded":  "description: >-\n  Checks a change.\n\n  Use it: always\nname: review",
+		"literal": "description: |\n  Checks a change.\n  Use it: always\nname: review",
+		"plain":   "description: Checks a change.\n  Use it: always\nname: review",
+		"quoted":  "description: \"Checks a change.\n  Use it: always\"\nname: review",
+		"nested":  "description: 'Checks a change. Use it: always'\nname: review\nmetadata:\n  name: other\n  description: other",
+	} {
+		fields := parseFrontmatter(front)
+		if fields["description"] != "Checks a change. Use it: always" || fields["name"] != "review" {
+			t.Errorf("%s: %q", name, fields)
+		}
+	}
+}
+
 func TestInvocationFlagsAreHonored(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, root, "hidden", "name: hidden\ndescription: background\nuser-invocable: false", "body")

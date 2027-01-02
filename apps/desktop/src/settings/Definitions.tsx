@@ -10,12 +10,14 @@ type Skill = {
   id: string;
   name: string;
   description: string;
-  source: "folder" | "command";
+  /** The skills command it came from, which also gets its newest version. */
   install_command: string | null;
   archive?: string;
   files: FileInfo[];
   version: number;
 };
+/** A skill that was fetched to this PC and is not registered yet. */
+type FetchedSkill = { id: string; name: string; description: string; path: string; command: string; archive: string };
 type McpServer = {
   id: string;
   name: string;
@@ -40,48 +42,84 @@ async function pickFolder(title: string): Promise<{ name: string; path: string; 
   return { path, ...info };
 }
 
-function SkillCommandForm(props: { skill: Skill | null; onSaved: () => void; onCancel: () => void }) {
-  const skill = untrack(() => props.skill);
-  const [id, setId] = createSignal(skill?.id ?? "");
-  const [description, setDescription] = createSignal(skill?.description ?? "");
-  const [command, setCommand] = createSignal(skill?.install_command ?? "");
+const fetchSkills = (command: string) => link<{ skills: FetchedSkill[]; named: boolean }>("fetch_skills", { command });
+const putFetched = (skill: FetchedSkill) =>
+  put("skill", skill.id, { source: "folder", install_command: skill.command, folder_path: skill.path });
+
+/** Adds what a skills command names, and asks which when it names a whole repository. */
+function SkillCommandForm(props: { skills: Skill[]; onSaved: () => void; onCancel: () => void }) {
+  const [command, setCommand] = createSignal("");
+  const [found, setFound] = createSignal<FetchedSkill[]>([]);
+  const [chosen, setChosen] = createSignal<ReadonlySet<string>>(new Set());
   const task = createTask();
+  const exists = (skill: FetchedSkill) => props.skills.some((other) => other.id === skill.id);
+  const toggle = (id: string) =>
+    setChosen((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  async function add(skills: FetchedSkill[]) {
+    for (const skill of skills) await putFetched(skill);
+    props.onSaved();
+  }
+  const submit = () =>
+    void task.run(async () => {
+      if (found().length > 0) return add(found().filter((skill) => chosen().has(skill.id)));
+      const { skills, named } = await fetchSkills(command());
+      const clear = named || skills.length === 1;
+      if (clear && !skills.some(exists)) return add(skills);
+      setChosen(new Set(clear ? skills.map((skill) => skill.id) : []));
+      setFound(skills);
+    });
+  const ready = () => !task.busy() && (found().length > 0 ? chosen().size > 0 : command().trim() !== "");
+
   return (
     <div class="form">
-      <Show when={!skill}>
-        <Field label="ID" hint="英数字と . _ -">
-          <input class="input" aria-label="スキルの ID" value={id()} onInput={(e) => setId(e.currentTarget.value)} />
-        </Field>
+      <Field label="取得元" hint="GitHub のリポジトリ（owner/repo）か、skills.sh などにある npx skills add のコマンドを入力します。この PC で取得するため、Node.js が必要です">
+        <input
+          class="input"
+          aria-label="スキルの取得元（リポジトリまたはコマンド）"
+          placeholder="owner/repo または npx skills add owner/repo"
+          spellcheck={false}
+          value={command()}
+          disabled={task.busy()}
+          onInput={(e) => {
+            setCommand(e.currentTarget.value);
+            setFound([]);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.isComposing && ready()) submit();
+          }}
+        />
+      </Field>
+      <Show when={found().length > 0}>
+        <Section label="追加するスキル" count={chosen().size} />
+        <div class="list">
+          <For each={found()}>
+            {(skill) => (
+              <label class="list-row check pick-skill">
+                <input type="checkbox" checked={chosen().has(skill.id)} disabled={task.busy()} onChange={() => toggle(skill.id)} />
+                <span class="list-main">
+                  <span class="list-name">{skill.name}</span>
+                  <span class="list-desc">{skill.description}</span>
+                  <Show when={exists(skill)}>
+                    <span class="dim">追加済みです。選ぶと置き換えます</span>
+                  </Show>
+                </span>
+              </label>
+            )}
+          </For>
+        </div>
       </Show>
-      <Field label="説明">
-        <input class="input" aria-label="スキルの説明" value={description()} onInput={(e) => setDescription(e.currentTarget.value)} />
-      </Field>
-      <Field label="コマンド" hint="各ノードの空のフォルダで実行し、できた SKILL.md を登録します">
-        <textarea class="textarea short" aria-label="インストールコマンド" value={command()} onInput={(e) => setCommand(e.currentTarget.value)} />
-      </Field>
       <TaskNote task={task} />
       <div class="actions">
-        <button class="btn ghost muted" onClick={() => props.onCancel()}>
+        <button class="btn ghost muted" disabled={task.busy()} onClick={() => props.onCancel()}>
           キャンセル
         </button>
-        <button
-          class="btn primary"
-          disabled={task.busy() || !id().trim() || !command().trim()}
-          onClick={() =>
-            void task.run(async () => {
-              await put("skill", id().trim(), {
-                name: skill?.name ?? id().trim(),
-                description: description().trim(),
-                source: "command",
-                install_command: command().trim(),
-                archive: skill?.archive ?? "",
-                files: skill?.files ?? [],
-              });
-              props.onSaved();
-            })
-          }
-        >
-          保存
+        <button class="btn primary" disabled={!ready()} onClick={submit}>
+          {task.busy() ? (found().length > 0 ? "追加しています…" : "取得しています…") : "追加"}
         </button>
       </div>
     </div>
@@ -236,6 +274,7 @@ export default function Definitions() {
   const [skills, setSkills] = createSignal<Skill[]>([]);
   const [servers, setServers] = createSignal<McpServer[]>([]);
   const [editing, setEditing] = createSignal<string | null>(null);
+  const [updating, setUpdating] = createSignal("");
   const task = createTask();
 
   async function load() {
@@ -251,6 +290,21 @@ export default function Definitions() {
       await link("delete_definition", { kind, id });
       await load();
     }, "削除しました");
+
+  const updateSkill = (skill: Skill) => {
+    setUpdating(skill.id);
+    void task
+      .run(async () => {
+        const { skills } = await fetchSkills(skill.install_command!);
+        const newest = skills.find((other) => other.id === skill.id);
+        if (!newest) throw new Error(`取得元に ${skill.name} がありません`);
+        if (newest.archive === skill.archive) return false;
+        await putFetched(newest);
+        await load();
+        return true;
+      }, (changed) => (changed ? `${skill.name} を更新しました。各ノードに配布されます` : `${skill.name} は最新です`))
+      .then(() => setUpdating(""));
+  };
 
   /** Without an id the folder's own name becomes one. */
   const uploadSkill = (existing?: string) =>
@@ -275,33 +329,35 @@ export default function Definitions() {
       <div class="list">
         <For each={skills()} fallback={<div class="list-empty dim">ありません</div>}>
           {(skill) => (
-            <Show
-              when={editing() === `skill:${skill.id}`}
-              fallback={
-                <div class="list-row">
-                  <div class="list-main">
-                    <span class="list-name">{skill.name}</span>
-                    <span class="list-desc">{skill.description}</span>
-                    <span class="dim">
-                      バージョン {skill.version} · {skill.source === "command" ? "コマンドで導入" : `${skill.files.length} ファイル`}
-                    </span>
-                  </div>
-                  <button
-                    class="btn sm"
-                    aria-label={`スキル ${skill.name} を変更`}
-                    onClick={() => (skill.source === "command" ? setEditing(`skill:${skill.id}`) : uploadSkill(skill.id))}
-                  >
-                    {skill.source === "command" ? "変更" : "差し替え"}
-                  </button>
-                  <ConfirmButton label="削除" confirm="スキルを削除する" onConfirm={() => remove("skill", skill.id)} />
-                </div>
-              }
-            >
-              <div class="list-form">
+            <div class="list-row">
+              <div class="list-main">
                 <span class="list-name">{skill.name}</span>
-                <SkillCommandForm skill={skill} onSaved={saved} onCancel={() => setEditing(null)} />
+                <span class="list-desc">{skill.description}</span>
+                <span class="dim">
+                  バージョン {skill.version} · {skill.files.length} ファイル
+                  {skill.install_command ? ` · ${skill.install_command}` : ""}
+                </span>
               </div>
-            </Show>
+              <Show
+                when={skill.install_command}
+                fallback={
+                  <button class="btn sm" aria-label={`スキル ${skill.name} を差し替え`} disabled={task.busy()} onClick={() => uploadSkill(skill.id)}>
+                    差し替え
+                  </button>
+                }
+              >
+                {/* A fetch lets go of the one before, which the form may still choose from. */}
+                <button
+                  class="btn sm"
+                  aria-label={`スキル ${skill.name} を更新`}
+                  disabled={task.busy() || editing() === "new-skill"}
+                  onClick={() => updateSkill(skill)}
+                >
+                  {updating() === skill.id ? "確認中…" : "更新"}
+                </button>
+              </Show>
+              <ConfirmButton label="削除" confirm="スキルを削除する" disabled={task.busy()} onConfirm={() => remove("skill", skill.id)} />
+            </div>
           )}
         </For>
       </div>
@@ -309,16 +365,24 @@ export default function Definitions() {
         when={editing() === "new-skill"}
         fallback={
           <div class="actions start">
-            <button class="btn" onClick={() => uploadSkill()}>
+            <button class="btn" disabled={task.busy()} onClick={() => uploadSkill()}>
               フォルダから追加
             </button>
-            <button class="btn" onClick={() => setEditing("new-skill")}>
-              コマンドで追加
+            <button
+              class="btn"
+              disabled={task.busy()}
+              onClick={() => {
+                task.clear();
+                setEditing("new-skill");
+              }}
+            >
+              リポジトリかコマンドで追加
             </button>
           </div>
         }
       >
-        <SkillCommandForm skill={null} onSaved={saved} onCancel={() => setEditing(null)} />
+        {/* Some may have been added before one failed. */}
+        <SkillCommandForm skills={skills()} onSaved={saved} onCancel={() => void task.run(load)} />
       </Show>
       <Section label="MCP サーバー" count={servers().length} />
       <div class="list">

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/minetake01/pod-harness/backend/internal/definitions"
 	"github.com/minetake01/pod-harness/backend/internal/digest"
+	"github.com/minetake01/pod-harness/backend/internal/skillfetch"
 	"github.com/minetake01/pod-harness/backend/internal/skills"
 	"github.com/minetake01/pod-harness/backend/internal/trust"
 )
@@ -73,6 +75,58 @@ func inspectFolder(path string) (any, error) {
 		total += file.Size
 	}
 	return map[string]any{"name": filepath.Base(filepath.Clean(path)), "files": files, "total": total}, nil
+}
+
+// fetchedSkill is a skill on this PC that put_definition takes by its path.
+type fetchedSkill struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Path        string `json:"path"`
+	// Command gets this skill alone again, Archive tells whether it changed.
+	Command string `json:"command"`
+	Archive string `json:"archive"`
+}
+
+// fetchSkills gets what a skills command names. The files stay until the next
+// call, so that the person can choose among them.
+func (l *Link) fetchSkills(ctx context.Context, command string) (any, error) {
+	request, err := skillfetch.Parse(command)
+	if err != nil {
+		return nil, err
+	}
+	folder, err := os.MkdirTemp("", "pod-harness-skills-")
+	if err != nil {
+		return nil, err
+	}
+	l.keepFetched(folder)
+	found, err := skillfetch.Fetch(ctx, request, folder)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]fetchedSkill, 0, len(found))
+	for _, skill := range found {
+		data, _, err := definitions.PackFolder(skill.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", skill.Name, err)
+		}
+		result = append(result, fetchedSkill{
+			ID: filepath.Base(skill.Dir), Name: skill.Name, Description: skill.Description, Path: skill.Dir,
+			Command: request.Only(skill.Name), Archive: digest.Of(data),
+		})
+	}
+	return map[string]any{"skills": result, "named": len(request.Skills) > 0}, nil
+}
+
+// keepFetched removes the folder of the last fetch, and remembers the next one.
+func (l *Link) keepFetched(folder string) {
+	l.mu.Lock()
+	last := l.fetched
+	l.fetched = folder
+	l.mu.Unlock()
+	if last != "" {
+		_ = os.RemoveAll(last)
+	}
 }
 
 func (l *Link) prepareDefinition(ctx context.Context, s *session, kind, id string, value json.RawMessage) (json.RawMessage, error) {

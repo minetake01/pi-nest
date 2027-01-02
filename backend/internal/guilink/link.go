@@ -52,6 +52,8 @@ type Link struct {
 	pairing    context.CancelFunc
 	// answered are the devices this GUI is comparing numbers with.
 	answered map[string]answeredPairing
+	// fetched is the folder with the skills that were fetched last.
+	fetched string
 	// changing serializes edits of the device log and the definitions.
 	changing sync.Mutex
 }
@@ -75,6 +77,7 @@ func New(options Options, emit func(event string, payload any)) (*Link, error) {
 // Close ends the connections.
 func (l *Link) Close() {
 	l.end()
+	l.keepFetched("")
 	for _, s := range l.sides() {
 		s.Close()
 	}
@@ -137,11 +140,13 @@ type params struct {
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
 	Path   string          `json:"path"`
-	Kind   string          `json:"kind"`
-	ID     string          `json:"id"`
-	Value  json.RawMessage `json:"value"`
-	Renew  bool            `json:"renew"`
-	SHA256 string          `json:"sha256"`
+	// Command is one that gets skills.
+	Command string          `json:"command"`
+	Kind    string          `json:"kind"`
+	ID      string          `json:"id"`
+	Value   json.RawMessage `json:"value"`
+	Renew   bool            `json:"renew"`
+	SHA256  string          `json:"sha256"`
 	// Node says that this GUI runs a node, which can do without the Hub.
 	Node bool `json:"node"`
 }
@@ -181,6 +186,8 @@ func (l *Link) Handle(ctx context.Context, method string, raw json.RawMessage) (
 		return l.image(ctx, p.SHA256)
 	case "inspect_folder":
 		return inspectFolder(p.Path)
+	case "fetch_skills":
+		return l.fetchSkills(ctx, p.Command)
 	case "prepare_node":
 		return l.prepareNode(ctx, p.Renew)
 	}

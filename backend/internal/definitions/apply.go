@@ -3,18 +3,12 @@ package definitions
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"time"
 
 	"github.com/minetake01/pod-harness/backend/internal/digest"
-	"github.com/minetake01/pod-harness/backend/internal/domain"
 	"github.com/minetake01/pod-harness/backend/internal/mcptools"
-	"github.com/minetake01/pod-harness/backend/internal/shell"
-	"github.com/minetake01/pod-harness/backend/internal/skills"
 )
 
 // File names one file of a definition; its content is in the archive.
@@ -24,10 +18,13 @@ type File struct {
 }
 
 type Skill struct {
-	ID             string  `json:"id"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description"`
-	Source         string  `json:"source"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Source is always "folder": the files are in the archive.
+	Source string `json:"source"`
+	// InstallCommand is the skills command with which the GUI got the files and
+	// can get them again. Nodes do not run it.
 	InstallCommand *string `json:"install_command"`
 	Archive        string  `json:"archive,omitempty"`
 	Files          []File  `json:"files"`
@@ -49,9 +46,6 @@ type McpServer struct {
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
-// installTimeout is how long the command that installs a skill may take.
-const installTimeout = 5 * time.Minute
-
 // Fetch downloads the archive of a definition from the Hub by its digest.
 type Fetch func(ctx context.Context, digest string) ([]byte, error)
 
@@ -59,7 +53,7 @@ type Fetch func(ctx context.Context, digest string) ([]byte, error)
 // checked who signed them. Skills go under skills/<id> (the same layout the
 // skill loader reads), and MCP servers become mcp-servers.json for the next
 // connection pass. Archives are cached by digest so that a change downloads
-// only the definitions that changed. A failed skill or command is logged and
+// only the definitions that changed. A failed skill is logged and
 // skipped so one bad definition does not block the rest.
 func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir string, fetch Fetch, logger func(string)) error {
 	if logger == nil {
@@ -104,7 +98,7 @@ func Install(ctx context.Context, skills []Skill, servers []McpServer, stateDir 
 		}
 	}
 	for _, skill := range skills {
-		if err := applySkill(ctx, skill, stateDir, cache, logger); err != nil {
+		if err := applySkill(ctx, skill, stateDir, cache); err != nil {
 			logger(fmt.Sprintf("[node] skill %s skipped: %v", skill.ID, err))
 		}
 	}
@@ -170,101 +164,19 @@ func writeFiles(ctx context.Context, cache *archiveCache, archive, root string) 
 	return ExtractArchive(data, archive, root)
 }
 
-func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiveCache, logger func(string)) error {
+func applySkill(ctx context.Context, skill Skill, stateDir string, cache *archiveCache) error {
 	target := filepath.Join(stateDir, "skills", skill.ID)
 	if err := os.RemoveAll(target); err != nil {
 		return err
 	}
-	switch skill.Source {
-	case "command":
-		staging := filepath.Join(stateDir, "skills-install", skill.ID)
-		if err := os.RemoveAll(staging); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(staging, 0o700); err != nil {
-			return err
-		}
-		if err := writeFiles(ctx, cache, skill.Archive, staging); err != nil {
-			return err
-		}
-		running, cancel := context.WithTimeout(ctx, installTimeout)
-		output, err := shell.Run(running, shell.For(domain.HostOS(runtime.GOOS)), staging, *skill.InstallCommand, "POD_HARNESS_SKILL_DIR="+staging)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("install command failed: %v: %s", err, truncate(string(output), 2000))
-		}
-		dir, err := findSkillDir(staging)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return err
-		}
-		return copyDirectory(dir, target)
-	default:
-		if err := os.MkdirAll(target, 0o700); err != nil {
-			return err
-		}
-		if err := writeFiles(ctx, cache, skill.Archive, target); err != nil {
-			_ = os.RemoveAll(target)
-			return err
-		}
-		return nil
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		return err
 	}
-}
-
-func findSkillDir(root string) (string, error) {
-	found := ""
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() && info.Name() == skills.FileName {
-			found = filepath.Dir(path)
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
+	if err := writeFiles(ctx, cache, skill.Archive, target); err != nil {
+		_ = os.RemoveAll(target)
+		return err
 	}
-	if found == "" {
-		return "", fmt.Errorf("the install command did not produce a %s", skills.FileName)
-	}
-	return found, nil
-}
-
-func copyDirectory(source, target string) error {
-	return filepath.Walk(source, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(source, path)
-		if err != nil {
-			return err
-		}
-		destination := filepath.Join(target, relative)
-		if info.IsDir() {
-			return os.MkdirAll(destination, 0o700)
-		}
-		input, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer input.Close()
-		if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-			return err
-		}
-		output, err := os.OpenFile(destination, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode()|0o600)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(output, input); err != nil {
-			_ = output.Close()
-			return err
-		}
-		return output.Close()
-	})
+	return nil
 }
 
 func applyMcpServers(ctx context.Context, servers []McpServer, stateDir string, cache *archiveCache, logger func(string)) error {
@@ -307,11 +219,4 @@ func substitute(values map[string]string, dir string) map[string]string {
 		result[key] = strings.ReplaceAll(value, "${MCP_DIR}", dir)
 	}
 	return result
-}
-
-func truncate(value string, limit int) string {
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }
